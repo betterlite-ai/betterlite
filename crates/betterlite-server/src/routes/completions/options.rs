@@ -1,11 +1,13 @@
-use betterlite_core::operation::text_completion::TextCompletionFailure;
+use betterlite_core::operation::text_completion::{TextCompletionCallInput, TextCompletionFailure};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::chat_request;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_openai::text_completion_request::{CompletionRequest, CompletionRequestError};
+use betterlite_provider::provider::Provider;
 use std::sync::Arc;
 
+use super::CompletionCalls;
 use super::bridge::bridge_failure;
 use betterlite_context::non_default_params::Params;
 
@@ -19,6 +21,19 @@ pub(super) fn parse_input(
     } else {
         CompletionRequest::parse(encoded)
     }
+}
+
+// The Azure globals' headers are the configured fallback for the selected provider's text headers.
+pub(super) fn call_input(
+    calls: &CompletionCalls,
+    call: &TextCompletionCallInput<'_>,
+) -> Result<ChatRequest, TextCompletionFailure> {
+    let globals = &calls.state.config.sections.azure_provider_globals.globals;
+    chat_input(
+        call.request,
+        Provider::slug(&call.deployment),
+        globals.headers.as_ref(),
+    )
 }
 
 // chat_request converts text parameters. The selected provider's headers ride beside the chat JSON.

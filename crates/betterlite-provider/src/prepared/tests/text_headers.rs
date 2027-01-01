@@ -25,7 +25,7 @@ pub(crate) fn private(chat: &ChatRequest) {
 }
 
 pub(crate) fn clean(body: &[u8]) {
-    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    let text = str::from_utf8(body).unwrap().to_ascii_lowercase();
     assert!(!text.contains("cookie"));
     assert!(!text.contains("credential-sentinel"));
 }
@@ -127,8 +127,8 @@ async fn edenai_uses_caller_headers_before_provider_auth() {
 }
 
 #[rstest]
-#[case::limit(61_439, true)]
-#[case::exceeded(61_440, false)]
+#[case::limit(0xEFFF, true)]
+#[case::exceeded(0xF000, false)]
 fn text_header_byte_budget(#[case] size: usize, #[case] accepted: bool) {
     let value = "a".repeat(size);
     let source = format!(r#"{{"prompt":"hi","extra_headers":{{"X":"{value}"}}}}"#);

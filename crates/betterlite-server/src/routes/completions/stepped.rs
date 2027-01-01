@@ -42,7 +42,7 @@ use super::bridge::{MISMATCHED, chat_bridge};
 use super::cached::cached_call;
 use super::error::{chat_call_failure, chat_reply, internal_failure, render, request_failure};
 use super::failed::pre_call_failed;
-use super::options::{chat_input, parse_input};
+use super::options::{call_input, parse_input};
 use super::{CompletionCalls, CompletionEndpoint, CompletionState, read_through};
 
 const TEXT_CONTROLS: &str = "timeout max_retries base_model provider_specific_header \
@@ -226,9 +226,7 @@ async fn prepare(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, TextCompletionFailure> {
     let failure = |error| chat_call_failure(chat_error(error), calls, &call.deployment);
-    let globals = &calls.state.config.sections.azure_provider_globals.globals;
-    let slug = Provider::slug(&call.deployment);
-    let input = chat_input(call.request, slug, globals.headers.as_ref())?;
+    let input = call_input(calls, call)?;
     let mut chat = Box::new(ChatOperation {
         model: deployment.model.clone(),
         request: merged_request(&call.deployment, &input),
@@ -236,7 +234,9 @@ async fn prepare(
     });
     if let Provider::Azure(adapter) = provider {
         let stream = matches!(mode, ChatCallMode::Streamed);
-        let prepared = azure::prepared(calls, &chat, stream, adapter, deployment).await;
+        let live = calls.state.executor.model_cost.load();
+        let flags = Capabilities::live(&live, &calls.catalog_keys);
+        let prepared = adapter.prepare_chat(&chat, deployment, stream, flags).await;
         return prepared.map_err(failure);
     }
     let invalid = |error: serde_json::Error| TextCompletionFailure::internal(&error.to_string());
@@ -297,6 +297,5 @@ async fn openai_operation(
     })
 }
 
-mod azure;
 mod header_order;
 mod tests;

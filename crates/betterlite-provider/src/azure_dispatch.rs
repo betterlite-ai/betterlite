@@ -1,25 +1,27 @@
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
-    RequestKind,
 };
 use crate::prepared::body;
-use crate::prepared::body::headers::{insert_sources, text_sources};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::transform_retry::{TransformOnUnprocessable, send_with_retry};
 use betterlite_azure::azure_chat_base_policy::{SUPPORTED_OPENAI_PARAMS, mapping};
-use betterlite_azure::chat_params::error::ChatParamsError;
+use betterlite_azure::chat_params::capabilities::model_map_lookup_name;
+use betterlite_azure::chat_params::{error::ChatParamsError, gpt5, o_series};
+use betterlite_context::chat_config_selection::azure::is_o_series_model;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::params::{ParameterError, ParameterPolicy};
 use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::reasoning_models::DropParams;
 use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_prompts::arguments::json::{Json, Object};
+use call_environment::{call_request, composed, text_headers};
 use error::AzureProviderError;
-use http::HeaderName;
-use reasoning::{map_reasoning, supported, unsupported};
+use futures_executor::block_on;
 use secrecy::SecretString;
 use serde::Deserialize;
 pub mod call;
@@ -27,7 +29,6 @@ pub mod call_environment;
 pub mod compose;
 pub mod error;
 pub mod fixtures;
-mod reasoning;
 // operation.rs names the dispatch outcome, and the fixture module holds the type
 pub(crate) use fixtures::types::AzureResult;
 mod reply;
@@ -121,48 +122,23 @@ pub fn prepared(
         body::drop_nested_paths(mapped, &policy.additional_drop_params)?;
         credentials.extra_body = mapped.shift_remove("extra_body");
     }
-    if matches!(&request, call::Request::Chat(_))
-        && let Some(headers) = text.filter(|headers| !headers.merged.is_empty())
-    {
-        return with_text_headers(composition, request, headers);
-    }
-    compose::prepare(composition, request)
-        .map(compose::prepared_request)
-        .map_err(OperationError::from)
+    composed(composition, request, text)
 }
-// Azure falls back to global headers only in the absence of caller headers.
-fn with_text_headers(
-    composition: &call::Composition,
-    request: call::Request,
-    headers: &TextHeaders,
-) -> Result<PreparedRequest, OperationError> {
-    let mut local = composition.clone();
-    local.globals.headers = None;
-    let mut plan = compose::prepare(&local, request)?;
-    for name in headers.merged.keys() {
-        HeaderName::try_from(name.as_str()).map_err(AzureProviderError::HeaderName)?;
-    }
-    insert_sources(&mut plan.http.headers, text_sources(headers))?;
-    Ok(compose::prepared_request(plan))
-}
-fn text_headers(operation: &OperationRequest) -> Option<&TextHeaders> {
-    match operation.kind() {
-        RequestKind::Chat(chat) | RequestKind::Stream(chat) => chat.request.text_headers.as_deref(),
-        RequestKind::Embedding(_) | RequestKind::Other => None,
+fn supported(config: &Reasoning<'_>, model: &str) -> Vec<&'static str> {
+    let mut flags = &config.flags;
+    let catalog = &config.catalog;
+    if is_o_series_model(config.model) {
+        block_on(o_series::supported_params(&mut flags, model, catalog))
+    } else {
+        block_on(gpt5::supported_params(&mut flags, model, catalog))
     }
 }
-// LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
-fn call_request(
-    request: &OperationRequest,
-    deployment: &Deployment,
-) -> Result<call::Request, OperationError> {
-    match request.kind() {
-        RequestKind::Chat(chat) => chat_call(chat, deployment, false, None),
-        RequestKind::Stream(chat) => chat_call(chat, deployment, true, None),
-        RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
-            embedding_call(embedding, deployment)?,
-        ))),
-        RequestKind::Other => Err(reply::unsupported()),
+fn unsupported(model: &str, error: &ChatParamsError) -> OperationError {
+    OperationError::Parameters {
+        source: ParameterError::Unsupported {
+            model: model.to_owned(),
+            names: vec![error.to_string()],
+        },
     }
 }
 pub fn chat_call(
@@ -230,6 +206,31 @@ fn chat_options(
     }
     credentials.base_model = base;
     Ok((optional, credentials))
+}
+fn map_reasoning(
+    config: &Reasoning<'_>,
+    input: Object,
+    policy: &ParameterPolicy,
+    names: &[&str],
+) -> Result<Object, OperationError> {
+    let mut params = body::convert(input)?;
+    let drops = DropParams {
+        global: false,
+        request: policy.drop_params,
+    };
+    let model = config.model;
+    let result = if is_o_series_model(model) {
+        block_on(config.map_o_series(&mut params, drops, names)).map_err(ChatParamsError::from)
+    } else {
+        let mut flags = &config.flags;
+        let lookup = model_map_lookup_name(model);
+        config.map_gpt(&lookup, &mut params, drops, |mapping| {
+            block_on(gpt5::map_params(&mut flags, mapping))
+        })
+    };
+    let mut mapped = body::convert(result.map_err(|error| unsupported(model, &error))?)?;
+    overrides::restore(&mut mapped, body::convert(params)?, policy);
+    Ok(mapped)
 }
 fn embedding_call(
     embedding: &EmbeddingOperation,

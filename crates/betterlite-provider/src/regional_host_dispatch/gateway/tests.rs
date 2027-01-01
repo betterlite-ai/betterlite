@@ -461,7 +461,7 @@ async fn capture_gigachat(listener: TcpListener, prepared: &PreparedRequest, tar
     assert!(head.contains("authorization: Bearer route-token"));
     assert!(!head.contains("untrusted"));
     fixture::clean(&body);
-    assert!(!String::from_utf8_lossy(&body).contains("mcp-secret"));
+    assert!(!str::from_utf8(&body).unwrap().contains("mcp-secret"));
 }
 
 async fn sensitive_gigachat(target: &Deployment, text: &TextHeaders) {

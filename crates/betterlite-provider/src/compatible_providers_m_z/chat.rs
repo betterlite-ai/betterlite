@@ -97,10 +97,7 @@ pub(super) fn prepare<'chat>(
         Some(headers) => Some(headers),
         None => chat.request.supplied_headers().map_err(supplied_error)?,
     };
-    let headers = protected.map_or_else(
-        || context_headers(&context, explicit),
-        |text| TextHeaders::public_values(&text.merged),
-    );
+    let headers = context_headers(&context, explicit, protected);
     let request = build(&context, headers.clone(), stream, protected)?;
     Ok(Prepared {
         messages: &chat.request.messages,
@@ -203,7 +200,14 @@ fn headers(context: &Context<'_>, mut headers: Headers) -> Result<http::HeaderMa
     sensitive(&headers)
 }
 
-fn context_headers(context: &Context<'_>, explicit: Option<Headers>) -> Headers {
+fn context_headers(
+    context: &Context<'_>,
+    explicit: Option<Headers>,
+    protected: Option<&TextHeaders>,
+) -> Headers {
+    if let Some(text) = protected {
+        return TextHeaders::public_values(&text.merged);
+    }
     if context.provider == ProviderId::Maritalk {
         return Headers::new();
     }

@@ -44,7 +44,7 @@ pub(super) fn gateway_chat(
             // Explicit caller headers take the place of the configured fallback.
             call.headers = None;
         }
-        Call::Gigachat(Box::new(GigachatCall { call, text_headers }))
+        Call::Gigachat(Box::new(GigachatCall { text_headers, call }))
     } else {
         Call::Minimax(Box::new(minimax_call(
             &call,

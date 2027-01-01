@@ -70,14 +70,15 @@ pub(crate) async fn execute(
     let entries = chat_request
         .supplied_header_entries()
         .map_err(supplied_error)?;
-    let protected = if let Some(text) = &chat_request.text_headers {
-        text.merged.clone()
-    } else {
-        entries
-            .into_iter()
-            .map(|(key, value)| (key, HeaderSecret(SecretString::from(value))))
-            .collect()
-    };
+    let protected = chat_request.text_headers.as_ref().map_or_else(
+        || {
+            entries
+                .into_iter()
+                .map(|(key, value)| (key, HeaderSecret(SecretString::from(value))))
+                .collect()
+        },
+        |text| text.merged.clone(),
+    );
     let supplied_headers = live_credentials::caller_headers(protected)
         .map_err(|source| supplied_error(JsonError::io(IoError::other(source))))?;
     let request = Request {

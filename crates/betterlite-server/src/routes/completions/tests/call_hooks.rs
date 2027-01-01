@@ -653,5 +653,5 @@ async fn invalid_azure_text_header_name_is_a_client_error() {
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
-    assert!(!String::from_utf8_lossy(&bytes).contains("blocked"));
+    assert!(!str::from_utf8(&bytes).unwrap().contains("blocked"));
 }

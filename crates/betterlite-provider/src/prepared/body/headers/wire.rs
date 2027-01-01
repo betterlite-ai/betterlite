@@ -42,10 +42,9 @@ pub(crate) fn openai_headers(
             .is_some_and(|runtime| runtime.hosted.experimental_handler);
     deployment_source_headers(
         deployment,
-        match request.and_then(|chat| chat.text_headers.as_deref()) {
-            Some(text) => text_sources(text),
-            None => merged_sources(Headers::new(), &entries),
-        },
+        request
+            .and_then(|chat| chat.text_headers.as_deref())
+            .map_or_else(|| merged_sources(Headers::new(), &entries), text_sources),
         experimental,
     )
 }

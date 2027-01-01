@@ -6,6 +6,7 @@ use betterlite_openai::chat::deployment::vertex::{
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use http::HeaderMap;
+use indexmap::IndexMap;
 
 use crate::vertex_partner_dispatch::error::{
     VertexPartnerCompletionError, VertexPartnerPrepareError,
@@ -36,6 +37,7 @@ where
     // The partner handler takes a sorted map, so keep the caller's key order alongside it without copying credentials.
     let names = entries.keys().collect::<Vec<_>>();
     litellm_params.insert(String::from("header_order"), serde_json::to_value(names)?);
+    let text = request.request.text_headers.as_deref();
     let input = VertexPartnerInput {
         route: route(resolution.route)?,
         model: request.model.clone(),
@@ -46,12 +48,7 @@ where
         vertex_project: resolution.project.clone(),
         vertex_location: resolution.location.clone(),
         api_base: resolution.api_base.clone(),
-        text_headers: request
-            .request
-            .text_headers
-            .as_ref()
-            .map(|text| text.merged.clone())
-            .unwrap_or_default(),
+        text_headers: text.map_or_else(IndexMap::new, |headers| headers.merged.clone()),
         extra_headers: entries.into_iter().collect(),
         timeout: Some(request.timeout),
     };

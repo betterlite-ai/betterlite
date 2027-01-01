@@ -32,16 +32,19 @@ pub(crate) fn insert_compatible(
     if provider == ProviderId::Bytez {
         sources.shift_remove("content-type");
         sources.shift_remove("user-agent");
-    } else if provider == ProviderId::Gdc {
+    }
+    if provider == ProviderId::Gdc {
         sources.retain(|name, _| !name.eq_ignore_ascii_case("x-goog-user-project"));
-    } else if provider == ProviderId::Novita {
+    }
+    if provider == ProviderId::Novita {
         sources.shift_remove("Content-Type");
         sources.shift_remove("X-Novita-Source");
     }
     insert_sources(headers, sources)
 }
 
-pub(crate) fn text_sources(text: &TextHeaders) -> OrderedHeaders<'static> {
+// Every entry is an owned secret, so the map fits whatever lifetime the caller's other sources need.
+pub(crate) fn text_sources<'text>(text: &TextHeaders) -> OrderedHeaders<'text> {
     text.merged
         .iter()
         .map(|(name, value)| (name.clone(), HeaderSource::Secret(value.0.clone())))
