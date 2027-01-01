@@ -1,5 +1,6 @@
 use axum::Json;
 use axum::extract::Request;
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -24,8 +25,9 @@ use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::CustomHeadersInput;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::PreCallInput;
 
+mod hooked;
 mod model;
 
 pub(super) async fn provider_flow(
@@ -58,18 +60,15 @@ pub(super) async fn provider_flow(
         Ok(output) => output,
         Err(error) => return pre_call_failure(error),
     };
-    finish_provider(
-        state,
-        ProviderCompletion {
-            context: &context,
-            auth: &auth,
-            key: &key,
-            operation,
-            client_model,
-        },
-        output,
-    )
-    .await
+    let completion = ProviderCompletion {
+        context: &context,
+        auth: &auth,
+        key: &key,
+        operation,
+        client_model,
+        request_headers: &parts.headers,
+    };
+    Box::pin(hooked::finish_provider(state, completion, output)).await
 }
 
 struct Prepared {
@@ -130,49 +129,7 @@ struct ProviderCompletion<'context> {
     key: &'context MessagesKey,
     operation: ProviderOperation,
     client_model: Option<String>,
-}
-
-async fn finish_provider(
-    state: &ResponsesReadState,
-    completion: ProviderCompletion<'_>,
-    output: PreCallOutput,
-) -> Response {
-    let ProviderCompletion {
-        context,
-        auth,
-        key,
-        operation,
-        client_model,
-    } = completion;
-    let call_id = output.logging.litellm_call_id.clone();
-    let routed = match authorize(state, context, output.data, operation) {
-        Ok(routed) => routed,
-        Err(error) => {
-            return denial_response(error.to_string(), error.status_code(), Some(&call_id));
-        }
-    };
-    let mut provider_data = routed.clone();
-    // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
-    provider_data
-        .entry(String::from("litellm_call_id"))
-        .or_insert_with(|| JsonValue::String(call_id.clone()));
-    let answered = state
-        .processor
-        .invoke(operation, provider_data, auth, output.logging);
-    let outcome = match answered.await {
-        Ok(outcome) => outcome,
-        Err(response) => return *response,
-    };
-    body_response(BodyResponse {
-        state,
-        key,
-        call_id: &call_id,
-        context,
-        operation,
-        outcome: &outcome,
-        request_data: routed,
-        client_model,
-    })
+    request_headers: &'context HeaderMap,
 }
 
 fn request_data(mut data: JsonMap, response_id: &str, parts: &Parts) -> JsonMap {
@@ -226,16 +183,28 @@ struct BodyResponse<'response> {
     outcome: &'response ProviderOutcome,
     request_data: JsonMap,
     client_model: Option<String>,
+    auth: &'response UserAPIKeyAuth,
+    request_headers: &'response HeaderMap,
 }
 
-fn body_response(input: BodyResponse<'_>) -> Response {
-    let body = response_body(&input);
+// the custom headers, then the headers hook's over them, read the answer the route overrode and encrypted
+async fn body_response(input: BodyResponse<'_>) -> Response {
+    let body = match finalized(&input) {
+        Ok(body) => body,
+        Err(response) => return *response,
+    };
+    let sent = match hooked::provider_json(&body) {
+        Ok(sent) => sent,
+        Err(error) => return internal(&error.to_string()),
+    };
     let BodyResponse {
         state,
         key,
         call_id,
         outcome,
         request_data,
+        auth,
+        request_headers,
         ..
     } = input;
     let hidden = &outcome.hidden;
@@ -261,39 +230,44 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         extra,
     };
     let headers = custom_headers(&headers_input, state.detailed_timing);
-    let mut response = body;
+    let hooked =
+        state
+            .hooks
+            .response_headers(&headers_input.request_data, auth, &sent, request_headers);
+    let callback_headers = hooked.await;
+    let mut response = match &body {
+        ProviderBody::Response(answer) => Json(answer).into_response(),
+        ProviderBody::Delete(result) => Json(result).into_response(),
+        ProviderBody::InputItems(items) => Json(items).into_response(),
+    };
     response.headers_mut().extend(headers);
+    response.headers_mut().extend(callback_headers);
     response
 }
 
-fn response_body(input: &BodyResponse<'_>) -> Response {
-    match &input.outcome.body {
-        ProviderBody::Response(response) => {
-            let mut answer = (**response).clone();
-            if input.operation == ProviderOperation::Get
-                || input.operation == ProviderOperation::Cancel
-            {
-                model::override_response_model(
-                    &mut answer,
-                    &input.request_data,
-                    &input.outcome.hidden,
-                    input.client_model.as_deref(),
-                );
-                if let Err(error) = input
-                    .state
-                    .policy
-                    .encrypt(&mut answer, &input.context.principal)
-                {
-                    return denial_response(
-                        error.to_string(),
-                        error.status_code(),
-                        Some(input.call_id),
-                    );
-                }
-            }
-            Json(answer).into_response()
+// the route's model override and id encryption, over the answer the post-call hook returned
+fn finalized(input: &BodyResponse<'_>) -> Result<ProviderBody, Box<Response>> {
+    let mut answer = match &input.outcome.body {
+        ProviderBody::Response(response) => (**response).clone(),
+        ProviderBody::Delete(result) => return Ok(ProviderBody::Delete(result.clone())),
+        ProviderBody::InputItems(items) => return Ok(ProviderBody::InputItems(items.clone())),
+    };
+    if input.operation == ProviderOperation::Get || input.operation == ProviderOperation::Cancel {
+        model::override_response_model(
+            &mut answer,
+            &input.request_data,
+            &input.outcome.hidden,
+            input.client_model.as_deref(),
+        );
+        if let Err(error) = input
+            .state
+            .policy
+            .encrypt(&mut answer, &input.context.principal)
+        {
+            let denied =
+                denial_response(error.to_string(), error.status_code(), Some(input.call_id));
+            return Err(Box::new(denied));
         }
-        ProviderBody::Delete(result) => Json(result.clone()).into_response(),
-        ProviderBody::InputItems(items) => Json(items.clone()).into_response(),
     }
+    Ok(ProviderBody::Response(Box::new(answer)))
 }

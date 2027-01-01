@@ -254,7 +254,7 @@ impl ResponsesProcessor for FakeProcessor {
         operation: ProviderOperation,
         data: JsonMap,
         _auth: &UserAPIKeyAuth,
-        _logging: LoggingState,
+        _logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<ProviderOutcome, Box<Response>> {
         self.calls
             .lock()

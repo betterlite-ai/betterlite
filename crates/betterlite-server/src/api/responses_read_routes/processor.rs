@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::response::Response;
@@ -128,7 +128,7 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
         operation: ProviderOperation,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
-        logging: LoggingState,
+        logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<ProviderOutcome, Box<Response>>;
 }
 
@@ -177,35 +177,34 @@ impl ServerProcessor {
             now: Utc::now().fixed_offset(),
         }
     }
+}
 
-    // _handle_llm_api_exception over self.data, the call id and no logging object
-    async fn failed(
-        &self,
-        failure: LlmApiFailure,
-        data: JsonMap,
-        auth: &UserAPIKeyAuth,
-    ) -> Response {
-        let state = &self.state;
-        let call_id = data
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let call = FailureCall {
-            key: auth,
-            data,
-            call_id: call_id.as_deref(),
-            model_id: None,
-            version: Some(env!("CARGO_PKG_VERSION")),
-            redactor: &state.redactor,
-            notices: &state.proxy_diagnostics.notices,
-            timing: state.config.sections.detailed_timing,
-            logging: None,
-        };
-        let sections = &state.config.sections;
-        handle_llm_api_exception(failure, call, &state.shared.proxy_logging)
-            .await
-            .response(sections.error_body_call_id.include_call_id_in_error_body)
-    }
+// _handle_llm_api_exception over self.data, the call id and no logging object
+pub(crate) async fn read_failed(
+    state: &ServerState,
+    failure: LlmApiFailure,
+    data: JsonMap,
+    auth: &UserAPIKeyAuth,
+) -> Response {
+    let call_id = data
+        .get("litellm_call_id")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let call = FailureCall {
+        key: auth,
+        data,
+        call_id: call_id.as_deref(),
+        model_id: None,
+        version: Some(env!("CARGO_PKG_VERSION")),
+        redactor: &state.redactor,
+        notices: &state.proxy_diagnostics.notices,
+        timing: state.config.sections.detailed_timing,
+        logging: None,
+    };
+    let sections = &state.config.sections;
+    handle_llm_api_exception(failure, call, &state.shared.proxy_logging)
+        .await
+        .response(sections.error_body_call_id.include_call_id_in_error_body)
 }
 
 pub(super) fn text(data: &JsonMap, name: &str) -> Option<String> {

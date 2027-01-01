@@ -5,7 +5,9 @@ use betterlite_http_fixture::server::{Serving, serve};
 
 use super::*;
 use crate::app::inference::router_completion::tests::install_router;
+use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::failure_hook::ports::RequestStatus;
+use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{
     Exchanged, drain_tasks, exchanged, hooked_app, posted,
@@ -139,8 +141,16 @@ async fn proxy_hooks_edit_runs_the_during_call_hook_as_aimage_edit() {
 async fn proxy_hooks_edit_during_failure_answers_although_the_upstream_answered() {
     let (app, state, test, upstream) = gateway("200 OK", ANSWER).await;
     test.hooks.set_during(Err(refusal()));
+    // the hook answers after the upstream did, so the call's 200 is already in hand when the refusal wins
+    let slow = ScriptedHooks {
+        inner: Arc::clone(&test.hooks),
+        during_delay: Duration::from_millis(300),
+        guardrail_entry: None,
+    };
+    install_hooks_service(&test.logging, Arc::new(slow));
     let exchange = exchanged(app, edit_posted(), upstream).await;
     assert_refused(&exchange);
+    assert!(!exchange.sent.is_empty());
     drain_tasks(&state).await;
     let calls = test.hooks.calls();
     assert_eq!((calls.failures, calls.successes), (1, 0));

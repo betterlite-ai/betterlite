@@ -10,6 +10,7 @@ use betterlite_core::api::responses_read_routes::polling::PollingRouteStore;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::policy::{IdSecurity, ResponsesIdPolicy};
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
+use crate::app::inference::handler_hooks::HandlerHooks;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::pre_call::step_port::PreCall;
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
@@ -24,6 +25,9 @@ pub(crate) struct ResponsesReadState {
     pub(crate) request_body: RequestBodySettings,
     pub(crate) limits: ApiLimits,
     pub(crate) detailed_timing: DetailedTiming,
+    // base_process_llm_request's ProxyLogging steps, and the server its success and failure exits read
+    pub(crate) hooks: Arc<HandlerHooks>,
+    pub(crate) server: Arc<ServerState>,
 }
 
 impl ResponsesReadState {
@@ -56,6 +60,8 @@ impl ResponsesReadState {
             request_body: config.sections.request_body,
             limits: ApiLimits::default(),
             detailed_timing: config.sections.detailed_timing,
+            hooks: HandlerHooks::from_server(state),
+            server: Arc::clone(state),
         }
     }
 }
