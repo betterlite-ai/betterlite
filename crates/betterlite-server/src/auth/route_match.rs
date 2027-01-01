@@ -3,7 +3,7 @@ use crate::api::realtime_websocket_route::{Handshake, PATHS};
 use crate::api::responses_ws_auth::live::retain_headers;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
-use crate::api::vector_store_routes::{Operation, search_method_error};
+use crate::api::vector_store_routes::{Operation, vector_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
 use crate::app::callbacks::telemetry::request::mount;
@@ -79,7 +79,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
 }
 
 fn method_error(route: &str, request: &Request) -> Option<Response> {
-    search_method_error(route, request.method())
+    vector_method_error(route, request.method())
         .or_else(|| credential_routes::method_error(route, request.method()))
         .or_else(|| agents::method_error(route, request.method()))
         .or_else(|| vgw::method_error(route, request))

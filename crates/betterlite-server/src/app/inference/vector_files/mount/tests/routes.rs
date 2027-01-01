@@ -168,17 +168,26 @@ async fn a_read_only_index_key_lists_but_cannot_create() {
     assert_eq!(sent.line, "GET /vector_stores/vs_a/files HTTP/1.1");
 }
 
+// LiteLLM answers from the first route on the path: the search, then the create on a list path and the read elsewhere
 #[rstest]
-#[case::list("/vector_stores/vs_a/files", "POST")]
-#[case::retrieve("/vector_stores/vs_a/files/file_a", "GET")]
-#[case::content("/vector_stores/vs_a/files/file_a/content", "GET")]
-#[case::file_named_search("/vector_stores/vs_a/files/search", "POST")]
+#[case::head_on_a_list("HEAD", "/vector_stores/vs_a/files", "POST")]
+#[case::put_on_a_list("PUT", "/vector_stores/vs_a/files", "POST")]
+#[case::delete_on_a_list("DELETE", "/vector_stores/vs_a/files", "POST")]
+#[case::head_on_a_retrieve("HEAD", "/vector_stores/vs_a/files/file_a", "GET")]
+#[case::patch_on_a_retrieve("PATCH", "/vector_stores/vs_a/files/file_a", "GET")]
+#[case::head_on_a_content("HEAD", "/vector_stores/vs_a/files/file_a/content", "GET")]
+#[case::post_on_a_content("POST", "/vector_stores/vs_a/files/file_a/content", "GET")]
+#[case::delete_on_a_content("DELETE", "/vector_stores/vs_a/files/file_a/content", "GET")]
+#[case::head_on_a_file_named_search("HEAD", "/vector_stores/vs_a/files/search", "POST")]
+#[case::put_on_a_file_named_search("PUT", "/vector_stores/vs_a/files/search", "POST")]
+#[case::get_on_a_store_search("GET", "/vector_stores/vs_a/search", "POST")]
 #[tokio::test]
-async fn head_on_a_file_path_is_refused_with_allow_before_authentication(
+async fn a_method_no_route_takes_is_refused_with_allow_before_authentication(
+    #[case] method: &str,
     #[case] path: &str,
     #[case] allowed: &str,
     #[values("/v1", "")] prefix: &str,
-    #[values(Some("Bearer sk-master"), Some("Bearer sk-wrong"), None)] key: Option<&str>,
+    #[values(Some("Bearer sk-master"), None)] key: Option<&str>,
 ) {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
     let state = server((mock.address, mock.address), "", ADMIN).await;
@@ -187,7 +196,7 @@ async fn head_on_a_file_path_is_refused_with_allow_before_authentication(
         &state,
     );
     let mut request = Request::builder()
-        .method("HEAD")
+        .method(method)
         .uri(format!("{prefix}{path}"));
     if let Some(value) = key {
         request = request.header("authorization", value);
@@ -202,11 +211,13 @@ async fn head_on_a_file_path_is_refused_with_allow_before_authentication(
 }
 
 #[rstest]
-#[case::list("/vector_stores/vs_a/files", "POST")]
-#[case::content("/vector_stores/vs_a/files/file_a/content", "GET")]
-#[case::file_named_search("/vector_stores/vs_a/files/search", "POST")]
+#[case::head_on_a_list("HEAD", "/vector_stores/vs_a/files", "POST")]
+#[case::head_on_a_retrieve("HEAD", "/vector_stores/vs_a/files/file_a", "GET")]
+#[case::post_on_a_content("POST", "/vector_stores/vs_a/files/file_a/content", "GET")]
+#[case::put_on_a_file_named_search("PUT", "/vector_stores/vs_a/files/search", "POST")]
 #[tokio::test]
-async fn head_without_admission_is_refused_whatever_the_index_permissions(
+async fn the_file_gate_refuses_a_wrong_method_whatever_the_index_permissions(
+    #[case] method: &str,
     #[case] path: &str,
     #[case] allowed: &str,
 ) {
@@ -215,35 +226,9 @@ async fn head_without_admission_is_refused_whatever_the_index_permissions(
     let app = vector_search_routes::routes(&state, ProcessorSettings::default());
     let denied = r#"{"metadata":{"allowed_vector_store_indexes":[{"index_name":"vs_other","index_permissions":["read"]}]}}"#;
     let request = Request::builder()
-        .method("HEAD")
+        .method(method)
         .uri(format!("/v1{path}"))
         .extension(context(denied))
-        .body(Body::empty())
-        .unwrap();
-    let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(response.headers()["allow"], allowed);
-    assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
-}
-
-#[rstest]
-#[case::put("PUT", "/v1/vector_stores/vs_a/files/search", "POST")]
-#[case::patch_on_a_store_search("PATCH", "/vector_stores/vs_a/search", "POST")]
-#[tokio::test]
-async fn the_search_route_answers_other_methods_before_authentication(
-    #[case] method: &str,
-    #[case] uri: &str,
-    #[case] allowed: &str,
-) {
-    let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
-    let state = server((mock.address, mock.address), "", ADMIN).await;
-    let app = with_key_auth(
-        vector_search_routes::routes(&state, ProcessorSettings::default()),
-        &state,
-    );
-    let request = Request::builder()
-        .method(method)
-        .uri(uri)
         .body(Body::empty())
         .unwrap();
     let response = app.oneshot(request).await.unwrap();

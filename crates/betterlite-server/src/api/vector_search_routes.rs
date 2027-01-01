@@ -33,7 +33,7 @@ use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
-use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
+use crate::api::vector_store_routes::{Call, Operation, validate_destination, vector_method_error};
 use crate::app::inference::pre_call::step_over;
 use crate::app::inference::route_ports::vector_store::vector_store_router;
 use crate::app::inference::vector_files::mount::state::{file_router, with_files};
@@ -140,7 +140,7 @@ async fn handle(State(state): State<Arc<Routes>>, parts: Parts, body: Bytes) -> 
     let Some(path) = decoded_route_path(parts.uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Some(response) = search_method_error(&path, &parts.method) {
+    if let Some(response) = vector_method_error(&path, &parts.method) {
         return response;
     }
     let auth = if let Some(token) = parts.extensions.get::<UserAPIKeyAuth>() {

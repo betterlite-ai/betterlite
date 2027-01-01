@@ -28,7 +28,7 @@ use serde::Deserialize;
 
 use self::executor::Action;
 use super::anthropic_messages_routes::errors::blocked::decision_json;
-use super::vector_file_routes::{self, failure::detail_response};
+use super::vector_file_routes::failure::detail_response;
 use super::vector_management_read::query::QueryError;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
 use crate::app::inference::vector_files::mount::state::FILE_PATHS;
@@ -218,32 +218,19 @@ fn google_field(name: &str, value: &str) -> bool {
 }
 
 // The shared wildcard must report a method mismatch before route admission or authentication.
-pub(crate) fn search_method_error(path: &str, method: &Method) -> Option<Response> {
-    // LiteLLM mounts the POST-only search route ahead of the file routes, so it answers every method the file retrieve and delete don't take
-    let allow = if search_id(path).is_some() {
-        let item = [
-            vector_file_routes::RETRIEVE_PATH,
-            vector_file_routes::V1_RETRIEVE_PATH,
-        ];
-        let file_method = [Method::GET, Method::DELETE].contains(method);
-        if method == Method::POST || (file_method && check_route_access(path, &item)) {
-            return None;
-        }
-        "POST"
-    } else if method == Method::HEAD && check_route_access(path, &FILE_PATHS) {
-        // FastAPI routes take no HEAD, and the first file route on a path is the create on a list path and the read elsewhere
-        let lists = [
-            vector_file_routes::LIST_PATH,
-            vector_file_routes::V1_LIST_PATH,
-        ];
-        if check_route_access(path, &lists) {
-            "POST"
-        } else {
-            "GET"
-        }
-    } else {
+pub(crate) fn vector_method_error(path: &str, method: &Method) -> Option<Response> {
+    let file = FILE_PATHS
+        .iter()
+        .find(|(template, ..)| check_route_access(path, &[*template]));
+    let search = search_id(path).is_some();
+    // FastAPI routes take no HEAD, and the path-valued search takes only POST
+    if file.is_some_and(|(_, methods, _)| methods.contains(&method.as_str()))
+        || (search && method == Method::POST)
+    {
         return None;
-    };
+    }
+    // LiteLLM answers from the first route on the path, and it mounts the search route ahead of the file routes
+    let allow = if search { "POST" } else { file?.2 };
     let response = detail_response(405, "Method Not Allowed");
     Some(([(ALLOW, allow)], response).into_response())
 }

@@ -24,7 +24,7 @@ use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_file_routes::state::VectorFileRoutesState;
 use crate::api::vector_search_routes::registry::{FileAccess, Stores};
 use crate::api::vector_search_routes::search_id;
-use crate::api::vector_store_routes::search_method_error;
+use crate::api::vector_store_routes::vector_method_error;
 use crate::api::{vector_file_mutation_routes, vector_file_routes};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
@@ -79,19 +79,30 @@ pub(crate) fn file_router(
     Some(with_request_timeout(routes))
 }
 
-// the six templates the twelve routes share: a create is the list path and an update or delete is the retrieve path
-pub(crate) const FILE_PATHS: [&str; 6] = [
-    vector_file_routes::LIST_PATH,
-    vector_file_routes::V1_LIST_PATH,
-    vector_file_routes::RETRIEVE_PATH,
-    vector_file_routes::V1_RETRIEVE_PATH,
-    vector_file_routes::CONTENT_PATH,
-    vector_file_routes::V1_CONTENT_PATH,
+// the six templates the twelve routes share, the methods their routes take and the Allow of the first route LiteLLM mounts on each
+pub(crate) const FILE_PATHS: [(&str, &[&str], &str); 6] = [
+    (vector_file_routes::LIST_PATH, &["GET", "POST"], "POST"),
+    (vector_file_routes::V1_LIST_PATH, &["GET", "POST"], "POST"),
+    (
+        vector_file_routes::RETRIEVE_PATH,
+        &["GET", "POST", "DELETE"],
+        "GET",
+    ),
+    (
+        vector_file_routes::V1_RETRIEVE_PATH,
+        &["GET", "POST", "DELETE"],
+        "GET",
+    ),
+    (vector_file_routes::CONTENT_PATH, &["GET"], "GET"),
+    (vector_file_routes::V1_CONTENT_PATH, &["GET"], "GET"),
 ];
 
 // the decoded store id of an attached-file path
 fn file_store_id(path: &str) -> Option<&str> {
-    if !check_route_access(path, &FILE_PATHS) {
+    if !FILE_PATHS
+        .iter()
+        .any(|(template, ..)| check_route_access(path, &[*template]))
+    {
         return None;
     }
     let route = path.strip_prefix("/v1").unwrap_or(path);
@@ -159,8 +170,8 @@ pub(crate) async fn route_files(
     let Some(store) = file_store_id(&path) else {
         return next.run(request).await;
     };
-    // axum would send HEAD to the GET handlers, where LiteLLM answers 405; route_match::stage answers it first in production
-    if let Some(response) = search_method_error(&path, request.method()) {
+    // route_match::stage answers a wrong method first in production; axum would send HEAD to the GET handlers
+    if let Some(response) = vector_method_error(&path, request.method()) {
         return response;
     }
     // LiteLLM registers the path-valued search route first, so a POST ending in /search is a search
