@@ -1,22 +1,28 @@
 mod tests;
-use super::direct::Details;
+pub(super) use super::direct::gateway_context;
+use super::{Ports, direct::Details};
+use crate::api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs as _};
+use crate::proxy_logging::failure_ports::{factory::StateLoggingFactory, runtime::failure_runtime};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
-use betterlite_mcp::rest_access::headers::McpRequestHeaders;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_mcp::wire_compat::tool_outcome::{ToolOutcome, WireCompat};
+use betterlite_mcp::wire_compat::tool_outcome::ToolOutcome;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use betterlite_server_mcp::mcp::hook_payloads::GuardrailContext;
-use betterlite_server_mcp::mcp::ops_execution::error::USER_NOT_ALLOWED;
-use betterlite_server_mcp::mcp::ops_execution::logging::ToolCallLog;
-use betterlite_server_mcp::mcp::ops_execution::types::RequestData;
+use betterlite_server_mcp::mcp::ops_execution::error::{ExecutionError, USER_NOT_ALLOWED};
+use betterlite_server_mcp::mcp::ops_execution::logging::{CallRecord, LogError, ToolCallLog};
+use betterlite_server_mcp::mcp::ops_execution::types::{CallFailure, RequestData};
 use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::{
     VirtualLogging, VirtualLoggingRequest, VirtualProxyCall, VirtualToolCall, VirtualTools,
 };
 use betterlite_server_mcp::mcp::ops_gateway::backend::{
-    ExecuteCall, GatewayBackend, ListingCall, RequestCredentials, ScopedCall, context_headers,
+    EnrichCall, ExecuteCall, GatewayBackend, ListingCall, RequestCredentials, ScopedCall,
+    context_headers,
 };
 use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
 use betterlite_server_mcp::mcp::ops_gateway::error::{GatewayError, http_detail_message};
@@ -32,9 +38,9 @@ use betterlite_server_mcp::mcp::search_handlers::{
     handle_agent_search, handle_mcp_proxy_tool, handle_mcp_tool_call, handle_mcp_tool_search,
     handle_skill_search,
 };
-use betterlite_server_mcp::mcp::upstream_auth::Headers;
-use chrono::Utc;
-use std::convert::Infallible;
+use betterlite_server_mcp::mcp::tool_search::MCP_PROXY_CALL_TOOL_NAME;
+use chrono::{DateTime, FixedOffset, Utc};
+use std::{fmt::Display, future::ready, sync::Arc, sync::OnceLock};
 use tokio::sync::OnceCell;
 
 pub(super) struct Virtual<'call> {
@@ -72,45 +78,121 @@ impl VirtualTools for Virtual<'_> {
     }
 }
 
-// REST owns the success and failure callbacks. The nested dispatch only needs the tool details.
+// The /mcp/proxy call_tool log is shared with the nested call, and a typed upstream challenge skips the failure hook.
+pub(super) struct Proxy {
+    log: Box<dyn CallLog>,
+    challenged: OnceLock<()>,
+}
+struct Handle(Arc<Proxy>);
+type Time = DateTime<FixedOffset>;
 #[async_trait]
-impl VirtualLogging for Gateway<'_> {
-    type Error = Infallible;
-    async fn build(
+impl ToolCallLog for Handle {
+    fn suppress_completed_success(&self) {
+        self.0.log.logging().suppress_completed_success();
+    }
+    async fn post_mcp_tool_call_hook(
         &self,
-        _request: VirtualLoggingRequest<'_>,
-    ) -> Result<Box<dyn ToolCallLog>, Self::Error> {
-        Ok(Box::new(Details::from(&self.data)))
+        result: CallToolResult,
+        start: Time,
+        end: Time,
+    ) -> Result<CallToolResult, LogError> {
+        let log = self.0.log.logging();
+        log.post_mcp_tool_call_hook(result, start, end).await
+    }
+    async fn record(&self, record: CallRecord<'_>, start: Time, end: Time) -> Result<(), LogError> {
+        self.0.log.logging().record(record, start, end).await
+    }
+    async fn post_call_failure(
+        &self,
+        failure: &CallFailure,
+        data: &RequestData,
+        auth: &UserAPIKeyAuth,
+        route: &str,
+    ) -> Result<(), LogError> {
+        if self.0.challenged.get().is_some() {
+            return Ok(());
+        }
+        let log = self.0.log.logging();
+        log.post_call_failure(failure, data, auth, route).await
     }
 }
 
-pub(super) fn gateway_context(
-    auth: &UserAPIKeyAuth,
-    headers: &McpRequestHeaders,
-    oauth: &Headers,
-    client_ip: Option<&str>,
-) -> OperationContext {
-    let raw_headers = headers.raw_headers.clone().into_iter().collect();
-    OperationContext {
-        user_api_key_auth: Some(auth.clone()),
-        mcp_auth_header: headers.mcp_auth_header.clone(),
-        mcp_server_auth_headers: Some(headers.server_auth_headers.clone()),
-        oauth2_headers: Some(oauth.clone()),
-        raw_headers,
-        client_ip: client_ip.map(str::to_owned),
-        mcp_servers: None,
-        mcp_proxy_mode: false,
-        wire_compat: WireCompat::Legacy,
-        protocol_version: None,
-        diagnostics: None,
+#[derive(Default)]
+pub(super) struct Resolved {
+    servers: OnceCell<Vec<MCPServer>>,
+    log: OnceCell<Arc<Proxy>>,
+}
+
+pub(super) trait WithPorts: GatewayBackend {
+    fn ports(&self) -> Option<&Ports>;
+}
+impl WithPorts for Ports {
+    fn ports(&self) -> Option<&Ports> {
+        Some(self)
     }
 }
+
+fn failed<E: Display>(error: E) -> GatewayError {
+    GatewayError::Other {
+        error_type: "MCPError".to_owned(),
+        message: error.to_string(),
+    }
+}
+
+#[async_trait]
+impl VirtualLogging for Gateway<'_> {
+    type Error = GatewayError;
+    async fn build(
+        &self,
+        request: VirtualLoggingRequest<'_>,
+    ) -> Result<Box<dyn ToolCallLog>, Self::Error> {
+        let proxy_call = self.context.mcp_proxy_mode && request.name == MCP_PROXY_CALL_TOOL_NAME;
+        let Some(ports) = self.backend.ports().filter(|_| proxy_call) else {
+            return Ok(Box::new(Details::from(&self.data)));
+        };
+        let arguments = Json::Object(request.arguments.clone());
+        let enrich = EnrichCall {
+            body: RequestData::from([
+                ("name".to_owned(), Json::Text(request.name.to_owned())),
+                ("arguments".to_owned(), arguments),
+            ]),
+            auth: request.auth,
+            raw_headers: request.raw_headers,
+            client_ip: request.client_ip,
+        };
+        let data = self.backend.enrich_logging(enrich).await?;
+        let runtime = Arc::new(failure_runtime(&ports.state).map_err(failed)?);
+        let payload = convert(&data).map_err(failed)?;
+        let id = (ports.call_id)().to_string();
+        let factory = StateLoggingFactory { runtime };
+        let logging = factory.logging_state("call_mcp_tool", &id, &payload);
+        let mut state = logging.map_err(failed)?;
+        state.start_time = Utc::now().fixed_offset();
+        let environment = setup_environment(state.model.clone(), &data);
+        let update = environment.update;
+        update_environment_variables(&mut state, &environment.litellm_params, update)
+            .map_err(failed)?;
+        state.model_call_details.extend(data.clone());
+        let log = ports.call_log(state, &data);
+        let proxy = Arc::new(Proxy {
+            log,
+            challenged: OnceLock::new(),
+        });
+        let resolved = self
+            .servers
+            .get_or_init(|| ready(Resolved::default()))
+            .await;
+        let _stored = resolved.log.set(Arc::clone(&proxy));
+        Ok(Box::new(Handle(proxy)))
+    }
+}
+
 pub(super) struct Gateway<'call> {
     pub root: &'call str,
     pub log: Option<&'call dyn ToolCallLog>,
-    pub backend: &'call dyn GatewayBackend,
+    pub backend: &'call dyn WithPorts,
     pub context: OperationContext,
-    pub servers: OnceCell<Vec<MCPServer>>,
+    pub servers: OnceCell<Resolved>,
     pub data: RequestData,
 }
 
@@ -148,7 +230,9 @@ impl McpOperations for Gateway<'_> {
         _scope: &McpRequestScope,
     ) -> Result<Vec<String>, Error> {
         let call = ScopedCall::from_context(&self.context);
-        let allowed = self
+        let resolved = self.servers.get_or_init(|| ready(Resolved::default()));
+        let allowed = resolved
+            .await
             .servers
             .get_or_try_init(|| self.backend.request_scope(call))
             .await
@@ -170,7 +254,9 @@ impl McpOperations for Gateway<'_> {
         McpDenial { detail }
     }
     async fn execute_mcp_tool(&self, call: ToolExecution<'_>) -> Result<ToolOutcome, Error> {
-        let allowed = self.servers.get().map(Vec::as_slice).unwrap_or_default();
+        let resolved = self.servers.get();
+        let servers = resolved.and_then(|found| found.servers.get());
+        let allowed = servers.map(Vec::as_slice).unwrap_or_default();
         let ids = allowed.iter().map(|server| &server.fields.server_id);
         if allowed.is_empty() || !ids.eq(call.allowed_servers) {
             return Err(Error {
@@ -193,14 +279,21 @@ impl McpOperations for Gateway<'_> {
             wire_compat: self.context.wire_compat,
             start_time: Utc::now().fixed_offset(),
         };
-        match self
-            .backend
-            .execute_with_log(request, self.root, self.log)
-            .await
-        {
+        let proxy = resolved.and_then(|found| found.log.get());
+        let log = self
+            .log
+            .or_else(|| proxy.map(|shared| shared.log.logging()));
+        match self.backend.execute_with_log(request, self.root, log).await {
             Ok(ToolCallResult::Complete(result)) => Ok(ToolOutcome::Complete(result)),
             Ok(ToolCallResult::InputRequired(result)) => Ok(ToolOutcome::InputRequired(result)),
-            Err(error) => Err(port_error(error)),
+            Err(error) => {
+                let challenge = matches!(&error, GatewayError::UpstreamAuth(_))
+                    || matches!(&error, GatewayError::Execution(cause) if matches!(cause.as_ref(), ExecutionError::UpstreamAuth(_)));
+                if let Some(shared) = proxy.filter(|_| challenge) {
+                    let _challenged = shared.challenged.set(());
+                }
+                Err(port_error(error))
+            }
         }
     }
 }

@@ -1,0 +1,9 @@
+task: B10408
+deviations:
+  - what: When the shadow eval pieces fail to build at spend startup (the router completion, the judge SDK arm, the central auth ports, the price map or the coin seed), the error is logged and no ShadowEvalLogger registers, while the spend callback still starts.
+    why: LiteLLM's ShadowEvalLogger() constructor cannot fail because it reads the proxy globals at call time; betterlite builds those pieces once at start, and a pod that cannot build them has nothing to sample with, so it logs at error level as register_shadow_eval does for a jobs cache failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2751-L2759
+  - what: The judge's provider resolution reads the cost map's catalog as it stood when the spend callback started; a later cost map reload reaches the price map, which reads the live store, but not the judge's get_llm_provider inputs.
+    why: B10407's JudgeResolution holds one catalog, so the wiring takes the shared store's snapshot at start, the same source start_job reads per start.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L62-L80
+kept_bugs: []

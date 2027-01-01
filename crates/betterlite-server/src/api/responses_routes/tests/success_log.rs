@@ -252,7 +252,7 @@ async fn responses_deferred_log_terminal(#[case] guarded: bool) {
         .await
         .unwrap();
     }
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body = str::from_utf8(&bytes).unwrap();
     assert!(body.contains("response.completed"), "{body}");
     drain_tasks(&state).await;
@@ -301,7 +301,7 @@ async fn responses_deferred_log_bridged_chat() {
     let (runtime, seen) = recording_stream(&state, true);
     let response = post(&state, CHAT_BODY).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("output_text"));
     drain_tasks(&state).await;
     runtime.stop_workers().await;

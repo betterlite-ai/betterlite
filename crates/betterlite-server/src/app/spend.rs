@@ -8,6 +8,7 @@ mod estimates;
 pub(crate) mod policy;
 mod reports;
 mod secrets;
+pub mod shadow_eval;
 pub(crate) mod tests;
 mod writer;
 
@@ -41,6 +42,7 @@ use self::billing::capture_handle;
 use self::estimates::estimates;
 use self::policy::event_policy;
 use self::reports::{handles, logs, report_users};
+use self::shadow_eval::shadow_eval_startup;
 use self::writer::SpendWriter;
 use crate::app::callbacks::alerting::spend::SpendSender;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
@@ -55,7 +57,9 @@ use crate::routes::{agent_daily_activity, with_request_timeout};
 use crate::spend::estimates::ports::SystemClock;
 use crate::spend::runtime::SpendRuntime;
 use crate::spend::spend_routes;
-use crate::spend::startup::{self, SpendSettings, SpendStartup, SpendTrackerParts};
+use crate::spend::startup::{
+    self, ShadowEvalStartup, SpendSettings, SpendStartup, SpendTrackerParts,
+};
 use crate::spend::totals;
 use crate::spend::totals::prometheus::daily_spend_source;
 use crate::spend::totals::state::TotalsState;
@@ -153,10 +157,15 @@ pub async fn start(state: &Arc<ServerState>) {
         tracing::error!("the lifespan has not installed spend accounting");
         return;
     };
+    // the shadow router's first build registers its check loggers, so it runs before the registry lock is taken
+    let shadow_eval = shadow_eval_startup(state, &runtime.tasks)
+        .inspect_err(|error| tracing::error!("the shadow eval logger cannot start: {error}"))
+        .ok()
+        .flatten();
     let started = {
         let lock = shared.callbacks.write();
         let mut registry = lock.unwrap_or_else(PoisonError::into_inner);
-        startup::start(startup_inputs(state, runtime, &mut registry))
+        startup::start(startup_inputs(state, runtime, &mut registry, shadow_eval))
     };
     if let Some(producer) = started.await {
         shared.spend_producer.get_or_init(|| producer);
@@ -167,6 +176,7 @@ fn startup_inputs<'settings>(
     state: &'settings Arc<ServerState>,
     runtime: &Arc<SpendRuntime>,
     registry: &'settings mut CallbackRegistry,
+    shadow_eval: Option<ShadowEvalStartup>,
 ) -> SpendStartup<'settings> {
     let shared = &state.shared;
     let policy = &state.config.sections.spend_storage;
@@ -188,7 +198,7 @@ fn startup_inputs<'settings>(
         database: shared.db.clone(),
         settlement: shared.budget.settlement(),
         shadow_spend: budget::shadow_spend(shared),
-        shadow_eval: None,
+        shadow_eval,
         parts: db.map(|store| tracker(state, store, runtime, &picker)),
         picker,
     }
