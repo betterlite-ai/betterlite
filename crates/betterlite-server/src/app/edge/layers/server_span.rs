@@ -128,13 +128,13 @@ impl HttpBody for TracedBody {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
         let _attached = this.live.clone().attach();
-        let frame = enter_request_slot_sync(Some(Arc::clone(&this.slot)), || {
-            Pin::new(&mut this.body).poll_frame(cx)
-        });
-        if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
-            this.live.span().end();
-        }
-        frame
+        enter_request_slot_sync(Some(Arc::clone(&this.slot)), || {
+            let frame = Pin::new(&mut this.body).poll_frame(cx);
+            if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
+                this.live.span().end();
+            }
+            frame
+        })
     }
 
     fn is_end_stream(&self) -> bool {
@@ -148,6 +148,7 @@ impl HttpBody for TracedBody {
 
 impl Drop for TracedBody {
     fn drop(&mut self) {
-        self.live.span().end();
+        let _attached = self.live.clone().attach();
+        enter_request_slot_sync(Some(Arc::clone(&self.slot)), || self.live.span().end());
     }
 }

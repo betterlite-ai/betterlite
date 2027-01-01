@@ -222,15 +222,22 @@ impl Collector {
             };
             assert_eq!(hex::encode(&link.trace_id), format!("a{id:031x}"));
             assert_eq!(hex::encode(&link.span_id), format!("b{id:015x}"));
-            let copy = one_span(spans.get(tenant).unwrap(), id, "tools/call");
+            let batch = spans.get(tenant).unwrap();
+            let tenant_root = one_span(batch, id, "POST /mcp/");
+            assert_eq!(tenant_root.span_id, root.span_id);
+            assert_eq!(tenant_root.parent_span_id, root.parent_span_id);
+            let copy = one_span(batch, id, "tools/call");
             assert_eq!(copy.span_id, tool.span_id);
+            assert_eq!(copy.parent_span_id, tenant_root.span_id);
         } else {
             assert!(tool.links.is_empty(), "{tool:?}");
         }
         assert!(spans.iter().all(|(name, batch)| {
             name == "operator"
                 || Some(name.as_str()) == destination
-                || batch.iter().all(|span| span.span_id != tool.span_id)
+                || batch
+                    .iter()
+                    .all(|span| span.span_id != tool.span_id && span.span_id != root.span_id)
         }));
     }
 }

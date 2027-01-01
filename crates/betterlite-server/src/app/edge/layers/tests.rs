@@ -3,8 +3,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::poll_fn;
+use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header, request::Builder};
@@ -17,6 +20,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::model_access_denied::ModelAccessDeniedProxyException;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::otel::langfuse_root::RootSpanSource as _;
+use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
 use betterlite_logging::otel::proxy_runtime::slot::request_slot_scope;
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_prometheus::collector_factory::collector::{Collector as _, MetricValue};
@@ -27,9 +31,14 @@ use betterlite_prometheus::scrape_endpoint::RESPONSE_CHUNK_SIZE_BYTES;
 use betterlite_server_base::middleware::budget_release::BudgetReleaseLayer;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::app_setup::cors::LITELLM_UI_ALLOW_HEADERS;
+use futures_util::stream;
 use http_body::Body as _;
+use opentelemetry::Context;
 use opentelemetry::trace::{SpanKind, Status};
-use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{
+    InMemorySpanExporter, SdkTracerProvider, Span, SpanData, SpanProcessor,
+};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tempfile::{NamedTempFile, TempDir};
@@ -846,6 +855,65 @@ async fn layers_span_body_completion() {
             .is_none()
     );
     assert_eq!(sink.get_finished_spans().unwrap().len(), 1);
+}
+
+#[derive(Debug)]
+struct EndSlot(Arc<AtomicUsize>);
+
+impl SpanProcessor for EndSlot {
+    fn on_start(&self, _span: &mut Span, _parent: &Context) {}
+
+    fn on_end(&self, span: SpanData) {
+        let sources = ProxyTraceSources::new(&BTreeMap::<String, String>::new());
+        if let Some(root) = sources.trace_context().root
+            && root.context == span.span_context
+        {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn http_end_uses_the_captured_slot_on_eof_error_and_drop() {
+    let ended = Arc::new(AtomicUsize::new(0));
+    let provider = SdkTracerProvider::builder()
+        .with_span_processor(EndSlot(Arc::clone(&ended)))
+        .build();
+    let env = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), "true".to_owned())]);
+    let state = state_in(&empty_config(), env);
+    let routes = Router::new()
+        .route("/empty", get(|| async { Body::empty() }))
+        .route(
+            "/broken",
+            get(|| async {
+                let failure = Err::<String, _>(io::Error::other("broken body"));
+                Body::from_stream(stream::iter([failure]))
+            }),
+        );
+    let app = wrap_with_provider(routes, &state, Some(&provider));
+    let mut empty = send(&app, Request::get("/empty")).await.into_body();
+    assert!(
+        poll_fn(|cx| Pin::new(&mut empty).poll_frame(cx))
+            .await
+            .is_none()
+    );
+    assert_eq!(ended.load(Ordering::Relaxed), 1);
+    let mut broken = send(&app, Request::get("/broken")).await.into_body();
+    assert!(matches!(
+        poll_fn(|cx| Pin::new(&mut broken).poll_frame(cx)).await,
+        Some(Err(_))
+    ));
+    assert_eq!(ended.load(Ordering::Relaxed), 2);
+    drop(send(&app, Request::get("/broken")).await);
+    assert_eq!(ended.load(Ordering::Relaxed), 3);
 }
 
 #[tokio::test]
