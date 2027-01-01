@@ -289,7 +289,7 @@ async fn invalid_mantle_region_stops_reads() {
     live.answer(BEDROCK_MANTLE_REGION, "EU_WEST_1");
     assert_eq!(
         stage_reads(&mut live, BedrockChat::Mantle).await,
-        [BEDROCK_MANTLE_REGION, AWS_REGION_NAME, AWS_REGION]
+        [BEDROCK_MANTLE_REGION]
     );
 }
 

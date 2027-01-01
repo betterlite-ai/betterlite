@@ -34,7 +34,6 @@ pub(super) async fn stage(
         return Ok(());
     };
     let mut environment = read_in_order(&plan, &deployment.model).await?;
-    // get_runtime_endpoint reads the secret first, then takes the deployment's own endpoint over it; the Mantle URL takes it as given in place of an unset api_base
     let mantle_base = named_route(&deployment.model) == Some(BedrockRoute::Mantle)
         && deployment.api_base.is_empty();
     match plan.trusted {

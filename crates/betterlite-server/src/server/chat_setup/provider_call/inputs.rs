@@ -1,7 +1,6 @@
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::request_params::merged_request;
@@ -11,6 +10,8 @@ use betterlite_provider::operation::OperationResult;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use http::HeaderMap;
+
+use crate::routes::completions::streaming::attempt_environment;
 
 use super::{CallAttempt, CallError, Runtimes, answer_chat, chat_mocks_resolve, provider_chat};
 
@@ -48,18 +49,8 @@ impl Runtimes<'_> {
         let Some((_, signing)) = attempt.and_then(|kept| kept.bedrock.as_ref()) else {
             return inputs;
         };
-        // the SDK consumed the request's list, so the attempt's effective list replaces the row's, even when empty
         inputs.additional_drop_params.clone_from(&signing.dropped);
-        inputs.aws_environment = Some(AwsEnvironment {
-            region_name: None,
-            region: None,
-            runtime_endpoint: None,
-            bearer_token: None,
-            mantle_region: None,
-            mantle_api_base: None,
-            mantle_api_key: None,
-            attempt_keys: Some(signing.clone()),
-        });
+        inputs.aws_environment = attempt_environment(Some(signing));
         inputs
     }
 }

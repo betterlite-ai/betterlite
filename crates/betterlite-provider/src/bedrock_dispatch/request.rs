@@ -180,7 +180,6 @@ pub(super) fn region_facts(
     Some((moved.map(str::to_owned), model_id))
 }
 
-// The slot's settings for one call: the ones the stage resolved when it ran, else the row's own region instead of the one AWS_REGION_NAME filled at load, under the attempt's merged parameters.
 pub(super) fn attempt_settings<'call>(
     runtime: &'call BedrockRuntime,
     index: usize,

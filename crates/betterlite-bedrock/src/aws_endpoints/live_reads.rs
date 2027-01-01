@@ -38,7 +38,7 @@ pub struct AwsEnvironment {
     pub attempt_keys: Option<AttemptKeys>,
 }
 
-// the AWS parameters the router merged from the selected row and the caller's kwargs for one attempt, less its drop list
+// the static keys the router merged from the selected row and the caller's kwargs for one attempt
 #[derive(Debug, Clone, Default)]
 pub struct AttemptKeys {
     pub access_key_id: Option<SecretString>,
@@ -55,7 +55,6 @@ pub struct AttemptKeys {
     pub sts_endpoint: Option<String>,
     pub runtime_endpoint: Option<String>,
     pub dropped: Vec<String>,
-    // the slot's settings under these parameters, resolved once by the credentials stage for every later step to borrow
     pub resolved: Option<AwsSettings>,
 }
 
