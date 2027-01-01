@@ -320,6 +320,7 @@ impl Endpoint {
         let response = exchanged(app, posted(self.path, &request.to_string()), second).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
+        assert_eq!(response.headers["x-litellm-model-group"], "backup");
         let primary: JsonValue = serde_json::from_str(&first.finish().unwrap().body).unwrap();
         let backup: JsonValue = serde_json::from_str(&response.sent).unwrap();
         assert_eq!(primary[field], request[field]);
@@ -374,6 +375,10 @@ impl Endpoint {
         let request = posted(self.path, &body.to_string());
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().contains_key("x-litellm-model-group"),
+            refresh
+        );
         let sent = upstream.finish().unwrap();
         let token = if refresh { "deployment" } else { "direct-key" };
         assert!(sent.head.contains(&format!("Bearer {token}")));
