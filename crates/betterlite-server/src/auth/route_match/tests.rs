@@ -1,13 +1,16 @@
 #![cfg(test)]
 
 use super::member_fixture::{
-    ANN, MEMBER_CREATE, MEMBER_PATCH, RouterRow, change_before_lock, edit_target, model_state,
-    model_write,
+    Policy, RouterRow, add_config_name, assert_no_models, change_before_lock, edit_target,
+    mark_last_as_stale, member_app, membership_outage, model_state, model_write, read_timed_out,
 };
-use super::member_write::{Members, Submission};
+use super::member_rows::Rows;
+use super::member_seeds::{
+    ANN, BOTH_TIERS, GROUPS, KEY_GROUP, MEMBER_BUDGET, MEMBER_CREATE, MEMBER_PATCH, ORG_LIMIT,
+    PROJECT, PROJECT_LIMIT,
+};
 use crate::routes;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
-use crate::state::shared::routed_stores;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
@@ -17,13 +20,10 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::openai::body::OpenaiErrorBody;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::decisions::Json;
-use betterlite_server_base::auth_context::testing::caller_through_key_stage;
-use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
+use betterlite_server_management::model_capability_slot::SlotTransaction as _;
 use betterlite_server_management::model_capability_slot::member::MemberPolicy as _;
-use betterlite_server_management::model_write_fields::teams::{TeamRows as _, WriterTeamRows};
-use betterlite_server_ops::cache_settings_read::route::stored_cipher;
+use betterlite_server_management::model_capability_slot::postgres::Pinned;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{RouteMatchAdmitted, admit};
@@ -741,9 +742,7 @@ async fn member_creates_and_edits_only_their_own_router(#[case] public_routes: &
 
 #[tokio::test]
 async fn member_writes_keep_team_key_and_catalog_restrictions() {
-    let database = CatalogDatabase::open(6).await;
-    let state = model_state(&database, &[]).await;
-    let app = routes::tests::router(state, Router::new(), Router::new());
+    let (database, app) = member_app(3).await;
     let explicit = MEMBER_CREATE.replace(r#""model":"#, r#""use_in_pass_through":false,"model":"#);
     model_write(&app, "/model/new", ANN, &explicit, StatusCode::FORBIDDEN).await;
     let foreign = MEMBER_CREATE.replace("research", "foreign");
@@ -759,64 +758,28 @@ async fn member_writes_keep_team_key_and_catalog_restrictions() {
     database.close().await;
 }
 
+#[rstest]
+#[case::project(PROJECT_LIMIT, PROJECT)]
+#[case::organization(ORG_LIMIT, ANN)]
 #[tokio::test]
-async fn member_cannot_route_around_project_or_organization_limits() {
-    let database = CatalogDatabase::open(6).await;
-    let state = model_state(&database, &[]).await;
-    let app = routes::tests::router(state, Router::new(), Router::new());
-    database
-        .execute(
-            r#"
-INSERT INTO "LiteLLM_ProjectTable" (project_id,team_id,models,created_by,updated_by)
-VALUES ('budget','research',ARRAY['small'],'seed','seed');
-"#,
-        )
-        .await;
-    let project = r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","project_id":"budget"}"#;
-    model_write(
-        &app,
-        "/model/new",
-        project,
-        MEMBER_CREATE,
-        StatusCode::FORBIDDEN,
-    )
-    .await;
-    database.execute(r#"
-INSERT INTO "LiteLLM_BudgetTable" (budget_id, max_budget, created_by, updated_by)
-VALUES ('budget-org',100,'seed','seed');
-INSERT INTO "LiteLLM_OrganizationTable" (organization_id,organization_alias,budget_id,models,created_by,updated_by)
-VALUES ('parent','Research Org','budget-org',ARRAY['small'],'seed','seed');
-UPDATE "LiteLLM_TeamTable" SET organization_id='parent' WHERE team_id='research';
-"#).await;
-    model_write(
-        &app,
-        "/model/new",
-        ANN,
-        MEMBER_CREATE,
-        StatusCode::FORBIDDEN,
-    )
-    .await;
+async fn member_cannot_route_around_project_or_organization_limits(
+    #[case] sql: &str,
+    #[case] actor: &str,
+) {
+    let (database, app) = member_app(3).await;
+    database.execute(sql).await;
+    let denied = StatusCode::FORBIDDEN;
+    model_write(&app, "/model/new", actor, MEMBER_CREATE, denied).await;
     database.close().await;
 }
 
 #[tokio::test]
 async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
     let database = CatalogDatabase::open(6).await;
-    let state = model_state(&database, &[]).await;
-    let teams = WriterTeamRows {
-        stores: routed_stores(&state).unwrap(),
-    };
-    let cipher = stored_cipher(state.config.general_settings.cipher.clone());
-    let context = caller_through_key_stage(ANN);
-    let actor = context.principal.source_key.0.unwrap();
-    let caller = TeamCaller::try_from(&actor).unwrap();
-    let input = Submission {
-        actor: &actor,
-        body: MEMBER_CREATE.as_bytes(),
-    };
-    let members = Members::bind(&state, &teams.stores, &cipher, &caller, Some(&input));
-    let mut team = teams.find_team("research").await.unwrap().unwrap();
-    let grant = members.approve(&caller, &team, None).await.unwrap();
+    let policy = Policy::load(&database).await;
+    let members = policy.bind(&policy.caller, Some(MEMBER_CREATE.as_bytes()));
+    let mut team = policy.team.clone();
+    let grant = members.approve(&policy.caller, &team, None).await.unwrap();
     grant.authorize_team(&team).await.unwrap();
     let mut other = team.clone();
     "foreign".clone_into(&mut other.fields.base.team_id);
@@ -830,7 +793,7 @@ async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
     team.fields.base.members_with_roles.clear();
     grant.authorize_team(&team).await.unwrap_err();
     assert_eq!(
-        members.failure().unwrap().rejection().unwrap().status,
+        members.failure().unwrap().cause.rejection().unwrap().status,
         StatusCode::FORBIDDEN
     );
     database.close().await;
@@ -839,37 +802,28 @@ async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
 #[tokio::test]
 async fn member_policy_cannot_reuse_another_callers_key() {
     let database = CatalogDatabase::open(4).await;
-    let state = model_state(&database, &[]).await;
-    let teams = WriterTeamRows {
-        stores: routed_stores(&state).unwrap(),
-    };
-    let team = teams.find_team("research").await.unwrap().unwrap();
-    let cipher = stored_cipher(state.config.general_settings.cipher.clone());
-    let context = caller_through_key_stage(ANN);
-    let input = Submission {
-        actor: context.principal.source_key.0.as_ref().unwrap(),
-        body: MEMBER_CREATE.as_bytes(),
-    };
-    let caller = TeamCaller::try_from(input.actor).unwrap();
-    let missing = Members::bind(&state, &teams.stores, &cipher, &caller, None);
-    let absent = missing.approve(&caller, &team, None).await;
+    let policy = Policy::load(&database).await;
+    let caller = &policy.caller;
+    let team = &policy.team;
+    let missing = policy.bind(caller, None);
+    let absent = missing.approve(caller, team, None).await;
     assert!(
         matches!(absent, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
     );
-    let mut other = caller.clone();
+    let mut other = policy.caller.clone();
     other.user_id = Some("bob".to_owned());
-    let bound = Members::bind(&state, &teams.stores, &cipher, &caller, Some(&input));
-    let swapped = bound.approve(&other, &team, None).await;
+    let bound = policy.bind(caller, Some(MEMBER_CREATE.as_bytes()));
+    let swapped = bound.approve(&other, team, None).await;
     assert!(
         matches!(swapped, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
     );
-    let members = Members::bind(&state, &teams.stores, &cipher, &other, Some(&input));
-    let outcome = members.approve(&other, &team, None).await;
+    let members = policy.bind(&other, Some(MEMBER_CREATE.as_bytes()));
+    let outcome = members.approve(&other, team, None).await;
     assert!(
         matches!(outcome, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
     );
     assert_eq!(
-        members.failure().unwrap().rejection().unwrap().status,
+        members.failure().unwrap().cause.rejection().unwrap().status,
         StatusCode::FORBIDDEN
     );
     database.close().await;
@@ -877,40 +831,19 @@ async fn member_policy_cannot_reuse_another_callers_key() {
 
 #[tokio::test]
 async fn member_project_write_uses_one_connection() {
-    let database = CatalogDatabase::open(1).await;
-    let state = model_state(&database, &[]).await;
-    let app = routes::tests::router(state, Router::new(), Router::new());
-    database
-        .execute(
-            r#"
-INSERT INTO "LiteLLM_ProjectTable" (project_id,team_id,models,created_by,updated_by)
-VALUES ('both','research',ARRAY['small','large'],'seed','seed');
-"#,
-        )
-        .await;
-    let project =
-        r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","project_id":"both"}"#;
-    let created = model_write(&app, "/model/new", project, MEMBER_CREATE, StatusCode::OK).await;
+    let (database, app) = member_app(1).await;
+    database.execute(BOTH_TIERS).await;
+    let created = model_write(&app, "/model/new", PROJECT, MEMBER_CREATE, StatusCode::OK).await;
     let row: RouterRow = serde_json::from_slice(&created).unwrap();
     let path = format!("/model/{}/update", row.model_id);
-    model_write(&app, &path, project, MEMBER_PATCH, StatusCode::OK).await;
+    model_write(&app, &path, PROJECT, MEMBER_PATCH, StatusCode::OK).await;
     database.close().await;
 }
 
 #[tokio::test]
 async fn member_budget_narrowed_after_approval_blocks_the_write() {
-    let database = CatalogDatabase::open(3).await;
-    let state = model_state(&database, &[]).await;
-    let app = routes::tests::router(state, Router::new(), Router::new());
-    database
-        .execute(
-            r#"
-INSERT INTO "LiteLLM_BudgetTable" (budget_id,allowed_models,created_by,updated_by)
-VALUES ('ann-budget',ARRAY['small','large'],'seed','seed');
-UPDATE "LiteLLM_TeamMembership" SET budget_id='ann-budget' WHERE user_id='ann';
-"#,
-        )
-        .await;
+    let (database, app) = member_app(3).await;
+    database.execute(MEMBER_BUDGET).await;
     let status = StatusCode::FORBIDDEN;
     let write = model_write(&app, "/model/new", ANN, MEMBER_CREATE, status);
     let narrow = r#"UPDATE "LiteLLM_BudgetTable" SET allowed_models=ARRAY['small'] WHERE budget_id='ann-budget'"#;
@@ -918,13 +851,7 @@ UPDATE "LiteLLM_TeamMembership" SET budget_id='ann-budget' WHERE user_id='ann';
     // The next initial check must also see the narrower budget before it can hit a name conflict.
     let collision = MEMBER_CREATE.replace("advisor", "small");
     model_write(&app, "/model/new", ANN, &collision, status).await;
-    let client = database.pool.session().await.unwrap();
-    let rows = client
-        .query(r#"SELECT model_id FROM "LiteLLM_ProxyModelTable""#, &[])
-        .await
-        .unwrap();
-    assert!(rows.is_empty());
-    drop(client);
+    assert_no_models(&database).await;
     database.close().await;
 }
 
@@ -957,13 +884,7 @@ async fn member_patch_dependency_query_failure_is_an_internal_error(#[case] lock
     let (database, app, path) = edit_target().await;
     let status = StatusCode::INTERNAL_SERVER_ERROR;
     let write = model_write(&app, &path, ANN, MEMBER_PATCH, status);
-    let outage = r#"ALTER TABLE "LiteLLM_TeamMembership" RENAME TO missing_membership"#;
-    let response = if locked {
-        change_before_lock(&database, write, outage, || {}).await
-    } else {
-        database.execute(outage).await;
-        write.await
-    };
+    let response = membership_outage(&database, write, locked).await;
     let failure: ProxyFailure = serde_json::from_slice(&response).unwrap();
     assert_eq!(failure.error.kind.as_deref(), Some("internal_server_error"));
     assert_eq!(failure.error.code.as_deref(), Some("500"));
@@ -977,23 +898,102 @@ async fn member_create_reserves_only_live_config_and_current_database_names() {
     let router = state.shared.router.get().unwrap();
     let app = routes::tests::router(state, Router::new(), Router::new());
     let write = model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::CONFLICT);
-    change_before_lock(&database, write, "SELECT 1", || {
-        let mut snapshot = router.catalog.write().unwrap();
-        let models = &mut Arc::make_mut(&mut snapshot).models;
-        let mut configured = models.first().unwrap().clone();
-        "advisor".clone_into(&mut configured.model_name);
-        models.push(configured);
-    })
-    .await;
-    {
-        let mut snapshot = router.catalog.write().unwrap();
-        let models = &mut Arc::make_mut(&mut snapshot).models;
-        let stale = models.last_mut().unwrap();
-        stale
-            .model_info
-            .insert("db_model".to_owned(), Json::Bool(true));
-    }
+    change_before_lock(&database, write, "SELECT 1", || add_config_name(&router)).await;
+    mark_last_as_stale(&router);
     model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::OK).await;
     model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::CONFLICT).await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn uncached_team_and_key_groups_grant_a_tier_with_one_connection() {
+    let (database, app) = member_app(1).await;
+    database.execute(GROUPS).await;
+    let status = StatusCode::OK;
+    let create = model_write(&app, "/model/new", KEY_GROUP, MEMBER_CREATE, status);
+    let response = timeout(Duration::from_secs(5), create).await.unwrap();
+    let row: RouterRow = serde_json::from_slice(&response).unwrap();
+    assert!(row.model_info.member_auto_router);
+    database.close().await;
+}
+
+#[rstest]
+#[case::initial(false, StatusCode::BAD_REQUEST)]
+#[case::locked(true, StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn member_create_query_failure_preserves_stage(
+    #[case] locked: bool,
+    #[case] status: StatusCode,
+) {
+    let (database, app) = member_app(3).await;
+    let write = model_write(&app, "/model/new", ANN, MEMBER_CREATE, status);
+    let response = membership_outage(&database, write, locked).await;
+    let failure: ProxyFailure = serde_json::from_slice(&response).unwrap();
+    assert_eq!(failure.error.kind.as_deref(), Some("auth_error"));
+    assert_eq!(failure.error.code.as_deref(), Some(status.as_str()));
+    assert_eq!(failure.error.param.as_deref(), Some("None"));
+    if locked {
+        assert_eq!(
+            failure.error.message.as_deref(),
+            Some("Failed to add model to db. Check your server logs for more details.")
+        );
+    }
+    assert_no_models(&database).await;
+    database.close().await;
+}
+
+#[rstest]
+#[case::exhausted_pool(1)]
+#[case::blocked_membership(2)]
+#[tokio::test]
+async fn member_read_deadline_releases_the_writer(#[case] size: usize) {
+    let database = CatalogDatabase::open(size).await;
+    let policy = Policy::load(&database).await;
+    let mut members = policy.bind(&policy.caller, Some(MEMBER_CREATE.as_bytes()));
+    members.reads.default_deadline_seconds = 0.3_f64;
+    let mut client = database.pool.session().await.unwrap();
+    let lock = client.transaction().await.unwrap();
+    lock.batch_execute(r#"LOCK TABLE "LiteLLM_TeamMembership" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    let approve = members.approve(&policy.caller, &policy.team, None);
+    let result = timeout(Duration::from_secs(3), approve).await.unwrap();
+    assert!(matches!(result, Err(error) if read_timed_out(&error)));
+    if size == 2 {
+        timeout(Duration::from_secs(3), database.execute("SELECT 1"))
+            .await
+            .unwrap();
+    }
+    lock.rollback().await.unwrap();
+    drop(client);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn locked_group_miss_reads_the_uncommitted_grant() {
+    let database = CatalogDatabase::open(1).await;
+    let policy = Policy::load(&database).await;
+    let members = policy.bind(&policy.caller, Some(MEMBER_CREATE.as_bytes()));
+    let mut grant = members
+        .approve(&policy.caller, &policy.team, None)
+        .await
+        .unwrap();
+    let mut client = database.pool.session().await.unwrap();
+    let transaction = client.transaction().await.unwrap();
+    let pinned = Pinned {
+        transaction: &transaction,
+    };
+    pinned.advisory_lock().await.unwrap();
+    transaction.batch_execute(GROUPS).await.unwrap();
+    let team = pinned.team("research").await.unwrap().unwrap();
+    let rows = Rows(&transaction);
+    grant.rows = Some(&rows);
+    let check = grant.authorize_dependencies(&pinned, &team);
+    timeout(Duration::from_secs(5), check)
+        .await
+        .unwrap()
+        .unwrap();
+    transaction.rollback().await.unwrap();
+    drop(client);
     database.close().await;
 }

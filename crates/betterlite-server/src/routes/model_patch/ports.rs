@@ -114,8 +114,7 @@ impl<'db> Ports<'db> {
         let (mut reload, before) =
             SyncReload::prepare(&state.server.shared, Some(&self.repository));
         let stores = &self.team_rows.stores;
-        let input = self.submission.as_ref();
-        let members = Members::bind(&state.server, stores, &self.cipher, caller, input);
+        let members = Members::bind(&state.server, stores, &self.cipher, caller, self.submission);
         let edit = Edit {
             inputs: &members,
             store: &self.store,
@@ -147,7 +146,7 @@ impl<'db> Ports<'db> {
         let result = Box::pin(write).await;
         members
             .failure()
-            .map_or(result, |cause| Err(member_failure(&cause)))
+            .map_or(result, |failure| Err(member_failure(&failure.cause)))
     }
 
     async fn general_settings(&self) -> StoredGeneralSettings {

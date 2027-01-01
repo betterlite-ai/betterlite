@@ -9,32 +9,38 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use betterlite_auth::auth_read::table::AuthReadError;
+use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipReadFailure};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_capability_slot::SlotTransaction as _;
 use betterlite_server_management::model_capability_slot::postgres::Pinned;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome;
+use betterlite_server_management::model_write_fields::teams::{TeamRows as _, WriterTeamRows};
+use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use futures_util::future::join;
 use serde::Deserialize;
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 
+use super::member_seeds::{ANN, MEMBER_CREATE, TEAM_SEED};
+use super::member_write::{Members, Submission};
+use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes;
 use crate::routes::tests::{CatalogDatabase, ServingDatabase, executor_and_shared};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
-
-const TEAM_SEED: &str = r#"
-INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, admins, members, members_with_roles, models, team_member_permissions)
-VALUES ('research','Research',ARRAY[]::text[],ARRAY['ann','bob'],
-        '[{"user_id":"ann","role":"user"},{"user_id":"bob","role":"user"}]'::jsonb,
-        ARRAY['small','large'],ARRAY['/auto_router/manage']),
-       ('foreign','Foreign',ARRAY[]::text[],ARRAY[]::text[],'[]'::jsonb,ARRAY['small'],ARRAY[]::text[]);
-INSERT INTO "LiteLLM_TeamMembership" (team_id,user_id) VALUES ('research','ann'),('research','bob');
-"#;
+use crate::state::shared::routed_stores;
 
 // The binary installs the real deployment sync. The route fixture reports only configured and committed ids.
 struct Committed {
@@ -110,23 +116,6 @@ model_list:
     state
 }
 
-pub(super) const MEMBER_CREATE: &str = r#"{
-    "model_name":"advisor",
-    "model_info":{"team_id":"research"},
-    "litellm_params":{
-        "model":"auto_router/complexity_router",
-        "complexity_router_default_model":"small",
-        "complexity_router_config":{
-            "tiers":{"SIMPLE":["small"],"MEDIUM":["small"],"COMPLEX":["large"],"REASONING":["large"]},
-            "classifier_type":"heuristic","default_model":"small"
-        }
-    }
-}"#;
-pub(super) const MEMBER_PATCH: &str =
-    r#"{"litellm_params":{"complexity_router_default_model":"large"}}"#;
-pub(super) const ANN: &str =
-    r#"{"user_id":"ann","user_role":"internal_user","team_id":"research"}"#;
-
 pub(super) async fn model_write(
     app: &Router,
     path: &str,
@@ -195,12 +184,116 @@ where
     result
 }
 
-pub(super) async fn edit_target() -> (CatalogDatabase, Router, String) {
-    let database = CatalogDatabase::open(3).await;
+pub(super) async fn member_app(size: usize) -> (CatalogDatabase, Router) {
+    let database = CatalogDatabase::open(size).await;
     let state = model_state(&database, &[]).await;
     let app = routes::tests::router(state, Router::new(), Router::new());
+    (database, app)
+}
+
+pub(super) async fn edit_target() -> (CatalogDatabase, Router, String) {
+    let (database, app) = member_app(3).await;
     let created = model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::OK).await;
     let row: RouterRow = serde_json::from_slice(&created).unwrap();
     let path = format!("/model/{}/update", row.model_id);
     (database, app, path)
+}
+
+pub(super) async fn assert_no_models(database: &CatalogDatabase) {
+    let client = database.pool.session().await.unwrap();
+    let rows = client
+        .query(r#"SELECT model_id FROM "LiteLLM_ProxyModelTable""#, &[])
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+}
+
+pub(super) struct Policy {
+    state: Arc<ServerState>,
+    teams: WriterTeamRows,
+    cipher: Arc<DbCipher>,
+    actor: UserAPIKeyAuth,
+    pub caller: TeamCaller,
+    pub team: LiteLLMTeamTable,
+}
+
+impl Policy {
+    pub(super) async fn load(database: &CatalogDatabase) -> Self {
+        let state = model_state(database, &[]).await;
+        let teams = WriterTeamRows {
+            stores: routed_stores(&state).unwrap(),
+        };
+        let team = teams.find_team("research").await.unwrap().unwrap();
+        let cipher = stored_cipher(state.config.general_settings.cipher.clone());
+        let context = caller_through_key_stage(ANN);
+        let actor = context.principal.source_key.0.unwrap();
+        let caller = TeamCaller::try_from(&actor).unwrap();
+        Self {
+            state,
+            teams,
+            cipher,
+            actor,
+            caller,
+            team,
+        }
+    }
+
+    pub(super) fn bind<'policy>(
+        &'policy self,
+        caller: &'policy TeamCaller,
+        submitted: Option<&'policy [u8]>,
+    ) -> Members<'policy> {
+        let input = submitted.map(|body| Submission {
+            actor: &self.actor,
+            body,
+        });
+        Members::bind(&self.state, &self.teams.stores, &self.cipher, caller, input)
+    }
+}
+
+pub(super) fn read_timed_out(error: &MemberRouterError) -> bool {
+    let MemberRouterError::MembershipRead(MembershipLoadError::Read(
+        MembershipReadFailure::Table { source },
+    )) = error
+    else {
+        return false;
+    };
+    matches!(
+        source.as_ref(),
+        AuthReadError::Lookup(DbLookupError::Deadline(_))
+    )
+}
+
+pub(super) async fn membership_outage<Write>(
+    database: &CatalogDatabase,
+    write: Write,
+    locked: bool,
+) -> Bytes
+where
+    Write: Future<Output = Bytes>,
+{
+    let outage = r#"ALTER TABLE "LiteLLM_TeamMembership" RENAME TO missing_membership"#;
+    if locked {
+        change_before_lock(database, write, outage, || {}).await
+    } else {
+        database.execute(outage).await;
+        write.await
+    }
+}
+
+pub(super) fn add_config_name(router: &ProxyRouter) {
+    let mut snapshot = router.catalog.write().unwrap();
+    let models = &mut Arc::make_mut(&mut snapshot).models;
+    let mut configured = models.first().unwrap().clone();
+    "advisor".clone_into(&mut configured.model_name);
+    models.push(configured);
+}
+
+pub(super) fn mark_last_as_stale(router: &ProxyRouter) {
+    let mut snapshot = router.catalog.write().unwrap();
+    let models = &mut Arc::make_mut(&mut snapshot).models;
+    let stale = models.last_mut().unwrap();
+    stale
+        .model_info
+        .insert("db_model".to_owned(), Json::Bool(true));
 }

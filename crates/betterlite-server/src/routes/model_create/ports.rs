@@ -9,7 +9,7 @@ use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
-use betterlite_server_management::model_create::error::CreateFailure;
+use betterlite_server_management::model_create::error::{CreateFailure, WRITE_FAILED};
 use betterlite_server_management::model_create::request::CreateModelRequest;
 use betterlite_server_management::model_create::service::{Dependencies, create_stored_model};
 use betterlite_server_management::model_create::slack::NoSlackAlerts;
@@ -26,7 +26,7 @@ use betterlite_server_management::team_models::store::PostgresTeamModels;
 
 use super::reload::SyncReload;
 use super::{ModelCreateState, RouteChecks, UnwiredModelCache, codec};
-use crate::auth::route_match::member_write::{Approved, Members, Submission};
+use crate::auth::route_match::member_write::{Approved, Members, Stage, Submission};
 
 // The stores and checks one /model/new call reads; every borrow outlives the request's own locals.
 pub(super) struct Ports<'db> {
@@ -81,8 +81,7 @@ impl<'db> Ports<'db> {
         let (mut reload, before) = SyncReload::prepare(&state.server.shared, None);
         let cipher = &self.writer_cipher;
         let stores = &self.team_rows.stores;
-        let input = self.submission.as_ref();
-        let members = Members::bind(&state.server, stores, cipher, caller, input);
+        let members = Members::bind(&state.server, stores, cipher, caller, self.submission);
         let create = Create(&members);
         let dependencies = Dependencies {
             writer: Some(ModelWriter {
@@ -114,15 +113,18 @@ impl<'db> Ports<'db> {
         };
         let write = create_stored_model(request, caller, &dependencies, &mut reload);
         let result = Box::pin(write).await;
-        members
-            .failure()
-            .map_or(result, |cause| Err(member_failure(&cause)))
+        members.failure().map_or(result, |failure| {
+            Err(member_failure(failure.stage, &failure.cause))
+        })
     }
 }
 
-fn member_failure(error: &MemberRouterError) -> CreateFailure {
+fn member_failure(stage: Stage, error: &MemberRouterError) -> CreateFailure {
     let Some(refusal) = error.rejection() else {
-        return CreateFailure::http(400, format!("Authentication Error, {error}"));
+        return match stage {
+            Stage::Initial => CreateFailure::http(400, format!("Authentication Error, {error}")),
+            Stage::Locked => CreateFailure::http(500, WRITE_FAILED.to_owned()),
+        };
     };
     match refusal.detail {
         Detail::Message(message) | Detail::Error(message) => {

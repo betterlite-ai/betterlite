@@ -7,17 +7,23 @@ use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipRea
 use betterlite_auth::membership_load::rows::{
     MembershipFilter, MembershipRowError, MembershipRows, listed,
 };
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::rows::RowCodec as _;
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::resource_rows::project::ProjectTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_db::user_repository::tables::{ORGANIZATION_TABLE, PROJECT_TABLE, StoredTable};
 use betterlite_db::user_repository::{RowDecodeError, StoredRepository};
 use betterlite_models::decisions::Json;
+use betterlite_server_management::member_router_writes::MemberAutoRouterWrite;
 use betterlite_server_management::member_router_writes::dependencies::DependencyObjectRows;
-use betterlite_server_management::member_router_writes::error::ObjectReadError;
+use betterlite_server_management::member_router_writes::error::{
+    MemberRouterError, ObjectReadError,
+};
 use betterlite_server_management::model_capability_slot::member::{Catalog, MemberWrite};
 use betterlite_server_management::model_capability_slot::postgres::Pinned;
 use betterlite_server_management::model_capability_slot::{
@@ -25,12 +31,54 @@ use betterlite_server_management::model_capability_slot::{
 };
 use betterlite_server_management::model_team_assignment::delete::CONFIG_OBJECT_TYPE;
 use betterlite_server_management::model_team_assignment::types::ConfigChangePublisher as _;
-use deadpool_postgres::GenericClient;
+use deadpool_postgres::{Client as PooledClient, GenericClient};
 use tokio::time::timeout;
 
-use super::member_write::Approved;
+use super::member_write::{Approved, Fields, Members};
+use crate::state::health::lookup::tracked_lookup;
 
-// Borrow the caller's writer session or transaction for all three reads.
+struct Pending(Option<PooledClient>);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        // Cancelling the future alone would return a connection with a running query to the pool.
+        if let Some(client) = self.0.take() {
+            drop(PooledClient::take(client));
+        }
+    }
+}
+
+impl Members<'_> {
+    pub(super) async fn initial_check(
+        &self,
+        actor: &UserAPIKeyAuth,
+        team: &LiteLLMTeamTable,
+        fields: &Fields,
+    ) -> Result<MemberAutoRouterWrite, MemberRouterError> {
+        let read = async {
+            let client = self.store.session().await.map_err(|error| {
+                let failure = MembershipReadFailure::Access(Box::new(error));
+                MemberRouterError::MembershipRead(MembershipLoadError::from(failure))
+            })?;
+            let mut pending = Pending(None);
+            let session = pending.0.insert(client);
+            let result = self.verify(actor, team, fields, &Rows(&*session)).await;
+            drop(pending.0.take());
+            result
+        };
+        tracked_lookup(&self.reads, "member_router_dependencies", read)
+            .await
+            .map_err(|error| {
+                let source = AuthReadError::Lookup(DbLookupError::Deadline(error));
+                let failure = MembershipReadFailure::Table {
+                    source: Box::new(source),
+                };
+                MemberRouterError::MembershipRead(MembershipLoadError::from(failure))
+            })?
+    }
+}
+
+// Borrow the writer session for initial checks and the pinned transaction for locked checks.
 pub(super) struct Rows<'db, Client>(pub &'db Client);
 
 #[async_trait]
