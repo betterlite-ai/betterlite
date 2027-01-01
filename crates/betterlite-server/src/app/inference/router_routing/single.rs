@@ -47,7 +47,6 @@ pub(crate) struct Intake {
 pub(super) struct Single {
     calls: Arc<RouterSingleCalls>,
     state: Arc<ServerState>,
-
     executor: Arc<dyn GenericCallExecutor>,
     route: &'static str,
     scope: AttemptScope,
@@ -152,7 +151,7 @@ fn parts(
     });
     Ok(MessagesCallParts {
         dispatch: direct,
-        routing: Some(routing),
+        routing: (state.shared.router.get().is_some() || read_through.is_some()).then_some(routing),
         read_through,
         mock: state.config.sections.mock_testing_params,
         user_model: None,
@@ -161,6 +160,9 @@ fn parts(
 
 impl Single {
     pub(super) async fn call(&self, data: JsonMap, specific: bool) -> Outcome {
+        if self.state.shared.router.get().is_none() {
+            return self.dispatch(data, None).await;
+        }
         let mut args: RequestMap = converted(data).map_err(|error| class_failure(&error))?;
         let model = text_of(&args, "model").ok_or(MessagesCallError::MissingModel)?;
         if specific {
@@ -185,23 +187,11 @@ impl Single {
             }
             _ => return Err(class_failure(&plain_error("unsupported single call"))),
         };
-        let result = Box::pin(self.calls.async_call(&model, call, args, &self.scope)).await;
-        match result {
-            Ok(answer) => completion_outcome(
-                answer,
-                &self.state.shared.http.tracker,
-                &self.state.redactor,
-            ),
-            Err(error) => {
-                let mut failure = generic_failure(error);
-                if let MessagesCallError::Call(call) = &mut failure
-                    && call.cooldown.is_some()
-                {
-                    call.status = Some(429);
-                }
-                Err(failure)
-            }
-        }
+        let answer = Box::pin(self.calls.async_call(&model, call, args, &self.scope))
+            .await
+            .map_err(generic_failure)?;
+        let tracker = &self.state.shared.http.tracker;
+        completion_outcome(answer, tracker, &self.state.redactor)
     }
 }
 
@@ -229,10 +219,10 @@ pub(crate) async fn unrouted<'rows>(
 pub(crate) struct ModelName<'a>(pub(crate) &'a JsonMap, pub(crate) &'a JsonMap);
 
 impl ModelName<'_> {
-    pub(crate) fn apply(&self, mut body: JsonValue, data: &JsonMap) -> JsonValue {
-        if let Some(fields) = body.as_object_mut() {
-            let name = self.1.get("model").and_then(JsonValue::as_str);
-            override_model(fields, self.0, data, name);
+    pub(crate) fn apply(model: Option<Self>, mut body: JsonValue, data: &JsonMap) -> JsonValue {
+        if let (Some(Self(hidden, client)), Some(fields)) = (model, body.as_object_mut()) {
+            let name = client.get("model").and_then(JsonValue::as_str);
+            override_model(fields, hidden, data, name);
         }
         body
     }

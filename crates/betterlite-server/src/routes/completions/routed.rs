@@ -16,6 +16,7 @@ use super::failed::{call_failed, step_failure};
 use super::stepped::StepRequest;
 use super::{CompletionState, StreamExits, answer, hook_answer, provider, stream_exits, streaming};
 
+use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::app::inference::router_calls::text_executors::COMPLETION;
 use crate::app::inference::router_routing::single::{self, ModelName};
 use crate::app::inference::success_logging::SuccessExit;
@@ -92,8 +93,13 @@ fn exception(
             {
                 return saved;
             }
+            let status = raised.status.unwrap_or(500);
             FailureAnswer {
-                status: raised.status.unwrap_or(500),
+                status: if raised.cooldown.is_some() {
+                    429
+                } else {
+                    status
+                },
                 message: raised.message,
                 error_type: raised.error_type,
                 param: raised.param,
@@ -135,22 +141,27 @@ async fn render(
             }
             Err(error) => internal_failure(&error.to_string(), call.id, call.include_call_id),
         },
-        MessagesOutcome::Stream { source, .. } => {
+        MessagesOutcome::Stream { source, hidden } => {
+            let mut stamp = JsonMap::from_iter([("model".to_owned(), JsonValue::Null)]);
             if let Some(step) = call.stepped {
                 step.hooks.stream_headers(&step.data, &mut headers).await;
+                let name = client.get("model").and_then(JsonValue::as_str);
+                override_model(&mut stamp, &hidden, &step.data, name);
             }
-            let body = source
-                .items
-                .map(|item| match item {
-                    Ok(StreamItem::Chunk(chunk)) => Ok(Json::Object(chunk.body)),
-                    Ok(StreamItem::Bytes(bytes)) => {
-                        serde_json::from_slice(&bytes).map_err(TextStreamFailure::from)
-                    }
+            let text_chunk = move |item| {
+                let mut fields = match item {
+                    Ok(StreamItem::Chunk(chunk)) => chunk.body,
+                    Ok(StreamItem::Bytes(bytes)) => serde_json::from_slice(&bytes)?,
                     Ok(StreamItem::Text(_)) | Err(_) => {
-                        Err(TextStreamFailure::from(StreamError::NotAnObject))
+                        return Err(TextStreamFailure::from(StreamError::NotAnObject));
                     }
-                })
-                .boxed();
+                };
+                if let Some(JsonValue::String(model)) = stamp.get("model") {
+                    fields.insert("model".to_owned(), Json::Text(model.clone()));
+                }
+                Ok(Json::Object(fields))
+            };
+            let body = source.items.map(text_chunk).boxed();
             let stream = TextStreamResult {
                 body,
                 upstream_headers: HeaderMap::new(),

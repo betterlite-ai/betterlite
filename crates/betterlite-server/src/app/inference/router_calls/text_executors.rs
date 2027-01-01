@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::routes::chat::provider_fields::provider_body;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
+use betterlite_bedrock::marengo_embeddings::params as marengo;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_core::operation::text_stream::TextStreamResult;
@@ -15,8 +16,10 @@ use betterlite_error::error::message::set_class_message;
 use betterlite_error::{parse::extract_facts, status::status_error_class};
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_models::projections::parameter_names::EMBEDDING_PARAMETER_NAMES;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
+use betterlite_openai::infinity_embedding::SUPPORTED_OPENAI_PARAMS as INFINITY_PARAMS;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_execution::request::accepts;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
@@ -123,10 +126,14 @@ impl ProviderCall<'_> {
 }
 
 fn provider_option(name: &str) -> bool {
-    const EMBEDDING_OPTIONS: &str = "input encoding_format dimensions input_type task_type truncate output_dimensionality title auto_truncate \
+    const EMBEDDING_OPTIONS: &str = "task_type truncate output_dimensionality title auto_truncate \
         embeddingDimension embeddingPurpose embedding_dimension embeddingTypes embedding_types normalize wait_for_model use_cache top_k \
         min_length max_length output_dimension max_time repetition_penalty";
-    matches!(name, "model" | "prompt")
+    name == "prompt"
+        || EMBEDDING_PARAMETER_NAMES.contains(&name)
+        || INFINITY_PARAMS.contains(&name)
+        || marengo::MARENGO_SHARED_PARAMS.contains(&name)
+        || marengo::MARENGO_2_7_ONLY_PARAMS.contains(&name)
         || accepts(name)
         || SUPPORTED_PARAMS.contains(&name)
         || FIM_PARAMS.contains(&name)
@@ -140,9 +147,12 @@ fn parameters(
     intake: Option<&Intake>,
 ) -> Result<(JsonMap, JsonMap), GenericError> {
     let mut data = intake.map(|sent| sent.data.clone()).unwrap_or_default();
+    // Only the unchanged bound prompt needs its original token or string array restored.
+    let array = data.get("prompt").filter(|value| value.is_array());
+    let bound = array.map(|value| Json::Text(value.to_string()));
     for (name, value) in &request.args {
         if (provider_option(name) || data.contains_key(name))
-            && !(name == "prompt" && data.contains_key(name))
+            && !(name == "prompt" && bound.as_ref() == Some(value))
         {
             data.insert(name.clone(), converted(value)?);
         }
@@ -157,7 +167,8 @@ fn parameters(
     for name in controls.split_whitespace() {
         data.remove(name);
     }
-    let fields = provider_body(&data, &data, accepted);
+    // Keep the provider name until the route applies the client's naming policy.
+    let fields = provider_body(&JsonMap::new(), &data, accepted);
     Ok((fields, data))
 }
 

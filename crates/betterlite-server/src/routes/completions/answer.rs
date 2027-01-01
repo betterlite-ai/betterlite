@@ -65,10 +65,7 @@ pub(super) async fn finish(
     let post_call = step.post_call(value, &mut headers);
     let refused = match exit.log_around_hook(&logging, reply, post_call).await {
         Ok(answered) => {
-            let final_body = match model {
-                Some(name) => name.apply(answered, &step.data),
-                None => answered,
-            };
+            let final_body = ModelName::apply(model, answered, &step.data);
             return (headers, Json(final_body)).into_response();
         }
         Err(refused) => refused,

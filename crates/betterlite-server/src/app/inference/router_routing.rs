@@ -27,13 +27,13 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 
 use self::failure::{class_failure, generic_failure, stream_failure};
-pub(crate) use self::table::table_call_type;
+use self::table::TABLE_CALL_TYPES;
 use self::{agents::AgentRoute, completion::CompletionCall};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome, MessagesRouting};
+use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_stream::call::SharedSource;
@@ -43,6 +43,14 @@ use crate::stream_chunks::StreamItem;
 const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
+
+#[must_use]
+pub fn table_call_type(route_type: &str) -> Option<&'static str> {
+    TABLE_CALL_TYPES
+        .into_iter()
+        .find(|(route, _call_type)| *route == route_type)
+        .map(|(_route, call_type)| call_type)
+}
 
 enum RouterTarget {
     Generic(Arc<RouterGeneric>),
@@ -184,9 +192,6 @@ impl MessagesRouting for RouterRouting {
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         if let Some(single) = &self.single {
-            if self.views.handle.get().is_none() {
-                return single.dispatch(data, logging).await;
-            }
             return single.call(data, specific_deployment).await;
         }
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;

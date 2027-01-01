@@ -192,10 +192,7 @@ pub(super) async fn finish(
     };
     match outcome {
         Ok(hooked) => {
-            let value = match model {
-                Some(name) => name.apply(hooked, &step.data),
-                None => hooked,
-            };
+            let value = ModelName::apply(model, hooked, &step.data);
             (headers, Json(value)).into_response()
         }
         Err(error) => {
