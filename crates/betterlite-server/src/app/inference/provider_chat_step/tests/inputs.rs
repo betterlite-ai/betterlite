@@ -26,6 +26,8 @@ use super::{
     ANSWER, ASK, PATH, ProviderAttempt, Run, SEARCH, chat, install, post_chat, regional_attempt,
     upstream,
 };
+use crate::app::inference::attempt_logging::record_attempt;
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::server::application;
@@ -58,24 +60,61 @@ pub(super) async fn configured_gateway(settings: &str) -> (Router, Arc<ServerSta
         .unwrap();
     let shared = shared_from_process(&config, &executor, hooks).unwrap();
     let mut memory = Arc::into_inner(shared).unwrap();
+    memory.environment.extend(environment);
     memory.legacy_providers = Arc::new(providers);
     application(&config, executor, Arc::new(memory), &TaskTracker::new())
         .await
         .unwrap()
 }
 
+#[rstest]
+#[case::environment("", "null", "null")]
+#[case::deployment(
+    "      api_base: https://eu.api.openai.com/v1\n",
+    r#""https://eu.api.openai.com/v1""#,
+    r#""eu""#
+)]
 #[tokio::test]
-async fn openai_environment_base_only_configures_transport() {
+async fn openai_environment_base_only_configures_transport(
+    #[case] deployment: &str,
+    #[case] base: &str,
+    #[case] residency: &str,
+) {
+    let settings = format!("{deployment}litellm_settings:\n  network_mock: true\n");
+    let (app, state) = configured_gateway(&settings).await;
+    assert_eq!(state.executor.deployments[0].api_base, REGIONAL);
+    let hook = install(&state, Run::Nothing);
+    let answer = post_chat(app, &state, ASK).await;
+    assert!(answer.contains("chatcmpl-mock-"));
+    let gates = hook.gate_kwargs.lock().unwrap();
+    assert_eq!(gates.len(), 1);
+    assert_eq!(gates[0]["api_base"].get(), base);
+    assert_eq!(gates[0]["data_residency"].get(), residency);
+}
+
+#[tokio::test]
+async fn openai_explicit_call_base_matching_the_environment_stays_in_kwargs() {
     let (_app, state) = configured_gateway("").await;
     let client = Client::from_server(&state).unwrap();
     let mut deployment = state.executor.deployments[0].clone();
-    let attempt =
-        ProviderAttempt::new(&mut deployment, &mut RequestMap::new(), &client.calls, None)
-            .await
-            .unwrap();
-    assert_eq!(deployment.api_base, REGIONAL);
-    assert_eq!(attempt.kwargs["api_base"].get(), "null");
-    assert_eq!(attempt.kwargs["data_residency"].get(), "null");
+    let mut request: RequestMap = serde_json::from_str(ASK).unwrap();
+    request.insert("api_base".to_owned(), Json::Text(REGIONAL.to_owned()));
+    let handle = logging(0.0);
+    record_attempt(&handle, &request).unwrap();
+    let attempt = ProviderAttempt::new(
+        &mut deployment,
+        &mut request,
+        &client.calls,
+        None,
+        Some(&handle),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        attempt.kwargs["api_base"].get(),
+        r#""https://eu.api.openai.com/v1""#
+    );
+    assert_eq!(attempt.kwargs["data_residency"].get(), r#""eu""#);
     drain_tasks(&state).await;
 }
 

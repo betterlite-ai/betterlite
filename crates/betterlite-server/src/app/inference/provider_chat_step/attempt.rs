@@ -15,7 +15,9 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Adapter};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::HeaderEntries;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::completion_options::control::resolve_control_options;
 use betterlite_sdk::completion_options::headers::merge_request_headers;
 use opentelemetry::Context;
@@ -49,6 +51,7 @@ impl ProviderAttempt {
         request: &mut RequestMap,
         calls: &ChatCalls,
         global_timeout: Option<f64>,
+        logging: Option<&LoggingHandle>,
     ) -> Result<Self, ProviderStepError> {
         let Adapter::OpenAi { model } = &deployment.provider else {
             return Ok(Self {
@@ -58,7 +61,8 @@ impl ProviderAttempt {
         };
         apply_deployment_drops(request, &mut deployment.drop_policy);
         let headers = openai_headers(request, &calls.legacy.settings.headers)?;
-        let kwargs = openai_kwargs(deployment, model, request, calls, global_timeout)?;
+        let base = callback_base(deployment, request, calls, logging);
+        let kwargs = openai_kwargs(deployment, model, request, base, global_timeout)?;
         // The gateway's SDK target uses default settings, so supply the global flag to its model mapper.
         if deployment.global_drop_params {
             request.insert("drop_params".to_owned(), Json::Bool(true));
@@ -119,18 +123,34 @@ fn apply_deployment_drops(request: &mut RequestMap, policy: &mut DeploymentDropP
     }
 }
 
+fn callback_base<'call>(
+    deployment: &'call ChatDeployment,
+    request: &'call RequestMap,
+    calls: &ChatCalls,
+    logging: Option<&LoggingHandle>,
+) -> Option<&'call str> {
+    let supplied = text(request, "api_base");
+    let configured = calls.legacy.configured.get(&deployment.model_id);
+    if configured.is_some_and(|flags| flags.base) {
+        return supplied.or(Some(deployment.api_base.as_str()));
+    }
+    let base = supplied?;
+    // AttemptLogging stamps the merged request before default_keys inserts the transport URL.
+    // Only check presence there, since the stamped URL itself can be masked.
+    let explicit = logging.is_some_and(|handle| {
+        let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        text(&state.litellm_params, "api_base").is_some_and(|url| !url.is_empty())
+    });
+    (explicit || base != deployment.api_base).then_some(base)
+}
+
 fn openai_kwargs(
     deployment: &ChatDeployment,
     model: &str,
     request: &RequestMap,
-    calls: &ChatCalls,
+    base: Option<&str>,
     global_timeout: Option<f64>,
 ) -> Result<JsonMap, ProviderStepError> {
-    // The resolved URL may come from OPENAI_BASE_URL, which only configures the transport.
-    let configured = calls.legacy.configured.get(&deployment.model_id);
-    let base = configured
-        .filter(|flags| flags.base)
-        .map(|_| deployment.api_base.as_str());
     let context = Context::current();
     let empty = BTreeMap::new();
     let aliases = context.get::<ModelAliases>().map_or(&empty, |map| &map.0);

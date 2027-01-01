@@ -68,7 +68,7 @@ const SPARSE_FIELDS: &str = "aws_region_name aws_access_key_id aws_secret_access
 pub(super) fn provider_kwargs(
     request: &RequestMap,
     model: &str,
-    deployment_base: Option<&str>,
+    api_base: Option<&str>,
     global_timeout: Option<f64>,
     aliases: &BTreeMap<String, String>,
 ) -> serde_json::Result<JsonMap> {
@@ -81,9 +81,7 @@ pub(super) fn provider_kwargs(
             kwargs.insert(name.to_owned(), to_raw_value(value)?);
         }
     }
-    let base = text(request, "base_url")
-        .or_else(|| text(request, "api_base"))
-        .or(deployment_base);
+    let base = text(request, "base_url").or(api_base);
     let region = infer_openai_data_residency(Some("openai"), base);
     kwargs.insert("api_base".to_owned(), to_raw_value(&base)?);
     kwargs.insert("model_alias_map".to_owned(), to_raw_value(aliases)?);

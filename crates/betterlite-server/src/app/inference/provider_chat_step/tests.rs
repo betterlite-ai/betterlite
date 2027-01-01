@@ -717,7 +717,7 @@ async fn prepared(input: &str, drops: &[&str]) -> Result<JsonMap, CompletionRequ
             serde_json::from_value(serde_json::to_value(drops)?)?,
         );
     }
-    let attempt = ProviderAttempt::new(&mut deployment, &mut request, &client.calls, None)
+    let attempt = ProviderAttempt::new(&mut deployment, &mut request, &client.calls, None, None)
         .await
         .unwrap();
     request.shift_remove("_betterlite_startup_index");
@@ -865,7 +865,7 @@ async fn regional_attempt(
     let client = Client::from_server(&state).unwrap();
     let mut deployment = state.executor.deployments[0].clone();
     deployment.provider = provider;
-    let attempt = ProviderAttempt::new(&mut deployment, request, &client.calls, None).await;
+    let attempt = ProviderAttempt::new(&mut deployment, request, &client.calls, None, None).await;
     drain_tasks(&state).await;
     attempt
 }

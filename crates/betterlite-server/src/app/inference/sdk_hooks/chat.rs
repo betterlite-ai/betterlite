@@ -80,6 +80,7 @@ impl GatewayContinuation {
             &mut dispatch,
             &self.target.client.calls,
             self.target.rows.defaults.request_timeout,
+            self.logging.as_ref(),
         ))
         .await
         .map(Arc::new)
