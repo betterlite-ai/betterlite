@@ -45,6 +45,8 @@ const STREAMED: &str =
 const FAILED: &str = r#"{"error":{"message":"upstream broke","type":"server_error"}}"#;
 const REFUSED: &str = r#"{"error":{"message":"bad key","type":"invalid_request_error"}}"#;
 const CHUNKS: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"streamed-hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+// an include_usage stream whose usage comes in its own event after the finish chunk
+const USAGE_CHUNKS: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"streamed-hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[],\"usage\":{\"prompt_tokens\":4242,\"completion_tokens\":7,\"total_tokens\":4249}}\n\ndata: [DONE]\n\n";
 const JSON_TYPE: (&str, &str) = ("content-type", "application/json");
 const SSE_TYPE: (&str, &str) = ("content-type", "text/event-stream");
 
@@ -373,6 +375,7 @@ fn user_chat(address: &str, settings: &str, extra: &str) -> String {
     false
 )]
 #[case::streamed([r#""cache_responses":true,"#; 2], r#","stream":true"#, (reply("200 OK", &[SSE_TYPE], CHUNKS), "streamed-hi"), 1_usize, true)]
+#[case::streamed_usage([r#""cache_responses":true,"#; 2], r#","stream":true,"stream_options":{"include_usage":true}"#, (reply("200 OK", &[SSE_TYPE], USAGE_CHUNKS), "\"prompt_tokens\":4242"), 1_usize, true)]
 #[tokio::test]
 async fn a_user_config_request_caches_as_its_router_says(
     #[case] settings: [&str; 2],

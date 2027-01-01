@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -9,10 +9,14 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::call_wrapper::error::CallError;
-use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::router_completion::ports::StreamWrappers;
+use betterlite_sdk::router_completion::types::{RouterStream, StreamTakeover};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
+use betterlite_streaming::collected_assembly::{CollectedAssemblyError, assemble_collected};
+use betterlite_streaming::streamed_response_assembly::records::Chunk;
+use chrono::Utc;
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
@@ -20,17 +24,26 @@ use crate::app::inference::response_cache::step::FormedCall;
 use crate::app::inference::response_cache::{Found, cache_step, stored_chat};
 use crate::state::ServerState;
 
+// the marker a replayed stream carries its key under until its takeover turns it into the hidden cache_key
+const CACHE_KEY: &str = "x-litellm-cache-key";
+
 // the client decorator around each litellm.acompletion the user router makes, so it runs on the picked deployment's formed kwargs
 struct CachedTarget {
     inner: Arc<dyn CallTarget>,
     state: Arc<ServerState>,
-    streamed_key: Arc<Mutex<Option<String>>>,
 }
 
-// the handler stamps cache_key on a cached stream's hidden params, and the router's stream wrapper takes them over from this seed
-struct KeyedMetadata {
-    inner: Arc<dyn ResponseMetadataUpdater>,
-    streamed_key: Arc<Mutex<Option<String>>>,
+// the handler stamps cache_key on a cached stream's hidden params; the replayed stream carries it to its own takeover
+struct ReplayedStreams {
+    inner: Arc<dyn StreamWrappers>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum StreamStoreError {
+    #[error("a streamed chunk is not a chat chunk: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("the streamed chunks did not assemble: {0}")]
+    Assembly(#[from] CollectedAssemblyError),
 }
 
 #[derive(Clone, Copy)]
@@ -46,15 +59,12 @@ pub(super) fn cached_completion(
     completion: &RouterCompletion,
 ) -> RouterCompletion {
     let parts = &completion.parts;
-    let streamed_key = Arc::new(Mutex::new(None));
     let async_target: Arc<dyn CallTarget> = Arc::new(CachedTarget {
         inner: Arc::clone(&parts.async_target),
         state: Arc::clone(state),
-        streamed_key: Arc::clone(&streamed_key),
     });
-    let metadata: Arc<dyn ResponseMetadataUpdater> = Arc::new(KeyedMetadata {
-        inner: Arc::clone(&parts.metadata),
-        streamed_key,
+    let streams: Arc<dyn StreamWrappers> = Arc::new(ReplayedStreams {
+        inner: Arc::clone(&parts.streams),
     });
     RouterCompletion {
         parts: Arc::new(RouterCompletionParts {
@@ -63,7 +73,7 @@ pub(super) fn cached_completion(
             stamps: Arc::clone(&parts.stamps),
             fallbacks: Arc::clone(&parts.fallbacks),
             helpers: Arc::clone(&parts.helpers),
-            streams: Arc::clone(&parts.streams),
+            streams,
             reasoning: Arc::clone(&parts.reasoning),
             compaction: Arc::clone(&parts.compaction),
             scheduler: Arc::clone(&parts.scheduler),
@@ -72,7 +82,7 @@ pub(super) fn cached_completion(
             prompts: Arc::clone(&parts.prompts),
             silent: parts.silent.clone(),
             clock: Arc::clone(&parts.clock),
-            metadata,
+            metadata: Arc::clone(&parts.metadata),
             bridge: Arc::clone(&parts.bridge),
             async_target,
             sync_target: Arc::clone(&parts.sync_target),
@@ -125,7 +135,7 @@ impl CachedTarget {
         let mut attempt = self.lookup(&request, logging).await;
         if let Some(lookup) = attempt.as_deref_mut()
             && let Found::Hit { answer, cache_key } = lookup.found().await
-            && let Some(outcome) = replayed(answer, cache_key, &self.streamed_key)
+            && let Some(outcome) = replayed(answer, cache_key)
         {
             return Ok(outcome);
         }
@@ -134,7 +144,7 @@ impl CachedTarget {
             Leg::For(caller) => self.inner.call_for(request, logging, caller).await,
             Leg::Retry => self.inner.retry(request, logging).await,
         }?;
-        if let Some(stored) = attempt.as_deref_mut() {
+        if let Some(stored) = attempt.as_deref() {
             store(stored, &outcome);
         }
         Ok(outcome)
@@ -156,11 +166,7 @@ impl CachedTarget {
 }
 
 // a stored answer as the provider's own outcome, so the router stamps the picked deployment on it; the body carries the key get_custom_headers reads
-fn replayed(
-    answer: CachedAnswer,
-    cache_key: Option<String>,
-    streamed_key: &Mutex<Option<String>>,
-) -> Option<CallOutcome> {
+fn replayed(answer: CachedAnswer, cache_key: Option<String>) -> Option<CallOutcome> {
     match answer.shape {
         AnswerShape::Body(mut body) => {
             let mut hidden = answer.hidden;
@@ -169,12 +175,13 @@ fn replayed(
             Some(CallOutcome::Response(Json::Object(body)))
         }
         AnswerShape::Chunks(chunks) => {
-            *streamed_key.lock().unwrap_or_else(PoisonError::into_inner) = cache_key;
+            let mut additional_headers = AdditionalHeaders::new();
+            additional_headers.extend(cache_key.map(|key| (CACHE_KEY.to_owned(), Json::Text(key))));
             Some(CallOutcome::ChatStream(ChatStream {
                 model_response: Json::List(chunks.into_iter().map(Json::Object).collect()),
                 json_mode: false,
                 converted_from_mock: false,
-                additional_headers: AdditionalHeaders::new(),
+                additional_headers,
             }))
         }
         // only an Anthropic Messages call replays stored events
@@ -182,29 +189,26 @@ fn replayed(
     }
 }
 
-#[async_trait]
-impl ResponseMetadataUpdater for KeyedMetadata {
-    async fn update(&self, mut hidden: Option<&mut JsonObject>, update: MetadataUpdate<'_>) {
-        let streamed = self
-            .streamed_key
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let (Some(fields), Some(key)) = (hidden.as_deref_mut(), streamed) {
-            fields.insert(String::from("cache_key"), Json::Text(key));
+impl StreamWrappers for ReplayedStreams {
+    fn wrap(&self, mut takeover: Box<StreamTakeover>) -> Box<dyn RouterStream> {
+        if let Some(key) = takeover.stream.additional_headers.shift_remove(CACHE_KEY) {
+            takeover.hidden.insert(String::from("cache_key"), key);
         }
-        self.inner.update(hidden, update).await;
+        self.inner.wrap(takeover)
     }
 }
 
-// the attempt target hands back a drained stream, so each chunk goes to the stream writer that stores the assembled answer
-fn store(attempt: &mut CacheAttempt, outcome: &CallOutcome) {
+fn store(attempt: &CacheAttempt, outcome: &CallOutcome) {
     match outcome {
         CallOutcome::Response(Json::Object(body)) => attempt.store(&stored_chat(body.clone())),
         CallOutcome::ChatStream(stream) => {
             if let Json::List(chunks) = &stream.model_response {
-                for chunk in chunks {
-                    attempt.stream_chunk(chunk.clone());
+                match assembled(attempt, chunks) {
+                    Ok(Some(body)) => attempt.store(&stored_chat(body)),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "the streamed answer was not stored in the response cache");
+                    }
                 }
             }
         }
@@ -213,4 +217,24 @@ fn store(attempt: &mut CacheAttempt, outcome: &CallOutcome) {
         )
         | CallOutcome::ResponsesStream(_) => {}
     }
+}
+
+// the attempt target hands back the drained stream, and the stream wrapper caches the complete response at its end, trailing usage chunk included
+fn assembled(
+    attempt: &CacheAttempt,
+    chunks: &[Json],
+) -> Result<Option<JsonObject>, StreamStoreError> {
+    let decoded = chunks
+        .iter()
+        .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(response) = assemble_collected(&decoded, &attempt.counter, Utc::now().timestamp())?
+    else {
+        return Ok(None);
+    };
+    let mut body =
+        serde_json::to_value(&response).and_then(serde_json::from_value::<JsonObject>)?;
+    // model_dump_json leaves the response's private hidden params out of what the cache stores
+    body.shift_remove("hidden_params");
+    Ok(Some(body))
 }
