@@ -480,10 +480,18 @@ fn replays_the_embedding_corpus(#[files("fuzz/corpus/embedding/*")] path: PathBu
 #[case::mixed_input(r#"{"input":["text",2]}"#)]
 #[case::negative_token(r#"{"input":[-1]}"#)]
 #[case::overflow_token(r#"{"input":[4294967296]}"#)]
-#[case::bad_encoding(r#"{"input":"text","encoding_format":"binary"}"#)]
+#[case::bad_encoding(r#"{"input":"text","encoding_format":false}"#)]
 fn rejects_invalid_embedding_input(#[case] body: &str) {
     assert!(matches!(
         EmbeddingRequest::parse(body.as_bytes()),
         Err(EmbeddingError::Body { .. })
     ));
+}
+
+#[test]
+fn preserves_custom_embedding_format() {
+    let body = r#"{"input":"text","encoding_format":"binary"}"#;
+    let request = EmbeddingRequest::parse(body.as_bytes()).unwrap();
+    assert_eq!(request.encoding_format, None);
+    assert_eq!(serde_json::to_string(&request).unwrap(), body);
 }

@@ -133,7 +133,11 @@ impl VantageRegistration {
         let [sync, _] = event.lists();
         let marks = &mut registration.marks;
         let kept = pending.reserved(VANTAGE_CALLBACK, event);
-        let startup = replayed(self, &before, &pending.slots);
+        let mut startup = replayed(self, &before, &pending.slots);
+        // A general logger can reuse its own event slots, but a same-name webhook still competes.
+        startup.lists.retain(|(_, entry)| {
+            !matches!(entry, CallbackEntry::Logger(logger) if logger == &self.identity)
+        });
         let held = occupancy(self, &before, event, pending, &startup.lists);
         let room = held.map(|count| count < self.settings.max_callbacks);
         let removed = (event, VANTAGE_CALLBACK.to_owned());

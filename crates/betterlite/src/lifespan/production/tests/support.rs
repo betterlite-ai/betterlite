@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{Result as IoResult, Write};
-use std::mem;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -215,10 +215,10 @@ async fn coordination_selection_rebinds_the_semantic_redis_origin() {
         .unwrap()
         .unwrap();
     assert!(Arc::ptr_eq(&usage, &boot.runtime.usage_redis().unwrap()));
-    assert_redis_selection(before.as_ref(), &configured, &fallback).await;
+    assert_redis_selection(before.as_ref(), &configured, &fallback, 1).await;
     let after = reload_semantic_connector(&boot.runtime, &fallback.url);
     assert!(!Arc::ptr_eq(&before, &after));
-    assert_redis_selection(after.as_ref(), &configured, &fallback).await;
+    assert_redis_selection(after.as_ref(), &configured, &fallback, 2).await;
 }
 
 fn semantic_connector(runtime: &CacheRuntime) -> Arc<dyn SemanticIndexConnector> {
@@ -244,6 +244,7 @@ async fn assert_redis_selection(
     connector: &dyn SemanticIndexConnector,
     configured: &RedisRecording,
     fallback: &RedisRecording,
+    expected_connections: usize,
 ) {
     connector
         .connect(&fallback.url)
@@ -259,10 +260,14 @@ async fn assert_redis_selection(
         .ft_info("books")
         .await
         .unwrap();
-    assert!(fallback.take_auth().is_empty());
-    assert_eq!(
-        configured.take_auth(),
-        [vec!["cache-service", "coordination-token"]]
+    assert!(fallback.auth.lock().unwrap().is_empty());
+    // redis-rs can replay the handshake credential when it subscribes for refresh on the same socket.
+    let auth = configured.auth.lock().unwrap();
+    assert_eq!(auth.len(), expected_connections);
+    assert!(
+        auth.values()
+            .flatten()
+            .all(|args| args.as_slice() == ["cache-service", "coordination-token"])
     );
 }
 
@@ -281,9 +286,11 @@ impl RedisCredentialSource for TestRedisCredentials {
     }
 }
 
+type RedisAuth = BTreeMap<SocketAddr, Vec<Vec<String>>>;
+
 struct RedisRecording {
     url: String,
-    auth: Arc<Mutex<Vec<Vec<String>>>>,
+    auth: Arc<Mutex<RedisAuth>>,
     _servers: JoinSet<()>,
 }
 
@@ -291,7 +298,7 @@ impl RedisRecording {
     async fn listen() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("redis://{}", listener.local_addr().unwrap());
-        let auth = Arc::new(Mutex::new(Vec::new()));
+        let auth = Arc::new(Mutex::new(BTreeMap::new()));
         let mut servers = JoinSet::new();
         servers.spawn(record_redis_connections(listener, Arc::clone(&auth)));
         Self {
@@ -300,22 +307,17 @@ impl RedisRecording {
             _servers: servers,
         }
     }
-
-    fn take_auth(&self) -> Vec<Vec<String>> {
-        let mut calls = self.auth.lock().unwrap();
-        mem::take(&mut *calls)
-    }
 }
 
-async fn record_redis_connections(listener: TcpListener, auth: Arc<Mutex<Vec<Vec<String>>>>) {
+async fn record_redis_connections(listener: TcpListener, auth: Arc<Mutex<RedisAuth>>) {
     let mut connections = JoinSet::new();
-    while let Ok((stream, _peer)) = listener.accept().await {
+    while let Ok((stream, peer)) = listener.accept().await {
         let wire = Arc::clone(&auth);
-        connections.spawn(async move { redis_wire(stream, wire.as_ref()).await.unwrap() });
+        connections.spawn(async move { redis_wire(stream, peer, wire.as_ref()).await.unwrap() });
     }
 }
 
-async fn redis_wire(stream: TcpStream, auth: &Mutex<Vec<Vec<String>>>) -> IoResult<()> {
+async fn redis_wire(stream: TcpStream, peer: SocketAddr, auth: &Mutex<RedisAuth>) -> IoResult<()> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     while reader.read_line(&mut line).await? != 0 {
@@ -323,7 +325,11 @@ async fn redis_wire(stream: TcpStream, auth: &Mutex<Vec<Vec<String>>>) -> IoResu
         let args = redis_args(&mut reader, count).await?;
         let reply = match args[0].as_str() {
             "AUTH" => {
-                auth.lock().unwrap().push(args[1..].to_vec());
+                auth.lock()
+                    .unwrap()
+                    .entry(peer)
+                    .or_default()
+                    .push(args[1..].to_vec());
                 "+OK\r\n"
             }
             "PING" => "+PONG\r\n",
