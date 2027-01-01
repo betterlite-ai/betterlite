@@ -27,15 +27,9 @@ pub(crate) fn run(
     if input.pad {
         body.resize(body.len().max(MAX_BYTES.saturating_add(1)), b' ');
     }
-    let output = match route_probe(&body) {
-        Ok(request) => Output {
-            status: 200,
-            body: Some(request.body),
-        },
-        Err(_invalid) => Output {
-            status: 422,
-            body: None,
-        },
-    };
-    Ok(ProbeOutput::AutoRouterPreview(output))
+    let parsed = route_probe(&body).ok().map(|request| request.body);
+    Ok(ProbeOutput::AutoRouterPreview(Output {
+        status: if parsed.is_some() { 200 } else { 422 },
+        body: parsed,
+    }))
 }
