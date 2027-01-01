@@ -25,6 +25,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, SyncAnswer};
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
@@ -43,7 +44,7 @@ enum Error {
     #[error(transparent)]
     Call(#[from] GenericError),
     #[error(transparent)]
-    Retrieve(#[from] Retrieve),
+    Retrieve(Box<Retrieve>),
 }
 impl From<Error> for PyErr {
     #[cfg_attr(test, mutants::skip)]
@@ -56,18 +57,17 @@ impl Error {
     fn into_exception(self, direct_sdk: bool) -> PyErr {
         let payload = match self {
             Self::Convert(conversion) => return PyErr::from(conversion),
-            Self::Call(call) | Self::Retrieve(Retrieve::Attempt(call)) => {
-                NativeErrorPayload::from_endpoint_error(&call, direct_sdk)
-            }
-            Self::Retrieve(Retrieve::Models(models)) => {
-                NativeErrorPayload::from_router_error(&models.0)
-            }
-            Self::Retrieve(Retrieve::Healthy(healthy)) => {
-                NativeErrorPayload::from_router_error(&healthy.0)
-            }
-            Self::Retrieve(
-                other @ (Retrieve::Empty | Retrieve::NoBatch | Retrieve::MissingModel(_)),
-            ) => NativeErrorPayload::plain("Exception", other.to_string()),
+            Self::Call(call) => NativeErrorPayload::from_endpoint_error(&call, direct_sdk),
+            Self::Retrieve(retrieve) => match *retrieve {
+                Retrieve::Attempt(call) => {
+                    NativeErrorPayload::from_endpoint_error(&call, direct_sdk)
+                }
+                Retrieve::Models(models) => NativeErrorPayload::from_router_error(&models.0),
+                Retrieve::Healthy(healthy) => NativeErrorPayload::from_router_error(&healthy.0),
+                other @ (Retrieve::Empty | Retrieve::NoBatch | Retrieve::MissingModel(_)) => {
+                    NativeErrorPayload::plain("Exception", other.to_string())
+                }
+            },
         };
         native(payload)
     }
@@ -241,14 +241,15 @@ impl Endpoints {
         let batch = &self.batch;
         let mut outcome = match call {
             Routed::Chat(models, messages) => {
-                let single = &self.single;
-                let answers = single.abatch_completion(&models, messages, &args).await?;
-                GenericOutcome::Json(batch_json(answers)?)
+                let (single, scope) = (&self.single, AttemptScope::default());
+                let answers = single.abatch_completion(&models, messages, &args, &scope);
+                GenericOutcome::Json(batch_json(answers.await?)?)
             }
             Routed::Batch(kind, model) => batch.batch_call(kind, &model, args).await?,
             Routed::Vector(model) => batch.avector_store_create(model.as_deref(), args).await?,
             Routed::Retrieve(model) => {
-                GenericOutcome::Json(batch.aretrieve_batch(model.as_deref(), args).await?)
+                let found = batch.aretrieve_batch(model.as_deref(), args).await;
+                GenericOutcome::Json(found.map_err(|error| Error::Retrieve(Box::new(error)))?)
             }
             Routed::List(model) => GenericOutcome::Json(batch.alist_batches(&model, &args).await?),
             Routed::Factory(kind) => self.factory.call(kind.as_str(), args).await?,
@@ -274,7 +275,7 @@ fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {
             .map(Json::List),
     }
 }
-fn item_list(items: Vec<Result<AsyncAnswer, GenericError>>) -> Result<Json, ConvertError> {
+fn item_list(items: Vec<Result<AsyncAnswer, RouterError>>) -> Result<Json, ConvertError> {
     let mut values = Vec::with_capacity(items.len());
     for item in items {
         let payload = match item {
@@ -286,7 +287,7 @@ fn item_list(items: Vec<Result<AsyncAnswer, GenericError>>) -> Result<Json, Conv
                 VALUE_ERROR,
                 String::from("a batch item cannot answer with a stream"),
             ),
-            Err(error) => NativeErrorPayload::from_generic_error(&error),
+            Err(error) => NativeErrorPayload::from_router_error(&error),
         };
         values.push(payload.error_item()?);
     }
