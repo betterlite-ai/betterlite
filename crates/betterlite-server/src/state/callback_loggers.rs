@@ -56,7 +56,7 @@ struct ServerLoggers {
 pub struct Slot {
     pub(crate) runtime: BuiltRuntime,
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
-    pub(crate) legacy_logger: Option<Arc<dyn CallbackLogger>>,
+    pub(crate) legacy_logger: LegacyLogger,
     pub(crate) otel_v2_enabled: bool,
     pub(crate) catalog: Arc<LoggerCatalog>,
     // the two dynamic limiter builds, which hooks::hook_for and this resolver share
@@ -106,17 +106,13 @@ impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let otel_v2_enabled = telemetry::otel_v2_enabled(&shared.environment);
-        let mut startup_error = None;
         let management = telemetry::management_transport(
             config,
             &shared.environment,
             &shared.client.policy,
             otel_v2_enabled,
         )
-        .unwrap_or_else(|error| {
-            startup_error = Some(Arc::new(error));
-            None
-        });
+        .map_err(Arc::new);
         let shutdown = CancellationToken::new();
         let sources = CatalogSources {
             privacy: live_privacy(config, shared),
@@ -130,11 +126,12 @@ impl Slot {
                 aws: Arc::new(shared.aws_credentials.clone()),
             },
         };
-        let (catalog, runtime, legacy_logger) = catalog(sources, shared, management.as_deref());
+        let transport = management.as_ref().ok().and_then(Option::as_deref);
+        let (catalog, runtime, legacy_logger) = catalog(sources, shared, transport);
         Self {
-            management,
+            runtime: management.as_ref().map_err(Arc::clone).and(runtime),
+            management: management.ok().flatten(),
             legacy_logger,
-            runtime: startup_error.map_or(runtime, Err),
             otel_v2_enabled,
             catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
@@ -230,22 +227,17 @@ fn track_shutdown(shared: &Shared, token: CancellationToken) -> DropGuard {
 
 // ServerState construction is infallible. The server checks this result before resolving callbacks.
 type BuiltRuntime = Result<Arc<LoggerRuntime>, Arc<TelemetryError>>;
+type LegacyLogger = Option<Arc<dyn CallbackLogger>>;
 
 fn catalog(
     sources: CatalogSources,
     shared: &Shared,
     management: Option<&ManagementTelemetry>,
-) -> (
-    Arc<LoggerCatalog>,
-    BuiltRuntime,
-    Option<Arc<dyn CallbackLogger>>,
-) {
+) -> (Arc<LoggerCatalog>, BuiltRuntime, LegacyLogger) {
     let legacy_logger = management.map(|transport| -> Arc<dyn CallbackLogger> {
         let lifecycle = Arc::clone(&transport.lifecycle);
-        Arc::new(LegacyOtelLogger::new(
-            lifecycle,
-            Arc::clone(&sources.privacy),
-        ))
+        let privacy = Arc::clone(&sources.privacy);
+        Arc::new(LegacyOtelLogger::new(lifecycle, privacy))
     });
     let runtime =
         telemetry::build(&sources.inputs, shared.trace_exporters.clone()).map_err(Arc::new);
