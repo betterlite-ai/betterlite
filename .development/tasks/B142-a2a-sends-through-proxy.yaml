@@ -95,6 +95,7 @@ description: >-
   Value, so there is no decoder and no fuzz target.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/agents/a2a/runtime.rs"
     - crates/betterlite-server/src/app/agents/a2a_ports.rs
     - crates/betterlite-server/src/app/agents/a2a_ports/**
     - crates/betterlite-server/src/app/agents/a2a/state.rs
