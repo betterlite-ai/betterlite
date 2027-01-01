@@ -41,7 +41,7 @@ pub(crate) struct MCPGatewaySessionGroupCount {
 
 // types/mcp.py MCPGatewaySessionsResponse: the worker's report, grouped by client and by user
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct MCPGatewaySessionsResponse {
+pub struct MCPGatewaySessionsResponse {
     pub(crate) worker_pid: i64,
     pub(crate) total_sessions: i64,
     #[serde(default)]
@@ -54,7 +54,7 @@ pub(crate) struct MCPGatewaySessionsResponse {
 
 // types/mcp.py MCPGatewaySessionsTerminateResponse: the sessions an admin force-closed
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SessionsTerminateResponse {
+pub struct SessionsTerminateResponse {
     pub(crate) worker_pid: i64,
     pub(crate) terminated_sessions: i64,
     #[serde(default)]
