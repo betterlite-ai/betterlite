@@ -40,6 +40,11 @@ fn azure_credentials_secret_safe_failure() {
 }
 
 #[test]
+fn azure_credentials_refresh_failure_logs_class_only() {
+    cases::refresh_failure_logs_class_only();
+}
+
+#[test]
 fn azure_credentials_grant_sources() {
     grants::grant_tokens();
     grants::grant_construction_failures();
