@@ -137,13 +137,13 @@ pub(crate) async fn stop_logging(state: &Arc<ServerState>) -> Result<(), ServerE
         .take();
     drain_providers(runtime, &mut drains);
     // Admission also owns a cache of destination processors used to check deliverability.
-    if let Some(filter) = runtime
+    let admission = runtime
         .fan_out
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .fan_out
-        .take()
-    {
+        .take();
+    if let Some(filter) = admission {
         drains.spawn_blocking(move || filter.shutdown());
     }
     while let Some(result) = drains.join_next().await {

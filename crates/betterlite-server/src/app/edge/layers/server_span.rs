@@ -42,10 +42,10 @@ pub(crate) fn policy(
         tracing::debug!(%error, "skipping OpenTelemetry server spans");
         None
     })?;
-    let tracer = match provider {
-        Some(active) => BoxedTracer::new(Box::new(active.tracer("betterlite-server"))),
-        None => BoxedTracer::new(Box::new(NoopTracer::new())),
-    };
+    let tracer = provider.map_or_else(
+        || BoxedTracer::new(Box::new(NoopTracer::new())),
+        |active| BoxedTracer::new(Box::new(active.tracer("betterlite-server"))),
+    );
     Some(ServerSpans {
         policy,
         tracer,

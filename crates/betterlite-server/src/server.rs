@@ -180,7 +180,8 @@ pub(crate) async fn application(
     shared: Arc<Shared>,
     tasks: &TaskTracker,
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
-    let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
+    let (state, executor, vertex) =
+        Box::pin(steps::build_state(config, chat, &shared, tasks)).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
     let calls = state.chat_calls()?;
     parallel_limiter::install(&state, &calls.counter, tasks)?;
