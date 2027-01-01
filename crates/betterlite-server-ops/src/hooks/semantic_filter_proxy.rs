@@ -1,5 +1,6 @@
 pub mod callback;
 mod reload;
+pub mod runtime;
 pub mod startup;
 mod tests;
 
@@ -11,12 +12,15 @@ use betterlite_server_guardrails::guardrails::callback_caps::traits::{
 use futures_util::future::{BoxFuture, ready};
 
 use self::callback::SemanticFilterCallback;
+use self::runtime::FilterRuntimeCell;
 use crate::hooks::mcp_semantic_filter::SemanticToolFilterHook;
 
 // litellm.callbacks holds at most one SemanticToolFilterHook, since every one gets the same _get_custom_logger_key
 #[derive(Default)]
 pub struct SemanticFilterSlot {
     held: RwLock<Option<Arc<SemanticToolFilterHook>>>,
+    // the lifespan hands this to the startup step and the reload, and the server installs its runtime here before the listener opens
+    pub runtime: Arc<FilterRuntimeCell>,
 }
 
 impl SemanticFilterSlot {
