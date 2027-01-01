@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc};
-
+use super::super::transport::{request_defaults, target_url};
 use crate::api::ocr_wiring::azure::Sources;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::websocket_executors::provider_error;
+use crate::state::ServerState;
 use betterlite_azure::azure_client_secret::SecretSnapshot;
 use betterlite_azure::azure_urls::{EnvironmentHeadersRequest, validate_azure_environment};
 use betterlite_core::api::responses_write_http::config::{
@@ -16,16 +16,14 @@ use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_shapes::websocket::WsRequestDefaults;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::credentials::LiteLlmGlobals as Globals;
+use betterlite_openai::credentials::{LiteLlmGlobals as Globals, infer_openai_data_residency};
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use http::{HeaderName, HeaderValue, header};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
+use std::{collections::BTreeMap, sync::Arc};
 use url::Url;
-
-use super::super::transport::{request_defaults, target_url};
-use crate::state::ServerState;
 
 pub(crate) struct Plan {
     pub(crate) provider: &'static str,
@@ -56,7 +54,11 @@ pub(crate) async fn prepare(
     let defaults = request_defaults(args, chat.reasoning_auto_summary)?;
     let headers = validate(state, row, args, provider).await?;
     let url = target_url(row, &name, provider)?;
-    let data = RequestMap::from([("litellm_metadata".to_owned(), Json::Object(metadata))]);
+    let residency = infer_openai_data_residency(Some(provider), Some(&row.api_base));
+    let data = RequestMap::from([
+        ("litellm_metadata".to_owned(), Json::Object(metadata)),
+        ("data_residency".to_owned(), converted(residency)?),
+    ]);
     Ok(Plan {
         provider,
         name,
@@ -74,28 +76,33 @@ async fn validate(
     args: &RequestMap,
     provider: &str,
 ) -> Result<Vec<(HeaderName, HeaderValue)>, ErrorClass> {
+    let globals = &state.config.sections.resource_sdk_settings;
+    let keys = [
+        row.api_key.as_ref(),
+        globals.api_key.as_ref(),
+        globals.openai_key.as_ref(),
+    ];
+    let key = resolve_key(state, &keys, &["OPENAI_API_KEY"]).await?;
     let mut validated = if provider == "azure" {
-        azure_headers(state, row, args).await?
+        azure_headers(state, key.as_ref(), args).await?
     } else {
         let settings = &state.config.sections.openai_credentials;
         let config = OpenAi::new(settings, Globals::default(), None, None);
         let params = WriteParams {
-            api_key: row.api_key.clone(),
+            api_key: key.clone(),
             api_base: Some(row.api_base.clone()),
             ssl_verify: None,
         };
         config.validate_environment(BTreeMap::new(), &params)
     };
-    if let Some(key) = row.api_key.as_ref()
-        && !key.expose_secret().is_empty()
-    {
-        let bearer = format!("Bearer {}", key.expose_secret());
+    if let Some(token) = key {
+        let bearer = format!("Bearer {}", token.expose_secret());
         validated.insert("Authorization".to_owned(), bearer);
     }
     validated
         .into_iter()
-        .map(|(key, value)| {
-            let field = HeaderName::from_bytes(key.as_bytes())
+        .map(|(name, value)| {
+            let field = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|error| plain_error(&error.to_string()))?;
             let mut content =
                 HeaderValue::from_str(&value).map_err(|error| plain_error(&error.to_string()))?;
@@ -105,32 +112,45 @@ async fn validate(
         .collect()
 }
 
+async fn resolve_key(
+    state: &ServerState,
+    configured: &[Option<&SecretString>],
+    names: &[&str],
+) -> Result<Option<SecretString>, ErrorClass> {
+    let mut keys = configured.iter().copied().flatten();
+    if let Some(key) = keys.find(|key| !key.expose_secret().is_empty()) {
+        return Ok(Some(key.clone()));
+    }
+    let live = &state.shared.live_secrets;
+    live.first_str(names)
+        .await
+        .map_err(|error| plain_error(&error.to_string()))
+}
+
 async fn azure_headers(
     state: &Arc<ServerState>,
-    row: &ChatDeployment,
+    key: Option<&SecretString>,
     args: &RequestMap,
 ) -> Result<BTreeMap<String, String>, ErrorClass> {
     let sections = &state.config.sections;
-    let settings = &sections.resource_sdk_settings;
     let live = &state.shared.live_secrets;
-    let keys = [&row.api_key, &settings.api_key, &settings.azure_key];
-    let mut candidates = keys.into_iter().flatten();
-    let key = candidates.find(|value| !value.expose_secret().is_empty());
-    let resolved = if let Some(value) = key {
-        Some(value.clone())
-    } else {
-        live.first_str(&["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"])
-            .await
-            .map_err(|error| plain_error(&error.to_string()))?
-    };
+    let keys = [key, sections.resource_sdk_settings.azure_key.as_ref()];
+    let names = ["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"];
+    let resolved = resolve_key(state, &keys, &names).await?;
     let mut sources = Sources {
         server: Arc::clone(state),
         environment: live.environment.lock().await.clone(),
         values: SecretSnapshot::default(),
     };
-    let credentials = EntraParams::from_mapping(Some(&converted(args)?))
-        .map_err(|error| plain_error(&error.to_string()))?
-        .deployment_settings(&sources.environment);
+    let mut params = EntraParams::from_mapping(Some(&converted(args)?))
+        .map_err(|error| plain_error(&error.to_string()))?;
+    if resolved.is_none() && params.azure_ad_token.is_none() {
+        params.azure_ad_token = live
+            .secret_str("AZURE_AD_TOKEN")
+            .await
+            .map_err(|error| plain_error(&error.to_string()))?;
+    }
+    let credentials = params.deployment_settings(&sources.environment);
     if resolved.is_none() {
         sources.snapshot(&credentials, None).await;
     }

@@ -1,4 +1,5 @@
 mod azure;
+mod walk_supabase;
 use futures_util::future::join;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -17,6 +18,7 @@ use betterlite_logging::registry::sink::{CallbackEvent, CallbackSink};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_wrapper::error::class_status;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use http::Request;
 use http::header::CONTENT_TYPE;
@@ -52,7 +54,7 @@ use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
 use crate::proxy_logging::state::CallbackEntry;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
-use crate::routes::tests::{router, state_in};
+use crate::routes::tests::{executor_and_shared, router, state_in};
 use crate::state::ServerState;
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -293,6 +295,12 @@ async fn walk_azure_handshake(#[case] auth: &str, #[case] bearer: &str, #[case] 
     let Session {
         stream, mut client, ..
     } = open(&mut tasks, &params, Some(0)).await;
+    inspect_azure(stream, bearer, key).await;
+    client.close(None).await.unwrap();
+    tasks.shutdown().await;
+}
+
+async fn inspect_azure(stream: TcpStream, bearer: &str, key: Option<&str>) {
     let mut captured = None;
     let mut backend = accept_hdr_async(stream, CaptureRequest(&mut captured))
         .await
@@ -308,8 +316,6 @@ async fn walk_azure_handshake(#[case] auth: &str, #[case] bearer: &str, #[case] 
         key
     );
     let _first = receive(&mut backend).await;
-    client.close(None).await.unwrap();
-    tasks.shutdown().await;
 }
 
 #[rstest]
@@ -347,6 +353,75 @@ async fn walk_azure_grant_error() {
         panic!("expected failed grant")
     };
     assert_eq!(class_status(&error), Some(401));
+}
+
+#[rstest]
+#[case::global_key("api_key: global-key", "", "Bearer global-key", Some("global-key"))]
+#[case::openai_key(
+    "openai_key: global-openai",
+    "",
+    "Bearer global-openai",
+    Some("global-openai")
+)]
+#[case::vault("", "", "Bearer live-token", None)]
+#[case::explicit_token("", ", azure_ad_token: explicit", "Bearer explicit", None)]
+#[tokio::test]
+async fn walk_azure_key_precedence(
+    #[case] global: &str,
+    #[case] params: &str,
+    #[case] bearer: &str,
+    #[case] key: Option<&str>,
+) {
+    let mut tasks = JoinSet::new();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = upstream.local_addr().unwrap();
+    let (state, reader) = azure_state(address, global, params);
+    assert!(install_router(&state, false));
+    let app = router(state, Router::new(), Router::new());
+    let mut client = connect("/v1/responses?model=primary", app, &mut tasks, "beta").await;
+    client.send(Message::text(FIRST)).await.unwrap();
+    let (stream, _) = timeout(LIMIT, upstream.accept()).await.unwrap().unwrap();
+    inspect_azure(stream, bearer, key).await;
+    let requested = reader
+        .reads
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|name| name == "AZURE_AD_TOKEN");
+    assert_eq!(requested, global.is_empty() && params.is_empty());
+    tasks.shutdown().await;
+}
+
+fn azure_state(
+    address: SocketAddr,
+    global: &str,
+    params: &str,
+) -> (Arc<ServerState>, Arc<RecordingReader>) {
+    let source = format!(
+        "general_settings: {{master_key: sk-fixed}}
+litellm_settings: {{{global}}}
+model_list:
+  - model_name: primary
+    litellm_params: {{model: azure/gpt-4o, api_base: http://{address}{params}}}"
+    );
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let reader = Arc::new(RecordingReader::default());
+    if global.is_empty() {
+        reader
+            .answers
+            .lock()
+            .unwrap()
+            .insert("AZURE_AD_TOKEN".to_owned(), "live-token".to_owned());
+    }
+    shared.live_secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    (state, reader)
 }
 
 #[tokio::test]
