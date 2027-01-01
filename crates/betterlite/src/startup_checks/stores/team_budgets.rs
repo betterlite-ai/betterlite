@@ -11,6 +11,7 @@ use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::deadline::within_deadline;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -30,7 +31,7 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::startup_checks::stores::deadline::{begin_write, within_deadline};
+use crate::startup_checks::stores::deadline::begin_write;
 use crate::startup_checks::stores::team_budget_rows::{
     BudgetChange, BudgetRows, existing_budget_id,
 };
