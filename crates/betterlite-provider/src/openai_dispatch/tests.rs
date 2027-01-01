@@ -950,6 +950,20 @@ fn priced_content_omits_null_and_unknown_delta_fields() {
     assert_eq!(logged.pointer("/usage/cost").unwrap().to_string(), "0.2");
 }
 
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use crate::prepared::PreparedRequest;
+    let model = "gpt-4o";
+    let request = fixture::chat(model);
+    let target = fixture::target(model);
+    let PreparedRequest::Chat(sent) = fixture::prepare("openai", target, &request).await else {
+        panic!("expected chat")
+    };
+    fixture::wire(&sent.http.headers, &sent.http.body);
+}
+
 const EXTENDED_REPLY: &str = r#"{"id":"c","object":"chat.completion","created":7,"model":"provider-v2","choices":[{"index":0,"message":{"role":"assistant","content":"hi","provider_specific_fields":{"citations":["a"]}},"finish_reason":"stop"}]}"#;
 
 #[rstest]

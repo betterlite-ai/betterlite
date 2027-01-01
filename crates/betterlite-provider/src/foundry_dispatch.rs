@@ -6,6 +6,7 @@ use betterlite_config::sections::foundry_credentials::{API_BASE_VAR, API_KEY_VAR
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 
 use crate::azure_dispatch::call::{AdapterComposition, Composition};
 use crate::operation::{
@@ -89,11 +90,13 @@ fn prepare_chat(
 ) -> Result<PreparedRequest, OperationError> {
     let environment_api_base = composition.environment.lookup(API_BASE_VAR);
     let environment_api_key = composition.secret(API_KEY_VAR);
+    let text = operation.request.text_headers.as_deref();
+    let public = text.map(|headers| TextHeaders::public_values(&headers.merged));
     let call = chat::Call {
         model: &operation.model,
         request: &operation.request,
         extra_headers: None,
-        headers: None,
+        headers: public.as_ref(),
         // get_llm_provider fills AZURE_AI_API_BASE before the branch reads litellm.api_base
         api_base: Some(deployment.api_base.as_str())
             .filter(|base| !base.is_empty())

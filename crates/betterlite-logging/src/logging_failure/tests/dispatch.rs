@@ -14,6 +14,7 @@ use crate::logging_failure::request_redaction::RequestRedaction;
 use crate::logging_state::LoggingInit;
 use crate::logging_state::LoggingState;
 use crate::logging_state::correlation::CorrelationContext;
+use crate::otel::proxy_runtime::slot::request_slot_scope;
 use crate::registry::CallbackRegistry;
 
 use super::support::{
@@ -25,6 +26,18 @@ type Behavior = fn() -> Pin<Box<dyn Future<Output = ()> + Send>>;
 
 fn claim(state: &LoggingState, name: &str) -> bool {
     state.model_call_details.get(name) == Some(&Json::Bool(true))
+}
+
+#[tokio::test]
+async fn queued_failure_carries_the_logging_states_slot() {
+    let (captured, mut state) = request_slot_scope(async { build(init()) }).await;
+    let harness = Harness::new();
+    let mut record = FailureRecord::default();
+    let mut correlation = CorrelationContext::default();
+    let failure = call(&mut state, &mut record, &mut correlation);
+    let registered = registry(&[]);
+    let job = SyncFailureJob::prepare(&failure, &callbacks(&registered), &harness.deps());
+    assert!(Arc::ptr_eq(&captured, job.request_slot.as_ref().unwrap()));
 }
 
 fn async_init() -> LoggingInit {
@@ -299,6 +312,7 @@ fn test_a_queued_job_without_a_payload_calls_nothing() -> Pin<Box<dyn Future<Out
         let mut context = CorrelationContext::default();
         let failure_call = call(&mut state, &mut record, &mut context);
         let job = SyncFailureJob {
+            request_slot: None,
             litellm_params: failure_call.state.litellm_params.clone(),
             call_type: failure_call.state.call_type.clone(),
             stream: false,

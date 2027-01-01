@@ -5,7 +5,7 @@ use betterlite_config::types::Config;
 use betterlite_http::hub_oauth::clock::SystemHubClock;
 use betterlite_http::hub_token::{HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::engine::Engine;
 use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::fetch::TiktokenFetcher;
@@ -74,7 +74,7 @@ pub fn selector(client: &ProxiedClient, config: Option<&Config>) -> Arc<Selector
     Arc::new(Selector::new(
         Arc::new(fetch),
         Arc::new(downloader),
-        BundledCatalog::default().get(),
+        Arc::new(CatalogStore::bundled()),
         service,
         engine.disable_hf_tokenizer_download,
     ))

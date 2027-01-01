@@ -60,6 +60,7 @@ fn completion_routing(route_type: &'static str, state: &Arc<ServerState>) -> Rou
             tasks: TaskTracker::new(),
         }),
         agents: None,
+        single: None,
     }
 }
 

@@ -83,6 +83,7 @@ fn agent_routing(fields: &str, bridge: &Arc<Recording>) -> RouterRouting {
             key: Some(key(fields)),
             bridge: Arc::<Recording>::clone(bridge),
         }),
+        single: None,
     }
 }
 

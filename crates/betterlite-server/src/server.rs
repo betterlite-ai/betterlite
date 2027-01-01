@@ -1,6 +1,7 @@
 pub mod chat_setup;
 
 use self::{inputs::ServerInputs, shared_state::shared_from_startup};
+use crate::app::callbacks::telemetry;
 use crate::app::{self, inference::router_calls::router_calls, management::memory_sso};
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{
@@ -109,6 +110,7 @@ async fn launch(
             listening,
         };
         app::start(&state).await?;
+        telemetry::published::start(&state);
         // The ROI gateway holds a weak reference, so keep the router alive while serving.
         let gateway = Arc::new(match routes {
             Some(component) => app.layer(Extension(component)),
@@ -123,6 +125,7 @@ async fn launch(
     }
     .await;
     steps::stop_logging(&state).await?;
+    telemetry::published::stop(&state).await;
     served
 }
 

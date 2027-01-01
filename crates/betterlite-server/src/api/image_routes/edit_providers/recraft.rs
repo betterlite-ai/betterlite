@@ -24,11 +24,13 @@ use secrecy::ExposeSecret as _;
 use super::super::ImageCalls;
 use super::super::operations::seam::{RECRAFT_SECRETS, config_secrets};
 use super::super::success::now_seconds;
+use super::super::transport::RecordingClient;
 use super::handler::{OwnedEdit, handled};
 
 // RecraftImageEditConfig through B2451's handler, its key and base read through LiveSecrets when the call leaves them unset
 pub(super) struct RecraftEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
 }
 
 impl ImageEditProvider for RecraftEdits<'_> {
@@ -59,7 +61,7 @@ impl ImageEditProvider for RecraftEdits<'_> {
         let edit = OwnedEdit::new(&request, image);
         Ok(ImageEditStep::Pending(Box::pin(async move {
             let config = self.config(&edit).await?;
-            handled(self.calls, &config, &edit).await
+            handled(self.calls, self.client, &config, &edit).await
         })))
     }
 }

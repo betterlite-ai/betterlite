@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_config::sections::routing_groups::{RoutingGroupSettings, RoutingGroupsSettings};
@@ -12,6 +13,7 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::ports::{DeploymentClients as _, Routing as _};
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
 
@@ -64,6 +66,8 @@ fn provider_and_retry_candidates() {
         Some("openai")
     );
     assert_eq!(view.inferred_provider(""), None);
+    let rows = view.filter_access_groups("chat", snapshot.models.clone(), None);
+    assert_eq!(view.filter_reserved(rows, None).unwrap(), snapshot.models);
     let mut request = chat_request("chat");
     assert!(skipped_ids(&request, RETRY_SKIPPED).is_empty());
     request.insert(
@@ -221,4 +225,78 @@ fn slot_without_a_limit_or_router() {
         panic!("a missing router cannot grant a slot");
     };
     assert_eq!(error.to_string(), NO_ROUTER);
+}
+
+#[rstest]
+#[case::key(r#"{"models":["green"]}"#, "a")]
+#[case::team(r#"{"team_models":["red"]}"#, "b")]
+#[tokio::test]
+async fn authenticated_grants_screen_candidates(#[case] auth: &str, #[case] expected: &str) {
+    let rows = [("a", "green"), ("b", "red")].map(|(id, group)| {
+        let mut row = entry("chat", id, "openai/gpt-4o");
+        let priority = if id == expected { 2_u32 } else { 1_u32 };
+        row.litellm_params.insert(
+            "order".to_owned(),
+            Json::Number(serde_json::Number::from(priority)),
+        );
+        row.model_info
+            .insert("access_groups".to_owned(), Json::List(vec![text(group)]));
+        row
+    });
+    let router = Arc::new(ProxyRouter::build(parts(Vec::from(rows))).unwrap());
+    let adapter = RoutingAdapter {
+        source: Arc::new(router),
+        config: Arc::new(plain_config()),
+    };
+    let caller =
+        UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(auth).unwrap())).unwrap();
+    let mut request = chat_request("chat");
+    let messages = request["messages"].clone();
+    let forged = if expected == "a" { "red" } else { "green" };
+    let metadata = IndexMap::from([(
+        "user_api_key_models".to_owned(),
+        Json::List(vec![text(forged)]),
+    )]);
+    request.insert("metadata".to_owned(), Json::Object(metadata));
+    let selection = Selection("chat", &messages, None, &request, Some(&caller), None);
+    let result = adapter.select(&selection).await.unwrap();
+    assert_eq!(picked_id(&result), Some(&text(expected)));
+}
+
+#[rstest]
+#[case::group("team-chat")]
+#[case::alias("alias")]
+#[case::default_fallback("missing")]
+#[tokio::test]
+async fn reservation_uses_the_selection_clock_and_model(#[case] requested: &str) {
+    let mut row = entry("team-chat", "only", "openai/gpt-4o");
+    let window = r#"[{"start":"00:00","end":"00:30","timezone":"UTC","team_ids":["blue"]}]"#;
+    row.model_info.insert(
+        "access_windows".to_owned(),
+        serde_json::from_str(window).unwrap(),
+    );
+    let mut settings = parts(vec![row]);
+    let alias = GroupAlias {
+        model: "team-chat".to_owned(),
+        hidden: false,
+    };
+    settings.model_group_alias = IndexMap::from([("alias".to_owned(), alias)]);
+    if requested == "missing" {
+        let fallback = FallbackTarget::Model("team-chat".to_owned());
+        settings.settings.fallbacks = vec![BTreeMap::from([("*".to_owned(), vec![fallback])])];
+    }
+    let router = Arc::new(ProxyRouter::build(settings).unwrap());
+    let error = pick(Arc::clone(&router), plain_config(), requested)
+        .await
+        .unwrap_err();
+    assert_eq!(error.class.metadata().status_code, 400);
+    assert_eq!(error.class.metadata().model.as_deref(), Some(requested));
+    assert_eq!(
+        error.to_string(),
+        "Deployment team-chat is reserved for another team until 00:30 UTC"
+    );
+    let mut later = plain_config();
+    later.clock = Box::new(|| DateTime::from_timestamp_secs(1800).unwrap());
+    let row_after = pick(router, later, requested).await.unwrap();
+    assert_eq!(picked_id(&row_after), Some(&text("only")));
 }

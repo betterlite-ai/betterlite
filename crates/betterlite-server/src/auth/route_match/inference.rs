@@ -1,18 +1,22 @@
-use std::sync::Arc;
-
+use crate::auth::auth_route_patterns::{AuthSettings, stage};
+use crate::routes::embeddings::routed::alias;
+use crate::server::filter::{ComponentRoutes, keeps_route};
+use crate::state::ServerState;
 use axum::extract::Request;
-use axum::middleware::Next;
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
+use axum::routing::{MethodRouter, post};
 use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{RouteValue, check_route_access};
 use opentelemetry::{Context, context::FutureExt as _};
+use std::sync::Arc;
+use tower::ServiceExt as _;
 
 use crate::api::eval_run_lifecycle_routes::RUN_PATH;
 use crate::api::file_read_route::PROVIDER_FILES_PATH;
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::video_character_routes::LOOKUPS;
 use crate::app::inference::provider_chat_step::ModelAliases;
-use crate::state::ServerState;
 
 const RESOURCE_ROUTE_PATTERNS: [&str; 6] = [
     "/models/{model_id}",
@@ -46,6 +50,42 @@ pub(super) fn admits(route: &str, method: &str) -> bool {
         || check_route_access(route, &FINE_TUNING_JOB_ROUTES)
         || super::vector_route(route, method)
         || route == EVENT_LOGGING_PATH
+}
+
+pub(super) async fn serve(request: Request, next: Next, route: &str) -> Response {
+    let Some(handler) = model_alias(&request, route) else {
+        return super::admit_route(request, next, route).await;
+    };
+    let Ok(answer) = handler.oneshot(super::mark_admitted(request)).await;
+    answer
+}
+
+// Axum only accepts a catch-all at the end of a template, so match the endpoint from the right.
+fn model_alias(request: &Request, route: &str) -> Option<MethodRouter> {
+    let prefix = ["/engines/", "/openai/deployments/"]
+        .into_iter()
+        .find(|prefix| route.starts_with(*prefix))?;
+    let (model, endpoint) = route.strip_prefix(prefix)?.rsplit_once('/')?;
+    if !model.contains('/') || route.ends_with("/chat/completions") {
+        return None;
+    }
+    let embedding = match endpoint {
+        "embeddings" => true,
+        "completions" => false,
+        _ => return None,
+    };
+    if let Some(routes) = request.extensions().get::<ComponentRoutes>()
+        && !keeps_route(&format!("{prefix}{{model}}/{endpoint}"), *routes)
+    {
+        return None;
+    }
+    let server = request.extensions().get::<Arc<ServerState>>()?;
+    let auth = AuthSettings {
+        master_key: server.config.general_settings.master_key.clone(),
+        routes: server.config.sections.auth_route_patterns.clone(),
+    };
+    let handler = post(alias).with_state((Arc::clone(server), model.to_owned(), embedding));
+    Some(handler.layer(from_fn_with_state(auth, stage)))
 }
 
 // Keep the proxy's alias map separate from caller-controlled request fields and key-specific aliases.

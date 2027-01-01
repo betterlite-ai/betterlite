@@ -3,8 +3,10 @@ pub(crate) mod audio;
 pub mod batch;
 pub mod completion;
 pub mod failure;
+pub(crate) mod images;
 pub(crate) mod realtime;
 pub(crate) mod responses;
+pub(crate) mod single;
 mod target;
 mod tests;
 
@@ -30,6 +32,7 @@ use futures_util::stream;
 use self::failure::{class_failure, stream_failure};
 use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
+use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
@@ -84,6 +87,7 @@ struct RouterRouting {
     target: RouterTarget,
     completion: Option<CompletionCall>,
     agents: Option<AgentRoute>,
+    single: Option<Arc<single::Single>>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -99,6 +103,7 @@ pub fn router_routing(
         target: RouterTarget::Generic(generic),
         completion: None,
         agents: None,
+        single: None,
     })
 }
 
@@ -124,6 +129,7 @@ pub fn calls_routing(
         target,
         completion: None,
         agents: None,
+        single: None,
     })
 }
 
@@ -206,6 +212,9 @@ impl MessagesRouting for RouterRouting {
         specific_deployment: bool,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
+        if let Some(single) = &self.single {
+            return single.call(data, specific_deployment).await;
+        }
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         if let ("acompletion", Some(call)) = (self.route_type, &self.completion) {
             return call.route(request, specific_deployment, logging).await;
@@ -219,7 +228,10 @@ impl MessagesRouting for RouterRouting {
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: None,
+            caller: match (&self.agents, self.route_type) {
+                (Some(agents), GENERATE | EDIT) => agents.key.clone().map(Arc::new),
+                _ => None,
+            },
         };
         self.dispatch(request, &scope).await
     }

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant as WallInstant};
 
 use super::ports::{Deadline, Runtime};
 use super::{CompletionError, SdkSuggestModel, SuggestModelRequest, arguments};
+use crate::policy_catalog_routes::PolicySuggestModel as _;
 use crate::policy_catalog_routes::tests::{client as proxied_client, environment, start};
 use axum::Router;
 use axum::http::header;
@@ -16,11 +17,14 @@ use betterlite_core::api::chat_agentic_loop::{
 };
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ChatParameters, ParameterPolicy};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_policy::policy_suggester::{DEFAULT_MODEL, SUGGEST_TEMPERATURE, suggest_tool};
+use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::ports::{IdSource as _, WrapperClock as _};
@@ -29,7 +33,7 @@ use betterlite_sdk::completion_request::args::JsonObject;
 use betterlite_sdk::completion_request::call::PreparedTimeout;
 use betterlite_sdk::completion_request::ports::{
     CompletionTimeout as _, ModelMetadata as _, ParameterMappingRequest, PromptManagement as _,
-    PromptRequest, TimeoutRequest,
+    PromptRequest, ProviderLookup, TimeoutRequest,
 };
 use chrono::Local;
 use rstest::rstest;
@@ -40,7 +44,99 @@ use uuid::Uuid;
 fn model() -> SdkSuggestModel {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    SdkSuggestModel::new(client, BTreeMap::new())
+    SdkSuggestModel::new(client, BTreeMap::new(), &Arc::new(CatalogStore::bundled()))
+}
+
+fn retained_models() -> SdkSuggestModel {
+    let data = br#"{
+        "my-chat":{"litellm_provider":"openai"},
+        "my-text":{"litellm_provider":"text-completion-openai"},
+        "my-org/my-chat":{"litellm_provider":"openai"},
+        "groq/my-chat":{"litellm_provider":"openai"}
+    }"#;
+    let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();
+    let store = Arc::new(CatalogStore::default());
+    let client = SdkSuggestModel::new(proxied_client(), BTreeMap::new(), &store);
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    let info = client.model_info("my-chat", "openai").unwrap();
+    assert_eq!(info["model"], "my-chat");
+    store.store(Arc::default());
+    assert!(client.model_info("my-chat", "openai").is_none());
+    client
+}
+
+#[test]
+fn deployment_prefers_the_groq_prefix_to_retained_chat_membership() {
+    let client = retained_models();
+    let deployment = client.deployment("groq/my-chat").unwrap();
+    assert_eq!(Provider::slug(&deployment), "groq");
+    assert_eq!(deployment.api_base, "https://api.groq.com/openai/v1");
+    assert_eq!(deployment.model_id, "my-chat");
+}
+
+#[test]
+fn supported_params_prefers_the_groq_prefix_to_retained_chat_membership() {
+    let client = retained_models();
+    let model = "groq/my-chat";
+    let openai = client.supported_params(model, Some("openai")).unwrap();
+    assert!(openai.iter().any(|name| name == "user"));
+    assert!(openai.iter().any(|name| name == "max_retries"));
+    let groq = client.supported_params(model, Some("groq")).unwrap();
+    assert!(groq.iter().any(|name| name == "tools"));
+    assert!(!groq.iter().any(|name| name == "max_retries"));
+    let inferred = client.supported_params(model, None).unwrap();
+    assert_eq!(inferred, groq);
+    assert_ne!(inferred, openai);
+}
+
+#[test]
+fn groq_parameter_lookup_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let client = SdkSuggestModel::new(proxied_client(), BTreeMap::new(), &store);
+    let params = || client.supported_params("groq/my-chat", None).unwrap();
+    let initial = params();
+    assert!(!initial.iter().any(|name| name == "reasoning_effort"));
+    assert!(!initial.iter().any(|name| name == "web_search_options"));
+    let data = br#"{"groq/my-chat":{
+        "litellm_provider":"groq",
+        "supports_reasoning":true,
+        "supports_web_search":true
+    }}"#;
+    let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    let updated = params();
+    assert!(updated.iter().any(|name| name == "reasoning_effort"));
+    assert!(updated.iter().any(|name| name == "web_search_options"));
+    store.store(Arc::default());
+    assert_eq!(params(), initial);
+}
+
+#[rstest]
+#[case::chat("my-chat", None, None, "openai")]
+#[case::text("my-text", None, None, "text-completion-openai")]
+#[case::explicit("my-chat", Some("groq"), None, "groq")]
+#[case::prefixed("groq/my-chat", None, None, "groq")]
+#[case::unregistered_base("my-chat", None, Some("https://example.test/v1"), "openai")]
+#[case::namespaced("my-org/my-chat", None, None, "openai")]
+#[case::endpoint("my-chat", None, Some("https://api.groq.com/openai/v1"), "groq")]
+fn suggestions_resolve_retained_models(
+    #[case] name: &str,
+    #[case] provider: Option<&str>,
+    #[case] api_base: Option<&str>,
+    #[case] expected: &str,
+) {
+    let client = retained_models();
+    let resolved = client
+        .resolve_provider(&ProviderLookup {
+            model: name,
+            custom_llm_provider: provider,
+            api_base,
+            api_key: None,
+        })
+        .unwrap();
+    assert_eq!(resolved.provider.slug(), expected);
+    let chat = client.deployment("my-chat").unwrap();
+    assert_eq!(chat.model_id, "my-chat");
 }
 
 #[test]
@@ -183,7 +279,11 @@ async fn sdk_acompletion_sends_the_given_arguments() {
     };
     let app = Router::new().route("/chat/completions", post(handler));
     let (url, mut server) = start(app).await;
-    let suggester = SdkSuggestModel::new(proxied_client(), environment(url));
+    let suggester = SdkSuggestModel::new(
+        proxied_client(),
+        environment(url),
+        &Arc::new(CatalogStore::bundled()),
+    );
     let arguments: RequestMap = serde_json::from_str(
         r#"{"model":"openai/gpt-suggest-upstream","messages":[{"role":"user","content":"judge this"}],"num_retries":0,"drop_params":true,"temperature":0.2}"#,
     )

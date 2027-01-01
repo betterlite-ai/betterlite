@@ -132,11 +132,7 @@ impl RouteServices for RouterServices {
     }
 
     fn usage_v2(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
-        let state = self.strategies.as_ref()?;
-        state
-            .usage_v2
-            .as_deref()
-            .or_else(|| state.switched_usage_v2.get())
+        self.strategies.as_ref()?.usage_v2_service()
     }
 
     fn cost(&self) -> Option<&CostRouter<WindowCounters<RoutingStateStore>>> {

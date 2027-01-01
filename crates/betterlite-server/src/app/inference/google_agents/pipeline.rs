@@ -106,7 +106,7 @@ async fn attempt(
         call_id: Some(&call_id),
         version: VERSION,
     };
-    let answer = finish_json::<JsonValue>(&tail, data, body, hidden).await?;
+    let answer = finish_json::<JsonValue, _>(&tail, data, body, hidden).await?;
     let mut response = (StatusCode::OK, AxumJson(answer.body)).into_response();
     response.headers_mut().extend(answer.headers);
     Ok(response)
