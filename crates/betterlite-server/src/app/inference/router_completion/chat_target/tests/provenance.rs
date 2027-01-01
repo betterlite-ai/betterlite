@@ -533,7 +533,11 @@ async fn assert_reserved_runtime(state: &ServerState, request: RequestMap, share
     assert!(Arc::ptr_eq(attempted, &configured["1"].deployments));
     assert!(!Arc::ptr_eq(attempted, &configured["0"].deployments));
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
-    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    let position = identity(
+        &runtime.ids,
+        calls.attempt.bedrock.as_ref().map(|(key, _)| key.as_str()),
+    )
+    .unwrap();
     assert_eq!(position, 1);
     let region = runtime.settings.deployments[position]
         .region_name
