@@ -1,11 +1,24 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::loader::parse_deployment;
 use betterlite_config::sections::deployment_request_params::Raw as RawDefaults;
 use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
 use betterlite_config::types::ModelDeployment;
 use betterlite_models::model_registration::JsonObject;
 
 use super::{Configured, Credentials, RowError, RowSource, Settings};
+
+impl Settings {
+    pub(in crate::routes::embeddings) fn direct(
+        params: &JsonObject,
+        lookup: &BTreeMap<String, String>,
+    ) -> Result<Self, RowError> {
+        let data = serde_json::to_string(params)?;
+        let encoded = format!(r#"{{"model_name":"direct","litellm_params":{data}}}"#);
+        let entry = parse_deployment(&encoded, lookup)?;
+        catalog(&entry, params, &encoded, lookup)
+    }
+}
 
 pub(super) fn catalog(
     entry: &ModelDeployment,

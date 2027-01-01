@@ -7,16 +7,14 @@ use crate::app::inference::router_routing::single::unrouted;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
+use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::embedding::{
     self, EmbeddingCall, EmbeddingCallInput as Input, WireResponse,
 };
 use betterlite_openai::chat::{deployment::ChatDeployment, provider_error::rendered};
-use betterlite_provider::provider::Provider;
-use betterlite_provider::provider::embedding::Adapter;
+use betterlite_provider::provider::{Provider, embedding::Adapter};
 use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
-use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::router_observations::logged::request_facts;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -34,10 +32,9 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::text_executors::{
     Answer, EMBEDDING, INVALID_ROW, Output, ProviderCall, failed,
 };
+use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::CallFailure;
-use crate::server::chat_setup::legacy_providers::Configured;
-use crate::server::chat_setup::provider_call::embedding::{RowSource, credentials::Credentials};
 
 pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
 
@@ -46,16 +43,14 @@ impl ProviderCall<'_> {
         let encoded =
             serde_json::to_vec(&self.fields).map_err(|error| failed(500, &error.to_string()))?;
         let parsed = parse_request(&encoded).map_err(|error| failed(400, &error.to_string()))?;
-        let settings = self.settings()?;
-        let server = &self.server;
         let context = Context::current();
         let http = self.intake.and_then(|_| context.get::<EmbeddingStep>());
-        let mut state = http.map_or_else(|| state_for_server(server), |step| step.state.clone());
-        state.dispatch = self.attempt_dispatch();
-        let task = self.bind(&mut state, settings)?;
+        let mut state =
+            http.map_or_else(|| state_for_server(&self.server), |step| step.state.clone());
+        let task = self.bind(&mut state)?;
         let route = (self.row.clone(), task);
         let attempt = if http.is_some() {
-            embedding_attempt(&state, server, &route, &self.data).await
+            embedding_attempt(&state, &self.server, &route, &self.data).await
         } else {
             None
         };
@@ -102,24 +97,19 @@ impl ProviderCall<'_> {
         failure
     }
 
-    fn answer(
-        &self,
-        mut served: Served,
-        http: Option<&EmbeddingStep>,
-    ) -> Result<Answer, GenericError> {
-        let body = converted(WireResponse::from(&served.answer.response))?;
+    fn answer(&self, served: Served, http: Option<&EmbeddingStep>) -> Result<Answer, GenericError> {
+        let mut answer = served.answer;
+        let body = converted(WireResponse::from(&answer.response))?;
         if let Some(step) = http {
             let projected = (Provider::slug(&self.row) == "azure_ai")
-                .then(|| mem::take(&mut served.answer.upstream_headers));
+                .then(|| mem::take(&mut answer.upstream_headers));
             let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
             result.served = Some((served.logged, projected));
         }
-        let answer = served.answer;
         let hidden = self.hidden(&answer.upstream_headers, answer.upstream_time);
         Ok((Output::Message(body), hidden))
     }
 
-    // Resolve provider defaults from the registration of the selected deployment.
     fn settings(&mut self) -> Result<Option<Settings>, GenericError> {
         let args = &self.request.args;
         let facts = request_facts(args);
@@ -159,28 +149,25 @@ impl ProviderCall<'_> {
         Ok(Some(settings))
     }
 
-    fn bind(
-        &self,
-        state: &mut EmbeddingState,
-        registration: Option<Settings>,
-    ) -> Result<Option<String>, GenericError> {
+    fn bind(&mut self, state: &mut EmbeddingState) -> Result<Option<String>, GenericError> {
+        let mut settings = if let Some(selected) = self.settings()? {
+            selected
+        } else {
+            // A direct call must never inherit settings from a colliding startup ID.
+            let names = "model api_base api_key api_version client_id client_secret tenant_id azure_ad_token azure_scope azure_username azure_password";
+            let params = names
+                .split_whitespace()
+                .chain(AUTHENTICATION_PARAMS)
+                .filter_map(|name| self.request.args.get_key_value(name))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            reject_os_environ_references(&params)
+                .map_err(|error| failed(400, &error.to_string()))?;
+            Settings::direct(&params, &self.server.shared.environment)
+                .map_err(|_| failed(400, INVALID_ROW))?
+        };
+        state.dispatch = self.attempt_dispatch();
         let (row, data) = (&self.row, &self.data);
-        // A direct model ID can collide with a startup mock or deployment-specific client.
-        let mut settings = registration.unwrap_or_else(|| {
-            let supplied =
-                |name| text(&self.request.args, name).is_some_and(|value| !value.is_empty());
-            Settings {
-                verify: None,
-                configured: Configured {
-                    base: supplied("api_base"),
-                    key: supplied("api_key"),
-                },
-                mock: None,
-                credentials: Credentials::default(),
-                defaults: EmbeddingDefaults::default(),
-                row: RowSource::default(),
-            }
-        });
         let value = data.get("mock_response").cloned().unwrap_or_default();
         let client = serde_json::from_value::<Option<_>>(value)
             .map_err(|_| failed(400, "Invalid mock_response"))?;
