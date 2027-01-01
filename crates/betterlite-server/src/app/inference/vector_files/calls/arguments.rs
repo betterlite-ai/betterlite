@@ -73,20 +73,22 @@ fn fill_missing(
     else {
         return Ok(None);
     };
+    let Some(mut item) = selected_credential(credentials, &name) else {
+        if !name.is_empty() {
+            tracing::warn!(credential = %name, "unknown vector store credential");
+        }
+        return Ok(None);
+    };
     let mut named_key = None;
-    if let Some(mut item) = selected_credential(credentials, &name) {
-        if let Some(key) = item.credential_values.0.remove("api_key")
-            && !fields.contains_key("api_key")
-        {
-            named_key = serde_json::to_value(key.expose_json())
-                .and_then(serde_json::from_value)
-                .map_err(|_| bad_request("api_key must be a string".to_owned()))?;
-        }
-        for (key, value) in snapshot(&[item]).values(&name) {
-            fields.entry(key).or_insert(value);
-        }
-    } else if !name.is_empty() {
-        tracing::warn!(credential = %name, "unknown vector store credential");
+    if let Some(key) = item.credential_values.0.remove("api_key")
+        && !fields.contains_key("api_key")
+    {
+        named_key = serde_json::to_value(key.expose_json())
+            .and_then(serde_json::from_value)
+            .map_err(|_| bad_request("api_key must be a string".to_owned()))?;
+    }
+    for (key, value) in snapshot(&[item]).values(&name) {
+        fields.entry(key).or_insert(value);
     }
     Ok(named_key)
 }
