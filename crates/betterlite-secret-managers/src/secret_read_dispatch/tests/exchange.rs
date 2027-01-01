@@ -41,10 +41,6 @@ impl HttpExchange for ScriptedExchange {
     fn send(&self, request: HttpRequest) -> ExchangeFuture<'_> {
         Box::pin(ready(self.answer(request)))
     }
-
-    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        self.answer(request)
-    }
 }
 
 pub(super) fn scripted(

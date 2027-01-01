@@ -274,7 +274,6 @@ where
     let env = capturing_env(&prepared.state, &prepared.redactor, &sink, &logger);
     let services = Services {
         secrets: &prepared.secrets,
-        region_worker: &prepared.workers,
         source: &fixture.source,
         factory: &fixture.factory,
         transport: &fixture.transport,

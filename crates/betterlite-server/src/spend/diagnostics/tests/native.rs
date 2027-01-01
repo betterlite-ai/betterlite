@@ -264,6 +264,7 @@ async fn a_materialized_view_refresh_sees_a_new_spend_row() {
         &environment,
         &SecretLookup::environment_only(),
     )
+    .await
     .expect("the fixture URL resolves");
     let stale = store.store.session().await.unwrap();
     let before: i64 = stale

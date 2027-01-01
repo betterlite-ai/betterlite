@@ -42,8 +42,13 @@ pub(crate) async fn calculate(
     let shared = state.cost_service.service.as_ref().ok()?;
     let deployment = state.executor.deployments.get(slot)?;
     let public = ChargeView::load(shared);
-    let overlay = pricing_for(state, deployment, slot, &public.lookup)
-        .filter(|prices| !spillover(state, prices, bill.response))
+    let mut priced = pricing_for(state, deployment, slot, &public.lookup);
+    if let Some(prices) = &priced
+        && spillover(state, prices, bill.response).await
+    {
+        priced = None;
+    }
+    let overlay = priced
         .as_ref()
         .map(|row| deployment_service(state, shared, &public.lookup, &deployment.model_id, row))
         .transpose()
@@ -120,7 +125,7 @@ fn mantle_region(state: &ServerState, slot: usize, bill: &Bill<'_>) -> Option<St
     resolve_region(region, endpoint, &attempt_mantle(state)).ok()
 }
 
-fn spillover(server: &ServerState, prices: &JsonObject, view: &ResponseView<'_>) -> bool {
+async fn spillover(server: &ServerState, prices: &JsonObject, view: &ResponseView<'_>) -> bool {
     if let ResponseView::Typed(reply) = view
         && let Some(hidden) = reply.hidden_params
         && let Some(headers) = hidden.get("additional_headers")
@@ -131,7 +136,7 @@ fn spillover(server: &ServerState, prices: &JsonObject, view: &ResponseView<'_>)
             &PtuModelInfo::from(&record),
             None,
             Some(&additional),
-            load_ptu_cost_flag(&server.shared.secrets, &server.shared.environment),
+            load_ptu_cost_flag(&server.shared.secrets, &server.shared.environment).await,
         );
     }
     false

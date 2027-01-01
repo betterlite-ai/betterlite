@@ -294,13 +294,14 @@ fn construction_settings_load_from_the_environment(
 )]
 #[case::environment_named(&[("LITELLM_ENVIRONMENT", "staging")], Some("staging"), false)]
 #[case::neither_set(&[], None, false)]
-fn router_construction_reads_the_flag_and_the_environment_name(
+#[tokio::test]
+async fn router_construction_reads_the_flag_and_the_environment_name(
     #[case] environment: &[(&str, &str)],
     #[case] expected_environment: Option<&str>,
     #[case] expected_attribution: bool,
 ) {
     let map = lookup_of(environment);
-    let construction = RouterConstruction::read(&SecretLookup::environment_only(), &map);
+    let construction = RouterConstruction::read(&SecretLookup::environment_only(), &map).await;
     assert_eq!(construction.environment.as_deref(), expected_environment);
     assert_eq!(construction.ptu_cost_attribution, expected_attribution);
     assert_eq!(construction.variables, map);
@@ -312,8 +313,8 @@ fn the_environment_name_is_kept_as_given() {
     assert_eq!(settings.environment.as_deref(), Some(""));
 }
 
-#[test]
-fn router_construction_debug_never_prints_the_variables() {
+#[tokio::test]
+async fn router_construction_debug_never_prints_the_variables() {
     let map = BTreeMap::from([
         ("LITELLM_ENVIRONMENT".to_owned(), "staging".to_owned()),
         (
@@ -321,7 +322,7 @@ fn router_construction_debug_never_prints_the_variables() {
             "sk-vllm-secret".to_owned(),
         ),
     ]);
-    let construction = RouterConstruction::read(&SecretLookup::environment_only(), &map);
+    let construction = RouterConstruction::read(&SecretLookup::environment_only(), &map).await;
     let described = format!("{construction:?}");
     assert!(described.starts_with("RouterConstruction {"));
     assert!(described.contains("ptu_cost_attribution: false"));
