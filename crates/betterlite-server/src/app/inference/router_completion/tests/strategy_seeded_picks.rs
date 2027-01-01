@@ -30,7 +30,7 @@ pub(super) const LATENCY_CALLS: usize = 12;
 // one deployment that allows one request a minute under the v2 strategy, with the model rate limit check left off so only v2 refuses
 const V2_LIMITED: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-limited\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      rpm: 1\nrouter_settings:\n  routing_strategy: usage-based-routing-v2\n  num_retries: 0\n";
 
-pub(super) fn answer() -> Vec<u8> {
+fn answer() -> Vec<u8> {
     reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -39,12 +39,7 @@ pub(super) fn answer() -> Vec<u8> {
 }
 
 // dep-first sits first in the pool, which is the deployment a cold least-busy pick answers
-pub(super) fn two_deployments(
-    strategy: &str,
-    suffix: &str,
-    first: SocketAddr,
-    second: SocketAddr,
-) -> String {
+fn two_deployments(strategy: &str, suffix: &str, first: SocketAddr, second: SocketAddr) -> String {
     format!(
         "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-first-{suffix}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{first}/v1\n      api_key: deployment-key\n  - model_name: chat\n    model_info:\n      id: dep-second-{suffix}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://{second}/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: {strategy}\n  num_retries: 0\n"
     )
@@ -72,7 +67,7 @@ fn seeded_state(source: &str, strategy: &str) -> Arc<ServerState> {
 }
 
 // the given number of chat calls through the proxy's RouterCompletion, one after another
-pub(super) async fn complete(state: &Arc<ServerState>, calls: usize) {
+async fn complete(state: &Arc<ServerState>, calls: usize) {
     let completion = router_completion(state).unwrap().completion;
     for _call in 0..calls {
         completion
@@ -99,7 +94,7 @@ fn chat_success(id: &str, seconds: i64) -> SuccessEvent<'_> {
     }
 }
 
-pub(super) fn called(serving: Serving) -> bool {
+fn called(serving: Serving) -> bool {
     !matches!(serving.finish(), Err(FixtureError::NoRequest))
 }
 
