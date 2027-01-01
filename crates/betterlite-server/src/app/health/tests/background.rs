@@ -549,16 +549,8 @@ async fn background_loop_keeps_transient_failures_out_of_routing_only(
         result.unhealthy_endpoints[0]["exception_status"],
         Json::Number(Number::from(expected))
     );
-    assert!(
-        state
-            .token_limits
-            .as_ref()
-            .unwrap()
-            .health
-            .unhealthy()
-            .await
-            .is_empty()
-    );
+    let health = &state.token_limits.as_ref().unwrap().health;
+    assert!(health.unhealthy().await.is_empty());
     assert!(
         upstream
             .finish()
@@ -588,13 +580,17 @@ async fn background_loop_filters_disabled_rows_before_deduplicating_ids() {
     assert!(matches!(disabled.finish(), Err(FixtureError::NoRequest)));
 }
 
-fn managed_key(state: &ServerState) -> Arc<RecordingReader> {
-    let reader = Arc::new(RecordingReader::default());
+fn set_managed_key(reader: &RecordingReader, key: &str) {
     reader
         .answers
         .lock()
         .unwrap()
-        .insert(OPENAI_KEY.to_owned(), "first-key".to_owned());
+        .insert(OPENAI_KEY.to_owned(), key.to_owned());
+}
+
+fn managed_key(state: &ServerState) -> Arc<RecordingReader> {
+    let reader = Arc::new(RecordingReader::default());
+    set_managed_key(&reader, "first-key");
     let live = live_with_reader(
         Arc::clone(&reader),
         Some(vec![OPENAI_KEY.to_owned()]),
@@ -632,18 +628,13 @@ async fn background_loop_replaces_the_published_result_each_interval(
     start(&state).await.unwrap();
     published(&state, 1).await;
     assert_eq!(state.health.results.snapshot().healthy_count, 1);
-    reader
-        .answers
-        .lock()
-        .unwrap()
-        .insert(OPENAI_KEY.to_owned(), "rotated-key".to_owned());
-    timeout(LIMIT, async {
+    set_managed_key(&reader, "rotated-key");
+    let failed = async {
         while state.health.results.snapshot().unhealthy_count != 1 {
             yield_now().await;
         }
-    })
-    .await
-    .unwrap();
+    };
+    timeout(LIMIT, failed).await.unwrap();
     stop(&state).await;
     let latest = state.health.results.snapshot();
     assert_eq!(latest.healthy_count, 0);
@@ -851,20 +842,18 @@ async fn background_loop_failed_probe_includes_a_masked_raw_request(
 }
 
 fn assert_raw_request(failed: &JsonObject, sent_body: &JsonObject, input: &str, options: &str) {
-    let Json::Object(record) = &failed["raw_request_typed_dict"] else {
-        panic!("missing raw request record");
-    };
-    let Json::Object(body) = &record["raw_request_body"] else {
-        panic!("missing raw request body");
-    };
+    let record = diagnostics::object(failed, "raw_request_typed_dict");
+    let body = diagnostics::object(record, "raw_request_body");
     assert!(sent_body.contains_key(input));
-    if options.is_empty() {
+    if input == "input" {
         assert_eq!(body, sent_body);
+    } else if options.is_empty() {
+        assert_eq!(body[input], sent_body[input]);
+        assert_eq!(body["model"], sent_body["model"]);
+        assert_eq!(body["extra_body"], Json::Object(JsonObject::new()));
     }
     assert_eq!(record["raw_request_api_base"], failed["api_base"]);
-    let Json::Object(headers) = &record["raw_request_headers"] else {
-        panic!("missing raw request headers");
-    };
+    let headers = diagnostics::object(record, "raw_request_headers");
     if input == "input" {
         assert!(headers.is_empty());
     } else if !options.is_empty() {

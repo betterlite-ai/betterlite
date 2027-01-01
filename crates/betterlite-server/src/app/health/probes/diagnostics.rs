@@ -1,6 +1,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::HeaderMap;
+use betterlite_context::non_default_params::names::{
+    EXTRA_BODY_PROVIDERS, is_openai_compatible_provider,
+};
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::operation::text_completion::TextCompletionCallInput;
 use betterlite_http::proxy::handoff::RequestObserver;
@@ -12,6 +15,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::request::is_credential_header;
+use betterlite_openai::text_completion_execution::http::headers::Headers;
 use betterlite_openai::text_completion_execution::{
     CompletionCallAnswer, CompletionExecutor, CompletionSend, failure::CompletionFailure,
     log::TracingCompletionLog,
@@ -19,7 +23,7 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_openai::text_completion_transport::logging::{
     CompletionLogger, PostCallRecord, PreCallRecord, StreamDefaults,
 };
-use betterlite_provider::provider::{Provider, embedding::Adapter};
+use betterlite_provider::provider::Provider;
 use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use betterlite_server_management::health_check_entry::RawRequestRecord;
 use opentelemetry::Context;
@@ -29,22 +33,34 @@ use url::Url;
 use crate::app::inference::router_calls::text_executors::ProviderCall;
 use crate::state::ServerState;
 
+mod arguments;
+
 #[derive(Clone)]
 pub(crate) struct ProbeLog {
     state: Arc<Mutex<LoggingState>>,
     base: String,
-    operation: Operation,
+    headers: JsonObject,
     extra: JsonObject,
-    overrides: Vec<(String, Option<Json>)>,
+    keep_extra_body: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Operation {
-    Embedding,
-    Azure(bool),
-    Bedrock,
-    Chat,
-    Text,
+enum Body {
+    Sdk(JsonObject),
+    Signed,
+    Wire(Vec<(String, Option<Json>)>),
+}
+
+struct Capture {
+    log: ProbeLog,
+    body: Body,
+    target: Option<Url>,
+}
+
+fn protected(headers: &Headers) -> JsonObject {
+    headers
+        .iter()
+        .map(|(name, value)| visible(name, value.0.expose_secret()))
+        .collect()
 }
 
 fn visible(name: &str, value: &str) -> (String, Json) {
@@ -60,39 +76,32 @@ pub(super) fn context(call: &ProviderCall<'_>, endpoint: Option<CompletionEndpoi
     let Some(log) = &call.request.logging else {
         return Context::current();
     };
-    let args = &call.request.args;
-    let adapter = || Adapter::select(&call.row, &call.server.executor.model_cost);
-    let operation = match endpoint {
-        Some(CompletionEndpoint::Text) => Operation::Text,
-        Some(CompletionEndpoint::Chat) => Operation::Chat,
-        None if Provider::slug(&call.row) == "azure" => {
-            Operation::Azure(args.contains_key("azure_ad_token"))
-        }
-        None if matches!(adapter(), Some((Adapter::Bedrock, _))) => Operation::Bedrock,
-        None => Operation::Embedding,
-    };
-    let object = |key: &str| call.fields.get(key)?.as_object();
-    let extra = ["headers", "extra_headers"]
-        .into_iter()
-        .filter_map(object)
-        .flatten()
-        .filter_map(|(name, value)| Some(visible(name, value.as_str()?)))
-        .collect();
+    let provider = Provider::slug(&call.row);
+    let drops = &call.row.drop_policy.additional_drop_params;
+    let keep_extra_body = endpoint.is_some()
+        && (EXTRA_BODY_PROVIDERS.contains(&provider) || is_openai_compatible_provider(provider))
+        && !drops.iter().any(|name| name == "extra_body");
     let mut probe = ProbeLog {
         state: Arc::clone(&log.state),
         base: call.row.api_base.clone(),
-        operation,
-        extra,
-        overrides: Vec::new(),
+        headers: JsonObject::new(),
+        extra: JsonObject::new(),
+        keep_extra_body,
     };
-    if matches!(operation, Operation::Text) {
+    if endpoint == Some(CompletionEndpoint::Text) {
         return Context::current_with_value(probe);
     }
-    for (key, _) in object("extra_body").into_iter().flatten() {
-        let initial = call.fields.get(key).and_then(|_| args.get(key));
-        probe.overrides.push((key.clone(), initial.cloned()));
-    }
-    let observer: Arc<dyn RequestObserver> = Arc::new(probe);
+    let Ok(body) = arguments::resolve(&mut probe, call, provider, endpoint.is_some()) else {
+        tracing::warn!("could not resolve health probe diagnostics");
+        return Context::current();
+    };
+    // Only publish the resolved arguments once the provider call reaches the transport.
+    let capture = Capture {
+        target: Url::parse(&call.row.api_base).ok(),
+        log: probe,
+        body,
+    };
+    let observer: Arc<dyn RequestObserver> = Arc::new(capture);
     Context::current_with_value(observer)
 }
 
@@ -109,11 +118,7 @@ impl ProbeLog {
             .text_transport(deployment, call.request, false, &settings.agent_hosts)
             .await?;
         // CompletionExecutor passes merged header secrets beside the SDK request.
-        self.extra = request
-            .headers
-            .iter()
-            .map(|(name, value)| visible(name, value.0.expose_secret()))
-            .collect();
+        self.extra = protected(&request.headers);
         execution
             .send(CompletionSend {
                 deployment,
@@ -131,17 +136,9 @@ impl ProbeLog {
         mut body: JsonObject,
         headers: &JsonObject,
     ) -> Result<(), ResponseRewriteError> {
-        let mut options = JsonObject::new();
-        for (name, initial) in &self.overrides {
-            if let Some(value) = body.shift_remove(name) {
-                options.insert(name.clone(), value);
-                if let Some(original) = initial {
-                    body.insert(name.clone(), original.clone());
-                }
-            }
-        }
-        if !options.is_empty() {
-            body.insert("extra_body".to_owned(), Json::Object(options));
+        if self.keep_extra_body {
+            body.entry("extra_body".to_owned())
+                .or_insert_with(|| Json::Object(JsonObject::new()));
         }
         let names = body.keys().cloned().collect::<Vec<_>>();
         mask_extra_fields(&mut body, &names)?;
@@ -191,37 +188,52 @@ impl CompletionLogger for ProbeLog {
     }
 }
 
-impl RequestObserver for ProbeLog {
+impl RequestObserver for Capture {
     fn before_send(&self, url: &Url, headers: &HeaderMap, bytes: &[u8]) {
+        let log = &self.log;
         // A credential exchange on another origin must never become the provider record.
-        if Url::parse(&self.base).is_ok_and(|base| base.origin() != url.origin()) {
+        if let Some(base) = &self.target
+            && base.origin() != url.origin()
+        {
             return;
         }
-        let Ok(body) = serde_json::from_slice::<JsonObject>(bytes) else {
-            return;
-        };
-        let mut base = self.base.as_str();
-        let selected = match self.operation {
-            Operation::Bedrock => {
-                base = url.as_str();
-                headers
+        let result = match &self.body {
+            Body::Sdk(body) => log.record(&log.base, body.clone(), &log.headers),
+            Body::Signed => {
+                let Ok(body) = serde_json::from_slice(bytes) else {
+                    return;
+                };
+                let signed = headers
                     .iter()
                     .map(|(name, value)| visible(name.as_str(), value.to_str().unwrap_or(REDACTED)))
-                    .collect()
+                    .collect();
+                log.record(url.as_str(), body, &signed)
             }
-            Operation::Azure(given) => {
-                base = "";
-                let mut token = visible("azure_ad_token", REDACTED);
-                if !given && !headers.contains_key("authorization") {
-                    token.1 = Json::Null;
-                }
-                JsonObject::from([visible("api_key", REDACTED), token])
+            Body::Wire(overrides) => {
+                let Ok(mut body) = serde_json::from_slice(bytes) else {
+                    return;
+                };
+                restore_options(&mut body, overrides);
+                log.record(&log.base, body, &log.headers)
             }
-            Operation::Chat => JsonObject::from([visible("Authorization", REDACTED)]),
-            Operation::Embedding | Operation::Text => JsonObject::new(),
         };
-        if self.record(base, body, &selected).is_err() {
+        if result.is_err() {
             tracing::warn!("could not sanitize health probe request");
         }
+    }
+}
+
+fn restore_options(body: &mut JsonObject, overrides: &[(String, Option<Json>)]) {
+    let mut options = JsonObject::new();
+    for (name, initial) in overrides {
+        if let Some(value) = body.shift_remove(name) {
+            options.insert(name.clone(), value);
+            if let Some(original) = initial {
+                body.insert(name.clone(), original.clone());
+            }
+        }
+    }
+    if !options.is_empty() {
+        body.insert("extra_body".to_owned(), Json::Object(options));
     }
 }
