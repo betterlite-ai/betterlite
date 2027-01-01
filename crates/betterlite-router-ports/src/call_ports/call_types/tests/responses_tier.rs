@@ -9,7 +9,7 @@ use betterlite_sdk::router_call_types::ports::{Executor, Responses as _};
 use betterlite_sdk::router_generic::RouterGeneric;
 use serde_json::from_str;
 
-use super::{ResponsesAdapter, services};
+use super::{Fake, ResponsesAdapter, services};
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::completion_ports::tests::applied::install_applied;
 use crate::completion_ports::tests::routed;
@@ -39,9 +39,12 @@ impl GenericCallExecutor for TierModelFails {
 }
 
 fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
+    let mut tier = entry("tier", "dep-tier", "openai/gpt-4o-mini");
+    tier.litellm_params
+        .insert(String::from("timeout"), from_str("30").unwrap());
     let entries = vec![
         entry("chat", "dep-marker", "openai/gpt-4o"),
-        entry("tier", "dep-tier", "openai/gpt-4o-mini"),
+        tier,
         entry("backup", "dep-backup", "openai/gpt-4.1"),
     ];
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
@@ -65,6 +68,24 @@ fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
             config: fallbacks_adapter(router).config,
         }),
     }
+}
+
+#[tokio::test]
+async fn responses_deployment_timeout_overrides_the_forwarded_marker_timeout() {
+    let adapter = hooked_responses(&tier_hook(None, None));
+    let request = GenericRequest {
+        call_type: String::from("aresponses"),
+        args: from_str(r#"{"model":"chat","input":"hello","timeout":1,"_alias_marker_forwarded_params":["timeout"]}"#).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let outcome = adapter.responses(request, Arc::new(Fake)).await.unwrap();
+    let GenericOutcome::Json(Json::Object(sent)) = outcome else {
+        panic!("expected the arguments the provider received");
+    };
+    assert_eq!(sent["model"], text("openai/gpt-4o-mini"));
+    assert_eq!(sent["timeout"], from_str::<Json>("30.0").unwrap());
+    assert!(!sent.contains_key("_alias_marker_forwarded_params"));
 }
 
 // Router.aresponses shares the metadata its hook stamped with the fallback walk, so the chain configured only for the tier runs
