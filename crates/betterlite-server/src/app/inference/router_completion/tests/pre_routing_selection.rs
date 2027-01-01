@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -30,6 +31,7 @@ use super::{
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::chat_target::tests::delivery;
 use crate::app::inference::router_routing::failure::router_failure;
+use crate::auth_context::testing::caller_through_key_stage;
 use crate::messages_call::MessagesCallError;
 use crate::routes::chat::call_hooks::tests::posted;
 use crate::routing::strategy_registration::start;
@@ -367,6 +369,24 @@ async fn pre_routing_rejection_reaches_the_caller() {
     assert_eq!(failure.status, Some(403));
     assert_eq!(failure.error_type, None);
     assert_eq!(failure.param, None);
+}
+
+#[tokio::test]
+async fn pre_routing_rejection_keeps_the_chat_error_envelope() {
+    let (app, _state) = booted(NOWHERE, "  num_retries: 0\n").await;
+    // A caller without a team fails the member marker's identity check before any database lookup.
+    let caller = caller_through_key_stage(r#"{"user_id":"reader","user_role":"internal_user"}"#);
+    let body = r#"{"model":"member","messages":[{"role":"user","content":"hello"}]}"#;
+    let mut request = posted("/v1/chat/completions", body);
+    request.extensions_mut().insert(caller);
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let reply: Json = serde_json::from_slice(&bytes).unwrap();
+    let error = object_fields(&object_fields(&reply)["error"]);
+    assert_eq!(error["type"], Json::Text(String::from("permission_error")));
+    assert_eq!(error["param"], Json::Null);
+    assert_eq!(error["code"], Json::Text(String::from("403")));
 }
 
 // the failed tier's pick rides back to the walk, so the chain configured for the tier, not the marker, runs
