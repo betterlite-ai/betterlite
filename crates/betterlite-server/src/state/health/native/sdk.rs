@@ -37,7 +37,7 @@ mod tests;
 pub(super) struct SdkProbes(pub(super) Weak<ServerState>);
 
 impl SdkProbes {
-    fn server(&self) -> Result<Arc<ServerState>, HealthProbeError> {
+    pub(super) fn server(&self) -> Result<Arc<ServerState>, HealthProbeError> {
         self.0
             .upgrade()
             .ok_or_else(|| unclassified(Unavailable("SDK")))

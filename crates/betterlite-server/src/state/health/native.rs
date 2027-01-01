@@ -127,15 +127,14 @@ fn backend(
         BuildError::Prices
     })?;
     let probes = Arc::new(sdk::SdkProbes(Arc::downgrade(server)));
-    let images = Arc::new(images::Images::from(server));
     Ok(NativeHealthBackend {
         chat: Arc::clone(&completion.completion.parts.async_target),
         completion: Arc::new(deferred::UnavailableProbe),
         embedding: Arc::new(deferred::UnavailableProbe),
         audio_speech: Arc::<sdk::SdkProbes>::clone(&probes),
         audio_transcription: Arc::<sdk::SdkProbes>::clone(&probes),
-        image_generation: Arc::<images::Images>::clone(&images),
-        image_edit: images,
+        image_generation: Arc::<sdk::SdkProbes>::clone(&probes),
+        image_edit: Arc::<sdk::SdkProbes>::clone(&probes),
         batch: Arc::<sdk::SdkProbes>::clone(&probes),
         rerank: Arc::<sdk::SdkProbes>::clone(&probes),
         responses: Arc::<sdk::SdkProbes>::clone(&probes),

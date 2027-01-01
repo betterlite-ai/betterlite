@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::Router;
 use betterlite_config::types::Config;
 use betterlite_db::health_check_rows::HealthCheckRows;
+use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_server_management::health_cycle::ports::ProviderHealth;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
 
@@ -10,8 +11,8 @@ use crate::health_access_and_connections::visibility::HealthRouter;
 use crate::health_shared::results::HealthResultsCache;
 use crate::health_status_routes;
 use crate::health_status_routes::state::{
-    DetailVisibility, HealthCheckSource, HealthCycleState, HealthStatusState, SkipDisabledModels,
-    SystemRandom,
+    CycleCatalog, DetailVisibility, HealthCheckSource, HealthCycleState, HealthStatusState,
+    SkipDisabledModels, SystemRandom,
 };
 use crate::state::ServerState;
 use crate::state::shared::Shared;
@@ -59,19 +60,26 @@ fn health_status(
     let shared = &server.shared;
     let settings = &server.config.sections.health_check_settings;
     let policy = &server.config.sections.health_probe_policy;
-    let router = shared
-        .router
-        .get()
-        .map(|installed| -> Arc<dyn HealthRouter> { installed });
-    let deployments = router
-        .as_ref()
-        .and_then(|installed| installed.get_model_list(None, None).ok())
-        .map(Arc::new);
+    let installed = shared.router.get();
+    let (deployments, catalog) = installed.as_ref().map_or((None, None), |live| {
+        let snapshot = live.catalog_snapshot();
+        let indexes = live.indexes_snapshot();
+        let rows = Arc::new(snapshot.models.clone());
+        let inference = Arc::clone(live);
+        let cycle_catalog = CycleCatalog {
+            handle: Arc::new(CatalogHandle::new(snapshot)),
+            aliases: Arc::new(indexes.aliases.clone()),
+            routing_groups: Arc::new(indexes.routing_groups.clone()),
+            inferred_provider: Arc::new(move |model: &str| (inference.inferred)(model)),
+        };
+        (Some(rows), Some(cycle_catalog))
+    });
+    let router = installed.map(|live| -> Arc<dyn HealthRouter> { live });
     let cycle = HealthCycleState {
         provider,
         models: Arc::clone(&shared.model_cost.load().catalog),
         policy: policy.clone(),
-        catalog: None,
+        catalog,
         random: Arc::new(SystemRandom),
     };
     HealthStatusState {

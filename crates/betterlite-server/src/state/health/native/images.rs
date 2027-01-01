@@ -1,4 +1,4 @@
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_core::dispatch::error::DispatchError;
@@ -20,59 +20,34 @@ use betterlite_server_ops::health_native_backend::seams::{
 };
 use secrecy::SecretString;
 
-use crate::api::image_routes::{ImageCalls, operations::GenerationSetup};
-use crate::api::rerank_routes::direct::environment;
+use crate::api::image_routes::ImageCalls;
 use crate::app::inference::completion_target::Client;
+use crate::app::inference::router_calls::router_calls;
 use crate::state::ServerState;
 
-use super::{Unavailable, json_reply, status_failure, unclassified};
+use super::sdk::SdkProbes;
+use super::{json_reply, status_failure, unclassified};
 
 mod tests;
 
-pub(super) struct Images {
-    server: Weak<ServerState>,
-    calls: ImageCalls,
-}
-
-impl From<&Arc<ServerState>> for Images {
-    fn from(server: &Arc<ServerState>) -> Self {
-        Self {
-            server: Arc::downgrade(server),
-            calls: ImageCalls {
-                executor: Arc::clone(&server.executor),
-                generation: GenerationSetup::new(
-                    &server.config,
-                    environment(server),
-                    server.shared.live_secrets.clone(),
-                    server.shared.aws_credentials.clone(),
-                ),
-            },
-        }
-    }
-}
-
-impl Images {
-    fn deployment(
-        &self,
-        fields: &JsonObject,
-        key: Option<&SecretString>,
-    ) -> Result<ChatDeployment, HealthProbeError> {
-        let server = self
-            .server
-            .upgrade()
-            .ok_or_else(|| unclassified(Unavailable("image")))?;
-        let calls = server.chat_calls().map_err(unclassified)?;
-        let client = Client::over_calls(&server, calls);
-        client
-            .deployment(&ProviderLookup {
-                model: text(fields, "model")
-                    .ok_or_else(|| unclassified(field_error("model", "text")))?,
-                api_key: key,
-                api_base: text(fields, "api_base"),
-                custom_llm_provider: text(fields, "custom_llm_provider"),
-            })
-            .map_err(unclassified)
-    }
+fn image_parts(
+    server: &Arc<ServerState>,
+    fields: &JsonObject,
+    key: Option<&SecretString>,
+) -> Result<(ChatDeployment, Arc<ImageCalls>), HealthProbeError> {
+    let chat = server.chat_calls().map_err(unclassified)?;
+    let client = Client::over_calls(server, chat);
+    let deployment = client
+        .deployment(&ProviderLookup {
+            model: text(fields, "model")
+                .ok_or_else(|| unclassified(field_error("model", "text")))?,
+            api_key: key,
+            api_base: text(fields, "api_base"),
+            custom_llm_provider: text(fields, "custom_llm_provider"),
+        })
+        .map_err(unclassified)?;
+    let calls = router_calls(server).map_err(unclassified)?;
+    Ok((deployment, Arc::clone(&calls.images.provider.calls)))
 }
 
 fn image_reply(
@@ -84,14 +59,15 @@ fn image_reply(
 }
 
 #[async_trait]
-impl ImageGenerationProbeCall for Images {
+impl ImageGenerationProbeCall for SdkProbes {
     async fn generate(&self, mut call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
         let Some(Json::Text(prompt)) = call.parameters.shift_remove("prompt") else {
             return Err(unclassified(field_error("prompt", "text")));
         };
-        let deployment = self.deployment(&call.parameters, call.api_key.as_ref())?;
+        let (deployment, calls) =
+            image_parts(&self.server()?, &call.parameters, call.api_key.as_ref())?;
         image_reply(
-            self.calls
+            calls
                 .generate(deployment, &prompt, &call.parameters)
                 .await
                 .map(|response| response.body),
@@ -100,9 +76,10 @@ impl ImageGenerationProbeCall for Images {
 }
 
 #[async_trait]
-impl ImageEditProbeCall for Images {
+impl ImageEditProbeCall for SdkProbes {
     async fn edit(&self, call: ImageEditCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let deployment = self.deployment(&call.parameters, call.api_key.as_ref())?;
+        let (deployment, calls) =
+            image_parts(&self.server()?, &call.parameters, call.api_key.as_ref())?;
         let uploads = [ImageEditFile {
             content: call.image,
             name: None,
@@ -111,8 +88,7 @@ impl ImageEditProbeCall for Images {
             image: Some(&uploads),
             mask: None,
         };
-        let response = self
-            .calls
+        let response = calls
             .edit(deployment, Some(call.prompt), files, &call.parameters)
             .await;
         image_reply(response.map(|result| result.body))

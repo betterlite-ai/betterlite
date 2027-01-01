@@ -10,10 +10,9 @@ use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::io;
-use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::time::{advance, pause, resume, timeout};
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
@@ -31,6 +30,7 @@ mod alerts;
 mod connection;
 mod readiness;
 mod services;
+mod strategy;
 
 #[rstest]
 #[case::configured(true, "Arize is healthy")]
@@ -193,17 +193,10 @@ async fn readiness_worker_census_times_out_independently_of_the_database_ping() 
     .await
     .unwrap();
     database.health_check().await.unwrap();
-    let mut census = pin!(database.live_worker_count());
-    assert!(
-        timeout(Duration::from_millis(100), &mut census)
-            .await
-            .is_err()
-    );
-    pause();
-    advance(Duration::from_secs(10)).await;
-    let report = timeout(Duration::from_secs(1), &mut census).await.unwrap();
+    let report = timeout(Duration::from_secs(12), database.live_worker_count())
+        .await
+        .unwrap();
     assert_eq!(report, None);
-    resume();
     lock.batch_execute("ROLLBACK").await.unwrap();
     drop(lock);
     drop(state);

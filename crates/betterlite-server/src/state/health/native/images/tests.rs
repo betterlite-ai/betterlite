@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http_fixture::reply::reply;
@@ -10,7 +11,7 @@ use betterlite_server_management::health_probe_modes::calls::ProbeCall;
 use betterlite_server_ops::health_native_backend::seams::ImageGenerationProbeCall as _;
 use secrecy::SecretString;
 
-use super::Images;
+use super::SdkProbes;
 use crate::routes::tests::{empty_config, state_for};
 
 #[tokio::test]
@@ -33,7 +34,7 @@ async fn generation_sends_the_health_prompt_to_the_provider() {
         ),
         ("prompt".to_owned(), Json::Text("health prompt".to_owned())),
     ]);
-    Images::from(&server)
+    SdkProbes(Arc::downgrade(&server))
         .generate(ProbeCall {
             parameters,
             api_key: Some(SecretString::from("fixture-key")),

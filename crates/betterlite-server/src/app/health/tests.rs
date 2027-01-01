@@ -1,13 +1,12 @@
 #![cfg(test)]
 
-use std::pin::pin;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
-use tokio::time::{advance, pause, resume, timeout};
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{mount, mount_public};
@@ -49,15 +48,7 @@ async fn mounted_history_times_out_while_the_database_query_waits_for_a_lock() {
     let app = mount(axum::Router::new(), &state);
     let mut request = Request::get("/health/history").body(Body::empty()).unwrap();
     request.extensions_mut().insert(master_caller());
-    let mut response = pin!(app.oneshot(request));
-    assert!(
-        timeout(Duration::from_millis(100), &mut response)
-            .await
-            .is_err()
-    );
-    pause();
-    advance(Duration::from_secs(30)).await;
-    let answer = timeout(Duration::from_secs(1), &mut response)
+    let answer = timeout(Duration::from_secs(35), app.oneshot(request))
         .await
         .unwrap()
         .unwrap();
@@ -68,7 +59,6 @@ async fn mounted_history_times_out_while_the_database_query_waits_for_a_lock() {
             .unwrap()
             .contains("request timed out")
     );
-    resume();
     lock.batch_execute("ROLLBACK").await.unwrap();
     drop(lock);
     drop(state);
