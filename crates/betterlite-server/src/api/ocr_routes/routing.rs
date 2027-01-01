@@ -16,7 +16,7 @@ use super::failure::RouteError;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::ocr_wiring::call::{Source, execute};
-use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -107,6 +107,24 @@ pub(super) async fn route(
     {
         document.insert("file".to_owned(), JsonValue::String(guard.key.clone()));
     }
+    let outcome = call_steps(server, key, upload, &calls)
+        .call(data, auth_is_proxy_admin(key), Some(logging))
+        .await
+        .map_err(|error| {
+            LlmApiFailure::from(RouteCallError {
+                route_type: ROUTE_TYPE,
+                error,
+            })
+        })?;
+    response(outcome)
+}
+
+fn call_steps(
+    server: &Arc<ServerState>,
+    key: &UserAPIKeyAuth,
+    upload: Option<OcrDocumentInput>,
+    calls: &RouterCalls,
+) -> MessagesCallSteps {
     let shared = &server.shared;
     let dispatch: Arc<dyn MessagesDispatch> = Arc::new(Direct {
         server: Arc::clone(server),
@@ -117,7 +135,7 @@ pub(super) async fn route(
         key: Some(key.clone()),
         bridge: Arc::clone(&dispatch),
     };
-    let steps = MessagesCallSteps::new(
+    MessagesCallSteps::new(
         ROUTE_TYPE,
         MessagesCallParts {
             dispatch,
@@ -126,17 +144,7 @@ pub(super) async fn route(
             mock: server.config.sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
         },
-    );
-    let outcome = steps
-        .call(data, auth_is_proxy_admin(key), Some(logging))
-        .await
-        .map_err(|error| {
-            LlmApiFailure::from(RouteCallError {
-                route_type: ROUTE_TYPE,
-                error,
-            })
-        })?;
-    response(outcome)
+    )
 }
 
 fn response(outcome: MessagesOutcome) -> Result<Routed, LlmApiFailure> {
