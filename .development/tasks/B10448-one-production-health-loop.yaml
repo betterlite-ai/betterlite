@@ -70,6 +70,8 @@ description: >-
   stores/tests/deadlines.rs.
 scope:
   paths:
+    - "crates/betterlite-server/src/state/health/native/deferred/tests.rs"
+    - "crates/betterlite-server/src/state/health/native/deferred.rs"
     - "crates/betterlite/src/startup_checks/stores/tests.rs"
     - "crates/betterlite/src/lifespan/tests/failure_alerts.rs"
     - "crates/betterlite-server/src/state.rs"
