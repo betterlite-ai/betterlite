@@ -1,0 +1,4 @@
+task: B10703
+deviations:
+  - {what: "The gateway and the standalone text SDK refuse a text request whose additional_drop_params, allowed_openai_params or provider_specific_header holds more than 256 entries or 64 KiB of decoded text, with a 400 that names the field, before any call hook, typed decode or provider call.", why: "LiteLLM copies and loops over these caller lists without a bound, so one request can make the proxy hold and walk an unbounded collection. Scopes count unmatched entries, and a repeated key adds to the same count, because each one is still read. An auth failure on such a request hands its failure hook an empty body, as LiteLLM does for a body it can't parse, so the oversized bytes are never decoded.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_provider_specific_headers.py#L28-L37"}
+kept_bugs: []

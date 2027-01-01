@@ -43,6 +43,7 @@ use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME
 use crate::routing::routing_budgets::logger::register_budget_logger;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::names::InterceptionName;
+use crate::state::shared::Shared;
 
 pub(crate) mod tests;
 
@@ -168,15 +169,19 @@ pub(crate) fn success_inputs(state: &ServerState) -> Result<SuccessInputs, Succe
                 usize::try_from(config.sections.prompt_affinity.maximum_base64_length).unwrap_or(0),
             )
             .map_err(|source| SuccessInputsError::Truncator { source })?,
-            privacy: Arc::new(LivePrivacy {
-                overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
-                startup: config.sections.logging_privacy,
-                environment: state.shared.environment.clone(),
-            }),
+            privacy: live_privacy(config, &state.shared),
         },
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),
         cost: None,
+    })
+}
+
+pub(crate) fn live_privacy(config: &Config, shared: &Shared) -> Arc<dyn PrivacySource> {
+    Arc::new(LivePrivacy {
+        overrides: Arc::clone(&shared.config_sync.runtime_overrides),
+        startup: config.sections.logging_privacy,
+        environment: shared.environment.clone(),
     })
 }
 
