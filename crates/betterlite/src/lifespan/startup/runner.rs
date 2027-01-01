@@ -272,7 +272,6 @@ async fn runtime(
     } else {
         startup.general_settings_store(config)
     };
-    startup.background_health_checks(database, config).await?;
     startup.adaptive_router_flusher().await?;
     let env = &runner.inputs.environment;
     let configured_refresh = startup.router_refresh(config, env).await?;

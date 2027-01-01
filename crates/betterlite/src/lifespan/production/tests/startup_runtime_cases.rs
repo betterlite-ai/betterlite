@@ -1,31 +1,20 @@
 use std::collections::BTreeMap;
 use std::env::current_dir;
 use std::sync::Arc;
-use std::time::Duration;
 
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
 use betterlite_config::types::Config;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use betterlite_router_ports::proxy_router::parts::RouterParts;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server::app::admin::roi::RoiSlot;
-use betterlite_server::health_shared::results::HealthResultsCache;
-use betterlite_server::health_status_routes::state::HealthResultsSource as _;
-use betterlite_server::proxy_router::handle::RouterHandle;
 use tokio::fs::{create_dir_all, write};
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::yield_now;
-use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use super::doubles::{StaticDeployments, deployment_spec, test_shutdown};
+use super::doubles::test_shutdown;
 use super::support::{
-    FailingTuning, OkTuning, background_health_check_config, close_opened,
-    config_with_general_document, detached_startup, empty_handle, empty_resources, environment_map,
-    job_inputs, load_config, noop_job, open_fixture, query_value, scheduler,
+    FailingTuning, OkTuning, config_with_general_document, detached_startup, environment_map,
+    job_inputs, load_config, noop_job, scheduler,
 };
 use crate::background_jobs::{
     MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh, PROXY_WORKER_HEARTBEAT_JOB_ID,
@@ -33,126 +22,6 @@ use crate::background_jobs::{
 use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
-
-async fn stop_health(startup: &ProductionStartup) {
-    startup.health_cancel().cancel();
-    assert!(startup.health_cancel().is_cancelled());
-    let tasks = startup.tasks();
-    tasks.close();
-    tasks.wait().await;
-}
-
-async fn wait_for_unhealthy(results: &HealthResultsCache) {
-    timeout(Duration::from_secs(10), async {
-        loop {
-            if results.snapshot().unhealthy_count == 1 {
-                return;
-            }
-            yield_now().await;
-        }
-    })
-    .await
-    .expect("the health cycle publishes its results");
-}
-
-fn live_router_startup(model_id: &str) -> (ProductionStartup, Arc<HealthResultsCache>) {
-    let source = format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: {model_id}\n"
-    );
-    let config = load_config(&source, &[]);
-    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    let router = ProxyRouter::build(parts).expect("the health router builds");
-    let startup = detached_startup();
-    let results = Arc::new(HealthResultsCache::default());
-    let mut resources = empty_resources();
-    resources.router = Some(Arc::new(RouterHandle::new(Some(router))));
-    resources.health_results = Some(Arc::clone(&results));
-    startup.install_resources(resources);
-    (startup, results)
-}
-
-#[tokio::test]
-async fn background_health_checks_spawn_only_when_enabled() {
-    let startup = detached_startup();
-    let handle = empty_handle();
-    startup
-        .background_health_checks(Some(&handle), &load_config("", &[]))
-        .await
-        .unwrap();
-    assert!(startup.tasks().is_empty());
-    let enabled = background_health_check_config();
-    startup
-        .background_health_checks(None, &enabled)
-        .await
-        .unwrap();
-    assert!(!startup.tasks().is_empty());
-    stop_health(&startup).await;
-    let with_database = detached_startup();
-    with_database
-        .background_health_checks(Some(&handle), &enabled)
-        .await
-        .unwrap();
-    assert!(!with_database.tasks().is_empty());
-    stop_health(&with_database).await;
-}
-
-#[tokio::test]
-async fn background_health_checks_probe_live_deployments_without_a_database() {
-    let (startup, results) = live_router_startup("dep-1");
-    startup.install_resources(empty_resources());
-    startup
-        .background_health_checks(None, &background_health_check_config())
-        .await
-        .unwrap();
-    wait_for_unhealthy(&results).await;
-    let snapshot = results.snapshot();
-    assert_eq!(snapshot.unhealthy_count, 1);
-    assert_eq!(snapshot.healthy_count, 0);
-    stop_health(&startup).await;
-}
-
-#[tokio::test]
-async fn background_health_checks_use_an_installed_deployment_source() {
-    let startup = detached_startup();
-    let results = Arc::new(HealthResultsCache::default());
-    let source = Arc::new(StaticDeployments::new(vec![deployment_spec(
-        "gpt-4o",
-        "openai/gpt-4o",
-        "dep-static",
-    )]));
-    let mut resources = empty_resources();
-    resources.health_results = Some(Arc::clone(&results));
-    resources.deployment_source = Some(source);
-    startup.install_resources(resources);
-    startup
-        .background_health_checks(None, &background_health_check_config())
-        .await
-        .unwrap();
-    wait_for_unhealthy(&results).await;
-    assert_eq!(results.snapshot().unhealthy_count, 1);
-    stop_health(&startup).await;
-}
-
-#[tokio::test]
-async fn background_health_checks_persist_results_with_a_database() {
-    let (fixture, opened) = open_fixture().await;
-    let (startup, results) = live_router_startup("dep-db");
-    startup
-        .background_health_checks(Some(&opened.handle), &background_health_check_config())
-        .await
-        .unwrap();
-    wait_for_unhealthy(&results).await;
-    assert_eq!(results.snapshot().unhealthy_count, 1);
-    let count = timeout(
-        Duration::from_secs(10),
-        wait_for_health_rows(&opened.handle.store),
-    )
-    .await
-    .expect("the cycle saves a health check row");
-    assert!(count >= 1);
-    stop_health(&startup).await;
-    close_opened(opened, fixture).await;
-}
 
 #[test]
 fn live_settings_resolve_the_runtime_ui_allowlist() {
@@ -245,21 +114,6 @@ async fn roi_sync_adds_the_refresh_job_to_the_shared_scheduler() {
     let held = locked.lock().await;
     let job = held.get_job("roi_calculator_refresh").unwrap();
     assert_eq!(job.period_seconds, Some(30));
-}
-
-async fn wait_for_health_rows(store: &PostgresStore) -> i64 {
-    loop {
-        let rows: i64 = query_value(
-            store,
-            r#"SELECT count(*)::bigint FROM "LiteLLM_HealthCheckTable" WHERE $1::text IS NOT NULL"#,
-            "health",
-        )
-        .await;
-        if rows >= 1 {
-            return rows;
-        }
-        sleep(Duration::from_millis(10)).await;
-    }
 }
 
 async fn model_info_refresh_builds_or_disables(

@@ -207,13 +207,6 @@ impl StartupSteps for ProductionStartup {
         let settings = super::startup_helpers::general_settings_store(config);
         self.retain_live_settings(settings)
     }
-    fn background_health_checks<'run>(
-        &'run self,
-        db: Option<Db<'run>>,
-        cfg: &'run Config,
-    ) -> StepUnit<'run> {
-        super::health::background_health_checks(self, db, cfg)
-    }
     fn adaptive_router_flusher(&self) -> StepUnit<'_> {
         Box::pin(async { Ok::<(), StepError>(()) })
     }

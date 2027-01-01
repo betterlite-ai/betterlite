@@ -489,14 +489,6 @@ impl StartupSteps for RecordingStartup {
         Box::pin(async { Ok(SettingsStore::from(Section::GeneralSettings)) })
     }
 
-    fn background_health_checks<'run>(
-        &'run self,
-        _database: Option<&'run DatabaseHandle>,
-        _config: &'run Config,
-    ) -> StepFuture<'run, ()> {
-        self.record_step("BackgroundHealthChecks")
-    }
-
     fn adaptive_router_flusher(&self) -> StepFuture<'_, ()> {
         self.record_step("AdaptiveRouterFlusher")
     }

@@ -190,14 +190,6 @@ impl StartupSteps for ReportingStartup {
         self.inner.ui_settings(db, cfg)
     }
 
-    fn background_health_checks<'run>(
-        &'run self,
-        db: Option<&'run DatabaseHandle>,
-        cfg: &'run Config,
-    ) -> StepUnit<'run> {
-        self.inner.background_health_checks(db, cfg)
-    }
-
     fn adaptive_router_flusher(&self) -> StepUnit<'_> {
         self.inner.adaptive_router_flusher()
     }

@@ -9,8 +9,6 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::compatible_models::ModelListCache;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use betterlite_server::health_shared::background::DeploymentSource;
-use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server::spend::runtime::SpendRuntimeSlot;
@@ -28,7 +26,6 @@ use crate::lifespan::error::StepError;
 use self::router::SharedModelListCache;
 
 mod budget;
-mod health;
 mod model_cost;
 mod redis;
 mod roi;
@@ -43,7 +40,6 @@ const VERBOSE_TARGETS: [&str; 3] = ["LiteLLM", "LiteLLM Router", "LiteLLM Proxy"
 const LANGFUSE_FLUSH_MS: u64 = 10_000_u64;
 const GLOBAL_SPEND_DEADLINE_SECONDS: f64 = 5.0_f64;
 const TEAM_BUDGET_DEADLINE_SECONDS: f64 = 5.0_f64;
-const HEALTH_SAVE_DEADLINE_SECONDS: f64 = 5.0_f64;
 const RNG_SEED_ERROR: &str = "the background job scheduler could not be seeded from the OS";
 
 #[derive(Debug, Error)]
@@ -83,8 +79,6 @@ pub struct StartupResources {
     pub cache_usage: Option<Arc<RedisCache>>,
     pub router: Option<Arc<RouterHandle>>,
     pub credentials: Option<CredentialSource>,
-    pub health_results: Option<Arc<HealthResultsCache>>,
-    pub deployment_source: Option<Arc<dyn DeploymentSource>>,
     pub model_list_cache: Option<Arc<dyn ModelListCache>>,
     pub http_client: Option<Arc<ProxiedClient>>,
 }
@@ -93,8 +87,6 @@ struct InstalledResources {
     cache_usage: Option<Arc<RedisCache>>,
     router: Arc<RouterHandle>,
     credentials: CredentialSource,
-    health_results: Arc<HealthResultsCache>,
-    deployment_source: Option<Arc<dyn DeploymentSource>>,
     model_list_cache: Arc<dyn ModelListCache>,
     http_client: Option<Arc<ProxiedClient>>,
 }
@@ -121,8 +113,6 @@ impl ProductionStartup {
             cache_usage: None,
             router: Arc::new(RouterHandle::default()),
             credentials: Arc::new(CredentialSnapshot::default),
-            health_results: Arc::new(HealthResultsCache::default()),
-            deployment_source: None,
             model_list_cache: Arc::new(SharedModelListCache::default()),
             http_client: None,
         };
@@ -156,15 +146,9 @@ impl ProductionStartup {
         if let Some(credentials) = incoming.credentials {
             held.credentials = credentials;
         }
-        if let Some(results) = incoming.health_results {
-            held.health_results = results;
-        }
         if let Some(cache) = incoming.model_list_cache {
             held.model_list_cache = cache;
         }
-        held.deployment_source = incoming
-            .deployment_source
-            .or_else(|| held.deployment_source.take());
         held.http_client = incoming.http_client.or_else(|| held.http_client.take());
     }
     pub(super) fn retain_live_settings(&self, settings: SettingsStore) -> SettingsStore {

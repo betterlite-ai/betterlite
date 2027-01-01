@@ -2,7 +2,6 @@
 
 mod budget_reset;
 mod deadlines;
-mod health;
 mod proxy;
 mod spend;
 mod support;

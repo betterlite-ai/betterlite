@@ -264,11 +264,6 @@ pub trait StartupSteps: Send + Sync {
     fn general_settings_store(&self, _config: &Config) -> SettingsStore {
         SettingsStore::from(Section::GeneralSettings)
     }
-    fn background_health_checks<'run>(
-        &'run self,
-        db: Option<Db<'run>>,
-        cfg: &'run Config,
-    ) -> StepUnit<'run>;
     fn adaptive_router_flusher(&self) -> StepUnit<'_>;
     fn router_refresh<'run>(
         &'run self,

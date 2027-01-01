@@ -535,10 +535,6 @@ pub(super) fn buffer_default_config() -> Config {
     buffer_config(None)
 }
 
-pub(super) fn background_health_check_config() -> Config {
-    load_config("general_settings:\n  background_health_checks: true\n", &[])
-}
-
 pub(super) fn refused_port() -> RefusedPort {
     RefusedPort::bind().unwrap()
 }
