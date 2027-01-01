@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::environment::{
     PROJECT_ID, REGION, SPACE_ID, WATSONX_API_BASE, WATSONX_API_KEY, WATSONX_APIKEY,
@@ -16,14 +18,14 @@ use crate::watsonx_rerank::WatsonxRerankConfig;
 use super::context::{ChatContext, ReplacedCall, handler_call};
 use super::error::EnterpriseError;
 
-const SECRET_NAMES: [&str; 5] = [
+// the names WatsonxEnvironment::from_lookup reads, in its field order
+const NAMES: [&str; 20] = [
+    WATSONX_IAM_URL,
     WX_API_KEY,
     WATSONX_API_KEY,
     WATSONX_APIKEY,
     WATSONX_ZENAPIKEY,
     WATSONX_TOKEN,
-];
-const TEXT_NAMES: [&str; 14] = [
     WATSONX_API_BASE,
     WATSONX_URL,
     WX_URL,
@@ -40,74 +42,17 @@ const TEXT_NAMES: [&str; 14] = [
     SPACE_ID,
 ];
 
-// every name B5970's WatsonxEnvironment carries, read when the call runs
+// every name B5970's WatsonxEnvironment carries, awaited when the call runs and built by the sync reader's one literal
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
-    let iam_url = source.text(WATSONX_IAM_URL).await?;
-    let secrets = read(source, SECRET_NAMES).await?;
-    let texts = read(source, TEXT_NAMES).await?;
-    Ok(named(
-        iam_url,
-        secrets,
-        texts.map(|value| value.map(|secret| secret.expose_secret().to_owned())),
-    ))
-}
-
-async fn read<const N: usize>(
-    source: &EnvironmentSource<'_>,
-    names: [&'static str; N],
-) -> Result<[Option<SecretString>; N], EnterpriseError> {
-    let mut values = [const { None }; N];
-    for (value, name) in values.iter_mut().zip(names) {
-        *value = source.secret(name).await?;
+    let mut answers = BTreeMap::new();
+    for name in NAMES {
+        if let Some(value) = source.text(name).await? {
+            answers.insert(name.to_owned(), value);
+        }
     }
-    Ok(values)
-}
-
-// one literal over every field, so a field added to WatsonxEnvironment stops the build here
-fn named(
-    watsonx_iam_url: Option<String>,
-    [wx_key, watsonx_key, apikey, zen_apikey, token]: [Option<SecretString>; 5],
-    [
-        watsonx_api_base,
-        watsonx_url,
-        wx_url,
-        wml_url,
-        watsonx_project_id,
-        wx_project_id,
-        project_id,
-        watsonx_region,
-        wx_region,
-        region,
-        watsonx_deployment_space_id,
-        watsonx_space_id,
-        wx_space_id,
-        space_id,
-    ]: [Option<String>; 14],
-) -> WatsonxEnvironment {
-    WatsonxEnvironment {
-        watsonx_iam_url,
-        wx_api_key: wx_key,
-        watsonx_api_key: watsonx_key,
-        watsonx_apikey: apikey,
-        watsonx_zenapikey: zen_apikey,
-        watsonx_token: token,
-        watsonx_api_base,
-        watsonx_url,
-        wx_url,
-        wml_url,
-        watsonx_project_id,
-        wx_project_id,
-        project_id,
-        watsonx_region,
-        wx_region,
-        region,
-        watsonx_deployment_space_id,
-        watsonx_space_id,
-        wx_space_id,
-        space_id,
-    }
+    Ok(WatsonxEnvironment::from_lookup(&answers))
 }
 
 // an absent or null value takes the next default, and an explicit text is used as given, empty included
