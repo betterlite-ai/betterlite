@@ -84,7 +84,7 @@ impl Webhook {
         let app = Router::new().fallback(record).with_state(seen.clone());
         let (stop, stopped) = oneshot::channel::<()>();
         let tasks = TaskTracker::new();
-        tasks.spawn(async move {
+        let _server = tasks.spawn(async move {
             axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
                     stopped.await.unwrap_or_default();
@@ -145,7 +145,7 @@ pub(super) fn route_alerts(
     update_values(logging, update).unwrap();
 }
 
-// B4030's producer takes any sender, and the server hands it SlackAlerting.send_alert on the shared runtime
+// B4030's producer over SlackAlerting.send_alert on the server's runtime; no production route hands it this sender yet
 pub(super) struct RuntimeSender {
     pub(super) runtime: Arc<AlertRuntime>,
 }

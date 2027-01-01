@@ -104,3 +104,72 @@ async fn a_tracked_hanging_request_alerts_with_the_reloaded_threshold() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn a_reload_keeps_the_open_digest_and_flushes_it_on_the_new_interval() {
+    let webhook = Webhook::start().await;
+    let state = state_for(&empty_config());
+    let logging = &state.shared.proxy_logging;
+    let url = format!("{}/digest", webhook.base);
+    let daily = [AlertType::DailyReports];
+    route_alerts(logging, daily.to_vec(), &daily, &url);
+    let day_long = ProxyLoggingUpdate {
+        alerting: None,
+        alerting_threshold: None,
+        alert_types: None,
+        alerting_args: None,
+        alert_to_webhook_url: None,
+        alert_type_config: Some(
+            serde_json::from_str(
+                r#"{"daily_reports": {"digest": true, "digest_interval": 86400}}"#,
+            )
+            .unwrap(),
+        ),
+        redis_cache: None,
+    };
+    update_values(logging, day_long).unwrap();
+    let runtime = logging.slack_alerting();
+    let empty = IndexMap::new();
+    let report = Alert {
+        message: "Daily Reports test alert",
+        level: AlertLevel::Low,
+        alert_type: AlertType::DailyReports,
+        alerting_metadata: &empty,
+        user_info: None,
+        request_model: None,
+        api_base: None,
+        kwargs: &empty,
+    };
+    runtime.send_alert(report).await.unwrap();
+    runtime.send_alert(report).await.unwrap();
+    let delivery = runtime.snapshot().delivery;
+    delivery.flush_digest_buckets();
+    assert!(delivery.queue.pending().is_empty());
+    let immediate = ProxyLoggingUpdate {
+        alerting: None,
+        alerting_threshold: None,
+        alert_types: None,
+        alerting_args: None,
+        alert_to_webhook_url: None,
+        alert_type_config: Some(
+            serde_json::from_str(r#"{"daily_reports": {"digest": true, "digest_interval": 0}}"#)
+                .unwrap(),
+        ),
+        redis_cache: None,
+    };
+    update_values(logging, immediate).unwrap();
+    delivery.flush_digest_buckets();
+    let _report = delivery.async_send_batch().await;
+    let posts = webhook.finish(1_usize).await;
+    assert_eq!(posts.len(), 1_usize, "{posts:?}");
+    assert_eq!(posts[0].path, "/digest");
+    let text = &posts[0].text;
+    assert!(
+        text.starts_with("Alert type: `daily_reports` (Digest)\nLevel: `Low`\nStart: `"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\nCount: `2`\n\nMessage: Daily Reports test alert"),
+        "{text}"
+    );
+}
