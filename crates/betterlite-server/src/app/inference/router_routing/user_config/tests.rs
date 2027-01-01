@@ -15,15 +15,18 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_router::router_observations::logged::request_facts;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 
 use super::{refused, user_config_router};
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::response_cache::tests::memory_cache;
 use crate::app::inference::router_calls::audio_executors::{MEDIA_KEY, SPEECH, TRANSCRIPTION};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::state_from;
+use crate::cache_routes::live::LiveCache;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::state::ServerState;
@@ -34,6 +37,7 @@ const UNREACHABLE: &str = "127.0.0.1:1";
 const NO_DEPLOYMENT: &str = "There are no healthy deployments for this model";
 const TEXT_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 const IMAGE_ANSWER: &str = r#"{"created":1,"data":[{"url":"https://example.invalid/cat.png"}]}"#;
+const GEMINI_ANSWER: &str = include_str!("../../google_sdk_call/fixtures/gemini_answer.json");
 const EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
 // config.yaml serves proxy-model and vs-group on the proxy's own host with its own key, and a team-a row whose id is team-row
@@ -271,6 +275,79 @@ async fn a_table_call_selects_the_user_rows_the_caller_may_use(
         .await;
     assert_eq!(answer.is_ok(), served);
     assert_eq!(user_host.finish().is_ok(), served);
+}
+
+// a generic call selects under the caller too: each team sees only its own row, and a key granted one access group only that group's row
+#[rstest]
+#[case::team_a(key(r#"{"team_id":"team-a"}"#), true)]
+#[case::team_b(key(r#"{"team_id":"team-b"}"#), false)]
+#[case::group_a(key(r#"{"models":["group-a"]}"#), true)]
+#[case::group_b(key(r#"{"models":["group-b"]}"#), false)]
+#[tokio::test]
+async fn a_generic_call_selects_the_user_row_the_caller_may_use(
+    #[case] caller: Arc<UserAPIKeyAuth>,
+    #[case] first_row: bool,
+) {
+    let first = serving("application/json", GEMINI_ANSWER);
+    let second = serving("application/json", GEMINI_ANSWER);
+    let state = proxy(UNREACHABLE);
+    let row = |id: &str, owner: &str, group: &str, address: &str| {
+        format!(
+            r#"{{"model_name":"client-model","model_info":{{"id":"{id}","team_id":"{owner}","access_groups":["{group}"]}},"litellm_params":{{"model":"gemini/gemini-2.0-flash","api_key":"user-key","api_base":"http://{address}"}}}}"#
+        )
+    };
+    let config = json(&format!(
+        r#"{{"num_retries":0,"model_list":[{},{}]}}"#,
+        row("user-one", "team-a", "group-a", &first.address.to_string()),
+        row("user-two", "team-b", "group-b", &second.address.to_string())
+    ));
+    let data =
+        map(r#"{"model":"client-model","contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#);
+    user_config_router(&state, Some(caller))
+        .route("agenerate_content", config, data, None)
+        .await
+        .unwrap();
+    assert_eq!(first.finish().is_ok(), first_row);
+    assert_eq!(second.finish().is_ok(), !first_row);
+}
+
+// the lookup runs on the deployment the router picked, so a warmed answer never reaches a caller no user row is open to
+#[tokio::test]
+async fn a_cached_answer_needs_a_row_the_caller_may_use() {
+    let upstream = serving("application/json", ANSWER);
+    let state = proxy(UNREACHABLE);
+    *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
+        cache: memory_cache(),
+        redis: RedisOverrides::default(),
+    });
+    let owned = |team: &str| {
+        json(&format!(
+            r#"{{"cache_responses":true,"model_list":[{{"model_name":"client-model","model_info":{{"id":"user-one","team_id":"{team}"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}"#,
+            upstream.address
+        ))
+    };
+    let router = user_config_router(&state, Some(key(r#"{"team_id":"team-a"}"#)));
+    router
+        .route(
+            "acompletion",
+            owned("team-a"),
+            chat("client-model", false),
+            None,
+        )
+        .await
+        .unwrap();
+    state.shared.cache_writes.wait_idle().await;
+    let refused = router
+        .route(
+            "acompletion",
+            owned("team-b"),
+            chat("client-model", false),
+            None,
+        )
+        .await;
+    let (status, message) = call_failure(refused);
+    assert_ne!(status, 200_u16, "{message}");
+    upstream.finish().unwrap();
 }
 
 #[rstest]

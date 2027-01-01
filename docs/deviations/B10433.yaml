@@ -7,12 +7,4 @@ deviations:
     why: >-
       The value is the client's input, so a malformed one is a 4xx, and no working setup relies on the 500.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L40-L45
-  - what: >-
-      A user_config chat completion whose router has cache_responses on reads and writes the proxy's response cache
-      only when it is not streamed, and it keys the call on the group's first user row. LiteLLM's client decorator
-      also replays and stores streamed answers, and it keys on the deployment the router picked.
-    why: >-
-      The user router's call answers a stream through a port with no cached-stream replay, and the proxy route already
-      keys its own rows on the group's first startup row the same way.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L972-L976
 kept_bugs: []

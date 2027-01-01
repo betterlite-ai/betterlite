@@ -95,20 +95,12 @@ impl UserConfigRouter {
     // Router.acompletion on the user's router
     async fn completion(&self, user: &UserRouter, data: JsonMap, scope: &AttemptScope) -> Routed {
         let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
-        let mut attempt = cache::cache_attempt(&self.state, user, &request, scope).await;
-        if let Some(replayed) = cache::hit(attempt.as_deref_mut()).await {
-            return replayed;
-        }
         let caller = self.caller.as_deref();
-        let call = user
-            .calls
-            .completion
-            .acompletion(request, scope.logging.as_ref(), caller);
+        let completion = cache::cached_completion(&self.state, &user.calls.completion);
+        let call = completion.acompletion(request, scope.logging.as_ref(), caller);
         let answer = Box::pin(call).await.map_err(router_failure)?;
         let tasks = &self.state.shared.http.tracker;
-        let outcome = completion_outcome(answer, tasks, &self.state.redactor)?;
-        cache::store(attempt.as_deref(), &outcome);
-        Ok(outcome)
+        completion_outcome(answer, tasks, &self.state.redactor)
     }
 
     // every other call on the user router's own calls, under this request's caller and logging

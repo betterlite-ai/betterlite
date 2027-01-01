@@ -10,6 +10,7 @@ use axum::Router;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::error::FixtureError;
@@ -320,6 +321,13 @@ async fn a_user_config_request_skips_the_proxy_rows_cache() {
     let upstream = serve(reply("200 OK", &[JSON_TYPE], ANSWER), Duration::ZERO).unwrap();
     let row = deployment("primary", "primary-id", &upstream.address.to_string());
     let (app, state) = booted(&config(&format!("{CLIENT_SIDE}model_list:\n{row}"))).await;
+    let router = &state.shared.router;
+    let construction = RouterConstruction::default();
+    assert!(
+        router
+            .install_from_config(&state.config, true, construction)
+            .unwrap()
+    );
     *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
         cache: memory_cache(),
         redis: RedisOverrides::default(),
@@ -329,6 +337,7 @@ async fn a_user_config_request_skips_the_proxy_rows_cache() {
     state.shared.cache_writes.wait_idle().await;
     // the same request without user_config answers from the warmed cache
     let hit = ask(app.clone(), CHAT).await;
+    assert_eq!(hit.status, StatusCode::OK, "{}", hit.body);
     assert!(
         header(&hit.headers, "x-litellm-cache-key").is_some(),
         "{}",
@@ -341,38 +350,60 @@ async fn a_user_config_request_skips_the_proxy_rows_cache() {
     let _served = upstream.finish().unwrap();
 }
 
-// the user router passes caching=self.cache_responses to every call, so only a router built with it on answers the repeat from the proxy's cache
+// a chat on its own router: settings open its user_config, extra ends the body, and the row is user-one on the host
+fn user_chat(address: &str, settings: &str, extra: &str) -> String {
+    format!(
+        r#"{{"model":"client-model","messages":[{{"role":"user","content":"hi"}}]{extra},"user_config":{{{settings}"model_list":[{{"model_name":"client-model","model_info":{{"id":"user-one"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{address}/v1","api_key":"user-key","timeout":5}}}}]}}}}"#
+    )
+}
+
+// the user router's attempt passes {..deployment, "caching": cache_responses, ..request} to the client decorator, so the flag, the request's own caching and the router defaults all decide the repeat
 #[rstest]
-#[case::cached(true, 1_usize)]
-#[case::uncached(false, 2_usize)]
+#[case::cached([r#""cache_responses":true,"#; 2], "", (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 1_usize, Some(true))]
+#[case::uncached([r#""cache_responses":false,"#; 2], "", (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 2_usize, Some(false))]
+#[case::request_caching([r#""cache_responses":false,"#; 2], r#","caching":true"#, (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 1_usize, Some(true))]
+#[case::new_temperature(
+    [
+        r#""cache_responses":true,"default_litellm_params":{"temperature":0.1},"#,
+        r#""cache_responses":true,"default_litellm_params":{"temperature":0.9},"#,
+    ],
+    "",
+    (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""),
+    2_usize,
+    Some(false)
+)]
+#[case::streamed([r#""cache_responses":true,"#; 2], r#","stream":true"#, (reply("200 OK", &[SSE_TYPE], CHUNKS), "streamed-hi"), 1_usize, None)]
 #[tokio::test]
 async fn a_user_config_request_caches_as_its_router_says(
-    #[case] cache_responses: bool,
+    #[case] settings: [&str; 2],
+    #[case] extra: &str,
+    #[case] answer: (Vec<u8>, &str),
     #[case] calls: usize,
+    #[case] keyed: Option<bool>,
 ) {
-    let upstream = serve_each(vec![reply("200 OK", &[JSON_TYPE], ANSWER); calls]).unwrap();
+    let (served, text) = answer;
+    let upstream = serve_each(vec![served; calls]).unwrap();
     let row = deployment("primary", "primary-id", "127.0.0.1:9");
     let (app, state) = booted(&config(&format!("{CLIENT_SIDE}model_list:\n{row}"))).await;
     *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
         cache: memory_cache(),
         redis: RedisOverrides::default(),
     });
-    let body = format!(
-        r#"{{"model":"client-model","messages":[{{"role":"user","content":"hi"}}],"user_config":{{"cache_responses":{cache_responses},"model_list":[{{"model_name":"client-model","litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key","timeout":5}}}}]}}}}"#,
-        upstream.address
-    );
-    let first = ask(app.clone(), &body).await;
+    let address = upstream.address.to_string();
+    let [first_settings, second_settings] = settings;
+    let first = ask(app.clone(), &user_chat(&address, first_settings, extra)).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     state.shared.cache_writes.wait_idle().await;
-    let second = ask(app, &body).await;
+    let second = ask(app, &user_chat(&address, second_settings, extra)).await;
     assert_eq!(second.status, StatusCode::OK, "{}", second.body);
-    let keyed = header(&second.headers, "x-litellm-cache-key").is_some();
-    assert_eq!(keyed, cache_responses, "{}", second.body);
-    assert!(
-        second.body.contains("\"content\":\"hi\""),
-        "{}",
-        second.body
-    );
+    assert!(second.body.contains(text), "{}", second.body);
+    // the router stamps the picked row on a replayed answer as on a fresh one
+    let model_id = header(&second.headers, "x-litellm-model-id");
+    assert_eq!(model_id, Some("user-one"), "{}", second.body);
+    if let Some(expected) = keyed {
+        let stamped = header(&second.headers, "x-litellm-cache-key").is_some();
+        assert_eq!(stamped, expected, "{}", second.body);
+    }
     assert_eq!(upstream.finish().unwrap().len(), calls);
 }
 

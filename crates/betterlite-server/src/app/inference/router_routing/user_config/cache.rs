@@ -1,111 +1,179 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::batch_create_route::text_of;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
+use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
 
-use super::Routed;
-use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
-use crate::app::inference::response_cache::replay::AnswerShape;
+use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::FormedCall;
 use crate::app::inference::response_cache::{Found, cache_step, stored_chat};
-use crate::app::inference::router_routing::failure::class_failure;
-use crate::app::inference::user_router::UserRouter;
-use crate::messages_call::outcome::MessagesOutcome;
 use crate::state::ServerState;
 
-// the client decorator around the litellm.acompletion the user router calls; cache_responses is off unless the proxy already holds a cache
-pub(super) async fn cache_attempt(
-    state: &ServerState,
-    user: &UserRouter,
-    request: &RequestMap,
-    scope: &AttemptScope,
-) -> Option<Box<CacheAttempt>> {
-    let args = cache_kwargs(user, request)?;
-    let step = cache_step(&state.shared.chat_calls.1, state).await?;
-    step.begin_formed(FormedCall {
-        call_type: CachingSupportedCallType::Acompletion,
-        args: &args,
-        logging: scope
-            .logging
-            .as_ref()
-            .map(|handle| Arc::clone(&handle.state)),
-    })
+// the client decorator around each litellm.acompletion the user router makes, so it runs on the picked deployment's formed kwargs
+struct CachedTarget {
+    inner: Arc<dyn CallTarget>,
+    state: Arc<ServerState>,
 }
 
-// Router._acompletion's kwargs on the group's first user row, as the proxy route keys its own rows: the row's model, the messages, caching, the data, then metadata.model_group
-fn cache_kwargs(user: &UserRouter, request: &RequestMap) -> Option<RequestMap> {
-    let router = user.router.get()?;
-    // a streamed answer is not replayed through this port, so a stream goes upstream uncached (docs/deviations/B10433.yaml)
-    if !router.cache_responses.load(Ordering::SeqCst)
-        || matches!(request.get("stream"), Some(Json::Bool(true)))
-    {
-        return None;
-    }
-    let group = text_of(request, "model")?;
-    let catalog = router.catalog_snapshot();
-    let row = catalog
-        .models
-        .get(*catalog.name_index.get(&group)?.first()?)?;
-    let mut kwargs = RequestMap::new();
-    for name in ["model", "api_base"] {
-        if let Some(value) = row.litellm_params.get(name) {
-            kwargs.insert(name.to_owned(), value.clone());
-        }
-    }
-    let messages = request.get("messages").cloned().unwrap_or(Json::Null);
-    kwargs.insert("messages".to_owned(), messages);
-    kwargs.insert("caching".to_owned(), Json::Bool(true));
-    let fields = request.iter().filter(|(name, _)| name.as_str() != "model");
-    kwargs.extend(fields.map(|(name, value)| (name.clone(), value.clone())));
-    let tagged = (String::from("model_group"), Json::Text(group));
-    match kwargs.get_mut("metadata") {
-        Some(Json::Object(metadata)) => {
-            metadata.insert(tagged.0, tagged.1);
-        }
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-        | None => {
-            kwargs.insert(
-                "metadata".to_owned(),
-                Json::Object(RequestMap::from([tagged])),
-            );
-        }
-    }
-    Some(kwargs)
+#[derive(Clone, Copy)]
+enum Leg<'caller> {
+    Call,
+    For(Option<&'caller UserAPIKeyAuth>),
+    Retry,
 }
 
-// a stored chat answer goes out as the call's message, with the key get_custom_headers stamps as x-litellm-cache-key
-pub(super) async fn hit(lookup: Option<&mut CacheAttempt>) -> Option<Routed> {
-    let Found::Hit { answer, cache_key } = lookup?.found().await else {
-        return None;
-    };
-    let AnswerShape::Body(body) = answer.shape else {
-        return None;
-    };
-    let mut hidden = answer.hidden;
-    hidden.extend(cache_key.map(|key| (String::from("cache_key"), Json::Text(key))));
-    Some(match (converted(body), converted(hidden)) {
-        (Ok(replayed), Ok(stamped)) => Ok(MessagesOutcome::Message {
-            body: replayed,
-            hidden: stamped,
+// the user router's completion with its attempt target under the cache step; every other part is the router's own
+pub(super) fn cached_completion(
+    state: &Arc<ServerState>,
+    completion: &RouterCompletion,
+) -> RouterCompletion {
+    let parts = &completion.parts;
+    let async_target: Arc<dyn CallTarget> = Arc::new(CachedTarget {
+        inner: Arc::clone(&parts.async_target),
+        state: Arc::clone(state),
+    });
+    RouterCompletion {
+        parts: Arc::new(RouterCompletionParts {
+            api_base: Arc::clone(&parts.api_base),
+            routing: Arc::clone(&parts.routing),
+            stamps: Arc::clone(&parts.stamps),
+            fallbacks: Arc::clone(&parts.fallbacks),
+            helpers: Arc::clone(&parts.helpers),
+            streams: Arc::clone(&parts.streams),
+            reasoning: Arc::clone(&parts.reasoning),
+            compaction: Arc::clone(&parts.compaction),
+            scheduler: Arc::clone(&parts.scheduler),
+            metrics: Arc::clone(&parts.metrics),
+            clients: Arc::clone(&parts.clients),
+            prompts: Arc::clone(&parts.prompts),
+            silent: parts.silent.clone(),
+            clock: Arc::clone(&parts.clock),
+            metadata: Arc::clone(&parts.metadata),
+            bridge: Arc::clone(&parts.bridge),
+            async_target,
+            sync_target: Arc::clone(&parts.sync_target),
         }),
-        (Err(class), _) | (_, Err(class)) => Err(class_failure(&class)),
-    })
+        settings: Arc::clone(&completion.settings),
+        counters: Arc::clone(&completion.counters),
+    }
 }
 
-// wrapper_async stores the call's result before the route's post-call hook rewrites it
-pub(super) fn store(attempt: Option<&CacheAttempt>, outcome: &MessagesOutcome) {
-    let (Some(stored), MessagesOutcome::Message { body, .. }) = (attempt, outcome) else {
-        return;
-    };
-    match serde_json::from_value::<JsonObject>(JsonValue::Object(body.clone())) {
-        Ok(kept) => stored.store(&stored_chat(kept)),
-        Err(error) => tracing::warn!(%error, "the answer was not stored in the response cache"),
+#[async_trait]
+impl CallTarget for CachedTarget {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    async fn call(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        self.answered(request, logging, Leg::Call).await
+    }
+
+    async fn call_for(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<CallOutcome, CallError> {
+        self.answered(request, logging, Leg::For(caller)).await
+    }
+
+    async fn retry(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        self.answered(request, logging, Leg::Retry).await
+    }
+}
+
+impl CachedTarget {
+    // wrapper_async: the lookup on the kwargs the router formed (its caching flag, then the request's), the call only on a miss, then the store
+    async fn answered(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        leg: Leg<'_>,
+    ) -> Result<CallOutcome, CallError> {
+        let mut attempt = self.lookup(&request, logging).await;
+        if let Some(lookup) = attempt.as_deref_mut()
+            && let Found::Hit { answer, cache_key } = lookup.found().await
+            && let Some(outcome) = replayed(answer, cache_key)
+        {
+            return Ok(outcome);
+        }
+        let outcome = match leg {
+            Leg::Call => self.inner.call(request, logging).await,
+            Leg::For(caller) => self.inner.call_for(request, logging, caller).await,
+            Leg::Retry => self.inner.retry(request, logging).await,
+        }?;
+        if let Some(stored) = attempt.as_deref_mut() {
+            store(stored, &outcome);
+        }
+        Ok(outcome)
+    }
+
+    async fn lookup(
+        &self,
+        request: &RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Option<Box<CacheAttempt>> {
+        self.state.shared.response_cache.get()?;
+        let step = cache_step(&self.state.shared.chat_calls.1, &self.state).await?;
+        step.begin_formed(FormedCall {
+            call_type: CachingSupportedCallType::Acompletion,
+            args: request,
+            logging: logging.map(|handle| Arc::clone(&handle.state)),
+        })
+    }
+}
+
+// a stored answer as the provider's own outcome, so the router stamps the picked deployment on it; the body carries the key get_custom_headers reads
+fn replayed(answer: CachedAnswer, cache_key: Option<String>) -> Option<CallOutcome> {
+    match answer.shape {
+        AnswerShape::Body(mut body) => {
+            let mut hidden = answer.hidden;
+            hidden.extend(cache_key.map(|key| (String::from("cache_key"), Json::Text(key))));
+            body.insert(String::from("_hidden_params"), Json::Object(hidden));
+            Some(CallOutcome::Response(Json::Object(body)))
+        }
+        AnswerShape::Chunks(chunks) => Some(CallOutcome::ChatStream(ChatStream {
+            model_response: Json::List(chunks.into_iter().map(Json::Object).collect()),
+            json_mode: false,
+            converted_from_mock: false,
+            additional_headers: AdditionalHeaders::new(),
+        })),
+        // only an Anthropic Messages call replays stored events
+        AnswerShape::Events(_) => None,
+    }
+}
+
+// the attempt target hands back a drained stream, so each chunk goes to the stream writer that stores the assembled answer
+fn store(attempt: &mut CacheAttempt, outcome: &CallOutcome) {
+    match outcome {
+        CallOutcome::Response(Json::Object(body)) => attempt.store(&stored_chat(body.clone())),
+        CallOutcome::ChatStream(stream) => {
+            if let Json::List(chunks) = &stream.model_response {
+                for chunk in chunks {
+                    attempt.stream_chunk(chunk.clone());
+                }
+            }
+        }
+        CallOutcome::Response(
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
+        )
+        | CallOutcome::ResponsesStream(_) => {}
     }
 }
