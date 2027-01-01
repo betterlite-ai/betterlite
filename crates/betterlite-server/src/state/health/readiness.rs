@@ -39,9 +39,10 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
     let config = &server.config;
     let shared = server.shared.as_ref();
     let readiness_config = &config.sections.health_readiness;
+    let stalls = Arc::clone(&server.lookup_stalls);
     let db = Arc::new(DbReadiness::new(
         Arc::new(Database::from(shared)),
-        Arc::clone(&server.lookup_stalls),
+        stalls,
         config.sections.database_availability.allow_requests.clone(),
         readiness_config.db_lookup_stall_window_seconds,
         readiness_config.disable_no_redis_warning,

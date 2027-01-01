@@ -6,8 +6,10 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
+use betterlite_auth::auth_read::table::AuthReadError;
 use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
 use betterlite_auth::central_auth_checks::input::{EndUserFetch, UserFetch};
+use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipReadFailure};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -129,6 +131,7 @@ enum Lookup {
     EndUser,
     Project,
     Team,
+    Membership,
     ProxyBudget,
     PermissionReader,
     PermissionWriter,
@@ -152,6 +155,19 @@ async fn stall_lookup(ports: &CentralPorts, lookup: Lookup) {
     match lookup {
         Lookup::PermissionReader => stall_permission(ports, false).await,
         Lookup::PermissionWriter => stall_permission(ports, true).await,
+        Lookup::Membership => {
+            let memberships = ports.member_checks.memberships.as_ref().unwrap();
+            let error = memberships
+                .team_membership("stalled-user", "stalled-team")
+                .await
+                .unwrap_err();
+            let MembershipLoadError::Shared(shared) = error else {
+                panic!("expected the shared membership lookup to fail")
+            };
+            assert!(
+                matches!(shared.as_ref(), MembershipLoadError::Read(MembershipReadFailure::Table { source }) if matches!(source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_))))
+            );
+        }
         Lookup::Team => {
             let result = ports.fetches.team("stalled-team").await;
             assert!(matches!(result, Err(TeamSlotFailure::Lookup(_))));
@@ -191,6 +207,8 @@ async fn stall_lookup(ports: &CentralPorts, lookup: Lookup) {
 #[case::user(Lookup::User, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::end_user(Lookup::EndUser, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::project(Lookup::Project, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::membership(Lookup::Membership, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::membership_allowed(Lookup::Membership, true, StatusCode::OK)]
 #[case::team(Lookup::Team, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::team_allowed(Lookup::Team, true, StatusCode::OK)]
 #[case::proxy_budget(Lookup::ProxyBudget, false, StatusCode::SERVICE_UNAVAILABLE)]
@@ -223,7 +241,7 @@ async fn readiness_reports_central_lookup_deadlines_after_a_successful_ping(
     let held = fixture.pool.session().await.unwrap();
     held.batch_execute(
         r#"BEGIN; LOCK TABLE "LiteLLM_UserTable", "LiteLLM_EndUserTable", "LiteLLM_ProjectTable",
-        "LiteLLM_TeamTable", "LiteLLM_ObjectPermissionTable" IN ACCESS EXCLUSIVE MODE"#,
+        "LiteLLM_TeamTable", "LiteLLM_TeamMembership", "LiteLLM_ObjectPermissionTable" IN ACCESS EXCLUSIVE MODE"#,
     )
     .await
     .unwrap();
