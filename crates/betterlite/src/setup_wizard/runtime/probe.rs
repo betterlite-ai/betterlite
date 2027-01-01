@@ -14,13 +14,16 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, ResolvedModel, resolve};
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::{
     MockSettings,
     deployment::{ChatDeployment, OpenAiDefaults},
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::{
+    AnthropicRuntime, CapabilityCatalogs, RuntimeCatalogs, beta_config,
+};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
@@ -79,9 +82,12 @@ impl NativeCheck {
     }
     async fn check_key(&self, model: &str, key: &SecretString) -> Option<bool> {
         let (config, environment, provider) = self.configured(model, key)?;
-        let catalog = BundledCatalog::default().get();
-        let (deployment, resolved) = deployment(&config, &environment, &catalog, model)?;
-        let calls = calls(&config, environment, &catalog, provider)?;
+        let snapshot = Arc::new(CatalogSnapshot::bundled(
+            &mut BundledCatalog::default(),
+            CatalogProvenance::default(),
+        ));
+        let (deployment, resolved) = deployment(&config, &environment, &snapshot.catalog, model)?;
+        let calls = calls(&config, environment, snapshot, provider)?;
         let client = calls.client.clone();
         let ports = Ports { resolved };
         let bridge = ModelBridgeFacts {
@@ -104,22 +110,27 @@ impl NativeCheck {
 fn calls(
     config: &Config,
     environment: BTreeMap<String, String>,
-    catalog: &Arc<ModelCatalog>,
+    snapshot: Arc<CatalogSnapshot>,
     provider: ProviderId,
 ) -> Option<Calls> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).ok()?;
     let client = ProxiedClient::outbound(&Arc::new(policy)).ok()?;
+    let completion_catalog = CompletionCatalog::new(&snapshot.catalog);
     let anthropic = if provider == ProviderId::Anthropic {
         // the wizard has no secret manager, so every name reads the map it already holds
         let secrets = LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::new(AsyncMutex::new(environment.clone())),
         };
+        let capabilities = Arc::new(CapabilityCatalogs::from(Arc::clone(&snapshot)));
         Some(Arc::new(
             AnthropicRuntime::new(
                 config,
                 &client,
-                Arc::clone(catalog),
+                RuntimeCatalogs {
+                    model_cost: Arc::new(CatalogStore::from(snapshot)),
+                    capabilities,
+                },
                 Arc::new(beta_config(config, &client)),
                 secrets,
             )
@@ -128,7 +139,6 @@ fn calls(
     } else {
         None
     };
-    let completion_catalog = CompletionCatalog::new(catalog);
     let calls = Calls {
         client,
         composition: Arc::new(Composition::from_environment(environment)),

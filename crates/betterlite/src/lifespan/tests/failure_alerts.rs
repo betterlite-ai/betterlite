@@ -12,6 +12,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use rust_decimal::Decimal;
@@ -32,7 +33,7 @@ use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, StartupSteps, StepFuture,
     StepResult, StepUnit, TracingSession, UsageRedisInputs,
 };
-use crate::lifespan::run_proxy;
+use crate::lifespan::{ProxyLifespanInputs, run_proxy};
 use crate::startup_checks::database_steps::OpenDatabase;
 use crate::verbose_levels::LevelPlan;
 
@@ -234,7 +235,11 @@ async fn the_reporter_database_setup_gets_already_alerts_with_the_configured_ale
     };
     prepared.inputs.startup = Arc::new(startup);
     let (logs, _guard) = capture_logs();
-    let result = Box::pin(run_proxy(prepared.inputs)).await;
+    let result = Box::pin(run_proxy(ProxyLifespanInputs {
+        lifecycle: prepared.inputs,
+        listener: ListenerOptions::default(),
+    }))
+    .await;
     let logged = wait_for_sentry_missing(&logs).await;
     result.unwrap();
     let entries = prepared.log.entries();

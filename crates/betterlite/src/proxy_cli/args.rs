@@ -105,13 +105,16 @@ pub struct Cli {
     pub skip_server_startup: u8,
     #[arg(long, action = ArgAction::Count)]
     pub reload: u8,
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     pub keepalive_timeout: Option<i64>,
     #[arg(long)]
     pub timeout_worker_healthcheck: Option<i64>,
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     pub max_requests_before_restart: Option<i64>,
-    #[arg(long = "max_requests_before_restart_jitter")]
+    #[arg(
+        long = "max_requests_before_restart_jitter",
+        allow_negative_numbers = true
+    )]
     pub max_requests_jitter: Option<i64>,
     #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
     pub limit_concurrency: Option<i64>,

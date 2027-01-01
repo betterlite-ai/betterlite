@@ -31,6 +31,59 @@ fn money(text: &str) -> Decimal {
 }
 
 #[test]
+fn configured_image_rates() {
+    let source = "
+model_list:
+  - model_name: plain
+  - model_name: images
+    model_info:
+      input_cost_per_image: 0.02
+      output_cost_per_image: os.environ/IMAGE_PRICE
+      input_cost_per_pixel: 0.000001
+      output_cost_per_pixel: 0.000002
+      input_cost_per_image_token: 0.000003
+      output_cost_per_image_token: 0.000004
+      output_cost_per_image_512: 0.05
+      output_cost_per_image_1024: 0.10
+      output_cost_per_image_1536: 0.15
+  - model_name: free
+    model_info: {output_cost_per_image: 0.16}
+    litellm_params: {output_cost_per_image: 0}
+";
+    let price = "0.1600000000000000001";
+    let loaded = settings(source, &[("IMAGE_PRICE", price)]).unwrap();
+    assert_eq!(loaded.deployments[1], DeploymentPricing::default());
+    let configured = |index| loaded.configured_prices(index, None).unwrap().params;
+    assert_eq!(configured(0), DeploymentPricing::default());
+    let image = configured(1);
+    assert_eq!(image.input_image, Some(money("0.02")));
+    assert_eq!(image.output_image, Some(money(price)));
+    assert_eq!(image.input_pixel, Some(money("0.000001")));
+    assert_eq!(image.output_pixel, Some(money("0.000002")));
+    assert_eq!(image.input_image_token, Some(money("0.000003")));
+    assert_eq!(image.output_image_token, Some(money("0.000004")));
+    assert_eq!(image.output_image_512, Some(money("0.05")));
+    assert_eq!(image.output_image_1024, Some(money("0.10")));
+    assert_eq!(image.output_image_1536, Some(money("0.15")));
+    assert_eq!(configured(2).output_image, Some(Decimal::ZERO));
+}
+
+#[rstest]
+#[case::text("output_cost_per_image", "expensive")]
+#[case::list("output_cost_per_image_1024", "[1]")]
+#[case::object("input_cost_per_pixel", "{rate: 1}")]
+fn invalid_image_rate(#[case] key: &str, #[case] value: &str) {
+    let source = format!(
+        "model_list:\n  - model_name: plain\n  - model_name: images\n    model_info: {{{key}: {value}}}\n"
+    );
+    let error = settings(&source, &[]).unwrap_err();
+    let ConfigError::InvalidScalar { path, .. } = error else {
+        panic!("expected an invalid price, got {error:?}");
+    };
+    assert_eq!(path, format!("model_list.1.model_info.{key}"));
+}
+
+#[test]
 fn reads_each_deployments_prices_in_file_order() {
     let source = "\
 model_list:

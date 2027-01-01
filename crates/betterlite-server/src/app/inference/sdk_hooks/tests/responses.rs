@@ -87,7 +87,7 @@ async fn responses_hook_error_answers_without_a_send() {
         exchange.body
     );
     assert!(exchange.sent.is_empty(), "{}", exchange.sent);
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 0);
+    assert!(hook.failures.lock().unwrap().is_empty());
     drain_tasks(&state).await;
 }
 
@@ -104,7 +104,7 @@ async fn responses_failure_hook_keeps_the_upstream_error() {
         exchange.body
     );
     assert!(exchange.body.contains("bad tool"), "{}", exchange.body);
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
+    assert_eq!(hook.failures.lock().unwrap().len(), 1);
     drain_tasks(&state).await;
 }
 

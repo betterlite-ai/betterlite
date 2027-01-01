@@ -48,6 +48,7 @@ enum MapError {
 pub(super) struct Context<'context> {
     pub(super) catalog: &'context CatalogCapabilities,
     pub(super) hosted: &'context HostedSettings,
+    pub(super) models: &'context ModelCatalog,
     pub(super) deployment: &'context Deployment,
 }
 
@@ -68,8 +69,7 @@ pub(super) fn optional_params(
     context: Context<'_>,
 ) -> Result<Object, OperationError> {
     let model = context.deployment.model.as_str();
-    let names =
-        |target: &str| supported(platform, target, context.catalog, &context.hosted.catalog);
+    let names = |target: &str| supported(platform, target, context.catalog, context.models);
     let deployment_names = names(model)?;
     let hint = request
         .passthrough
@@ -159,7 +159,7 @@ fn mapped(
                 optional_params: &optional,
                 config: &openai,
                 catalog: context.catalog,
-                capabilities: &*context.hosted.catalog,
+                capabilities: context.models,
                 drop_params: call_drop,
             })
             .map_err(|error| map_error(&MapError::Groq(error)))?;
@@ -234,7 +234,7 @@ fn map_fireworks(
     context: &Context<'_>,
     optional: &mut OpenAiObject,
 ) -> Result<(), OperationError> {
-    let mut capabilities = &*context.hosted.catalog;
+    let mut capabilities = context.models;
     let fireworks = FireworksCatalog::new();
     let pairs = standard
         .iter()
@@ -270,7 +270,7 @@ impl Context<'_> {
                         request: call_drop,
                     },
                 },
-                &*self.hosted.catalog,
+                self.models,
             )
             .map_err(|error| map_error(&MapError::Together(error)))
     }

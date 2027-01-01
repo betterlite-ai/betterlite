@@ -10,36 +10,25 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_base::auth_context::AuthContext;
-use clap::Parser;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use crate::app::spend::cli_writer_store;
-use crate::routes::tests::{state_for, state_over};
+use crate::routes::tests::{auth_state, state_for};
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
-use crate::state::auth_key_lookup::tests::shared_config;
+use crate::state::auth_key_lookup::tests::{database, shared_config};
 use crate::state::shared::routed_stores;
 
 const SEED_DUE_KEY_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "models", "auto_rotate", "rotation_interval", "rotation_count", "key_rotation_at") VALUES ('hash-due', ARRAY[]::TEXT[], true, '30d', 0, NULL)"#;
 const AUDIT_ROWS_SQL: &str = r#"SELECT "action", "object_id" FROM "LiteLLM_AuditLog""#;
 
-#[derive(Parser)]
-struct Environment {
-    #[arg(long, env = "POSTGRES_TEST_URL")]
-    url: Option<String>,
-}
-
 #[tokio::test]
 async fn regenerate_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let composition = Slot::composed(&state.auth_key_lookup).expect("the slot composes");
     let shared = Arc::clone(&composition.invalidation);
@@ -101,15 +90,8 @@ fn rotated_events_read_the_shared_audit_sink() {
     ));
 }
 
-async fn database_state() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresStore>) {
-    let url = Environment::parse_from(["key-regenerate-tests"])
-        .url
-        .map(SecretString::from);
-    let statements = pinned_schema::statements().await.unwrap();
-    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
-        .resolve()
-        .await
-        .unwrap();
+async fn database_state() -> (PostgresFixture, Arc<ServerState>) {
+    let fixture = database().await;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -118,27 +100,25 @@ async fn database_state() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresSto
         fixture.options.url.expose_secret()
     ))
     .unwrap();
-    let store = cli_writer_store(&state_for(&config)).expect("the writer store builds");
-    let state = state_over(&config, Some(RoutedStores::writer_only(Arc::clone(&store))));
-    (fixture, state, store)
+    (fixture, auth_state(&config))
 }
 
 #[tokio::test]
 async fn scheduled_rotation_schedules_one_rotated_audit() {
-    let (fixture, state, store) = database_state().await;
+    let (fixture, state) = database_state().await;
+    let stores = state.shared.routed_db.as_ref().unwrap();
     let tasks = TaskTracker::new();
     let _parts = AuditSinkSlot::parts_with_tracker(&state, &tasks);
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
-    let client = store.session().await.unwrap();
+    let client = stores.writer.session().await.unwrap();
     client.batch_execute(SEED_DUE_KEY_SQL).await.unwrap();
     drop(client);
-    let stores = RoutedStores::writer_only(Arc::clone(&store));
-    super::scheduler::rotation_tick(&state, &stores, tasks.clone())
+    super::scheduler::rotation_tick(&state, stores, tasks.clone())
         .run()
         .await;
     tasks.close();
     tasks.wait().await;
-    let reader = store.session().await.unwrap();
+    let reader = stores.writer.session().await.unwrap();
     let rows = reader.query(AUDIT_ROWS_SQL, &[]).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get::<_, String>(0), "rotated");
@@ -149,7 +129,7 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
 
 #[tokio::test]
 async fn rotation_locks_with_the_shared_spend_lock() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let stores = routed_stores(&state).expect("the writer store builds");
     let tick = super::scheduler::rotation_tick(&state, &stores, TaskTracker::new());
     assert!(addr_eq(

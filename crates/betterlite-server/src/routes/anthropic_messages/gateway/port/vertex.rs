@@ -94,7 +94,7 @@ async fn body(
     let catalogs = CatalogSources {
         patterns: &host.anthropic.patterns,
         runtime: &host.anthropic.source,
-        packaged: &host.anthropic.source,
+        packaged: &host.anthropic.packaged,
     };
     let mut parent_environment =
         super::super::host::capabilities(&host.anthropic, &mut parent_keys, &resolution);
@@ -138,7 +138,7 @@ async fn authenticate(
     let dependencies = LoadDeps {
         environment: &host.vertex.adc,
         files: &files,
-        http: &host.vertex_google,
+        http: host.vertex_google.as_ref(),
         aws,
         clock: Arc::clone(&host.vertex_credential_clock),
     };

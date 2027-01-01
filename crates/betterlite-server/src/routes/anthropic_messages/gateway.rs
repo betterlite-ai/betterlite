@@ -24,8 +24,6 @@ use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
-use betterlite_models::catalog::CatalogError;
-use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
@@ -66,12 +64,6 @@ pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
 
 #[derive(Debug, Error)]
 pub(crate) enum GatewaySetupError {
-    #[error("the bundled catalog could not be read")]
-    Asset(#[source] CatalogError),
-    #[error("the bundled catalog is not JSON")]
-    CatalogJson(#[source] serde_json::Error),
-    #[error("the model cost map is invalid")]
-    CostMap(#[source] ModelCostMapError),
     #[error("the candidate patterns are invalid")]
     Patterns(#[source] CatalogLookupError),
     #[error("the token counter could not be built")]
@@ -98,11 +90,10 @@ pub(super) struct GatewayParts {
     pub(super) settings: CallSettings,
     pub(super) summary_model: Option<String>,
     pub(super) executor: Arc<ChatExecutor>,
-    host: Result<Arc<host::GatewayHost>, Arc<GatewaySetupError>>,
+    host: Result<Arc<host::GatewayHosts>, Arc<GatewaySetupError>>,
     pub(super) selector: MessagesSelectorChain<GatewayMessagesConfig>,
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
-    pub(super) cache: cache::GatewayCache,
     pub(super) redactor: Arc<Redactor>,
     // weak, so a dispatcher held anywhere under Shared never keeps Shared alive
     pub(super) shared: Weak<Shared>,
@@ -159,7 +150,7 @@ fn call_settings(config: &Config) -> CallSettings {
 #[derive(Clone)]
 pub(crate) struct GatewayRouterMessages {
     parts: Arc<GatewayParts>,
-    host: Arc<host::GatewayHost>,
+    host: Arc<host::GatewayHosts>,
 }
 
 async fn dispatch_native(
@@ -177,7 +168,7 @@ async fn dispatch_native(
         redactor: gateway.redactor(),
     };
     let native = gateway.parts.native_request(
-        Arc::clone(&gateway.host),
+        &*gateway.host,
         log.map(|binding| Arc::clone(&binding.logging.state)),
         log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
     );
@@ -209,7 +200,7 @@ async fn chat_with(
     let GatewayRouterMessages { parts, host } = gateway;
     let state = log.map(|binding| &binding.logging.state);
     let attempt = Attempt::start(parts, state);
-    let reply = bridge::chat_entry(parts, host, &call, state, attempt.as_ref()).await;
+    let reply = bridge::chat_entry(parts, &host.current(), &call, state, attempt.as_ref()).await;
     bridge::logging::finish(attempt, reply)
         .await
         .map(|answer| MessagesCallAnswer {
@@ -267,7 +258,7 @@ impl MessagesDispatcher for GatewayRouterMessages {
     }
 
     fn redactor(&self) -> &Redactor {
-        &self.host.anthropic.redactor
+        &self.parts.redactor
     }
 }
 

@@ -1,7 +1,7 @@
 mod tests;
 
 use std::str::from_utf8;
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 
 use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_core::api::speech_chat_bridge::{
@@ -26,8 +26,8 @@ use crate::state::ServerState;
 pub(super) struct GeminiCompletions<'call> {
     pub(super) server: &'call ServerState,
     pub(super) deployment: &'call ChatDeployment,
-    pub(super) headers: &'call OnceLock<ResponseHeaders>,
-    pub(super) completion: &'call OnceLock<Json>,
+    pub(super) headers: &'call OnceCell<ResponseHeaders>,
+    pub(super) completion: &'call OnceCell<Json>,
 }
 
 fn internal(message: &str) -> SpeechCallError {
@@ -46,14 +46,14 @@ fn chat_request(kwargs: &IndexMap<String, Json>) -> Result<ChatRequest, SpeechCa
     serde_json::from_slice(&bytes).map_err(|error| internal(&error.to_string()))
 }
 
-fn mapped(failure: VertexChatFailure, headers: &OnceLock<ResponseHeaders>) -> SpeechCallError {
+fn mapped(failure: VertexChatFailure, headers: &OnceCell<ResponseHeaders>) -> SpeechCallError {
     match failure {
         VertexChatFailure::Provider {
             status,
             headers: received,
             body,
         } => {
-            headers.get_or_init(|| ResponseHeaders::from(&*received));
+            let _previous = headers.set(ResponseHeaders::from(&*received));
             let Ok(message) = from_utf8(&body) else {
                 return internal("the provider error body is not UTF-8");
             };
@@ -126,7 +126,7 @@ impl SpeechCompletions for GeminiCompletions<'_> {
             serde_json::from_slice(&body).map_err(|error| internal(&error.to_string()))?;
         let completion: Json =
             serde_json::from_slice(&body).map_err(|error| internal(&error.to_string()))?;
-        self.completion.get_or_init(|| completion);
+        let _previous = self.completion.set(completion);
         Ok(SpeechCompletionOutput::Response(Box::new(
             SpeechCompletionAnswer {
                 response,
