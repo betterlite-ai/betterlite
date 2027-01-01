@@ -7,20 +7,17 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::text_completion::TextCompletionResult;
 use betterlite_logging::logging_success::types::SuccessResult;
-use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::decisions::Json as LogValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
-use betterlite_openai::files::stream::flatten_headers;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::CallTimes;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use chrono::{DateTime, FixedOffset};
 
-use crate::api::responses_routes::handler::deployment_hidden;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
@@ -32,6 +29,7 @@ use crate::state::ServerState;
 use super::CompletionState;
 use super::blocked::hook_answer;
 use super::error::{FailureAnswer, internal_failure, render};
+use super::hidden::{bridged_hidden, deployment_cost, deployment_hidden};
 
 // what the call answered, and the model the client named, which common_request_processing._override_openai_response_model answers over the provider's
 pub(super) struct Answered {
@@ -39,11 +37,11 @@ pub(super) struct Answered {
     pub(super) alias: Option<String>,
 }
 
-// the call's own answer as the wrapper logs it: its body, the provider's model, the hidden params it carried and its provider headers
+// the call's own answer as the wrapper logs it: its body, the provider's model, the endpoint that answered and its provider headers
 struct OwnReply<'reply> {
     body: &'reply [u8],
     model: Option<String>,
-    hidden: Option<JsonValue>,
+    endpoint: CompletionEndpoint,
     upstream: &'reply HeaderMap,
 }
 
@@ -74,8 +72,8 @@ pub(super) async fn completion_answer(
     state: &CompletionState,
 ) -> Response {
     let Answered { mut result, alias } = answered;
-    // the call's hidden params ride on its logged copy, never on the client's body
-    let hidden = result.response.extra.remove("_hidden_params");
+    // TextCompletionResponse starts a fresh HiddenParams, so a provider's own _hidden_params field reaches neither the client nor the log
+    result.response.extra.remove("_hidden_params");
     let model = result.response.model.clone();
     if let Some(asked) = alias {
         result.response.model = Some(asked);
@@ -94,7 +92,7 @@ pub(super) async fn completion_answer(
     let own = OwnReply {
         body: &body,
         model,
-        hidden,
+        endpoint,
         upstream: &upstream,
     };
     let unhooked = RouteCall {
@@ -156,14 +154,20 @@ async fn own_reply(
     server: &ServerState,
 ) -> Result<FullReply, serde_json::Error> {
     let mut logged: LogValue = serde_json::from_slice(own.body)?;
-    let carried = own.hidden.map(serde_json::from_value::<Option<JsonObject>>);
-    let mut hidden = carried.transpose()?.flatten().unwrap_or_default();
-    provider_hidden(&mut hidden, own.upstream);
-    deployment_hidden(&mut hidden, deployment);
+    let mut hidden = match own.endpoint {
+        CompletionEndpoint::Chat => bridged_hidden(own.upstream, deployment, server),
+        CompletionEndpoint::Text => JsonObject::new(),
+    };
+    deployment_hidden(&mut hidden, deployment, server);
     if let LogValue::Object(fields) = &mut logged {
         // the wrapper logs the provider's answer, before the proxy names the client's model on it
         let model = own.model.map_or(LogValue::Null, LogValue::Text);
         fields.insert("model".to_owned(), model);
+        // the text handler keeps the provider's JSON as the answer's original_response
+        if matches!(own.endpoint, CompletionEndpoint::Text) {
+            let original = LogValue::Text(serde_json::to_string(&*fields)?);
+            hidden.insert("original_response".to_owned(), original);
+        }
         fields.insert("_hidden_params".to_owned(), LogValue::Object(hidden));
     }
     let stamped = Stamped {
@@ -179,36 +183,23 @@ async fn own_reply(
     })
 }
 
-// the text answer takes the chat answer's hidden params, its raw and projected provider headers among them; a text endpoint repeats none
-fn provider_hidden(hidden: &mut JsonObject, upstream: &HeaderMap) {
-    if upstream.is_empty() {
-        return;
-    }
-    let raw = flatten_headers(upstream);
-    let provider = set_provider_response_headers(&AdditionalHeaders::default(), &raw);
-    let pairs = provider.headers.into_iter();
-    let headers = pairs
-        .map(|(name, value)| (name, LogValue::Text(value)))
-        .collect();
-    hidden
-        .entry("headers".to_owned())
-        .or_insert(LogValue::Object(headers));
-    let additional = LogValue::Object(provider.additional_headers);
-    hidden
-        .entry("additional_headers".to_owned())
-        .or_insert(additional);
-}
-
 // update_response_metadata over the logged copy; a server whose chat calls failed to build stamps nothing
 pub(super) async fn stamp_metadata(
     server: &ServerState,
     logged: &mut LogValue,
     stamped: Stamped<'_>,
 ) -> Result<(), serde_json::Error> {
+    let step = stamped.step;
+    Box::pin(deployment_cost(
+        server,
+        logged,
+        stamped.deployment,
+        &step.data,
+    ))
+    .await;
     let Some(metadata) = text_metadata(server) else {
         return Ok(());
     };
-    let step = stamped.step;
     let mut request: RequestMap = serde_json::from_value(JsonValue::Object(step.data.clone()))?;
     // the router hands the call the deployment's model_info, and the wrapper prices by its id
     let id = LogValue::Text(stamped.deployment.model_id.clone());

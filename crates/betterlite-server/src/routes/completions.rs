@@ -54,6 +54,7 @@ mod bridge;
 mod cached;
 mod error;
 mod failed;
+mod hidden;
 mod options;
 mod read_through;
 mod stepped;

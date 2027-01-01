@@ -1,8 +1,12 @@
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -18,13 +22,15 @@ use tower::ServiceExt as _;
 
 use super::text_defaults::with_local_cache;
 use super::{ANSWER, CHAT_ANSWER};
-use crate::api::responses_routes::handler::deployment_hidden;
 use crate::app::inference::response_cache::tests::deployment;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::failure_hook::proxy_only::is_proxy_only_error;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::failure_ports::tests::record_failures;
-use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{
+    Exchanged, drain_tasks, exchanged, hooked_app, posted,
+};
+use crate::routes::completions::hidden::deployment_hidden;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const CHAT_MODEL: &str = "openai/gpt-4";
@@ -162,11 +168,13 @@ async fn completions_log_pre_call_rejection_reaches_the_hook_as_a_proxy_only_err
 
 const DEPLOYMENT: &str = "    model_info:\n      id: text-deployment\n";
 const ASKED: &str = r#"{"model":"routed","prompt":"hi"}"#;
-// the text answer with hidden params that already carry a cost far from the catalog's price, a null model_id and a credential-bearing base
-const PRICED_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5},"_hidden_params":{"response_cost":0.42,"model_id":null,"api_base":"https://user:secret1234@upstream.test/v1?key=secret5678"}}"#;
+// a provider reply whose own _hidden_params claim another deployment, a cost, a cache hit and a credential-bearing base
+const CONFLICTING_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5},"_hidden_params":{"response_cost":0.42,"model_id":"provider-id","cache_hit":true,"api_base":"https://user:secret1234@upstream.test/v1?key=secret5678"}}"#;
 const MASKED_BASE: &str = "https://upstream.test/v1?key=*****";
+// the deployment's own token rates, far from the catalog's gpt-3.5-turbo-instruct prices
+const PRICED_DEPLOYMENT: &str = "      input_cost_per_token: 0.001\n      output_cost_per_token: 0.002\n    model_info:\n      id: text-deployment\n";
 
-// what one success log carried: the payload's response, hidden model id and cost, its cost and cache verdict, and the metadata's merged hidden params
+// what one success log carried: the payload's response, hidden model id and cost, its cost, cache verdict and key, and the metadata's merged hidden params
 #[derive(Debug)]
 struct TextLogged {
     response: Option<Json>,
@@ -175,6 +183,7 @@ struct TextLogged {
     hidden_cost: Option<Json>,
     response_cost: Decimal,
     cache_hit: Option<bool>,
+    cache_key: Option<String>,
     merged: Option<Json>,
 }
 
@@ -196,6 +205,7 @@ impl CallbackLogger for TextLogs {
             hidden_cost: payload.hidden_params.response_cost.clone(),
             response_cost: payload.response_cost,
             cache_hit: payload.cache_hit,
+            cache_key: payload.cache_key.clone(),
             merged: event.litellm_metadata.get("hidden_params").cloned(),
         };
         self.0.lock().unwrap().push(logged);
@@ -203,11 +213,11 @@ impl CallbackLogger for TextLogs {
     }
 }
 
-#[tokio::test]
-async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() {
-    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+// one logged text completion, with the client's exchange and the merged hidden params the log carried
+async fn logged_text(body: &str, extra: &str) -> (Exchanged, TextLogged, JsonObject) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], body);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, DEPLOYMENT).await;
+    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, extra).await;
     let seen = Arc::new(TextLogs::default());
     record_successes(&state, &seen);
     let exchange = exchanged(app, posted("/v1/completions", ASKED), upstream).await;
@@ -217,13 +227,28 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
         "{}",
         exchange.body
     );
+    drain_tasks(&state).await;
+    let mut logs = seen.0.lock().unwrap();
+    assert_eq!(logs.len(), 1_usize, "{logs:?}");
+    let logged = logs.remove(0);
+    let Some(Json::Object(merged)) = logged.merged.clone() else {
+        panic!("the metadata should hold the hidden params: {logged:?}");
+    };
+    (exchange, logged, merged)
+}
+
+fn decimal(value: Option<&Json>) -> Decimal {
+    let Some(Json::Number(number)) = value else {
+        panic!("expected a number: {value:?}");
+    };
+    parse_decimal_lexeme(&number.to_string()).unwrap()
+}
+
+#[tokio::test]
+async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() {
+    let (exchange, logged, merged) = logged_text(ANSWER, DEPLOYMENT).await;
     let client: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(client["model"], "routed");
-    drain_tasks(&state).await;
-    let logs = seen.0.lock().unwrap();
-    let [logged] = logs.as_slice() else {
-        panic!("expected one success log: {logs:?}");
-    };
     assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
     // the wrapper logs the provider's answer, before the proxy names the client's model on it
     let response: JsonValue = serde_json::to_value(&logged.response).unwrap();
@@ -231,21 +256,9 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
     // gpt-3.5-turbo-instruct's 1.5e-6 a prompt token and 2e-6 a completion token over 3 and 2 tokens
     let priced = Decimal::new(85, 7);
     assert_eq!(logged.response_cost, priced);
-    let Some(Json::Number(hidden_cost)) = &logged.hidden_cost else {
-        panic!("the hidden params should carry the cost: {logged:?}");
-    };
-    assert_eq!(
-        parse_decimal_lexeme(&hidden_cost.to_string()).unwrap(),
-        priced
-    );
+    assert_eq!(decimal(logged.hidden_cost.as_ref()), priced);
     // the metadata holds the hidden params as the call answered, before the success step prices anything
-    let Some(Json::Object(merged)) = &logged.merged else {
-        panic!("the metadata should hold the hidden params: {logged:?}");
-    };
-    let Some(Json::Number(answered)) = merged.get("response_cost") else {
-        panic!("the answer's hidden params should carry its cost: {merged:?}");
-    };
-    assert_eq!(parse_decimal_lexeme(&answered.to_string()).unwrap(), priced);
+    assert_eq!(decimal(merged.get("response_cost")), priced);
     let deployment = Json::Text(String::from("text-deployment"));
     assert_eq!(merged.get("model_id"), Some(&deployment));
     let call_id = Json::Text(String::from("client-call"));
@@ -263,49 +276,38 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
     assert_eq!(merged.get("litellm_model_name"), Some(&named));
 }
 
+// TextCompletionResponse starts a fresh HiddenParams: the provider's own map names no deployment, cost or hit, and original_response holds the provider's JSON
 #[tokio::test]
-async fn completions_typed_log_carried_hidden_params_keep_their_cost_and_lose_their_secrets() {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        PRICED_ANSWER,
-    );
-    let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, DEPLOYMENT).await;
-    let seen = Arc::new(TextLogs::default());
-    record_successes(&state, &seen);
-    let exchange = exchanged(app, posted("/v1/completions", ASKED), upstream).await;
-    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
-    assert!(
-        !exchange.body.contains("_hidden_params"),
-        "{}",
-        exchange.body
-    );
-    drain_tasks(&state).await;
-    let logs = seen.0.lock().unwrap();
-    let [logged] = logs.as_slice() else {
-        panic!("expected one success log: {logs:?}");
-    };
-    let carried = Decimal::new(42, 2);
-    assert_eq!(logged.response_cost, carried);
-    let Some(Json::Object(merged)) = &logged.merged else {
-        panic!("the metadata should hold the hidden params: {logged:?}");
-    };
-    let Some(Json::Number(answered)) = merged.get("response_cost") else {
-        panic!("the answer's hidden params should keep their cost: {merged:?}");
-    };
-    assert_eq!(
-        parse_decimal_lexeme(&answered.to_string()).unwrap(),
-        carried
-    );
-    // a null model_id is missing, so the router's deployment id fills it
+async fn completions_typed_log_drops_the_provider_hidden_params_and_keeps_its_original_response() {
+    let (_exchange, logged, merged) = logged_text(CONFLICTING_ANSWER, DEPLOYMENT).await;
+    let priced = Decimal::new(85, 7);
+    assert_eq!(logged.response_cost, priced);
+    assert_eq!(decimal(merged.get("response_cost")), priced);
     assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
     let deployment = Json::Text(String::from("text-deployment"));
     assert_eq!(merged.get("model_id"), Some(&deployment));
-    // the answer's own base reaches neither the payload nor the metadata with its credentials
-    assert_eq!(logged.api_base.as_deref(), Some(MASKED_BASE));
-    let masked = Json::Text(MASKED_BASE.to_owned());
-    assert_eq!(merged.get("api_base"), Some(&masked));
+    assert_ne!(logged.cache_hit, Some(true));
+    assert_ne!(merged.get("cache_hit"), Some(&Json::Bool(true)));
+    let api_base = logged.api_base.as_deref().unwrap();
+    assert!(!api_base.contains("secret"), "{api_base}");
+    assert!(api_base.ends_with("/v1"), "{api_base}");
+    let Some(Json::Text(original)) = merged.get("original_response") else {
+        panic!("the hidden params should keep the provider's JSON: {merged:?}");
+    };
+    let provider: JsonValue = serde_json::from_str(original).unwrap();
+    assert_eq!(provider["id"], "cmpl-1");
+    assert_eq!(provider["model"], "gpt-3.5-turbo-instruct");
+    assert_eq!(provider.get("_hidden_params"), None);
+}
+
+// the router hands the call the deployment's own rates, so the log prices 3 prompt tokens at 0.001 and 2 completion tokens at 0.002
+#[tokio::test]
+async fn completions_typed_log_prices_the_full_reply_with_the_deployment_rates() {
+    let (_exchange, logged, merged) = logged_text(ANSWER, PRICED_DEPLOYMENT).await;
+    let priced = Decimal::new(7, 3);
+    assert_eq!(logged.response_cost, priced);
+    assert_eq!(decimal(merged.get("response_cost")), priced);
+    assert_eq!(decimal(logged.hidden_cost.as_ref()), priced);
 }
 
 #[tokio::test]
@@ -339,28 +341,48 @@ async fn completions_typed_log_chat_answer_carries_its_provider_headers() {
         panic!("the hidden params should carry the raw provider headers: {merged:?}");
     };
     assert_eq!(raw.get("x-demo-trace"), Some(&trace));
+    // completion() names the chat call's provider and aws region, which the text answer copies
+    let provider = Json::Text(String::from("openai"));
+    assert_eq!(merged.get("custom_llm_provider"), Some(&provider));
+    assert_eq!(merged.get("region_name"), Some(&Json::Null));
 }
 
-// an Anthropic or aiohttp deployment keeps its configured base, so both routes mask it before the callbacks see it
-#[test]
-fn completions_typed_log_masks_a_credential_bearing_base() {
+// set_hidden_params logs get_api_base over the deployment's params, masked, and always the router's deployment id
+#[tokio::test]
+async fn completions_typed_log_resolves_and_masks_the_deployment_base() {
+    let unused = SocketAddr::from(([127_u8, 0, 0, 1], 9_u16));
+    let (_app, state, _test) = hooked_app(TEXT_MODEL, unused, DEPLOYMENT).await;
+    // a deployment the router doesn't list keeps the base the transport resolved, as an Anthropic or aiohttp row writes it
     let mut configured = deployment();
     configured.api_base = String::from("https://user:secret1234@upstream.test/v1?key=secret5678");
     let answered = Json::Text(String::from("answered-id"));
-    let mut hidden = JsonObject::from([
-        (String::from("api_base"), Json::Null),
-        (String::from("model_id"), answered.clone()),
-    ]);
-    deployment_hidden(&mut hidden, &configured);
+    let mut hidden = JsonObject::from([(String::from("model_id"), answered)]);
+    deployment_hidden(&mut hidden, &configured, &state);
     let masked = Json::Text(MASKED_BASE.to_owned());
     assert_eq!(hidden.get("api_base"), Some(&masked));
-    // an id the answer already names stays
-    assert_eq!(hidden.get("model_id"), Some(&answered));
-    // a regional deployment has no base to stamp
+    let own = Json::Text(configured.model_id.clone());
+    assert_eq!(hidden.get("model_id"), Some(&own));
+    // a regional deployment has no base to name
     configured.api_base = String::new();
-    let mut regional = JsonObject::new();
-    deployment_hidden(&mut regional, &configured);
-    assert_eq!(regional.get("api_base"), None);
+    deployment_hidden(&mut hidden, &configured, &state);
+    assert_eq!(hidden.get("api_base"), Some(&Json::Null));
+    // an OpenAI deployment that names no base logs get_api_base's default, not the transport's /v1 one
+    let source = "model_list:\n  - model_name: routed\n    litellm_params:\n      model: openai/gpt-3.5-turbo-instruct\n      api_key: sk-test\n    model_info:\n      id: text-deployment\n";
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    let config = loader.load(source).unwrap();
+    let router = &state.shared.router;
+    assert!(
+        router
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    configured.model_id = String::from("text-deployment");
+    configured.api_base = String::from("https://api.openai.com/v1");
+    deployment_hidden(&mut hidden, &configured, &state);
+    let default = Json::Text(String::from("https://api.openai.com"));
+    assert_eq!(hidden.get("api_base"), Some(&default));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -379,7 +401,8 @@ async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
     writes.reopen();
     let second = app.oneshot(posted("/v1/completions", ASKED)).await.unwrap();
     assert_eq!(second.status(), StatusCode::OK);
-    assert!(second.headers().contains_key("x-litellm-cache-key"));
+    let header = second.headers()["x-litellm-cache-key"].to_str().unwrap();
+    let key = header.to_owned();
     drain_tasks(&state).await;
     let logs = seen.0.lock().unwrap();
     assert_eq!(logs.len(), 2_usize, "{logs:?}");
@@ -400,6 +423,9 @@ async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
     assert_eq!(merged.get("model_id"), Some(&deployment));
     let call_id = Json::Text(String::from("client-call"));
     assert_eq!(merged.get("litellm_call_id"), Some(&call_id));
+    // the caching handler stamps the key the client's header names on the hit's hidden params
+    assert_eq!(hit.cache_key.as_deref(), Some(key.as_str()));
+    assert_eq!(merged.get("cache_key"), Some(&Json::Text(key)));
     // update_response_metadata runs before the success handler marks the call a hit, so it prices the cached answer
     let Some(Json::Number(stamped)) = merged.get("response_cost") else {
         panic!("the hit's hidden params should carry the stamped cost: {merged:?}");

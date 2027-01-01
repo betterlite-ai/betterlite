@@ -20,7 +20,6 @@ use chrono::Utc;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use crate::api::responses_routes::handler::deployment_hidden;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
@@ -31,6 +30,7 @@ use crate::state::ServerState;
 
 use super::answer::{Answered, Stamped, completion_answer, stamp_metadata};
 use super::error::internal_failure;
+use super::hidden::deployment_hidden;
 use super::{CompletionState, execute, streaming};
 
 const CACHE_KEY_HEADER: &str = "x-litellm-cache-key";
@@ -54,7 +54,15 @@ pub(super) async fn cached_call(
         return Box::pin(execute(state, request, deployment, call, None)).await;
     };
     match attempt.found().await {
-        Found::Hit { answer, cache_key } => {
+        Found::Hit {
+            mut answer,
+            cache_key,
+        } => {
+            // the caching handler stamps the key on the cached result's hidden params, where the log's cache_key reads it
+            if let Some(key) = &cache_key {
+                let stamped = Json::Text(key.clone());
+                answer.hidden.insert("cache_key".to_owned(), stamped);
+            }
             let asked_model = request.model;
             let hit = hit_response(answer, deployment, call, asked_model, state);
             let mut response = Box::pin(hit).await;
@@ -190,7 +198,7 @@ async fn hit_response(
         && let Some(exit) = call.exit.take()
     {
         let mut hidden = answer.hidden;
-        deployment_hidden(&mut hidden, deployment);
+        deployment_hidden(&mut hidden, deployment, &state.state);
         let logged = log_text_hit(&exit, step, hidden, deployment, &state.state);
         if let Err(error) = Box::pin(logged).await {
             return internal_failure(&error.to_string(), call.id, call.include_call_id);

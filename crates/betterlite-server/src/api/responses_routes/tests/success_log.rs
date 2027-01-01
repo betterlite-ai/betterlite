@@ -56,8 +56,14 @@ const OPENED: &str = r#"{"id":"resp_a","object":"response","created_at":17414765
 const UPSTREAM_ERROR: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
 
 // the server's Shared assembles a Responses terminal event into the logged response; state_for's chat assembler leaves it a stream event
-pub(super) fn assembling_state(config: &Config) -> Arc<ServerState> {
-    let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+pub(super) fn assembling_state(config: &Config, stored_base: Option<&str>) -> Arc<ServerState> {
+    let (mut executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+    // an Anthropic or aiohttp row keeps its base as configured, userinfo and all
+    if let Some(base) = stored_base {
+        for row in &mut executor.deployments {
+            base.clone_into(&mut row.api_base);
+        }
+    }
     shared.stream_assembler = Arc::new(LoggedStreamAssembler {
         chat: ChatStreamAssembler,
         gemini: transform,
@@ -80,10 +86,11 @@ fn serving(upstream_reply: (&str, &str, &str)) -> (Serving, Arc<ServerState>) {
         Duration::ZERO,
     )
     .unwrap();
+    let base = format!("http://user:secret1234@{}/v1", upstream.address);
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\n    model_info: {{id: logged-deployment}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n", upstream.address
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: sk-provider}}\n    model_info: {{id: logged-deployment}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n"
     )).unwrap();
-    let state = assembling_state(&config);
+    let state = assembling_state(&config, Some(&base));
     super::install(&state);
     (upstream, state)
 }
@@ -408,9 +415,11 @@ async fn responses_typed_log_full_create_carries_the_deployment_and_the_answered
     };
     let hidden = &event.payload.hidden_params;
     assert_eq!(hidden.model_id.as_deref(), Some(DEPLOYMENT_ID));
+    // the row's base carries userinfo, which neither the payload nor the metadata may show
     let api_base = hidden.api_base.as_deref().unwrap();
     assert!(api_base.starts_with("http://127.0.0.1:"), "{api_base}");
     assert!(api_base.ends_with("/v1"), "{api_base}");
+    assert!(!api_base.contains("secret1234"), "{api_base}");
     // the route priced the answer before the log, and the client got the same cost in its header
     let header = headers["x-litellm-response-cost"].to_str().unwrap();
     let answered = parse_decimal_lexeme(header).unwrap();

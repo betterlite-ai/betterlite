@@ -227,25 +227,6 @@ pub(super) fn placed(
     call
 }
 
-// the picked deployment's id and base, as the router stamps them, where the hidden params hold none or null
-pub(crate) fn deployment_hidden(hidden: &mut JsonObject, deployment: &ChatDeployment) {
-    if matches!(hidden.get("model_id"), None | Some(Json::Null)) {
-        let id = Json::Text(deployment.model_id.clone());
-        hidden.insert("model_id".to_owned(), id);
-    }
-    let base = match hidden.get("api_base") {
-        Some(Json::Text(carried)) => carried,
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => &deployment.api_base,
-    };
-    // a regional deployment resolves its base at call time, so it has none to stamp
-    if !base.is_empty() {
-        // an answer's own base, or an Anthropic or aiohttp deployment's configured one, can carry credentials
-        let masked = Json::Text(mask_api_base(base));
-        hidden.insert("api_base".to_owned(), masked);
-    }
-}
-
 // the router stamps the winning row's configured base, and an Anthropic or aiohttp row keeps its credentials
 pub(super) fn mask_hidden_base(hidden: &mut JsonObject) {
     if let Some(Json::Text(base)) = hidden.get_mut("api_base") {
