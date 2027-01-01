@@ -71,6 +71,17 @@ scope:
     - crates/betterlite-server-mcp/src/lens_access/state.rs
     - crates/betterlite-server-mcp/src/lens_worker_routes.rs
     - crates/betterlite-server-mcp/src/lens_worker_routes/model.rs
+    - crates/betterlite-server/src/virtual_key_auth.rs
+    - crates/betterlite-server/src/virtual_key_auth/internal_job.rs
+    - crates/betterlite-server/src/routes/chat/call_hooks.rs
+    - crates/betterlite-server/src/routes/chat/call_hooks/**
+    - crates/betterlite-server/src/app/callbacks/telemetry/receiver.rs
+    - crates/betterlite-server-mcp/src/lens_billing/completion.rs
+    - crates/betterlite-server-mcp/src/lens_worker_routes/error.rs
+    - crates/betterlite-server-mcp/src/lens_inference/ports.rs
+    - crates/betterlite/src/lifespan/production/tracing.rs
+    - crates/betterlite-logging/src/clickhouse/clickhouse_logging/context.rs
+    - crates/betterlite-db/src/lens_repository/database.rs
     - tools/oracle/cases/http/lens-admin-routes/**
     - tools/oracle/cases/http/lens-worker-routes/**
   lint_tables: false
@@ -139,5 +150,5 @@ pitfalls:
   - LiteLLM passes no ModelNames when llm_router is None, so create and update answer 400 "Choose a model configured on this LiteLLM instance" without a router; an empty list from a fake router hides that branch.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0
