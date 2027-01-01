@@ -92,14 +92,15 @@ pub struct JsonAnswer<Body> {
 }
 
 // The JSON tail of _process_llm_request: the success hook over the response with its hidden params, then the custom headers from the hidden params it hands back
-pub async fn finish_json<Body>(
-    call: &impl TailSource,
+pub async fn finish_json<Body, Source>(
+    call: &Source,
     data: &mut JsonMap,
     mut body: JsonMap,
     hidden: JsonMap,
 ) -> Result<JsonAnswer<Body>, LlmApiFailure>
 where
     Body: DeserializeOwned,
+    Source: TailSource,
 {
     let tail = call.tail();
     body.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden.clone()));
@@ -163,12 +164,15 @@ pub async fn hooked_headers(
 }
 
 // get_custom_headers over the key, the call id, the hidden params and the version
-pub fn success_headers(
-    call: &impl TailSource,
+pub fn success_headers<Source>(
+    call: &Source,
     data: &JsonMap,
     hidden: &JsonMap,
     cost: Option<JsonValue>,
-) -> Result<HeaderMap, LlmApiFailure> {
+) -> Result<HeaderMap, LlmApiFailure>
+where
+    Source: TailSource,
+{
     let tail = call.tail();
     let view = KeyHeaderView::from_key(tail.key).map_err(PipelineError::from)?;
     let mut input = header_input(view, tail.call_id, hidden, data, cost);

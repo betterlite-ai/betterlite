@@ -74,20 +74,6 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
     )
 }
 
-// the step of a route whose LiteLLM handler reads the key's and team's router settings only when llm_router is set
-#[must_use]
-pub fn installed_router_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
-    step_over(
-        state,
-        step_settings(
-            &state.config,
-            ModelDefaults::from(&state.config.sections.moderation_model),
-            state.shared.cli.clone(),
-        ),
-        true,
-    )
-}
-
 // the same production ports under a route's own settings: image generation's empty defaults, vector search's CLI flags
 #[must_use]
 pub fn step_over(
