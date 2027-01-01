@@ -44,6 +44,9 @@ fn overlay(scope: &Resolution, args: &RequestMap) -> Result<RequestMap, GenericE
     Ok(fields)
 }
 
+// The api_base the operator set with the --api_base flag, which the pre-call step copies into every request's data
+pub(crate) struct TrustedApiBase(pub(crate) String);
+
 pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHint>, GenericError> {
     if args.contains_key("base_url") {
         return Err(bad_request("the request cannot set base_url".to_owned()));
@@ -80,7 +83,12 @@ pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHi
         hint.key = key.or(hint.key);
         return Ok(Some(hint));
     }
-    if args.contains_key("api_base") && (base.is_none() || base != text(args, "api_base")) {
+    let trusted = context.get::<TrustedApiBase>();
+    let flagged = trusted.is_some_and(|flag| text(args, "api_base") == Some(flag.0.as_str()));
+    if args.contains_key("api_base")
+        && !flagged
+        && (base.is_none() || base != text(args, "api_base"))
+    {
         return Err(bad_request("the request cannot set api_base".to_owned()));
     }
     Ok(None)

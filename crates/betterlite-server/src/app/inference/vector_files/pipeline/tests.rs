@@ -166,7 +166,7 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
         };
         let defaults = ModelDefaults::from(&state.config.sections.moderation_model);
         built.cli_base = Some(base.to_owned());
-        built.pre_call = step_over(&state, step_settings(&state.config, defaults, cli));
+        built.pre_call = step_over(&state, step_settings(&state.config, defaults, cli), true);
     }
     let processor = Arc::new(built);
     let (files, mutations) = route_states(Arc::<VectorFileProcessor>::clone(&processor));
@@ -804,6 +804,63 @@ async fn a_caller_api_base_is_still_refused() {
         "{:?}",
         answered.body
     );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
+}
+
+// get_custom_headers reads the deployment the router recorded on the logging object, so a routed call names its concrete model
+#[tokio::test]
+async fn a_routed_create_names_the_deployment_model_in_its_headers() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let harness = configured(deployed.address, direct.address, true);
+    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
+    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
+    assert_eq!(
+        header(&answered, "x-litellm-model-name"),
+        "openai/text-embedding-3-small"
+    );
+    deployed.finish().unwrap();
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+}
+
+// _get_hierarchical_router_settings and the per-request model_group_alias run only with llm_router set, so without one the requested model stays
+#[tokio::test]
+async fn a_key_model_group_alias_without_a_router_leaves_the_model() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let setup = Setup {
+        key: r#"{"router_settings":{"model_group_alias":{"vs-alias":"vs-group"}}}"#,
+        general: "",
+        routed: false,
+        read_through: false,
+        user_model: None,
+        cli_base: None,
+    };
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let caller = context(&harness.caller);
+    let key = caller.principal.source_key.0.as_ref().unwrap();
+    let (parts, ()) = Request::post(CREATE_PATH).body(()).unwrap().into_parts();
+    let mut data = object(r#"{"vector_store_id":"vs_a","file_id":"file_7","model":"vs-alias"}"#);
+    let processor_settings = settings();
+    let call = VectorFileCall {
+        data: &mut data,
+        request: &parts,
+        key,
+        route_type: RouteType::VectorStoreFileCreate,
+        model: None,
+        settings: &processor_settings,
+    };
+    let Err(_failure) = harness.processor.process(call).await else {
+        panic!("no router and no CLI model leave the call without a model");
+    };
+    let left = serde_json::to_value(&data).unwrap();
+    assert_eq!(
+        left.get("model").and_then(JsonValue::as_str),
+        Some("vs-alias")
+    );
+    assert!(left.get("router_settings_override").is_none());
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }

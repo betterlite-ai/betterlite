@@ -3,6 +3,7 @@ use axum::http::request::Parts;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use serde::de::DeserializeOwned;
 
@@ -11,7 +12,7 @@ use crate::api::llm_api_exception::convert::Raised;
 use crate::api::response_tail::{finish_body, header_cost, header_input};
 use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::{CustomHeadersError, KeyHeaderView};
+use crate::custom_headers::input::{CustomHeadersError, KeyHeaderView, LoggingHeaderView};
 use crate::proxy_logging::state::route_hooks::post_call_success_hook;
 // ast-grep-ignore: no-long-names - ProxyLogging owns this hook name
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as header_hook;
@@ -28,6 +29,8 @@ pub enum PipelineError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     KeyFields(#[from] CustomHeadersError),
+    #[error("the logging object's header view could not be built: {0}")]
+    LoggingView(#[from] ResponseRewriteError),
     #[error("the logging wiring could not start: {0}")]
     Wiring(#[source] Box<ServerError>),
 }
@@ -50,6 +53,38 @@ pub struct TailCall<'call> {
     pub version: &'call str,
 }
 
+// What the success tail reads of a call: its fields, and the logging object's header view when the route holds the object
+pub trait TailSource: Sync {
+    fn tail(&self) -> &TailCall<'_>;
+    fn logging(&self) -> Option<&LoggingHeaderView>;
+}
+
+impl TailSource for TailCall<'_> {
+    fn tail(&self) -> &TailCall<'_> {
+        self
+    }
+
+    fn logging(&self) -> Option<&LoggingHeaderView> {
+        None
+    }
+}
+
+// A call whose logging object reaches get_custom_headers, as the file routes pass it
+pub struct LoggedTail<'call> {
+    pub call: TailCall<'call>,
+    pub logging: LoggingHeaderView,
+}
+
+impl TailSource for LoggedTail<'_> {
+    fn tail(&self) -> &TailCall<'_> {
+        &self.call
+    }
+
+    fn logging(&self) -> Option<&LoggingHeaderView> {
+        Some(&self.logging)
+    }
+}
+
 // The 200 answer: the custom headers with the headers hook's over them, and the finished body
 pub struct JsonAnswer<Body> {
     pub headers: HeaderMap,
@@ -58,7 +93,7 @@ pub struct JsonAnswer<Body> {
 
 // The JSON tail of _process_llm_request: the success hook over the response with its hidden params, then the custom headers from the hidden params it hands back
 pub async fn finish_json<Body>(
-    call: &TailCall<'_>,
+    call: &impl TailSource,
     data: &mut JsonMap,
     mut body: JsonMap,
     hidden: JsonMap,
@@ -66,11 +101,12 @@ pub async fn finish_json<Body>(
 where
     Body: DeserializeOwned,
 {
+    let tail = call.tail();
     body.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden.clone()));
     let mut answered = post_call_success_hook(
-        &call.state.shared.proxy_logging,
+        &tail.state.shared.proxy_logging,
         data,
-        call.key,
+        tail.key,
         JsonValue::Object(body),
     )
     .await?;
@@ -84,7 +120,7 @@ where
     if let JsonValue::Object(fields) = &mut answered {
         finish_body(fields, data);
     }
-    sized(call, data, &answered, headers).await
+    sized(tail, data, &answered, headers).await
 }
 
 // the headers hook over the finished body, then check_response_size_is_safe
@@ -128,16 +164,18 @@ pub async fn hooked_headers(
 
 // get_custom_headers over the key, the call id, the hidden params and the version
 pub fn success_headers(
-    call: &TailCall<'_>,
+    call: &impl TailSource,
     data: &JsonMap,
     hidden: &JsonMap,
     cost: Option<JsonValue>,
 ) -> Result<HeaderMap, LlmApiFailure> {
-    let view = KeyHeaderView::from_key(call.key).map_err(PipelineError::from)?;
-    let mut input = header_input(view, call.call_id, hidden, data, cost);
-    input.version = Some(call.version.to_owned());
+    let tail = call.tail();
+    let view = KeyHeaderView::from_key(tail.key).map_err(PipelineError::from)?;
+    let mut input = header_input(view, tail.call_id, hidden, data, cost);
+    input.version = Some(tail.version.to_owned());
+    input.logging = call.logging().cloned();
     Ok(custom_headers(
         &input,
-        call.state.config.sections.detailed_timing,
+        tail.state.config.sections.detailed_timing,
     ))
 }

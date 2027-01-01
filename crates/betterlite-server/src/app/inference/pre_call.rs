@@ -15,6 +15,7 @@ use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::NullTracer;
 use betterlite_models::resolution::CatalogTables;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::deployment_catalog::types::Authority;
 use tokio_util::task::TaskTracker;
 
@@ -25,8 +26,10 @@ use self::router_view::ProxyRouterView;
 use crate::api::vector_search_routes::registry::Stores;
 use crate::app::inference::pre_call_hooks::compression::RequestGuardrails;
 use crate::app::inference::pre_call_hooks::pre_call_hook_ports;
-use crate::pre_call::failure::PreCallError;
-use crate::pre_call::ports::{PreCallPorts, RequestPreparer, VectorStoreAccess};
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::ports::{
+    PreCallPorts, RequestPreparer, RouterSettingsSource, VectorStoreAccess,
+};
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::proxy_router::router::ProxyRouter;
@@ -43,6 +46,18 @@ struct ProductionStep {
     vector_stores: Arc<dyn VectorStoreAccess<StepKey>>,
     settings: PreCallSettings,
     loggers: Arc<dyn LoggerResolver>,
+    // the key and team router settings are read only while a router is installed, as with LiteLLM's llm_router
+    installed_router_only: bool,
+}
+
+// reads no router settings, for a request that reaches the step while no router is installed
+struct NoRouterSettings;
+
+#[async_trait]
+impl RouterSettingsSource<StepKey> for NoRouterSettings {
+    async fn router_settings(&self, _key: &StepKey) -> Result<Option<JsonMap>, PreCallFailure> {
+        Ok(None)
+    }
 }
 
 // B8801's step over the production ports; callers build it once with their routes and keep the Arc
@@ -55,6 +70,21 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
             ModelDefaults::from(&state.config.sections.moderation_model),
             state.shared.cli.clone(),
         ),
+        false,
+    )
+}
+
+// the step of a route whose LiteLLM handler reads the key's and team's router settings only when llm_router is set
+#[must_use]
+pub fn installed_router_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
+    step_over(
+        state,
+        step_settings(
+            &state.config,
+            ModelDefaults::from(&state.config.sections.moderation_model),
+            state.shared.cli.clone(),
+        ),
+        true,
     )
 }
 
@@ -63,6 +93,7 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
 pub fn step_over(
     state: &Arc<ServerState>,
     settings: PreCallSettings,
+    installed_router_only: bool,
 ) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
         tables: Arc::new(CatalogTables::new(Arc::clone(&state.shared.model_cost))),
@@ -78,6 +109,7 @@ pub fn step_over(
         settings,
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
+        installed_router_only,
     })
 }
 
@@ -146,13 +178,19 @@ impl ProductionStep {
             },
         };
         let hooks = pre_call_hook_ports::<StepKey>(&self.state, tasks, request);
+        let router_settings: Arc<dyn RouterSettingsSource<StepKey>> =
+            if self.installed_router_only && self.state.shared.router_views.current().is_none() {
+                Arc::new(NoRouterSettings)
+            } else {
+                Arc::new(HierarchicalSettings {
+                    state: Arc::clone(&self.state),
+                    tasks: tasks.clone(),
+                })
+            };
         PreCallPorts {
             preparer: Arc::clone(&self.preparer),
             vector_stores: Arc::clone(&self.vector_stores),
-            router_settings: Arc::new(HierarchicalSettings {
-                state: Arc::clone(&self.state),
-                tasks: tasks.clone(),
-            }),
+            router_settings,
             router: Some(Arc::new(ProxyRouterView {
                 state: Arc::clone(&self.state),
                 router: router.clone(),
