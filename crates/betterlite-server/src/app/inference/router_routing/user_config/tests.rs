@@ -553,10 +553,36 @@ fn refuse_a_build_failure_with_500_and_no_param() {
 }
 
 #[tokio::test]
+async fn refuse_a_responses_destination_before_loading_proxy_credentials() {
+    let upstream = serving("application/json", ANSWER);
+    let state = proxy(UNREACHABLE);
+    let base = format!("http://{}/v1", upstream.address);
+    let config = user_config("user-model", "openai/gpt-4o", &base);
+    let answer = user_config_router(&state, None)
+        .route(
+            "aresponses",
+            config,
+            map(r#"{"model":"user-model","input":"hi"}"#),
+            None,
+        )
+        .await;
+    let Err(MessagesCallError::Call(failure)) = answer else {
+        panic!("expected a destination refusal");
+    };
+    assert_eq!(failure.status, Some(400_u16));
+    assert_eq!(failure.param.as_deref(), Some("api_base"));
+    assert_eq!(
+        failure.message,
+        "user_config cannot set a destination through api_base"
+    );
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
 async fn refuse_an_os_environ_value_with_the_health_route_message() {
     let state = proxy(UNREACHABLE);
     let config = json(
-        r#"{"model_list":[{"model_name":"user-model","litellm_params":{"model":"openai/gpt-4o","api_base":"http://127.0.0.1:1/v1","api_key":"os.environ/OPENAI_API_KEY"}}]}"#,
+        r#"{"model_list":[{"model_name":"user-model","litellm_params":{"model":"openai/gpt-4o","api_key":"os.environ/OPENAI_API_KEY"}}]}"#,
     );
     let answer = user_config_router(&state, None)
         .route(

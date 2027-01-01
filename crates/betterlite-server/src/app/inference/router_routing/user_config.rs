@@ -27,6 +27,7 @@ use crate::app::inference::router_calls::audio_executors::handoff::Registration;
 use crate::app::inference::router_calls::audio_executors::{MEDIA_KEY, SPEECH, TRANSCRIPTION};
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
 use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
+use crate::app::inference::sdk_hooks::responses::CALL_TYPE as RESPONSES;
 use crate::app::inference::skill_calls::executors::BLOBS_KEY;
 use crate::app::inference::user_router::{UserRouter, UserRouterSource};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
@@ -72,7 +73,13 @@ impl UserConfigRouting for UserConfigRouter {
         let source = UserRouterSource {
             state: Arc::clone(&self.state),
         };
-        let user = source.build(config).await.map_err(refused)?;
+        // Responses can resolve live proxy credentials, so keep its destination check before building.
+        let user = if route_type == RESPONSES {
+            source.build_for_call(config).await
+        } else {
+            source.build(config).await
+        }
+        .map_err(refused)?;
         if let Some(direct) = &self.direct {
             return direct.dispatch(data, logging).await;
         }

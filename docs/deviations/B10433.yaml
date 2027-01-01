@@ -1,6 +1,13 @@
 task: B10433
 deviations:
   - what: >-
+      Responses creation rejects a destination override in user_config with HTTP 400 and the name
+      of the offending parameter before building the router.
+    why: >-
+      Responses can load live provider credentials from the proxy. The existing destination check
+      keeps those credentials from reaching a host selected by the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L44-L48
+  - what: >-
       An image edit, audio transcription or skill creation whose user_config arrives as a text form field answers
       B10467's 400 with param user_config and calls no upstream; LiteLLM's _route_user_config_request calls
       router_config.items() on the string and answers a 500 from the AttributeError.
