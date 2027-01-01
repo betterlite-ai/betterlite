@@ -92,6 +92,8 @@ scope:
     - crates/betterlite-server/src/app/inference/router_calls/audio_executors/handoff.rs
     - crates/betterlite-server/src/app/inference/router_completion/chat_target/attempt.rs
     - crates/betterlite-server/src/app/inference/sdk_hooks/chat.rs
+    - crates/betterlite-server/src/api/ocr_routes/routing.rs
+    - crates/betterlite-server/src/app/inference/skill_calls/pipeline/steps.rs
     - crates/betterlite-server/src/app/inference/google_generation.rs
     - crates/betterlite-server/src/app/inference/google_generation/**
     - crates/betterlite-server/src/app/inference/google_agents.rs
