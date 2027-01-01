@@ -26,4 +26,15 @@ deviations:
       build, the probe and the query use is registered here, over the provider call the semantic cache runs, so
       startup filtering works; the request-time add works once B10419 lands, with no change here.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L198-L258
+  - what: >-
+      Until a router "aembedding" executor is registered, the blocking "embedding" call runs the semantic cache's
+      provider call. That call sends only the model and the input, so deployment options such as dimensions or
+      encoding_format do not reach the provider for the filter's probe, descriptions and query. LiteLLM's
+      Router.embedding merges the deployment's litellm_params into the call.
+    why: >-
+      B10419 registers the "aembedding" executor (PR 5075, not merged). calls_over registers "embedding" over the
+      executor named "aembedding" in the same list when there is one, so once B10419 lands both calls run its provider
+      call with the deployment options and nothing here changes. The semantic cache's call stays the fallback so
+      the startup build does not answer UnknownCallType meanwhile.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/auto_router/litellm_encoder.py#L122-L131
 kept_bugs: []

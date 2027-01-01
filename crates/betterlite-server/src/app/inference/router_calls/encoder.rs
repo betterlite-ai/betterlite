@@ -23,8 +23,7 @@ pub enum EncoderCall {
     Aembedding,
 }
 
-// LiteLLMRouterEncoder over the proxy router: the texts as one list and the model, with no metadata, no hook and no cut.
-// The calls are weak, since the filter that holds the encoder sits in the slot the router's logging reads.
+// LiteLLMRouterEncoder over the proxy router; the calls are weak since the filter holding it sits in the slot the router's logging reads
 #[derive(Clone)]
 pub struct RouterEncoder {
     pub single: Weak<RouterSingleCalls>,
