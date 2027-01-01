@@ -8,9 +8,10 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_semantic::{EmbedError, Embedder, Vector};
 use betterlite_server_mcp::mcp::search_handlers::ports::RouterEmbedders;
-use betterlite_server_mcp::mcp::semantic_filter::SemanticFilterSettings;
-use betterlite_server_mcp::mcp::semantic_filter::SemanticMCPToolFilter;
 use betterlite_server_mcp::mcp::semantic_filter::catalog::ToolCatalog;
+use betterlite_server_mcp::mcp::semantic_filter::{
+    FilterEncoders, SemanticFilterSettings, SemanticMCPToolFilter,
+};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
@@ -155,14 +156,17 @@ fn filter_with(
     settings.enabled = enabled;
     settings.top_k = top_k;
     settings.similarity_threshold = similarity_threshold;
-    SemanticMCPToolFilter::new(
-        settings,
-        Arc::new(ReplayEmbedders {
-            embedder: ReplayEmbedder {
-                vectors: Arc::new(vectors.clone()),
-            },
-        }),
-    )
+    // LiteLLM's replay router answers Router.embedding and Router.aembedding from the same vectors
+    let replay = Arc::new(ReplayEmbedders {
+        embedder: ReplayEmbedder {
+            vectors: Arc::new(vectors.clone()),
+        },
+    });
+    let encoders = FilterEncoders {
+        embedding: Arc::<ReplayEmbedders>::clone(&replay),
+        aembedding: replay,
+    };
+    SemanticMCPToolFilter::new(settings, encoders)
 }
 
 async fn state_report(filter: &SemanticMCPToolFilter) -> StateReport {
