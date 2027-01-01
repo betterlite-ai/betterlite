@@ -1,9 +1,13 @@
 use std::collections::BTreeMap;
 
+use betterlite_logging::alert_batching::alert_delivery::WebhookAlertError;
 use betterlite_logging::budget_email::event::WebhookEvent;
+use betterlite_logging::http_analytics_loggers::delivery::Delivery;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
+
+use super::AlertRuntime;
 
 // WebhookEvent.model_dump_json at the pin: the budget webhook body, with pydantic's float fields as numbers
 #[derive(Serialize)]
@@ -57,5 +61,21 @@ impl<'event> BudgetWebhookAlert<'event> {
             event: event.event.to_string(),
             event_message: &event.event_message,
         }
+    }
+}
+
+impl<D> AlertRuntime<D>
+where
+    D: Delivery + 'static,
+{
+    // SlackAlerting.send_webhook_alert: the event's model_dump_json posted to the runtime's WEBHOOK_URL
+    pub async fn send_webhook_event(
+        &self,
+        event: &WebhookEvent,
+    ) -> Result<bool, WebhookAlertError<D::Error>> {
+        self.inner
+            .delivery
+            .send_webhook_alert(&BudgetWebhookAlert::from_event(event))
+            .await
     }
 }

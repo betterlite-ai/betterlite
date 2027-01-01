@@ -33,6 +33,7 @@ pub(super) struct Captured {
     pub(super) path: String,
     pub(super) content_type: Option<String>,
     pub(super) text: String,
+    pub(super) body: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +66,7 @@ async fn record(State(seen): State<Seen>, request: Request) -> StatusCode {
             path: parts.uri.path().to_owned(),
             content_type,
             text,
+            body: bytes.to_vec(),
         });
     StatusCode::OK
 }
