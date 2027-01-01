@@ -4,6 +4,15 @@ config: |-
   general_settings: {master_key: sk-test, database_url: "{{postgres}}"}
   router_settings: {num_retries: 0}
   model_list:
+    - model_name: vision-judge
+      model_info: {supports_vision: true}
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: mixed-judge
+      model_info: {supports_vision: true}
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: mixed-judge
+      model_info: {supports_vision: false}
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-judge}
     - model_name: judge
       litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
     - model_name: vectors
@@ -178,4 +187,33 @@ steps:
       - status: 400
         headers: {content-type: application/json}
         body: {error: {type: invalid_request_error, message: embedding unavailable}}
+    compare: *complete
+  - name: classify-inline-image
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages: &image
+          - role: user
+            content:
+              - {type: image_url, image_url: {url: "data:image/png;base64,AAAA"}}
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: vision-judge, vision: {enabled: true}}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    capture: [{name: image, pointer: /body/routed_model}]
+    upstream: *classifier
+    compare: *complete
+  - name: require-vision-on-every-deployment
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages: *image
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: mixed-judge, vision: {enabled: true}}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
     compare: *complete

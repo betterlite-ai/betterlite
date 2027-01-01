@@ -69,3 +69,42 @@ steps:
       headers: [content-type]
       ignore:
         - {pointer: /error/message, why: Budget denial wording differs.}
+  - name: admin-visible
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        team_id: "${capture.team}"
+        prompt: hello
+        complexity_router_config:
+          tiers: {SIMPLE: [fast]}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    capture: [{name: visible, pointer: /body/routed_model_configured}]
+    compare: {body: whole}
+  - name: admin-hidden
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        team_id: "${capture.team}"
+        prompt: hello
+        complexity_router_config:
+          tiers: {SIMPLE: [outside]}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    capture: [{name: hidden, pointer: /body/routed_model_configured}]
+    compare: {body: whole}
+  - name: admin-missing-team
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        team_id: "absent"
+        prompt: hello
+        complexity_router_config:
+          tiers: {SIMPLE: [fast]}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    capture: [{name: missing-team, pointer: /body/detail/error}]
+    compare: {body: whole}

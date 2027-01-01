@@ -1,5 +1,7 @@
 use super::{Json, JsonObject, Request};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::loader::ConfigError;
+use tokio::task::JoinError;
 // ast-grep-ignore: no-long-names - B1105 publishes the snapshot helper under this name
 use betterlite_core::api::request_metadata_safety::snapshot::refresh_proxy_server_request_body_snapshot as refresh_body;
 use betterlite_core::api::{
@@ -37,6 +39,10 @@ pub enum DecisionError {
     Messages(#[source] ResponseRewriteError),
     #[error("Could not route this prompt: invalid router settings")]
     Setup,
+    #[error("Could not route this prompt: invalid router settings")]
+    Config(#[source] Box<ConfigError>),
+    #[error("Router preview worker failed")]
+    Worker(#[from] JoinError),
     #[error(
         "The router made no decision for this prompt. Check that at least one tier has a model."
     )]

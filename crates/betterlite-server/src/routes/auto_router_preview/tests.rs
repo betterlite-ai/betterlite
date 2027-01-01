@@ -14,25 +14,24 @@ use axum::{
     http::Request,
 };
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_router::{
-    cache_cost_routing::PreRoutingResponse,
-    llm_classifier::call::{
-        ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
-    },
+use betterlite_router::llm_classifier::call::{
+    ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
 };
 use betterlite_server_inference::{
-    auto_router_preview::{decision::DecisionError, route_probe},
-    router_preview_validation::MAX_BYTES,
+    auto_router_preview::decision::DecisionError, router_preview_validation::MAX_BYTES,
 };
 use betterlite_server_management::member_router_writes::{body::object, fixtures::caller};
+use futures_util::future::{Either, select};
 use rstest::rstest;
 use std::{
-    future::{pending, ready},
+    future::pending,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
 const ADMIN: &str = r#"{"user_id":"owner","user_role":"proxy_admin","api_key":"hashed-key"}"#;
@@ -41,6 +40,8 @@ const MODELS: &str = r#"[{"model_name":"small","litellm_params":{"model":"openai
 struct Judge {
     calls: AtomicUsize,
     fail: bool,
+    started: Notify,
+    dropped: CancellationToken,
 }
 #[async_trait]
 impl ClassifierCompletion for Judge {
@@ -52,6 +53,13 @@ impl ClassifierCompletion for Judge {
         assert_eq!(call.model, "judge");
         let owner = Json::Text("owner".to_owned());
         assert_eq!(call.metadata.get("user_api_key_user_id"), Some(&owner));
+        let hash = Json::Text("hashed-key".to_owned());
+        assert_eq!(call.metadata.get("user_api_key_hash"), Some(&hash));
+        if call.metadata.get("user_api_key_team_id") == Some(&Json::Text("stall".to_owned())) {
+            let _guard = self.dropped.clone().drop_guard();
+            self.started.notify_one();
+            pending::<()>().await;
+        }
         if self.fail {
             return Err(ClassifierCallError::Timeout);
         }
@@ -72,15 +80,18 @@ async fn register(state: &Arc<ServerState>, fail: bool) -> Arc<Judge> {
     let judge = Arc::new(Judge {
         calls: AtomicUsize::new(0),
         fail,
+        started: Notify::new(),
+        dropped: CancellationToken::new(),
     });
-    install_with_classifier(state, Some(Arc::<Judge>::clone(&judge)))
-        .await
-        .unwrap();
+    let install = install_with_classifier(state, Some(Arc::<Judge>::clone(&judge)));
+    install.await.unwrap();
     judge
 }
 
 async fn send(state: &Arc<ServerState>, actor: &str, config: &str) -> (u16, JsonObject) {
-    let body = format!(r#"{{"prompt":"what is 2+2","complexity_router_config":{config}}}"#);
+    let body = format!(
+        r#"{{"messages":[{{"role":"other","content":[{{}}]}},{{"role":"user","content":[{{}},{{"type":"text","text":"what is 2+2"}}]}}],"complexity_router_config":{config}}}"#
+    );
     let post = Request::post(PATH).extension(caller_through_key_stage(actor));
     let request = post.body(Body::from(body)).unwrap();
     let response = routes(state).oneshot(request).await.unwrap();
@@ -133,10 +144,8 @@ mod visibility {
         install(&state);
         let router = state.shared.router.get().unwrap();
         let key = caller(&serde_json::from_str(actor).unwrap()).unwrap();
-        let mut names = state
-            .available_models_for_user(router, &key, None)
-            .await
-            .unwrap();
+        let listing = state.available_models_for_user(router, &key, None);
+        let mut names = listing.await.unwrap();
         names.sort_unstable();
         assert_eq!(names, expected);
     }
@@ -165,31 +174,20 @@ async fn auto_router_preview_boundaries() {
 }
 
 mod interrupted {
-    use super::{
-        ADMIN, DecisionError, PreRoutingResponse, caller, pending, ready, route_probe, rstest,
-    };
-    use futures_util::FutureExt as _;
-    #[rstest]
-    #[case::missing_response(false)]
-    #[case::missing_decision(true)]
-    fn auto_router_preview_boundaries(#[case] responded: bool) {
-        let key = caller(&serde_json::from_str(ADMIN).unwrap()).unwrap();
-        let mut request = route_probe(br#"{"prompt":"q","complexity_router_config":{}}"#).unwrap();
-        request.prepare();
-        let response = responded.then_some(PreRoutingResponse {
-            model: "small".to_owned(),
-            messages: None,
-            routing_decision: None,
-            session_affinity_ttl_seconds: None,
-            litellm_params: None,
-        });
-        let empty = request.preview(&key, |_kwargs| ready(Ok(response)), pending());
-        let missing = empty.now_or_never().unwrap().unwrap_err();
-        assert!(matches!(missing, DecisionError::NoDecision));
-        let failed = request.preview(&key, |_kwargs| ready(Err(DecisionError::Setup)), pending());
-        let error = failed.now_or_never().unwrap().unwrap_err();
-        assert!(matches!(error, DecisionError::Setup));
-        let call = request.preview(&key, |_kwargs| pending(), ready(Ok(vec![])));
-        assert!(call.now_or_never().is_none());
+    use super::{Either, LLM, Ordering, empty_config, install, register, select, send, state_for};
+    #[tokio::test]
+    async fn auto_router_preview_boundaries() {
+        let state = state_for(&empty_config());
+        install(&state);
+        let judge = register(&state, false).await;
+        let actor = r#"{"user_id":"owner","user_role":"proxy_admin","api_key":"hashed-key","team_id":"stall"}"#;
+        let config = format!(r#"{{{LLM},"tiers":{{"SIMPLE":"small"}}}}"#);
+        let request = Box::pin(send(&state, actor, &config));
+        let started = Box::pin(judge.started.notified());
+        let result = select(request, started).await;
+        assert!(matches!(result, Either::Right(_)));
+        drop(result);
+        assert!(judge.dropped.is_cancelled());
+        assert_eq!(judge.calls.load(Ordering::Relaxed), 1);
     }
 }

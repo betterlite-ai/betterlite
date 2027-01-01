@@ -25,7 +25,6 @@ use betterlite_router::automatic_router_pipeline::seams::{CompactionArm, HookPor
 use betterlite_router::automatic_router_pipeline::{HookCall, PreRouting};
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::compaction_history::contracts::Surface;
-use betterlite_router::complexity_pipeline::turn::Semantic;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::pre_routing_registry::Snapshot;
 use betterlite_router::pre_routing_registry::bindings::Bindings;
@@ -202,15 +201,7 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
         marker: Option<&DeploymentSpec>,
         call: HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        let cached = resources::registered(self, strategy)?;
-        let derived = complexity::Derived {
-            semantic: cached
-                .keywords
-                .as_ref()
-                .map(|index| -> &dyn Semantic { index }),
-            baseline: cached.baseline(self, strategy).await,
-        };
-        complexity::route(self, strategy, marker, call, derived).await
+        complexity::route(self, strategy, marker, call, false).await
     }
 }
 

@@ -136,7 +136,10 @@ impl IntoResponse for Error {
                 detail: Detail::Error(self.to_string()),
             },
             Self::Decision(
-                DecisionError::Listing(_) | DecisionError::Actor(_) | DecisionError::Metadata(_),
+                DecisionError::Listing(_)
+                | DecisionError::Actor(_)
+                | DecisionError::Metadata(_)
+                | DecisionError::Worker(_),
             ) => Rejection {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 detail: Detail::Message("Internal Server Error".to_owned()),
