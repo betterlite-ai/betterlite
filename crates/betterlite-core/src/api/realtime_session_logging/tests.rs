@@ -43,14 +43,19 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 
+use super::Settlement;
 use super::queue::{RealtimeLogJob, RealtimeLogQueue};
 use super::slot::LogState;
 use super::{PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts};
+use crate::api::realtime_backend_relay::relay::FAILURE_LOGGED_KEY;
 use crate::api::realtime_backend_relay::source::BackendRefusal;
 use crate::api::realtime_backend_relay::source::RealtimeFailureDispatch as _;
 use crate::api::realtime_session_state::logging::RealtimeLogging as _;
 use crate::api::realtime_session_state::logging::RealtimeSuccessQueue as _;
+use crate::api::realtime_session_state::logging::SUCCESS_LOGGED_KEY;
 use crate::api::realtime_session_state::logging::{SessionInput, SuccessWork};
+use crate::api::realtime_websocket_route::Cleanup;
+use tokio::time::timeout;
 
 struct RecordingLogger {
     name: &'static str,
@@ -547,4 +552,48 @@ async fn state_back_drains_writes() {
         returned.model_call_details.get("late"),
         Some(&Json::Bool(true))
     );
+}
+
+#[rstest]
+#[case::success(SUCCESS_LOGGED_KEY, Cleanup::SuccessLogged)]
+#[case::failure(FAILURE_LOGGED_KEY, Cleanup::FailureLogged)]
+#[tokio::test]
+async fn state_back_deadline_during_drain(#[case] key: &str, #[case] expected: Cleanup) {
+    let shared = Mutex::new(harness().object.take_state().unwrap());
+    let active = harness();
+    let (entrance, release) = active.recorder.hold_success();
+    let worker = Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap());
+    let queue = RealtimeLogQueue {
+        worker: Arc::clone(&worker),
+    };
+    assert!(queue.enqueue(active.object.dispatch_success_handlers(&messages())));
+    entrance.await.unwrap();
+    let attempt = async {
+        let _settlement = Settlement {
+            logging: &active.object,
+            shared: &shared,
+        };
+        active
+            .object
+            .record_model_call_detail(key, Json::Bool(true));
+        worker.stop().await
+    };
+    assert!(timeout(Duration::from_millis(10), attempt).await.is_err());
+    let details = shared.into_inner().unwrap().model_call_details;
+    let cleanup = Cleanup::logged(
+        details.get(SUCCESS_LOGGED_KEY).cloned(),
+        details.get(FAILURE_LOGGED_KEY).cloned(),
+    );
+    assert_eq!(cleanup, expected);
+    release.send(()).unwrap();
+    cleanup
+        .run(
+            async {
+                assert_eq!(key, FAILURE_LOGGED_KEY);
+                Ok::<(), ()>(())
+            },
+            async { panic!("released parallel slot twice") },
+        )
+        .await
+        .unwrap();
 }

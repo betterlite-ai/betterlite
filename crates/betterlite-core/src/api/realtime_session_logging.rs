@@ -21,7 +21,9 @@ use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
 
 use self::slot::Slot;
+use crate::api::realtime_backend_relay::relay::FAILURE_LOGGED_KEY;
 use crate::api::realtime_backend_relay::source::{BackendRefusal, RealtimeFailureDispatch};
+use crate::api::realtime_session_state::logging::SUCCESS_LOGGED_KEY;
 use crate::api::realtime_session_state::logging::{RealtimeLogging, SessionInput, SuccessWork};
 
 // LiteLLM's verbose and json_logs flags, its two logging globals, and the privacy decision pre_call reads.
@@ -157,5 +159,23 @@ impl RealtimeFailureDispatch for RealtimeLoggingObject {
         prefer_async_handlers: bool,
     ) -> SuccessWork {
         failure::work(Arc::clone(&self.inner), refusal, prefer_async_handlers)
+    }
+}
+
+// A routing deadline can drop the session while a queued dispatch owns the real state.
+// Cleanup still needs to see each resource claim, including writes queued during that dispatch.
+pub struct Settlement<'call> {
+    pub logging: &'call RealtimeLoggingObject,
+    pub shared: &'call Mutex<LoggingState>,
+}
+
+impl Drop for Settlement<'_> {
+    fn drop(&mut self) {
+        for key in [SUCCESS_LOGGED_KEY, FAILURE_LOGGED_KEY] {
+            if let Some(value) = self.logging.detail(key) {
+                let mut state = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                state.model_call_details.insert(key.to_owned(), value);
+            }
+        }
     }
 }

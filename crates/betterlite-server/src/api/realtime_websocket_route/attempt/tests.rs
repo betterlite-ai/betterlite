@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{Provider, RealtimeAttempt, RelayError, classify};
+use super::{Provider, RealtimeAttempt, RelayError, classify, parameters};
 use crate::api::realtime_secret_routes::call::logging_state;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_calls::websocket_executors::WebsocketAttempt;
@@ -8,6 +8,7 @@ use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::realtime_backend_transport::error::ClientCloseError;
 use betterlite_core::api::realtime_backend_transport::protocol::{
     ClientHandle, RealtimeClientSocket,
@@ -25,6 +26,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -165,5 +167,32 @@ async fn state_back_after_raise() {
     assert_eq!(
         returned.model_call_details.get("has_logged_async_failure"),
         Some(&Json::Bool(true))
+    );
+}
+
+#[tokio::test]
+async fn vertex_fallback_overrides_startup_row() {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
+        .load("model_list:\n  - model_name: backup\n    litellm_params: {model: vertex_ai/gemini, vertex_project: old, vertex_location: us-east1}").unwrap();
+    let state = state_for(&config);
+    let mut row = state.executor.deployments.first().unwrap().clone();
+    row.vertex_project = Some("old".to_owned());
+    row.vertex_location = Some("us-east1".to_owned());
+    row.vertex_credentials = Some(SecretString::from("cached"));
+    let args = serde_json::from_str(r#"{"model":"vertex_ai/gemini","vertex_project":"fallback","vertex_location":"us-west1","vertex_credentials":"fresh","api_key":"override"}"#).unwrap();
+    let params = parameters(&args, &row).unwrap();
+    assert_eq!(params.vertex_project.as_deref(), Some("fallback"));
+    assert_eq!(params.vertex_location.as_deref(), Some("us-west1"));
+    assert_eq!(
+        params.vertex_credentials,
+        Some(Json::Text("fresh".to_owned()))
+    );
+    assert_eq!(params.api_key.unwrap().expose_secret(), "override");
+    let defaults = parameters(&RequestMap::new(), &row).unwrap();
+    assert_eq!(defaults.vertex_project, row.vertex_project);
+    assert_eq!(defaults.vertex_location, row.vertex_location);
+    assert_eq!(
+        defaults.vertex_credentials,
+        Some(Json::Text("cached".to_owned()))
     );
 }

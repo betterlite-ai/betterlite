@@ -11,6 +11,7 @@ use betterlite_core::api::realtime_contracts::error::RealtimeContractError;
 use betterlite_error::error::details::{ApiDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -59,14 +60,8 @@ impl WebsocketAttempt for RealtimeAttempt {
         }
         load_credentials(&self.server, &mut args);
         let row = picker.pick(&args).map_err(|error| error.class)?;
-        let mut params = connection_options(&args)?;
+        let mut params = parameters(&args, &row)?;
         params.user_api_key_dict = Some(converted(&self.key)?);
-        params.api_key = row.api_key;
-        params.vertex_project = row.vertex_project;
-        params.vertex_location = row.vertex_location;
-        if let Some(credentials) = row.vertex_credentials {
-            params.vertex_credentials = Some(Json::Text(credentials.expose_secret().to_owned()));
-        }
         let state = take_state(&self.server, &row.litellm_model, Self::NAME, handle)?;
         let logged = state.litellm_params.clone();
         let call = RealtimeConnectCall {
@@ -77,7 +72,7 @@ impl WebsocketAttempt for RealtimeAttempt {
             client_sent_beta: self.client_sent_beta,
             litellm_params: &logged,
         };
-        let (returned, result) = Box::pin(self.provider.run(self, state, &call))
+        let (returned, result) = Box::pin(self.provider.run(self, state, &call, &handle.state))
             .await
             .ok_or_else(|| plain_error("realtime logging state was not returned"))?;
         handle.replace_state(returned)?;
@@ -123,7 +118,33 @@ fn classify(error: &RelayError, gone: &OnceLock<ErrorClass>) -> ErrorClass {
     class
 }
 
-const FIELDS: [&str; 36] = [
+fn parameters(
+    args: &RequestMap,
+    row: &ChatDeployment,
+) -> Result<RealtimeConnectParams, ErrorClass> {
+    let mut params = connection_options(args)?;
+    if params.api_key.is_none() {
+        params.api_key.clone_from(&row.api_key);
+    }
+    if params.vertex_project.is_none() && params.vertex_ai_project.is_none() {
+        params.vertex_project.clone_from(&row.vertex_project);
+    }
+    if params.vertex_location.is_none() && params.vertex_ai_location.is_none() {
+        params.vertex_location.clone_from(&row.vertex_location);
+    }
+    if params.vertex_credentials.is_none() && params.vertex_ai_credentials.is_none() {
+        params.vertex_credentials = row
+            .vertex_credentials
+            .as_ref()
+            .map(|value| Json::Text(value.expose_secret().to_owned()));
+    }
+    Ok(params)
+}
+
+const FIELDS: [&str; 39] = [
+    "api_key",
+    "vertex_project",
+    "vertex_location",
     "user",
     "guardrails",
     "metadata",

@@ -1,14 +1,9 @@
+mod credentials;
 use super::attempt::RealtimeAttempt;
 use super::settings::settings;
-use aws_credential_types::provider::error::CredentialsError;
 use betterlite_bedrock::agentcore_stream::UuidV4;
-use betterlite_bedrock::aws_settings::sources::Credentials;
-use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_bedrock::credentials::error::CredentialError;
-use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::realtime_transport::runtime::SdkRuntime;
 use betterlite_config::api::realtime_connect::RealtimeConnectionSettings;
-use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError, Verification};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_connect::dispatch::arealtime;
@@ -18,13 +13,12 @@ use betterlite_core::api::realtime_connect::{
 };
 use betterlite_core::api::realtime_session_logging::queue::{RealtimeLogJob, RealtimeLogQueue};
 use betterlite_core::api::realtime_session_logging::{
-    PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts,
+    PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts, Settlement,
 };
 use betterlite_core::api::realtime_websocket_dialer::WebSocketDialer;
 use betterlite_env::{EnvError, flag};
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::aws_duplex::AwsDuplexClient;
-use betterlite_http::aws_sources::SourceError;
 use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::payload::emit::{EmitSettings, PRINT_PAYLOAD_ENV, StdoutEmitter};
@@ -45,9 +39,10 @@ use betterlite_provider::api::realtime_websocket_session::{
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+use credentials::Chain;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
@@ -128,6 +123,7 @@ impl Provider {
         attempt: &RealtimeAttempt,
         mut state: LoggingState,
         call: &RealtimeConnectCall<'_>,
+        shared: &Mutex<LoggingState>,
     ) -> Option<(LoggingState, Result<(), RelayError>)> {
         let server = &attempt.server;
         let connection = match self.connect(server, &mut state, call).await {
@@ -140,6 +136,10 @@ impl Provider {
             Err(error) => return Some((state, Err(RelayError::Worker(error)))),
         };
         let (logging, ports) = self.log_ports(server, state, &worker);
+        let _settlement = Settlement {
+            logging: &logging,
+            shared,
+        };
         let context = Relay {
             server,
             provider: self,
@@ -209,7 +209,9 @@ impl Provider {
     }
 }
 
-fn logging(server: &ServerState) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>), RelayError> {
+pub(crate) fn logging(
+    server: &ServerState,
+) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>), SuccessInputsError> {
     let ports = failure_runtime(server)?;
     let print = server
         .shared
@@ -272,28 +274,6 @@ impl Relay<'_> {
             bedrock_credentials: &self.credentials,
             ids: Box::new(UuidV4),
             logging,
-        }
-    }
-}
-
-struct Chain<'call>(&'call AwsCredentialChain);
-
-impl RealtimeCredentials for Chain<'_> {
-    async fn resolve(
-        &self,
-        settings: &AwsSettings,
-        region: &str,
-    ) -> Result<Option<Credentials>, CredentialError> {
-        match self.0.resolve_with_region(settings, Some(region)).await {
-            Ok(credentials) => Ok(Some(credentials)),
-            Err(
-                CredentialError::MissingCredentials
-                | CredentialError::Source(
-                    SourceError::MissingProvider
-                    | SourceError::Provider(CredentialsError::CredentialsNotLoaded(_)),
-                ),
-            ) => Ok(None),
-            Err(error) => Err(error),
         }
     }
 }

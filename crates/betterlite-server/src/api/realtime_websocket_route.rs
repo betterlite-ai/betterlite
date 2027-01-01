@@ -1,5 +1,5 @@
 pub(crate) mod attempt;
-mod provider;
+pub(crate) mod provider;
 mod resources;
 mod session;
 mod settings;
