@@ -9,7 +9,7 @@ use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
-use super::{RouterRouting, images};
+use super::{RouterRouting, images, responses};
 
 pub(super) enum RouterTarget {
     Generic(Arc<RouterGeneric>),
@@ -47,11 +47,12 @@ impl RouterRouting {
                 call_type,
                 call_types,
             } => {
+                let attempt = responses::scope(call_type).unwrap_or_else(|| scope.clone());
                 let call = GenericRequest {
                     call_type: (*call_type).to_owned(),
                     args: request,
-                    logging: scope.logging.clone(),
-                    caller: None,
+                    logging: attempt.logging,
+                    caller: attempt.caller,
                 };
                 Box::pin(call_types.call_with(call)).await
             }
