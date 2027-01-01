@@ -69,19 +69,7 @@ fn completion_ports(server: &Arc<ServerState>) -> Result<CompletionPorts, Servic
 impl MockRequests for Result<CompletionPorts, ServiceTestError> {
     async fn send_mock_request(&self, request: &MockRequest) -> Result<(), ServiceTestError> {
         let ports = self.as_ref().map_err(Clone::clone)?;
-        let text = |value: &str| Json::Text(value.to_owned());
-        let messages = request.messages.map(|message| {
-            Json::Object(RequestMap::from([
-                (String::from("role"), text(message.role)),
-                (String::from("content"), text(message.content)),
-            ]))
-        });
-        let mut arguments = RequestMap::from([
-            (String::from("model"), text(request.model)),
-            (String::from("messages"), Json::List(Vec::from(messages))),
-            (String::from("user"), text(request.user)),
-            (String::from("mock_response"), text(request.mock_response)),
-        ]);
+        let mut arguments = mock_arguments(request);
         let logging = ports
             .logging
             .start_dispatch(&mut arguments)
@@ -91,7 +79,7 @@ impl MockRequests for Result<CompletionPorts, ServiceTestError> {
             snapshot.user = Some(request.user.to_owned());
             snapshot
                 .model_call_details
-                .insert(String::from("user"), text(request.user));
+                .insert(String::from("user"), Json::Text(request.user.to_owned()));
         }
         let outcome = ports
             .target
@@ -110,6 +98,22 @@ impl MockRequests for Result<CompletionPorts, ServiceTestError> {
         );
         Ok(())
     }
+}
+
+fn mock_arguments(request: &MockRequest) -> RequestMap {
+    let text = |value: &str| Json::Text(value.to_owned());
+    let messages = request.messages.map(|message| {
+        Json::Object(RequestMap::from([
+            (String::from("role"), text(message.role)),
+            (String::from("content"), text(message.content)),
+        ]))
+    });
+    RequestMap::from([
+        (String::from("model"), text(request.model)),
+        (String::from("messages"), Json::List(Vec::from(messages))),
+        (String::from("user"), text(request.user)),
+        (String::from("mock_response"), text(request.mock_response)),
+    ])
 }
 
 impl CallbackSource for Callbacks {

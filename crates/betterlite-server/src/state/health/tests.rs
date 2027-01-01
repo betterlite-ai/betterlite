@@ -325,11 +325,7 @@ async fn mounted_health_paths(#[case] method: Method, #[case] path: &str) {
 #[tokio::test]
 async fn readiness_observes_the_server_shutdown_state() {
     let state = state_for(&empty_config());
-    let application = router(
-        std::sync::Arc::clone(&state),
-        axum::Router::new(),
-        axum::Router::new(),
-    );
+    let application = router(Arc::clone(&state), axum::Router::new(), axum::Router::new());
     let healthy = application
         .clone()
         .oneshot(

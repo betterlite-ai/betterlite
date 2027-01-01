@@ -217,7 +217,7 @@ async fn configured_new_relic_reports_the_unavailable_agent() {
 async fn datadog_logs_posts_a_compressed_event_to_the_agent() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (observed, mut requests) = mpsc::unbounded_channel();
+    let (observed, mut requests) = mpsc::channel(1);
     let agent = Router::new().route(
         "/api/v2/logs",
         post(move |request: Request<Body>| {
@@ -225,7 +225,7 @@ async fn datadog_logs_posts_a_compressed_event_to_the_agent() {
             async move {
                 let (parts, body) = request.into_parts();
                 let raw = to_bytes(body, 8192_usize).await.unwrap();
-                captured.send((parts.headers, raw)).unwrap();
+                captured.try_send((parts.headers, raw)).unwrap();
                 StatusCode::ACCEPTED
             }
         }),

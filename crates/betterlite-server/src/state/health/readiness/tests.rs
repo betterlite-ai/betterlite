@@ -22,7 +22,7 @@ use crate::routes::tests::{empty_config, state_for};
 async fn readiness_reports_valkey_index(#[case] answer: &str, #[case] valid: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("redis://{}", listener.local_addr().unwrap());
-    let (observed, mut commands) = mpsc::unbounded_channel();
+    let (observed, mut commands) = mpsc::channel(1);
     let mut tasks = JoinSet::new();
     let reply: Arc<str> = Arc::from(answer);
     tasks.spawn(async move {
@@ -80,17 +80,13 @@ async fn readiness_reports_valkey_index(#[case] answer: &str, #[case] valid: boo
     }
 }
 
-async fn serve_index(
-    stream: TcpStream,
-    answer: Arc<str>,
-    captured: mpsc::UnboundedSender<Vec<String>>,
-) {
+async fn serve_index(stream: TcpStream, answer: Arc<str>, captured: mpsc::Sender<Vec<String>>) {
     let (reader, mut writer) = stream.into_split();
     let mut buffered = BufReader::new(reader);
     while let Ok(Some(words)) = read_resp(&mut buffered).await {
         let response = match words.first().map(String::as_str) {
             Some("FT.INFO") => {
-                captured.send(words).unwrap();
+                captured.try_send(words).unwrap();
                 answer.as_ref()
             }
             Some("PING") => "+PONG\r\n",
@@ -103,7 +99,9 @@ async fn serve_index(
     }
 }
 
-async fn read_resp(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Option<Vec<String>>> {
+async fn read_resp<Reader: AsyncBufRead + Unpin>(
+    reader: &mut Reader,
+) -> io::Result<Option<Vec<String>>> {
     let mut line = String::new();
     if reader.read_line(&mut line).await? == 0 {
         return Ok(None);

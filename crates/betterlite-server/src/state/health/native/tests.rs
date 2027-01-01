@@ -19,7 +19,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::handshake::server;
 
-use super::Provider;
+use super::probes;
 use crate::routes::tests::{empty_config, state_for};
 
 const TEST_KEY: &str = "sk-health-provider";
@@ -45,44 +45,37 @@ fn probe_request(mode: &str, model: &str, base_url: String) -> ProbeRequest {
     "audio_speech",
     "openai/tts-1",
     "/v1/audio/speech",
-    "audio/mpeg",
-    "audio bytes",
+    ("audio/mpeg", "audio bytes"),
     PROMPT
 )]
 #[case::transcription(
     "audio_transcription",
     "openai/whisper-1",
     "/v1/audio/transcriptions",
-    CONTENT,
-    r#"{"text":"transcribed"}"#,
+    (CONTENT, r#"{"text":"transcribed"}"#),
     "audio.wav"
 )]
 #[case::rerank(
-    "rerank", "cohere/rerank-english-v3.0", "/v2/rerank", CONTENT,
-    r#"{"id":"rank-test","results":[{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#, PROMPT,
+    "rerank", "cohere/rerank-english-v3.0", "/v2/rerank", (CONTENT, r#"{"id":"rank-test","results":[{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#), PROMPT,
 )]
 #[case::responses(
-    "responses", "openai/gpt-4o", "/v1/responses", CONTENT,
-    r#"{"id":"resp_health","object":"response","model":"gpt-4o","created_at":1,"output":[],"status":"completed","parallel_tool_calls":true,"tools":[],"tool_choice":"auto"}"#, PROMPT,
+    "responses", "openai/gpt-4o", "/v1/responses", (CONTENT, r#"{"id":"resp_health","object":"response","model":"gpt-4o","created_at":1,"output":[],"status":"completed","parallel_tool_calls":true,"tools":[],"tool_choice":"auto"}"#), PROMPT,
 )]
 #[case::evaluation(
-    "evaluation", "openai/jev-oracle", "/v1/decisions", CONTENT,
-    r#"{"model":"jev-oracle","answers":[{"type":"predicate","name":"reachable","probability":0.9}],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}}"#, "Is the service reachable?",
+    "evaluation", "openai/jev-oracle", "/v1/decisions", (CONTENT, r#"{"model":"jev-oracle","answers":[{"type":"predicate","name":"reachable","probability":0.9}],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}}"#), "Is the service reachable?",
 )]
 #[case::video(
     "video_generation",
     "openai/sora-2",
     "/v1/videos",
-    CONTENT,
-    r#"{"object":"video","id":"video_health","status":"queued","created_at":1,"model":"sora-2"}"#,
+    (CONTENT, r#"{"object":"video","id":"video_health","status":"queued","created_at":1,"model":"sora-2"}"#),
     PROMPT
 )]
 #[case::image_edit(
     "image_edit",
     "openai/gpt-image-1",
     "/v1/images/edits",
-    CONTENT,
-    r#"{"created":1,"data":[{"b64_json":"aW1hZ2U="}]}"#,
+    (CONTENT, r#"{"created":1,"data":[{"b64_json":"aW1hZ2U="}]}"#),
     "small yellow star"
 )]
 #[tokio::test]
@@ -90,13 +83,13 @@ async fn native_health_probes_send_the_mode_specific_request(
     #[case] mode: &str,
     #[case] model: &str,
     #[case] path: &str,
-    #[case] content_type: &'static str,
-    #[case] body: &'static str,
+    #[case] response: (&'static str, &'static str),
     #[case] expected_body: &str,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
-    let (observed, mut requests) = mpsc::unbounded_channel();
+    let (content_type, body) = response;
+    let (observed, mut requests) = mpsc::channel(1);
     let vendor = Router::new().route(
         path,
         post(move |request: Request<Body>| {
@@ -104,7 +97,7 @@ async fn native_health_probes_send_the_mode_specific_request(
             async move {
                 let (parts, wire) = request.into_parts();
                 let uploaded = to_bytes(wire, 1_048_576_usize).await.unwrap();
-                captured.send((parts.headers, uploaded)).unwrap();
+                captured.try_send((parts.headers, uploaded)).unwrap();
                 ([("content-type", content_type)], body)
             }
         }),
@@ -117,12 +110,16 @@ async fn native_health_probes_send_the_mode_specific_request(
         format!("{root}/v1")
     };
     let state = state_for(&empty_config());
-    let probe = Provider::new(&state);
+    let (probe, _live) = probes(&state);
     let result = probe.check(probe_request(mode, model, base)).await;
     result.unwrap();
     let (headers, uploaded) = requests.try_recv().unwrap();
     assert_eq!(headers["authorization"], "Bearer sk-health-provider");
-    assert!(String::from_utf8_lossy(&uploaded).contains(expected_body));
+    assert!(
+        uploaded
+            .windows(expected_body.len())
+            .any(|part| part == expected_body.as_bytes())
+    );
 }
 
 #[tokio::test]
@@ -138,7 +135,7 @@ async fn live_chat_probe_preserves_provider_failure_status_and_raw_request() {
     .unwrap();
     let base = format!("http://{}/v1", upstream.address);
     let state = state_for(&empty_config());
-    let probe = Provider::new(&state);
+    let (probe, _live) = probes(&state);
     let error = probe
         .check(probe_request("chat", "openai/gpt-4o-mini", base))
         .await
@@ -172,7 +169,7 @@ async fn realtime_probe_upgrades_the_configured_endpoint_with_the_provider_key()
         captured.unwrap()
     });
     let state = state_for(&empty_config());
-    let probe = Provider::new(&state);
+    let (probe, _live) = probes(&state);
     timeout(
         Duration::from_secs(5),
         probe.check(probe_request("realtime", "openai/gpt-realtime", base)),

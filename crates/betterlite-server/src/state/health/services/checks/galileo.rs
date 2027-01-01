@@ -80,7 +80,7 @@ impl HealthTransport {
             .map_err(|source| error(source.to_string()))?;
         Ok(HttpResponse {
             status: reply.status,
-            body: String::from_utf8_lossy(&reply.body).into_owned(),
+            body: String::from_utf8(reply.body).map_err(|source| error(source.to_string()))?,
         })
     }
 }

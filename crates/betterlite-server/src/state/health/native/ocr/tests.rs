@@ -15,6 +15,7 @@ use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_server_management::health_probe_modes::calls::OcrCall;
 use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::OcrProbeCall as _;
+use rstest::rstest;
 use secrecy::SecretString;
 
 use super::{OcrProbe, deployment};
@@ -95,8 +96,13 @@ async fn ocr_rejects_a_nonnumeric_timeout_before_dispatch() {
     assert!(matches!(error, HealthProbeError::ParameterValue { key, .. } if key == "timeout"));
 }
 
+#[rstest]
+#[case::model("model")]
+#[case::provider("custom_llm_provider")]
+#[case::destination("api_base")]
+#[case::token("azure_ad_token")]
 #[tokio::test]
-async fn ocr_only_binds_an_unchanged_generated_deployment() {
+async fn ocr_only_binds_an_unchanged_generated_deployment(#[case] name: &str) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -108,9 +114,7 @@ async fn ocr_only_binds_an_unchanged_generated_deployment() {
     let id = ids[0].as_deref().unwrap();
     assert_eq!(deployment(&state, id, &params), Some(0));
     assert_eq!(deployment(&state, "unknown", &params), None);
-    for name in ["model", "custom_llm_provider", "api_base", "azure_ad_token"] {
-        let mut overridden = params.clone();
-        overridden.insert(name.to_owned(), Json::Text(String::from("other")));
-        assert_eq!(deployment(&state, id, &overridden), None);
-    }
+    let mut overridden = params;
+    overridden.insert(name.to_owned(), Json::Text(String::from("other")));
+    assert_eq!(deployment(&state, id, &overridden), None);
 }

@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
 use crate::app::pass_through::routes::deps::runtime::ServicePrices;
+use crate::health_status_routes::state::LiveHealth;
 use crate::state::ServerState;
 
 mod deferred;
@@ -181,20 +182,25 @@ impl ProviderResolver for Resolver {
 }
 
 pub(super) struct Provider {
-    pub(super) identity_field: String,
+    identity_field: String,
     server: Weak<ServerState>,
     default: Result<Arc<HealthCheckEntry>, BuildError>,
 }
 
-impl Provider {
-    pub(super) fn new(server: &Arc<ServerState>) -> Self {
-        Self {
-            identity_field: Uuid::new_v4().to_string(),
-            server: Arc::downgrade(server),
-            default: entry(server, None),
-        }
-    }
+pub(super) fn probes(server: &Arc<ServerState>) -> (Arc<Provider>, LiveHealth) {
+    let live = LiveHealth {
+        router: Arc::clone(&server.shared.router),
+        identity_field: Uuid::new_v4().to_string(),
+    };
+    let provider = Provider {
+        identity_field: live.identity_field.clone(),
+        server: Arc::downgrade(server),
+        default: entry(server, None),
+    };
+    (Arc::new(provider), live)
+}
 
+impl Provider {
     pub(super) fn select(
         &self,
         params: &mut JsonObject,

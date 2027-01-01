@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -32,7 +33,7 @@ async fn targeted_strategy_health_probes_its_unhealthy_dependency() {
     .load(&yaml)
     .unwrap();
     let state = state_for(&config);
-    let app = router(std::sync::Arc::clone(&state), Router::new(), Router::new());
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
     assert!(install_router(&state, false));
     let result = get_health(app, "/health?model_id=strategy-id").await;
     assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);

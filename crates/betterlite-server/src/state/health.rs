@@ -7,11 +7,12 @@ use betterlite_env::EnvError;
 use betterlite_server_management::health_cycle::ports::ProviderHealth;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
 
+use crate::health_shared::error::SharedHealthSettingsError;
 use crate::health_shared::results::HealthResultsCache;
 use crate::health_status_routes;
 use crate::health_status_routes::state::{
-    DetailVisibility, HealthCheckSource, HealthCycleState, HealthStatusState, LiveHealth,
-    SkipDisabledModels, SystemRandom,
+    DetailVisibility, HealthCheckSource, HealthCycleState, HealthStatusState, SkipDisabledModels,
+    SystemRandom,
 };
 use crate::state::ServerState;
 use crate::state::shared::Shared;
@@ -31,18 +32,16 @@ pub struct HealthSlot {
 impl HealthSlot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
+        let shared_status = shared_status::router(config, shared)
+            .map_err(|SharedHealthSettingsError::Environment(source)| source);
         Self {
-            shared_status: shared_status::router(config, shared),
+            shared_status,
             results: Arc::new(HealthResultsCache::default()),
         }
     }
 
     pub(crate) fn routes(&self, server: &Arc<ServerState>) -> Router {
-        let provider = Arc::new(native::Provider::new(server));
-        let live = LiveHealth {
-            router: Arc::clone(&server.shared.router),
-            identity_field: provider.identity_field.clone(),
-        };
+        let (provider, live) = native::probes(server);
         let connection = connection::router(server, Arc::clone(&provider), live.clone());
         let status = health_status(server, provider, Arc::clone(&self.results));
         self.shared_status

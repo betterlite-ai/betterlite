@@ -38,7 +38,10 @@ pub(super) struct Alerts {
 }
 
 impl Alerts {
-    fn spawn_report(&self, report: impl Future<Output = ()> + Send + 'static) {
+    fn spawn_report<Report>(&self, report: Report)
+    where
+        Report: Future<Output = ()> + Send + 'static,
+    {
         if let Ok(permit) = Arc::clone(&self.report_slots).try_acquire_owned() {
             drop(self.tasks.spawn(async move {
                 let _permit = permit;
@@ -144,7 +147,7 @@ impl AlertActions for Alerts {
             .map_err(service_error)?;
         Ok(TeamsDelivery {
             status_code: result.status,
-            body: String::from_utf8_lossy(&result.body).into_owned(),
+            body: String::from_utf8(result.body).map_err(service_error)?,
         })
     }
 
