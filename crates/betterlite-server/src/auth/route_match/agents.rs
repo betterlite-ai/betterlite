@@ -2,6 +2,9 @@ use axum::http::{Method, header::ALLOW};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::check_route_access;
+use betterlite_server_mcp::agent_endpoints::a2a_routes::{
+    CARD_PATH, INVOKE_PATH, LEGACY_CARD_PATH, SEND_PATH, V1_SEND_PATH,
+};
 use betterlite_server_mcp::mcp_toolsets_and_sessions::{TOOLSET_DETAIL_PATH, TOOLSET_PATH};
 
 use crate::api::a2a_discover::DISCOVER_PATH;
@@ -11,6 +14,14 @@ use crate::app::mcp::user_routes;
 
 // The tool path converter keeps a slash, so an empty tool name reads /v1/tool//overrides.
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
+
+pub(super) const A2A_PATHS: [&str; 5] = [
+    CARD_PATH,
+    LEGACY_CARD_PATH,
+    INVOKE_PATH,
+    SEND_PATH,
+    V1_SEND_PATH,
+];
 
 const TOOLSET_ROUTES: [&str; 2] = [TOOLSET_PATH, TOOLSET_DETAIL_PATH];
 
