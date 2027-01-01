@@ -30,8 +30,8 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
-use tokio::time::{Instant, advance, pause, resume, sleep, timeout};
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::{Instant, advance, sleep, timeout};
 use tower::ServiceExt as _;
 
 use super::capture_logs;
@@ -383,13 +383,20 @@ async fn langfuse_mock_skips_initialization_and_keeps_auth_local() {
     );
 }
 
-async fn elapse(seconds: u64) {
-    pause();
-    advance(Duration::from_secs(seconds)).await;
-    resume();
+// Keep Tokio from advancing to a deadline while the kernel is delivering loopback traffic.
+async fn delayed_fixture(listener: TcpListener, vendor: Router) -> JoinSet<()> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, vendor).await.unwrap() });
+    tasks.spawn(async {
+        loop {
+            yield_now().await;
+        }
+    });
+    yield_now().await;
+    tasks
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn langfuse_allows_two_successful_project_lookups_over_thirty_seconds() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let settings = config(BTreeMap::from([
@@ -403,12 +410,11 @@ async fn langfuse_allows_two_successful_project_lookups_over_thirty_seconds() {
     let vendor = Router::new().route(
         "/api/public/projects",
         get(|| async {
-            elapse(16).await;
+            advance(Duration::from_secs(16)).await;
             PROJECTS
         }),
     );
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move { axum::serve(listener, vendor).await.unwrap() });
+    let _fixture = delayed_fixture(listener, vendor).await;
     let app = router(state_for(&settings), Router::new(), Router::new());
     let started = Instant::now();
     let response = get_health(app, "/health/services?service=langfuse").await;
@@ -419,7 +425,7 @@ async fn langfuse_allows_two_successful_project_lookups_over_thirty_seconds() {
 #[rstest]
 #[case::policy(60, 50)]
 #[case::deployment(100, 85)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn live_health_allows_successive_probe_waves(#[case] limit: u64, #[case] delay: u64) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let yaml = format!(
@@ -434,11 +440,10 @@ async fn live_health_allows_successive_probe_waves(#[case] limit: u64, #[case] d
     let state = state_for(&settings);
     assert!(install_router(&state, false));
     let vendor = Router::new().route("/v1/chat/completions", post(move || async move {
-        elapse(delay).await;
+        advance(Duration::from_secs(delay)).await;
         ([("content-type","application/json")],r#"{"id":"chatcmpl-health","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#)
     }));
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move { axum::serve(listener, vendor).await.unwrap() });
+    let _fixture = delayed_fixture(listener, vendor).await;
     let app = router(state, Router::new(), Router::new());
     let response = get_health(app, "/health").await;
     assert_eq!(response.status(), StatusCode::OK);
