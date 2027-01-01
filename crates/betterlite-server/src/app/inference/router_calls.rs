@@ -8,6 +8,7 @@ pub mod classifier;
 mod containers;
 pub mod decisions;
 pub mod embedder;
+pub mod encoder;
 pub mod error;
 pub(crate) mod executors;
 mod ports;
@@ -72,6 +73,8 @@ use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
 use crate::state::ServerState;
 
+const BLOCKING_EMBEDDING: &str = "embedding";
+
 // The call types a generic or single call can name, in lookup order.
 pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
@@ -132,6 +135,11 @@ pub(crate) fn calls_over(
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
     executors.extend(responses_read_executors(state, seam)?);
+    // Router.embedding, which the semantic tool filter's blocking encoder calls, runs the provider call the semantic cache runs
+    executors.push((
+        String::from(BLOCKING_EMBEDDING),
+        cache_executor(state, seam),
+    ));
     assemble(state, seam, assembled, executors, sdk_call)
 }
 
