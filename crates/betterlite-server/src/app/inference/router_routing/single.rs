@@ -1,7 +1,14 @@
 use std::sync::{Arc, Mutex};
 
+use super::agents::AgentRoute;
+use crate::api::anthropic_messages_routes::restamp::override_model;
+use crate::api::response_tail::header_cost;
+use crate::app::inference::json_tail::{TailCall, success_headers};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use async_trait::async_trait;
+use axum::http::{HeaderMap, request::Parts};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_logging::logging_state::LoggingState;
@@ -30,9 +37,9 @@ use crate::state::ServerState;
 
 type Outcome = Result<MessagesOutcome, MessagesCallError>;
 
-// Keep provider inputs separate from credentials the router merges into the argument map.
+// An attempt inherits the original prompt shape and the request logging identity.
 pub(crate) struct Intake {
-    pub(crate) fields: JsonMap,
+    pub(crate) data: JsonMap,
     pub(crate) logging: Arc<Mutex<LoggingState>>,
     pub(crate) id: String,
 }
@@ -40,17 +47,14 @@ pub(crate) struct Intake {
 pub(super) struct Single {
     calls: Arc<RouterSingleCalls>,
     state: Arc<ServerState>,
-    scope: AttemptScope,
-}
 
-struct Direct {
     executor: Arc<dyn GenericCallExecutor>,
     route: &'static str,
     scope: AttemptScope,
 }
 
 #[async_trait]
-impl MessagesDispatch for Direct {
+impl MessagesDispatch for Single {
     async fn dispatch(&self, data: JsonMap, _logging: Option<Arc<Mutex<LoggingState>>>) -> Outcome {
         let request = GenericRequest {
             call_type: self.route.to_owned(),
@@ -67,11 +71,54 @@ pub(crate) async fn invoke(
     state: &Arc<ServerState>,
     route: &'static str,
     step: &mut Hooked,
-    intake: Intake,
+    (id, request): (&str, &Parts),
     read_through: Option<Arc<dyn ModelReadThrough>>,
-) -> Result<MessagesOutcome, CallFailure<MessagesCallError>> {
+) -> Result<(MessagesOutcome, HeaderMap), CallFailure<MessagesCallError>> {
     let calls = router_calls(state)
         .map_err(|error| CallFailure::Call(class_failure(&plain_error(&error.to_string()))))?;
+    let clock = Arc::clone(&calls.completion.parts.clock);
+    let ports = parts(state, route, calls, step, read_through).map_err(CallFailure::Call)?;
+    let steps = MessagesCallSteps::new(route, ports);
+    let context = Context::current_with_value(Intake {
+        id: id.to_owned(),
+        data: step.data.clone(),
+        logging: Arc::clone(&step.logging),
+    });
+    let call = steps.call(
+        step.data.clone(),
+        auth_is_proxy_admin(&step.hooks.key),
+        Some(&step.logging),
+    );
+    let timed = async {
+        let answer = call.with_context(context).await;
+        step.answered_at = clock.now();
+        answer
+    };
+    let mut outcome = step
+        .hooks
+        .during(&mut step.data, id, Box::pin(timed))
+        .await?;
+    let tail = TailCall {
+        state,
+        key: &step.hooks.key,
+        request,
+        call_id: Some(id),
+        version: env!("CARGO_PKG_VERSION"),
+    };
+    let hidden = outcome.hidden_mut();
+    let cost = header_cost(hidden, &step.data);
+    let headers = success_headers(&tail, &step.data, hidden, cost)
+        .map_err(|error| CallFailure::Hook(ProxyHookError::from(&error)))?;
+    Ok((outcome, headers))
+}
+
+fn parts(
+    state: &Arc<ServerState>,
+    route: &'static str,
+    calls: RouterCalls,
+    step: &Hooked,
+    read_through: Option<Arc<dyn ModelReadThrough>>,
+) -> Result<MessagesCallParts, MessagesCallError> {
     let scope = AttemptScope {
         logging: Some(LoggingHandle {
             state: Arc::clone(&step.logging),
@@ -80,54 +127,32 @@ pub(crate) async fn invoke(
         }),
         caller: Some(Arc::new(step.hooks.key.clone())),
     };
-    let ports = parts(state, route, calls, scope, read_through).map_err(CallFailure::Call)?;
-    let steps = MessagesCallSteps::new(route, ports);
-    let id = intake.id.clone();
-    let context = Context::current_with_value(intake);
-    let call = steps.call(
-        step.data.clone(),
-        auth_is_proxy_admin(&step.hooks.key),
-        Some(&step.logging),
-    );
-    step.hooks
-        .during(&mut step.data, &id, Box::pin(call.with_context(context)))
-        .await
-}
-
-fn parts(
-    state: &Arc<ServerState>,
-    route: &'static str,
-    calls: RouterCalls,
-    scope: AttemptScope,
-    read_through: Option<Arc<dyn ModelReadThrough>>,
-) -> Result<MessagesCallParts, MessagesCallError> {
-    let dispatch = Arc::new(Direct {
+    let direct = Arc::new(Single {
+        calls: calls.single,
+        state: Arc::clone(state),
         executor: calls
             .text
             .ok_or_else(|| class_failure(&plain_error("missing text executor")))?,
         route,
-        scope: scope.clone(),
+        scope,
     });
-    let handle = &state.shared.router;
-    let routing = handle.get().map(|_| -> Arc<dyn MessagesRouting> {
-        Arc::new(RouterRouting {
-            route_type: route,
-            views: RouterViews {
-                handle: Arc::clone(handle),
-            },
-            target: RouterTarget::Generic(calls.generic),
-            completion: None,
-            agents: None,
-            single: Some(Single {
-                calls: calls.single,
-                state: Arc::clone(state),
-                scope,
-            }),
-        })
+    let routing: Arc<dyn MessagesRouting> = Arc::new(RouterRouting {
+        route_type: route,
+        views: RouterViews {
+            handle: Arc::clone(&state.shared.router),
+        },
+        target: RouterTarget::Generic(calls.generic),
+        completion: None,
+        agents: Some(AgentRoute {
+            services: state.jwt_team_authorization.agents.clone(),
+            key: Some(step.hooks.key.clone()),
+            bridge: Arc::<Single>::clone(&direct),
+        }),
+        single: Some(Arc::clone(&direct)),
     });
     Ok(MessagesCallParts {
-        dispatch,
-        routing,
+        dispatch: direct,
+        routing: Some(routing),
         read_through,
         mock: state.config.sections.mock_testing_params,
         user_model: None,
@@ -135,13 +160,14 @@ fn parts(
 }
 
 impl Single {
-    pub(super) async fn call(&self, route: &str, mut args: RequestMap, specific: bool) -> Outcome {
+    pub(super) async fn call(&self, data: JsonMap, specific: bool) -> Outcome {
+        let mut args: RequestMap = converted(data).map_err(|error| class_failure(&error))?;
         let model = text_of(&args, "model").ok_or(MessagesCallError::MissingModel)?;
         if specific {
             args.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Text(model.clone()));
         }
         let prompt;
-        let call = match route {
+        let call = match self.route {
             COMPLETION => {
                 prompt = match args.shift_remove("prompt") {
                     Some(Json::Text(text)) => text,
@@ -196,9 +222,18 @@ pub(crate) async fn unrouted<'rows>(
         let _refreshed = port.attempt_model(name).await;
     }
     let endpoint = route_endpoint(route).unwrap_or(route);
-    Err(ProxyModelNotFoundError::new(
-        endpoint,
-        model.unwrap_or("None"),
-        true,
-    ))
+    let missing = model.unwrap_or("None");
+    Err(ProxyModelNotFoundError::new(endpoint, missing, true))
+}
+
+pub(crate) struct ModelName<'a>(pub(crate) &'a JsonMap, pub(crate) &'a JsonMap);
+
+impl ModelName<'_> {
+    pub(crate) fn apply(&self, mut body: JsonValue, data: &JsonMap) -> JsonValue {
+        if let Some(fields) = body.as_object_mut() {
+            let name = self.1.get("model").and_then(JsonValue::as_str);
+            override_model(fields, self.0, data, name);
+        }
+        body
+    }
 }

@@ -1,13 +1,11 @@
 use crate::api::request_intake::IntakeCaller;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::http::request::Parts;
+use axum::http::{StatusCode, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use betterlite_core::dispatch::Dispatch;
-use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::dispatch::{Dispatch, NoRules, error::DispatchError, log::TracingCallLog};
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingFailure, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult,
     EmbeddingRoute, route_error,
@@ -38,10 +36,10 @@ use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 use super::chat::headers::failure_headers;
 
 use self::cached::{Logged, Lookup, Served, finished, looked_up};
-use self::failed::{StepFailure, call_failed};
-use self::provider::embedding_state;
+use self::failed::call_failed;
 use self::stepped::{StepRequest, answered, stepped_embedding};
 use self::vertex::embedding_mocks_resolve;
+use tokio::sync::OnceCell;
 
 mod cached;
 mod failed;
@@ -67,6 +65,30 @@ pub(crate) fn embedding_routes(
     router.with_state(embedding_state(executor, vertex, read_through, runtimes))
 }
 
+fn embedding_state(
+    executor: Arc<ChatExecutor>,
+    vertex: Option<Arc<dyn EmbeddingCall>>,
+    read_through: Option<Arc<dyn ModelReadThrough>>,
+    runtimes: Runtimes<'_>,
+) -> EmbeddingState {
+    let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
+    let log = Arc::new(TracingCallLog);
+    let rows = executor.deployments.clone();
+    let dispatch = Arc::new(Dispatch::new(rows, Arc::new(NoRules), log));
+    EmbeddingState {
+        executor,
+        calls,
+        vertex,
+        dispatch,
+        workers: Arc::default(),
+        policies: Arc::default(),
+        read_through,
+        step: Arc::new(OnceCell::new()),
+        cache: Arc::new(OnceCell::new()),
+        failure: Arc::new(OnceCell::new()),
+    }
+}
+
 #[derive(Clone)]
 struct EmbeddingState {
     executor: Arc<ChatExecutor>,
@@ -80,13 +102,6 @@ struct EmbeddingState {
     cache: CacheStepSlot,
     // the failure exit compiles its redaction patterns, so the route builds it once, on its first stepped request
     failure: FailureSlot,
-}
-
-// what a stepped request adds to its call: the cache lookup its data asked for and the route's failure exit
-#[derive(Default)]
-struct StepParts {
-    attempt: Option<Box<CacheAttempt>>,
-    failure: Option<StepFailure>,
 }
 
 pub(crate) fn parse_request(body: &[u8]) -> Result<EmbeddingRequest, EmbeddingError> {
@@ -135,45 +150,20 @@ async fn embeddings(
         stepped: None,
         exit: None,
     };
-    execute(&state, request, deployment, call, StepParts::default()).await
-}
-
-async fn execute(
-    state: &EmbeddingState,
-    request: EmbeddingRequest,
-    deployment: &ChatDeployment,
-    mut call: RouteCall<'_>,
-    parts: StepParts,
-) -> Response {
-    let requested = request.model.clone();
-    let redactor = &state.executor.redactor;
-    let input = (call.id, call.stepped.as_mut());
-    match serve(state, request, deployment, input, parts.attempt).await {
-        Ok(served) => Box::pin(answered(served, requested, deployment, call, redactor)).await,
-        Err(CallFailure::Call(error)) => {
-            let failed = call_failed(error, deployment, call, parts.failure, redactor);
-            Box::pin(failed).await
-        }
-        Err(CallFailure::Hook(error)) => {
-            let raised = hook_exception(error, RaisedAt::Handler);
-            exception_response(&raised, Some(call.id), call.include_call_id)
-        }
-    }
+    execute(&state, request, deployment, call).await
 }
 
 async fn serve(
     state: &EmbeddingState,
     mut request: EmbeddingRequest,
     deployment: &ChatDeployment,
-    (id, hook): (&str, Option<&mut Hooked>),
+    id: &str,
     attempt: Option<Box<CacheAttempt>>,
 ) -> Result<Served, CallFailure<DispatchError>> {
     let pending = match Box::pin(looked_up(attempt, &mut request)).await {
         Lookup::Answered(answer) => {
-            return Ok(Served {
-                answer,
-                logged: Logged::CacheHit,
-            });
+            let logged = Logged::CacheHit;
+            return Ok(Served { answer, logged });
         }
         Lookup::Call(kept) => kept,
     };
@@ -183,8 +173,28 @@ async fn serve(
         request: Box::new(request),
         calls: Arc::clone(&state.calls),
     };
-    let result = dispatch_embedding(&state.dispatch, dispatch_request, hook).await?;
+    let result = dispatch_embedding(&state.dispatch, dispatch_request, None).await?;
     Ok(finished(pending, result))
+}
+
+async fn execute(
+    state: &EmbeddingState,
+    request: EmbeddingRequest,
+    deployment: &ChatDeployment,
+    call: RouteCall<'_>,
+) -> Response {
+    let requested = request.model.clone();
+    let redactor = &state.executor.redactor;
+    match serve(state, request, deployment, call.id, None).await {
+        Ok(served) => Box::pin(answered(served, requested, deployment, call, redactor)).await,
+        Err(CallFailure::Call(error)) => {
+            Box::pin(call_failed(error, deployment, call, None, redactor)).await
+        }
+        Err(CallFailure::Hook(error)) => {
+            let raised = hook_exception(error, RaisedAt::Handler);
+            exception_response(&raised, Some(call.id), call.include_call_id)
+        }
+    }
 }
 
 pub(crate) async fn dispatch_embedding(

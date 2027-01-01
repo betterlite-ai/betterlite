@@ -6,10 +6,9 @@ use axum::Json;
 use axum::http::{HeaderMap, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::operation::embedding::{WireResponse, route_error};
+use betterlite_core::operation::embedding::WireResponse;
 use betterlite_core::routes::CallType;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
@@ -21,6 +20,7 @@ use serde::Deserialize as _;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::router_routing::single::ModelName;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
@@ -29,16 +29,13 @@ use crate::routes::chat::call_hooks::failure::{
 };
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::headers::success_headers;
-use crate::routes::chat::provider_fields::provider_body;
 use crate::state::ServerState;
 
-use super::cached::{Logged, Served, embedding_attempt};
+use super::cached::{Logged, Served};
 use super::failed::{pre_call_failed, step_failure};
-use super::vertex::{Settings, startup_settings};
+use super::vertex::Settings;
 use super::wildcard::{self, Source, WildcardError};
-use super::{
-    EmbeddingState, StepParts, execute, internal_message, parse_request, provider, render, routed,
-};
+use super::{EmbeddingState, internal_message, routed};
 
 type Resolved = Result<(ChatDeployment, Settings), WildcardError>;
 
@@ -114,25 +111,6 @@ fn decoded_input(server: &ServerState, data: &JsonMap) -> Option<JsonValue> {
     texts.collect::<Result<_, _>>().ok().map(JsonValue::Array)
 }
 
-fn parse_hooked_embedding(
-    original: &JsonMap,
-    hooked: &JsonMap,
-    call_id: &str,
-    redactor: &Redactor,
-) -> Result<EmbeddingRequest, Box<Response>> {
-    let fields = provider_body(original, hooked, ["mock_delay", "mock_timeout"]);
-    let encoded = serde_json::to_vec(&fields).map_err(|error| {
-        Box::new(internal_message(
-            &error.to_string(),
-            call_id,
-            None,
-            redactor,
-        ))
-    })?;
-    parse_request(&encoded)
-        .map_err(|error| Box::new(render(route_error(&error, redactor), call_id, None, None)))
-}
-
 async fn routed_embedding(
     state: &EmbeddingState,
     request: StepRequest<'_>,
@@ -158,45 +136,7 @@ async fn routed_embedding(
         stepped: Some(hooked),
         exit,
     };
-    if request.server.shared.router.get().is_some() {
-        return Box::pin(routed::embedding(state, &request, call, failure)).await;
-    }
-    direct(state, &request, call, failure).await
-}
-
-async fn direct(
-    state: &EmbeddingState,
-    request: &StepRequest<'_>,
-    call: RouteCall<'_>,
-    failure: StepFailure,
-) -> Response {
-    let call_id = call.id;
-    let redactor = &state.executor.redactor;
-    let Some(hooked) = &call.stepped else {
-        return internal_message("embedding hooks missing", call_id, None, redactor);
-    };
-    let parsed = match parse_hooked_embedding(&request.data, &hooked.data, call_id, redactor) {
-        Ok(parsed) => parsed,
-        Err(reply) => return *reply,
-    };
-    let model = hooked.data.get("model").and_then(JsonValue::as_str);
-    let row = match provider::direct(state, model, call_id).await {
-        Ok(row) => row,
-        Err(answer) => return *answer,
-    };
-    let mut bound = state.clone();
-    let settings = startup_settings(&request.server, row);
-    let route = match provider::bind(&mut bound, &request.server, row, settings, &hooked.data) {
-        Ok(task) => (row.clone(), task),
-        Err(error) => return internal_message(&error.to_string(), call_id, None, redactor),
-    };
-    let attempt = embedding_attempt(state, &request.server, &route, &hooked.data).await;
-    let (deployment, _) = &route;
-    let parts = StepParts {
-        attempt,
-        failure: Some(failure),
-    };
-    execute(&bound, parsed, deployment, call, parts).await
+    Box::pin(routed::embedding(state, &request, call, failure)).await
 }
 
 // the embedding answer under the model the client named; a stepped request's body is what post_call_success_hook hands back
@@ -222,11 +162,11 @@ pub(super) async fn answered(
         Ok(body) => body,
         Err(error) => return internal_message(&error.to_string(), call.id, None, redactor),
     };
-    finish(body, headers, served.logged, call, redactor).await
+    finish((body, None), headers, served.logged, call, redactor).await
 }
 
 pub(super) async fn finish(
-    body: JsonValue,
+    (body, model): (JsonValue, Option<ModelName<'_>>),
     mut headers: HeaderMap,
     logged: Logged,
     call: RouteCall<'_>,
@@ -250,7 +190,13 @@ pub(super) async fn finish(
         exit.log_around_hook(&logging, reply, post_call).await
     };
     match outcome {
-        Ok(hooked) => (headers, Json(hooked)).into_response(),
+        Ok(hooked) => {
+            let value = match model {
+                Some(name) => name.apply(hooked, &step.data),
+                None => hooked,
+            };
+            (headers, Json(value)).into_response()
+        }
         Err(error) => {
             let raised = hook_exception(error, RaisedAt::Handler);
             exception_response(&raised, Some(call.id), call.include_call_id)

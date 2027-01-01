@@ -30,18 +30,17 @@ use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::PreCallInput;
+use crate::routes::chat::call_hooks::RouteHooks;
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
-use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::server::chat_setup::provider_call::{chat_error, posted_error};
 use crate::utility_routes::metadata::MetadataState;
 
 use super::bridge::{MISMATCHED, chat_bridge};
-use super::cached::cached_call;
-use super::error::{chat_call_failure, chat_reply, internal_failure, render, request_failure};
+use super::error::{chat_call_failure, chat_reply};
 use super::failed::pre_call_failed;
-use super::options::{chat_input, parse_input};
-use super::{CompletionCalls, CompletionEndpoint, CompletionState, provider, routed};
+use super::options::chat_input;
+use super::{CompletionCalls, CompletionEndpoint, CompletionState, routed};
 
 pub(super) struct StepRequest<'req> {
     pub(super) parts: &'req Parts,
@@ -71,64 +70,15 @@ pub(super) async fn stepped_completion(
     };
     let outcome = state.step.pre_call(input).await;
     match outcome {
-        Ok(output) if state.state.shared.router.get().is_some() => {
+        Ok(output) => {
             let (id, step) = hooks.attach(output);
             Box::pin(routed::completion(state, request, step, id)).await
         }
-        Ok(output) => Box::pin(routed_completion(state, request, hooks, output)).await,
         Err(error) => {
             let path = request.parts.uri.path();
             Box::pin(pre_call_failed(state, error, &hooks.key, path)).await
         }
     }
-}
-
-// the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back
-async fn routed_completion(
-    state: &CompletionState,
-    request: StepRequest<'_>,
-    hooks: RouteHooks,
-    output: PreCallOutput,
-) -> Response {
-    let include = state.include_call_id;
-    let (call_id, hooked) = hooks.attach(output);
-    let model = hooked.data.get("model").and_then(JsonValue::as_str);
-    let deployment = match provider::direct(&state.state, model).await {
-        Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, Some(&call_id), include),
-    };
-    // the callbacks keep the request data, and the cache and the provider read it with the defaults merged
-    let kwargs = with_text_defaults(hooked.data.clone(), &deployment);
-    let mut fields = routed::text_fields(&request.data, &kwargs);
-    // The request overrides the deployment default, but the global flag always enables dropping.
-    let call_drop = match fields.get("drop_params") {
-        None | Some(JsonValue::Null) => deployment.drop_policy.drop_params.unwrap_or(false),
-        Some(JsonValue::Bool(flag)) => *flag,
-        Some(_other) => {
-            let error = exception(String::from("drop_params must be a boolean"), 400);
-            return exception_response(&error, Some(&call_id), include);
-        }
-    };
-    let drop_params = deployment.global_drop_params || call_drop;
-    // Intake controls travel with the request but are outside the text endpoint's parameter list.
-    let intake = ["ttl", "drop_params"].map(|key| fields.remove_entry(key));
-    let encoded = match serde_json::to_vec(&fields) {
-        Ok(encoded) => encoded,
-        Err(error) => return internal_failure(&error.to_string(), &call_id, include),
-    };
-    let mut parsed = match parse_input(&encoded, drop_params) {
-        Ok(parsed) => parsed,
-        Err(error) => return request_failure(&error, &encoded, &call_id, include),
-    };
-    parsed.passthrough.extend(intake.into_iter().flatten());
-    let call = RouteCall {
-        id: &call_id,
-        started: request.started,
-        include_call_id: include,
-        stepped: Some(hooked),
-        exit: None,
-    };
-    Box::pin(cached_call(state, parsed, &deployment, call, &kwargs)).await
 }
 
 pub(super) fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {

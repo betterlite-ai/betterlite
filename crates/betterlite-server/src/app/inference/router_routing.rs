@@ -33,7 +33,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome, MessagesRouting};
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_stream::call::SharedSource;
@@ -58,7 +58,7 @@ struct RouterRouting {
     target: RouterTarget,
     completion: Option<CompletionCall>,
     agents: Option<AgentRoute>,
-    single: Option<single::Single>,
+    single: Option<Arc<single::Single>>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -183,14 +183,15 @@ impl MessagesRouting for RouterRouting {
         specific_deployment: bool,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
+        if let Some(single) = &self.single {
+            if self.views.handle.get().is_none() {
+                return single.dispatch(data, logging).await;
+            }
+            return single.call(data, specific_deployment).await;
+        }
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         if let ("acompletion", Some(call)) = (self.route_type, &self.completion) {
             return call.route(request, specific_deployment, logging).await;
-        }
-        if let Some(single) = &self.single {
-            return single
-                .call(self.route_type, request, specific_deployment)
-                .await;
         }
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));

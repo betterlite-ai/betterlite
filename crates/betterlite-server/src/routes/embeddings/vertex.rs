@@ -1,5 +1,5 @@
+use std::time::Duration;
 use std::{collections::BTreeSet, sync::Arc};
-use std::{ptr, time::Duration};
 
 use crate::state::ServerState;
 use axum::http::HeaderMap;
@@ -178,22 +178,6 @@ pub(super) struct Settings {
     pub mock: Option<MockResponse>,
     pub credentials: Credentials,
     pub defaults: EmbeddingDefaults,
-}
-pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
-    Adapter::select(row, &server.executor.model_cost)?;
-    let is_selected = |candidate: &ChatDeployment| ptr::addr_eq(candidate, row);
-    let index = server.executor.deployments.iter().position(is_selected)?;
-    let (config, sections) = (&server.config, &server.config.sections);
-    let (aws, azure) = (&sections.bedrock_settings, &sections.azure_credentials);
-    let defaults = sections.deployment_request_params.embeddings.get(index)?;
-    let params = &config.model_list.get(index)?.litellm_params;
-    Some(Settings {
-        verify: params.ssl_verify,
-        configured: Configured::from(params),
-        mock: sections.mock_response.deployments.get(index)?.clone(),
-        credentials: Credentials::at(index, aws, azure, params.api_base.clone())?,
-        defaults: defaults.clone(),
-    })
 }
 pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;

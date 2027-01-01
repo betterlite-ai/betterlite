@@ -11,6 +11,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
 
+use crate::app::inference::router_routing::single::ModelName;
 use crate::app::inference::success_logging::FullReply;
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
@@ -32,7 +33,7 @@ pub(super) async fn completion_answer(
     let elapsed = call.started.elapsed();
     let upstream_time = result.upstream_time;
     let headers = success_headers(&upstream, deployment, call.id, upstream_time, elapsed);
-    finish(body, headers, Some(deployment), call).await
+    finish(body, headers, Some(deployment), call, None).await
 }
 
 pub(super) async fn finish(
@@ -40,6 +41,7 @@ pub(super) async fn finish(
     mut headers: HeaderMap,
     deployment: Option<&ChatDeployment>,
     call: RouteCall<'_>,
+    model: Option<ModelName<'_>>,
 ) -> Response {
     let include = call.include_call_id;
     let (Some(mut step), Some(exit)) = (call.stepped, call.exit) else {
@@ -62,7 +64,13 @@ pub(super) async fn finish(
     let logging = Arc::clone(&step.logging);
     let post_call = step.post_call(value, &mut headers);
     let refused = match exit.log_around_hook(&logging, reply, post_call).await {
-        Ok(answered) => return (headers, Json(answered)).into_response(),
+        Ok(answered) => {
+            let final_body = match model {
+                Some(name) => name.apply(answered, &step.data),
+                None => answered,
+            };
+            return (headers, Json(final_body)).into_response();
+        }
         Err(refused) => refused,
     };
     let unhooked = RouteCall {

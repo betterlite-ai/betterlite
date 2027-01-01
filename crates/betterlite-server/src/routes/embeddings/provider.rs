@@ -4,10 +4,8 @@ use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use super::cached::Served;
-use super::vertex;
+use super::embedding_state;
 use crate::app::inference::router_routing::single::unrouted;
-use crate::route_read_through::ModelReadThrough;
-use crate::server::chat_setup::provider_call::Runtimes;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -19,7 +17,6 @@ use betterlite_core::operation::embedding::{
 };
 use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::provider::embedding::Adapter;
@@ -28,7 +25,6 @@ use betterlite_router::router_observations::logged::request_facts;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
-use tokio::sync::OnceCell;
 
 use super::cached::{embedding_attempt, selected_input_type};
 use super::routed::{EmbeddingStep, not_found};
@@ -65,9 +61,10 @@ impl ProviderCall<'_> {
             },
             |step| step.state.clone(),
         );
-        let data = http.map_or(&self.fields, |step| &step.data);
+        let data = &self.data;
         let settings = self.settings(data)?.map(|(deployment, config)| {
-            self.row = deployment;
+            self.row.provider = deployment.provider;
+            self.row.litellm_model = deployment.litellm_model;
             config
         });
         let task = bind(&mut state, server, &self.row, settings, data)?;
@@ -78,7 +75,7 @@ impl ProviderCall<'_> {
             None
         };
         let id = resolve_call_id(self.intake.map(|sent| sent.id.as_str()));
-        let served = Box::pin(serve(&state, parsed, &self.row, (&id, None), attempt))
+        let served = Box::pin(serve(&state, parsed, &self.row, &id, attempt))
             .await
             .map_err(|error| self.failure(error, http))?;
         self.answer(served, http)
@@ -92,13 +89,14 @@ impl ProviderCall<'_> {
         match error {
             CallFailure::Call(source) => {
                 let raised = failed_route(source, &self.server.executor.redactor);
-                let mut failure = failed(raised.failure.status, &raised.message);
+                let mut failure = self.provider_error(raised.failure.status, &raised.message);
                 if let Some(headers) = &raised.upstream_headers {
                     failure = failure.with_response_headers(ResponseHeaders::from(headers));
                 }
                 if let Some(step) = http {
                     let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
-                    result.failure = Some((self.row.model_id.clone(), raised));
+                    result.failure =
+                        Some((self.row.model_id.clone(), self.row.timeout_seconds, raised));
                 }
                 failure
             }
@@ -221,29 +219,5 @@ impl EmbeddingCall for Bedrock {
         request.encoding_format = request.encoding_format.filter(|_| !*format);
         request.dimensions = request.dimensions.filter(|_| !*dimensions);
         selected.embed(Input { request, ..call }).await
-    }
-}
-
-pub(super) fn embedding_state(
-    executor: Arc<ChatExecutor>,
-    vertex: Option<Arc<dyn EmbeddingCall>>,
-    read_through: Option<Arc<dyn ModelReadThrough>>,
-    runtimes: Runtimes<'_>,
-) -> EmbeddingState {
-    let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
-    let log = Arc::new(TracingCallLog);
-    let rows = executor.deployments.clone();
-    let dispatch = Arc::new(Dispatch::new(rows, Arc::new(NoRules), log));
-    EmbeddingState {
-        executor,
-        calls,
-        vertex,
-        dispatch,
-        workers: Arc::default(),
-        policies: Arc::default(),
-        read_through,
-        step: Arc::new(OnceCell::new()),
-        cache: Arc::new(OnceCell::new()),
-        failure: Arc::new(OnceCell::new()),
     }
 }

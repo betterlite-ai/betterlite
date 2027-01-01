@@ -1,32 +1,29 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use axum::Router;
-use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
+use axum::{Router, body::Bytes};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
-use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::dispatch::log::TracingCallLog;
-use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::CallResult;
+use betterlite_core::dispatch::{Dispatch, NoRules, error::DispatchError, log::TracingCallLog};
 use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCall, TextCompletionCallInput,
-    TextCompletionFailure, TextCompletionResult,
+    TextCompletionFailure, TextCompletionRequest, TextCompletionResult,
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
+use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::{CompletionEndpoint, reasoning::KeyCache};
 use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 use betterlite_tokenizer::count::Counter;
-use tokio::sync::OnceCell;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::FailureSlot;
@@ -42,12 +39,12 @@ use crate::state::ServerState;
 use self::answer::completion_answer;
 use self::blocked::hook_answer;
 use self::bridge::{text_answer, text_stream};
-use self::cached::{store_completion, storing};
+use self::cached::{cached_call, store_completion, storing};
 use self::error::{failure_answer, internal_failure, render, request_failure};
 use self::failed::{call_failed, step_failure};
-use self::provider::dispatch_operation;
 use self::stepped::{StepRequest, stepped_completion};
 use self::success_log::{StreamExits, recorded, recorded_chat, stream_exits};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
 mod answer;
 mod blocked;
@@ -73,7 +70,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 fn completion_state(state: &Arc<ServerState>) -> CompletionState {
-    let executor = Arc::clone(&state.executor);
+    let executor = &state.executor;
+    let settings = &state.config.sections.error_body_call_id;
+    let rows = executor.deployments.clone();
+    let log = Arc::new(TracingCallLog);
     CompletionState {
         state: Arc::clone(state),
         catalog_keys: Arc::default(),
@@ -81,20 +81,12 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
             executor.client.clone(),
             Arc::clone(&executor.model_cost),
         )),
-        dispatch: Arc::new(Dispatch::new(
-            executor.deployments.clone(),
-            Arc::new(NoRules),
-            Arc::new(TracingCallLog),
-        )),
-        include_call_id: state
-            .config
-            .sections
-            .error_body_call_id
-            .include_call_id_in_error_body,
+        dispatch: Arc::new(Dispatch::new(rows, Arc::new(NoRules), log)),
+        include_call_id: settings.include_call_id_in_error_body,
         counter: None,
         step: pre_call_step(state),
-        cache: Arc::new(OnceCell::new()),
-        failure: Arc::new(OnceCell::new()),
+        cache: Arc::default(),
+        failure: Arc::default(),
     }
 }
 
@@ -219,7 +211,8 @@ async fn completions(
         stepped: None,
         exit: None,
     };
-    Box::pin(execute(&state, request, &deployment, call, None)).await
+    let kwargs = JsonMap::new();
+    Box::pin(cached_call(&state, request, &deployment, call, &kwargs)).await
 }
 
 async fn execute(
@@ -268,4 +261,38 @@ async fn execute(
         result.response.model = Some(model);
     }
     Box::pin(completion_answer(result, endpoint, deployment, call)).await
+}
+
+// the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
+fn dispatch_operation(
+    state: &CompletionState,
+    mut request: CompletionRequest,
+    deployment: &ChatDeployment,
+    (id, logging): (&str, Option<Arc<Mutex<LoggingState>>>),
+    exits: Option<Arc<StreamExits>>,
+) -> Operation {
+    let endpoint = state.execution.endpoint(deployment);
+    stepped::fill(&mut request.passthrough, deployment, endpoint);
+    let calls = Arc::new(CompletionCalls {
+        state: Arc::clone(&state.state),
+        execution: Arc::clone(&state.execution),
+        catalog_keys: Arc::clone(&state.catalog_keys),
+        counter: state.counter.clone(),
+        anthropic: state.state.anthropic_runtime.runtime.clone(),
+        exits,
+    });
+    let streaming = request.stream == Some(true);
+    let operation = TextCompletionRequest {
+        call_id: id.to_owned(),
+        model_id: deployment.model_id.clone(),
+        request: Box::new(request),
+        dispatch: Arc::clone(&state.dispatch),
+        calls,
+        logging,
+    };
+    if streaming {
+        Operation::TextStream(operation)
+    } else {
+        Operation::TextCompletion(operation)
+    }
 }

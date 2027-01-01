@@ -1,5 +1,5 @@
 use std::mem;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use crate::app::inference::router_routing::single::unrouted;
@@ -8,10 +8,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::text_completion::TextCompletionRequest;
-use betterlite_core::operation::{CallResult, Operation};
+use betterlite_core::operation::CallResult;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -25,8 +23,8 @@ use super::cached;
 use super::error::{FailureAnswer, failure_answer};
 use super::options::parse_input;
 use super::routed::TextStep;
-use super::stepped::{fill, with_text_defaults};
-use super::{CompletionCalls, CompletionState, StreamExits, completion_state};
+use super::stepped::with_text_defaults;
+use super::{completion_state, dispatch_operation};
 
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::response_cache::Found;
@@ -61,17 +59,15 @@ impl ProviderCall<'_> {
         let route = context.get::<TextStep>();
         let mut state =
             route.map_or_else(|| completion_state(&self.server), |step| step.state.clone());
-        state.dispatch = Arc::new(Dispatch::new(
-            vec![self.row.clone()],
-            Arc::new(NoRules),
-            Arc::new(TracingCallLog),
-        ));
+        let log = Arc::new(TracingCallLog);
+        let rows = vec![self.row.clone()];
+        state.dispatch = Arc::new(Dispatch::new(rows, Arc::new(NoRules), log));
         let id = resolve_call_id(self.intake.map(|sent| sent.id.as_str()));
         let endpoint = state.execution.endpoint(&self.row);
         let exits = route.and_then(|step| step.exits.clone());
         let mut attempt = match (route, &self.request.logging) {
-            (Some(step), Some(logging)) => {
-                let kwargs = with_text_defaults(step.data.clone(), &self.row);
+            (Some(_), Some(logging)) => {
+                let kwargs = with_text_defaults(mem::take(&mut self.data), &self.row);
                 cached::lookup(&state, &self.row, &kwargs, Arc::clone(&logging.state)).await
             }
             _ => None,
@@ -88,7 +84,7 @@ impl ProviderCall<'_> {
             .map(|handle| Arc::clone(&handle.state));
         let operation = dispatch_operation(&state, request, &self.row, (&id, logging), exits);
         let outcome = dispatch_call(&state.dispatch, operation, &id, None).await;
-        answered(outcome, endpoint, attempt)
+        answered(self, outcome, endpoint, attempt)
     }
 
     fn replay(
@@ -131,6 +127,7 @@ impl ProviderCall<'_> {
 }
 
 fn answered(
+    call: &ProviderCall<'_>,
     outcome: Result<CallResult, CallFailure<DispatchError>>,
     endpoint: CompletionEndpoint,
     attempt: Option<Box<CacheAttempt>>,
@@ -162,47 +159,14 @@ fn answered(
         }),
         Err(CallFailure::Call(error)) => {
             let raised = failure_answer(error);
-            Err(failed(raised.status, &raised.message))
+            let failure = call.provider_error(raised.status, &raised.message);
+            if let Some(step) = Context::current().get::<TextStep>() {
+                *step.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(raised);
+            }
+            Err(failure)
         }
         Err(CallFailure::Hook(error)) => Err(failed(500, &error.to_string())),
         Ok(_) => Err(failed(500, "expected a text completion")),
-    }
-}
-
-// the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
-pub(super) fn dispatch_operation(
-    state: &CompletionState,
-    mut request: CompletionRequest,
-    deployment: &ChatDeployment,
-    (id, logging): (&str, Option<Arc<Mutex<LoggingState>>>),
-    exits: Option<Arc<StreamExits>>,
-) -> Operation {
-    fill(
-        &mut request.passthrough,
-        deployment,
-        state.execution.endpoint(deployment),
-    );
-    let calls = Arc::new(CompletionCalls {
-        state: Arc::clone(&state.state),
-        execution: Arc::clone(&state.execution),
-        catalog_keys: Arc::clone(&state.catalog_keys),
-        counter: state.counter.clone(),
-        anthropic: state.state.anthropic_runtime.runtime.clone(),
-        exits,
-    });
-    let streaming = request.stream == Some(true);
-    let operation = TextCompletionRequest {
-        call_id: id.to_owned(),
-        model_id: deployment.model_id.clone(),
-        request: Box::new(request),
-        dispatch: Arc::clone(&state.dispatch),
-        calls,
-        logging,
-    };
-    if streaming {
-        Operation::TextStream(operation)
-    } else {
-        Operation::TextCompletion(operation)
     }
 }
 
