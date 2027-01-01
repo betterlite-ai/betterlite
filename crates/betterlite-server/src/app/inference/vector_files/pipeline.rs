@@ -41,6 +41,7 @@ use crate::state::ServerState;
 
 const CALL_ID: &str = "litellm_call_id";
 const NO_STREAM: u16 = 500;
+const ROUTER_OVERRIDES: [&str; 2] = ["router_settings_override", "_router_weights"];
 
 // ProxyBaseLLMRequestProcessing for the six attached-file routes, built once when the routes mount
 pub struct VectorFileProcessor {
@@ -50,18 +51,18 @@ pub struct VectorFileProcessor {
     read_through: Option<Arc<dyn ModelReadThrough>>,
     mock: MockTestingParams,
     user_model: Option<String>,
+    cli_base: Option<String>,
 }
 
 // the six route types the file routes pass; anything else never reaches the pre-call
-fn file_call(route_type: RouteType) -> Result<&'static str, LlmApiFailure> {
+fn file_call(route_type: RouteType) -> Result<FileRoute, LlmApiFailure> {
     let name = <&'static str>::from(route_type);
-    match name.parse::<FileRoute>() {
-        Ok(_route) => Ok(name),
-        Err(_error) => Err(LlmApiFailure::from(Raised {
+    name.parse::<FileRoute>().map_err(|_error| {
+        LlmApiFailure::from(Raised {
             status: None,
             message: format!("{name} is not a vector store file call"),
-        })),
-    }
+        })
+    })
 }
 
 impl VectorFileProcessor {
@@ -76,6 +77,7 @@ impl VectorFileProcessor {
             read_through: state.model_read_through.read_through.clone(),
             mock: sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
+            cli_base: shared.cli.cli_overrides.api_base.clone(),
         }
     }
 
@@ -84,7 +86,8 @@ impl VectorFileProcessor {
         call: &VectorFileCall<'_>,
         held: &mut JsonMap,
     ) -> Result<VectorFileReply, LlmApiFailure> {
-        let route_type = file_call(call.route_type)?;
+        let route = file_call(call.route_type)?;
+        let supplied = ROUTER_OVERRIDES.map(|name| held.get(name).cloned());
         let input = PreCallInput {
             data: take(held),
             request: call.request,
@@ -105,9 +108,22 @@ impl VectorFileProcessor {
                 return Err(LlmApiFailure::from(error.failure));
             }
         };
+        // the hierarchical router settings phase runs only with llm_router set, so without one the request's own overrides stand
+        if self.state.shared.router_views.current().is_none() {
+            for (name, value) in ROUTER_OVERRIDES.into_iter().zip(supplied) {
+                match value {
+                    Some(original) => {
+                        held.insert(name.to_owned(), original);
+                    }
+                    None => {
+                        held.remove(name);
+                    }
+                }
+            }
+        }
         let call_id = logging.litellm_call_id.clone();
         let lent = Arc::new(Mutex::new(logging));
-        let outcome = Box::pin(self.call_steps(route_type, call, held, &lent)).await?;
+        let outcome = Box::pin(self.call_steps(route, call, held, &lent)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         Box::pin(self.replied(call, held, &call_id, outcome)).await
@@ -146,7 +162,8 @@ impl VectorFileProcessor {
     }
 
     // route_request's single attempt; built per attempt, since LiteLLM reads proxy_server.llm_router again for the read-through retry
-    fn steps(&self, route_type: &'static str) -> MessagesCallSteps {
+    fn steps(&self, route: FileRoute) -> MessagesCallSteps {
+        let route_type = <&'static str>::from(route);
         let shared = &self.state.shared;
         // LiteLLM's llm_router is None until a router is installed
         let routing = shared
@@ -156,8 +173,9 @@ impl VectorFileProcessor {
             .then(|| calls_routing(route_type, Arc::clone(&shared.router), &self.router_calls));
         let parts = MessagesCallParts {
             dispatch: Arc::new(VectorFileDirect {
-                route_type,
+                route,
                 call_types: Arc::clone(&self.router_calls.call_types),
+                cli_base: self.cli_base.clone(),
             }),
             routing,
             read_through: None,
@@ -170,16 +188,12 @@ impl VectorFileProcessor {
     // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
     async fn call_steps(
         &self,
-        route_type: &'static str,
+        route: FileRoute,
         call: &VectorFileCall<'_>,
         held: &mut JsonMap,
         logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
-        // _get_hierarchical_router_settings runs only with llm_router set, and the shared pre-call step always holds a router view
-        if self.state.shared.router_views.current().is_none() {
-            held.remove("router_settings_override");
-            held.remove("_router_weights");
-        }
+        let route_type = <&'static str>::from(route);
         let source = held.clone();
         let admin = auth_is_proxy_admin(call.key);
         let model = held
@@ -188,7 +202,7 @@ impl VectorFileProcessor {
             .map(str::to_owned);
         // the AsyncFn bound cannot prove Send for a captured reference, so each attempt's future owns its reads
         let attempt = move || {
-            let steps = self.steps(route_type);
+            let steps = self.steps(route);
             let data = source.clone();
             let shared = Arc::clone(logging);
             async move { steps.call(data, admin, Some(&shared)).await }
