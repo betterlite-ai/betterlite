@@ -50,7 +50,10 @@ impl Call<'_> {
         let reply = if let Some(result) = routed {
             Reply::Routed(result)
         } else {
-            Reply::Direct(Box::pin(self.direct(action, fields, source, &logging)).await)
+            match Box::pin(self.direct(action, fields, source, &logging)).await {
+                Ok(result) => Reply::Direct(result),
+                Err(refused) => return refused,
+            }
         };
         let Some(owned) = Arc::into_inner(logging) else {
             return internal_error();
@@ -59,13 +62,14 @@ impl Call<'_> {
         reply.respond(self, RouteType::from(action), &prepared)
     }
 
+    // the SDK call itself; a credential the registry refuses answers 400 before any provider request
     async fn direct<Source>(
         &self,
         action: Action,
         fields: Object,
         source: Source,
         logging: &Mutex<LoggingState>,
-    ) -> Result<Json, Failure>
+    ) -> Result<Result<Json, Failure>, Response>
     where
         Source: ClientSource<Client: WriteTransport>,
     {
@@ -73,7 +77,11 @@ impl Call<'_> {
             server: &self.state.server,
             source,
         };
-        let args = Arguments::bind(self.stores, action, JsonValue::Object(fields))?;
-        Box::pin(args.invoke(&provider, action, logging)).await
+        let args = match Arguments::bind(self.stores, action, JsonValue::Object(fields)) {
+            Ok(Ok(args)) => args,
+            Ok(Err(failure)) => return Ok(Err(failure)),
+            Err(error) => return Err(detail_response(400, &error.to_string())),
+        };
+        Ok(Box::pin(args.invoke(&provider, action, logging)).await)
     }
 }

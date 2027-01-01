@@ -2,6 +2,8 @@ use std::sync::Mutex;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -69,7 +71,12 @@ pub(in crate::api) async fn execute<Source>(
 where
     Source: ClientSource<Client: WriteTransport>,
 {
-    let args = Arguments::bind(runtime.stores, action, arguments).map_err(router_error)?;
+    // the router answers a credential the registry refuses as the SDK's own bad request
+    let bound = Arguments::bind(runtime.stores, action, arguments).map_err(|error| {
+        let details = ResponseDetails::for_provider(error.to_string(), None, "");
+        GenericError::from(ErrorClass::BadRequest(Box::new(details)))
+    })?;
+    let args = bound.map_err(router_error)?;
     let provider = Provider {
         server: runtime.server,
         source,

@@ -480,3 +480,23 @@ async fn user_fallback_checks_caller(#[case] identity: &str, #[case] allowed: bo
         untouched(backup).await;
     }
 }
+
+#[tokio::test]
+async fn direct_credential_refusal() {
+    let direct = upstream();
+    let source = format!(
+        "litellm_settings: {{api_base: 'http://{}/v1'}}",
+        direct.address
+    );
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    // No router is installed, so the update takes the SDK branch.
+    let app =
+        routes(&state_for(&config), ProcessorSettings::default()).layer(Extension(master_caller()));
+    let body = r#"{"name":"renamed","litellm_credential_name":false}"#;
+    let call = request(Method::POST, PATH, body);
+    let (_, answer) = send(app, call, StatusCode::BAD_REQUEST).await;
+    let detail = "the litellm_credential_name value must be a string";
+    assert_eq!(answer.get("detail"), Some(&JsonValue::from(detail)));
+    untouched(direct).await;
+}

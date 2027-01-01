@@ -1,5 +1,3 @@
-use std::error::Error as StdError;
-
 use axum::response::Response;
 use betterlite_core::api::vector_store_http_create_read::error::CreateReadError;
 use betterlite_core::api::vector_store_http_write::error::{HeaderMap, WriteError};
@@ -35,9 +33,6 @@ pub(super) enum Failure {
     },
     #[error("{0} must be {1}")]
     Expected(&'static str, &'static str),
-    // The registry keeps CredentialFieldError private. Preserve it and its source chain.
-    #[error("{0}")]
-    Credential(#[source] Box<dyn StdError + Send + Sync>),
     #[error("provider resolution is unavailable")]
     Unavailable,
     #[error(transparent)]
@@ -48,7 +43,7 @@ pub(super) enum Failure {
 
 pub(super) fn router_error(failure: Failure) -> GenericError {
     match failure {
-        Failure::Expected(..) | Failure::InvalidField { .. } | Failure::Credential(_) => {
+        Failure::Expected(..) | Failure::InvalidField { .. } => {
             let details = ResponseDetails::for_provider(failure.to_string(), None, "");
             GenericError::from(ErrorClass::BadRequest(Box::new(details)))
         }
@@ -93,11 +88,7 @@ impl Reply {
             Self::Direct(Ok(body)) | Self::Routed(Ok(body)) => {
                 return projection::success(call.state, call.key, route, prepared, body);
             }
-            Self::Direct(Err(
-                error @ (Failure::Expected(..)
-                | Failure::InvalidField { .. }
-                | Failure::Credential(_)),
-            )) => {
+            Self::Direct(Err(error @ (Failure::Expected(..) | Failure::InvalidField { .. }))) => {
                 return detail_response(400, &error.to_string());
             }
             Self::Direct(Err(Failure::Unavailable)) => return internal_error(),

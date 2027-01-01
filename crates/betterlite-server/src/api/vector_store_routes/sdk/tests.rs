@@ -5,13 +5,14 @@ use std::mem::discriminant;
 
 use betterlite_config::sections::settings::JsonValue;
 
-use super::{Action, Arguments, Failure};
+use super::{Action, Arguments};
 use crate::api::vector_search_routes::registry::Stores;
 use crate::routes::tests::{empty_config, state_for};
 
-fn assert_source<E: Error + 'static>(error: &Failure, expected: &E) {
-    let cause = error.source().unwrap().downcast_ref::<E>().unwrap();
-    assert_eq!(discriminant(cause), discriminant(expected));
+fn assert_same<E: Error + 'static>(error: &(dyn Error + 'static), expected: &E) {
+    let kept = error.downcast_ref::<E>().unwrap();
+    assert_eq!(discriminant(kept), discriminant(expected));
+    assert_eq!(kept.to_string(), expected.to_string());
 }
 
 #[tokio::test]
@@ -23,5 +24,5 @@ async fn credential_error_keeps_source() {
     let Err(error) = Arguments::bind(&stores, Action::Update, arguments) else {
         panic!("a credential name must be a string");
     };
-    assert_source(&error, &expected);
+    assert_same(&error, &expected);
 }

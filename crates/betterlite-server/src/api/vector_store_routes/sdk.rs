@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Mutex;
 
 use axum::response::Response;
@@ -82,23 +83,25 @@ pub(super) fn prepare(
 }
 
 impl Arguments {
-    // the direct branch and the router's executor bind here, after the router merged a picked deployment
+    // the direct branch and the router's executor bind here; the outer error is the registry's own credential error, answered by each caller
     pub(super) fn bind(
         stores: &Stores,
         action: Action,
         mut arguments: JsonValue,
-    ) -> Result<Self, Failure> {
+    ) -> Result<Result<Self, Failure>, impl StdError + Send + Sync + use<>> {
         // Update accepts a caller body and retains its configured credential field restrictions.
         if matches!(action, Action::Update)
             && let JsonValue::Object(fields) = &mut arguments
-            && let Some(name) = stores
-                .credentials
-                .fill_missing(fields)
-                .map_err(|error| Failure::Credential(Box::new(error)))?
         {
-            tracing::debug!(credential = %name, "unknown vector store credential");
+            match stores.credentials.fill_missing(fields) {
+                Ok(Some(name)) => {
+                    tracing::debug!(credential = %name, "unknown vector store credential");
+                }
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
         }
-        serde_path_to_error::deserialize(arguments).map_err(|error| {
+        let parsed = serde_path_to_error::deserialize(arguments).map_err(|error| {
             let field = error
                 .path()
                 .iter()
@@ -111,7 +114,8 @@ impl Arguments {
                 field: field.to_owned(),
                 source: error.into_inner(),
             }
-        })
+        });
+        Ok(parsed)
     }
 
     fn transport_headers(headers: BTreeMap<String, SecretString>) -> BTreeMap<String, String> {
