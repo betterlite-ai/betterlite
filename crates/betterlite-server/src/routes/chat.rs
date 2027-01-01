@@ -250,7 +250,7 @@ async fn execute_chat(
         first_message_has_content: prepared.has_content,
         calls: match planned.map_err(plan_failure) {
             Ok(calls) => calls,
-            Err(error) => return Box::pin(call_failed(error, &prepared, call, deployment)).await,
+            Err(error) => return call_failed(error, &prepared, call, deployment),
         },
         logging: stepped.map(|step| Arc::clone(&step.hooked.logging)),
     });

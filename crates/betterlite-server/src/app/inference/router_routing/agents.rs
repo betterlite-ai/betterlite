@@ -32,7 +32,6 @@ use betterlite_sdk::router_generic::RouterGeneric;
 const CARD_URL: &str = "url";
 const FORBIDDEN: u16 = 403;
 
-// route_a2a_agent_request over the process's one agent registry and access resolver, the caller's key, and the route's own litellm.<route_type>
 pub struct AgentRoute {
     pub services: AgentServices,
     pub key: Option<UserAPIKeyAuth>,

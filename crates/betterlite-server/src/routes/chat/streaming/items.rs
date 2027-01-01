@@ -5,6 +5,7 @@ use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
 use opentelemetry::Context;
+use std::fmt::Display;
 use std::sync::{Arc, PoisonError};
 use std::vec::IntoIter;
 
@@ -23,11 +24,13 @@ use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::frames::failure_envelope;
-use crate::sse_data_generator::types::{ItemStream, StreamFailure};
+use crate::server::error::STREAM_FAILURE_MESSAGE;
+use crate::sse_data_generator::types::{
+    FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
+};
 use crate::stream_chunks::StreamItem;
 
-use self::failure::provider_failure;
-pub(crate) use self::failure::{relay_failure, reported_failure};
+pub(crate) use self::failure::reported_failure;
 
 type Item = Result<StreamItem, StreamFailure>;
 
@@ -260,6 +263,29 @@ impl Reader {
             .chunks
             .push(logged);
         stream_chunk(body, self.source.hidden.clone(), wrapper)
+    }
+}
+
+// a stream that breaks is an exception in CustomStreamWrapper, which the generator writes as its error event
+pub(crate) fn relay_failure(error: &dyn Display) -> StreamFailure {
+    tracing::warn!(%error, "the chat provider stream failed");
+    StreamFailure {
+        message: STREAM_FAILURE_MESSAGE.to_owned(),
+        error_type: FailureType::Null,
+        param: FailureParam::Null,
+        status_code: Some(500),
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    }
+}
+
+// the provider's own error event, already classified and sanitized, raised with its type, param and status
+fn provider_failure(envelope: &[u8]) -> StreamFailure {
+    let failure = relay_failure(&"the provider sent an error event");
+    match serde_json::from_slice::<JsonObject>(envelope) {
+        Ok(mut body) => reported_failure(failure, body.shift_remove("error").as_ref()),
+        Err(parse) => relay_failure(&parse),
     }
 }
 

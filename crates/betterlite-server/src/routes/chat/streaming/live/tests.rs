@@ -10,9 +10,11 @@ use futures_util::{StreamExt as _, stream};
 use opentelemetry::{Context, context::FutureExt as _};
 use rstest::rstest;
 
-use super::{HttpError, capture};
+use super::{HttpError, StreamReadError, capture};
 use crate::routes::chat::tests::router_calls::config;
 use crate::server::chat_setup::chat_executor;
+use betterlite_error::envelope::WireField;
+use betterlite_http::error::{FailureMapping, ProviderFailure};
 use betterlite_openai::chat::execution::ChatExecutor;
 use rand::{SeedableRng as _, rngs::StdRng};
 use std::collections::BTreeMap;
@@ -91,7 +93,7 @@ async fn bare_upstream_is_left_for_its_normal_consumer() {
 async fn live_reader_classifies_timeouts_before_the_first_event() {
     let context = Context::current_with_value(Live::default());
     let mut response = answer(&[]);
-    response.body = stream::iter([Err(HttpError::Timeout)]).boxed();
+    response.body = stream::iter([Err(StreamReadError::from(HttpError::Timeout))]).boxed();
     let _metadata = async { capture(response, &limited(100)) }
         .with_context(context.clone())
         .await;
@@ -166,4 +168,56 @@ async fn live_reader_maps_a_stream_error_through_exception_type(
         matches!(error.error.class, ErrorClass::Timeout(_))
     );
     assert_eq!(error.original_status, Some(sent));
+}
+
+fn provider(status: Option<u16>, message: &str) -> StreamReadError {
+    StreamReadError::Provider(Box::new(ProviderFailure {
+        status,
+        code: None,
+        error_type: WireField::MISSING,
+        param: WireField::MISSING,
+        message: message.to_owned(),
+        mapping: FailureMapping::Raw,
+    }))
+}
+
+// the body's own failure after a content chunk: a provider failure keeps its sent status, a broken or local read has none
+#[rstest]
+#[case::provider_rate_limit(
+    provider(Some(429), "slow down"),
+    Some(429_u16),
+    |class: &ErrorClass| matches!(class, ErrorClass::RateLimit(_))
+)]
+#[case::provider_timeout(
+    provider(Some(500), "Request timed out"),
+    Some(500_u16),
+    |class: &ErrorClass| matches!(class, ErrorClass::Timeout(_))
+)]
+#[case::read_timeout(
+    StreamReadError::from(HttpError::Timeout),
+    None,
+    |class: &ErrorClass| matches!(class, ErrorClass::Timeout(_))
+)]
+#[case::local_read(
+    StreamReadError::Unsupported("seek"),
+    None,
+    |class: &ErrorClass| matches!(class, ErrorClass::ApiConnection(_))
+)]
+#[tokio::test]
+async fn live_reader_maps_each_body_failure(
+    #[case] failed: StreamReadError,
+    #[case] original: Option<u16>,
+    #[case] expected: fn(&ErrorClass) -> bool,
+) {
+    let context = Context::current_with_value(Live::default());
+    let mut response = answer(&[]);
+    response.body = stream::iter([Ok(CONTENT.as_bytes().to_vec()), Err(failed)]).boxed();
+    let _metadata = async { capture(response, &limited(100)) }
+        .with_context(context.clone())
+        .await;
+    let items: Vec<_> = stream_items(Json::Null, &context).collect().await;
+    assert!(items.first().unwrap().is_ok());
+    let error = items.into_iter().find_map(Result::err).unwrap();
+    assert!(expected(&error.error.class), "{}", error.error);
+    assert_eq!(error.original_status, original);
 }

@@ -4,7 +4,7 @@ use std::{io, mem};
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::TaxonomyError;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::{
@@ -31,7 +31,7 @@ pub(super) fn capture(mut answer: ChatStreamAnswer, executor: &ChatExecutor) -> 
         let mut total = 0_usize;
         loop {
             let read = body.next().await.transpose()
-                .map_err(SseError::Body).map_err(read_failure)?;
+                .map_err(|error| body_failure(error, &redactor))?;
             let events = if let Some(bytes) = &read {
                 total = total.saturating_add(bytes.len());
                 if total > limit {
@@ -60,8 +60,29 @@ fn read_failure(error: SseError) -> RouterError {
         error,
         SseError::Timeout(_) | SseError::Body(HttpError::Timeout)
     ) || matches!(&error, SseError::Body(HttpError::Request(source)) if source.is_timeout());
+    classified(timeout, io::Error::other(error))
+}
+
+fn body_failure(error: StreamReadError, redactor: &Redactor) -> ChunkError {
+    match error {
+        StreamReadError::Provider(failure) => raised(failure.status, &failure.message, redactor),
+        StreamReadError::Transport(source) => {
+            ChunkError::from(read_failure(SseError::Body(source)))
+        }
+        StreamReadError::Timeout(elapsed) => {
+            ChunkError::from(read_failure(SseError::Timeout(elapsed)))
+        }
+        other @ (StreamReadError::Connection(_)
+        | StreamReadError::Encode(_)
+        | StreamReadError::Local(_)
+        | StreamReadError::Unsupported(_)) => {
+            ChunkError::from(classified(false, io::Error::other(other)))
+        }
+    }
+}
+
+fn classified(timeout: bool, cause: io::Error) -> RouterError {
     let provider = "chat".to_owned();
-    let cause = io::Error::other(error);
     let failure = if timeout {
         TaxonomyError::Timeout {
             provider,
@@ -86,25 +107,29 @@ fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, ChunkError> {
             && error != Json::Null
             && let Ok(Some(StreamEvent::Error(event))) = parse_event(payload, "", true)
         {
-            // CustomStreamWrapper raises OpenAIError(status_code, message) into exception_type, timeout phrases first
-            let message = redactor.redact_internal_details(&event.message);
-            let input = DispatchInput::Raw(Box::new(RawException {
-                model: String::new(),
-                custom_llm_provider: "openai".to_owned(),
-                error_str: message.clone(),
-                status_code: Some(event.status_code),
-                status_code_is_synthesized: false,
-                message: Some(message),
-                body: None,
-                exception_type: "OpenAIError".to_owned(),
-            }));
-            return Err(ChunkError {
-                error: Box::new(RouterError::from(dispatch(&input, redactor))),
-                original_status: Some(event.status_code),
-            });
+            return Err(raised(Some(event.status_code), &event.message, redactor));
         }
     }
     Ok(raw)
+}
+
+// CustomStreamWrapper raises OpenAIError(status_code, message) into exception_type, timeout phrases first
+fn raised(status: Option<u16>, message: &str, redactor: &Redactor) -> ChunkError {
+    let message = redactor.redact_internal_details(message);
+    let input = DispatchInput::Raw(Box::new(RawException {
+        model: String::new(),
+        custom_llm_provider: "openai".to_owned(),
+        error_str: message.clone(),
+        status_code: status,
+        status_code_is_synthesized: false,
+        message: Some(message),
+        body: None,
+        exception_type: "OpenAIError".to_owned(),
+    }));
+    ChunkError {
+        error: Box::new(RouterError::from(dispatch(&input, redactor))),
+        original_status: status,
+    }
 }
 
 mod tests;

@@ -46,7 +46,6 @@ pub(super) const fn delta(role: Option<String>, content: Option<String>) -> Delt
     }
 }
 
-// One read's events, the parser's remainder at EOF, or None once the body fails or an event outgrows the parser
 fn read_events(
     parser: &mut SseParser,
     read: Option<Result<Vec<u8>, HttpError>>,

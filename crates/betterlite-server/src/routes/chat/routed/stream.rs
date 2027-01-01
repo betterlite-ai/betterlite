@@ -136,7 +136,6 @@ fn stream_deployment(
     Ok((deployment, None))
 }
 
-// The generator takes the iterator once during setup, before the first read.
 pub(in crate::routes::chat) struct RoutedItems(
     pub(in crate::routes::chat) Mutex<Option<ItemStream>>,
     pub(in crate::routes::chat) JsonObject,

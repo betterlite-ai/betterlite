@@ -28,7 +28,6 @@ mod tests;
 
 const ACOMPLETION: &str = "acompletion";
 
-// chat_completion's except branches for a call that ran without the pre-call step: a call hook's error or the call's own
 pub(super) fn call_failed(
     failure: CallFailure<DispatchError>,
     prepared: &PreparedChat,
