@@ -14,9 +14,12 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use super::audio::Audio;
 use super::failure::{class_failure, generic_failure};
 use super::{A2A_PREFIX, RouterRouting, images, responses, routed};
+use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::MessagesOutcome;
+use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::proxy_router::handle::RouterHandle;
+use crate::router_views::RouterViews;
 
 pub(super) enum RouterTarget {
     Audio(Audio),
@@ -38,6 +41,28 @@ impl DeploymentLookup for RouterRouting {
 }
 
 impl RouterRouting {
+    pub(super) fn table(
+        route_type: &'static str,
+        call_type: &'static str,
+        router: Arc<RouterHandle>,
+        calls: &RouterCalls,
+        caller: Option<Arc<UserAPIKeyAuth>>,
+    ) -> Arc<dyn MessagesRouting> {
+        let target = RouterTarget::Table {
+            call_type,
+            call_types: Arc::clone(&calls.call_types),
+            caller,
+        };
+        Arc::new(Self {
+            route_type,
+            views: RouterViews { handle: router },
+            target,
+            completion: None,
+            agents: None,
+            single: None,
+        })
+    }
+
     pub(super) async fn agent_call(
         &self,
         data: JsonMap,
