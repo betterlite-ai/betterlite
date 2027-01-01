@@ -2,8 +2,9 @@
 # fetchMCPGatewaySessions reads the report with no query, terminateMCPGatewaySessions sends only user_id, the toast's
 # terminated_sessions counts member a's one session, a member cannot terminate anyone, and the reread keeps member b's
 # session alone. Only the worker PID, the idle time and the generated session ids are ignored. The server is B9943's
-# MCP fixture: the first gateway initialize probes it once for instructions (initialize, then notifications/initialized)
-# and the ten-second per-server probe cooldown keeps the second from probing again.
+# MCP fixture, scripted like session-report-terminate: startup maps its tools (initialize, notifications/initialized,
+# tools/list), then the first gateway initialize probes it once for instructions and the ten-second per-server probe
+# cooldown keeps the second from probing again.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2343-L2349
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4931-L4960
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1449-L1506
@@ -34,7 +35,8 @@ database:
       - {token: sk-session-member-a, user_id: session-member-a, role: internal_user, team_id: ledger-team}
       - {token: sk-session-member-b, user_id: session-member-b, role: internal_user}
 upstream:
-  - status: 200
+  - &initialize
+    status: 200
     headers: {content-type: application/json}
     body:
       jsonrpc: "2.0"
@@ -44,6 +46,10 @@ upstream:
         capabilities: {tools: {}, prompts: {}, resources: {}}
         serverInfo: {name: ledger-upstream, version: "1"}
   - {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {jsonrpc: "2.0", id: $mcp_request_id, result: {tools: []}}
+  - *initialize
 steps:
   - request:
       method: POST
@@ -58,12 +64,14 @@ steps:
         id: 1
         method: initialize
         params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: ledger-desktop, version: "1.0.0"}}
-    compare: &initialize_compare
+    compare:
       headers: [content-type, www-authenticate]
       headers_present: [mcp-session-id]
       upstream_headers: []
       ignore:
-        - {pointer: /upstream/0/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
+        - {pointer: /upstream/0/body/params/clientInfo, why: &client the two MCP clients identify themselves differently at initialization}
+        - {pointer: /upstream/3/body/params/clientInfo, why: *client}
+        - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
   - request:
       method: POST
       path: /mcp/
@@ -77,7 +85,11 @@ steps:
         id: 1
         method: initialize
         params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: ledger-cli, version: "2.1.0"}}
-    compare: *initialize_compare
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: [mcp-session-id]
+      upstream_headers: []
+      ignore: []
   # both sessions in creation order, grouped by client and by user
   - request:
       method: GET
