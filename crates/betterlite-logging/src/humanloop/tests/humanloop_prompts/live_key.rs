@@ -5,12 +5,14 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use rstest::rstest;
 
 use super::support::{
-    PROMPT_BODY, Recorded, environment_key, fake_clock, json, logger, params, replying, request,
+    Recorded, environment_key, fake_clock, json, logger, params, replying, request,
 };
 use crate::humanloop::logger::{ChatCompletionPrompt, HumanloopError};
 use crate::humanloop::settings::API_KEY_VARIABLE;
 
 const HEADER: &str = "X-Api-Key";
+const PROMPT_BODY: &str =
+    r#"{"model": "gpt-4o", "template": [{"role":"system","content":"Hello"}]}"#;
 
 fn answer(reader: &RecordingReader, value: &str) {
     reader
@@ -102,6 +104,28 @@ async fn live_key_a_dynamic_key_records_no_read() {
         .expect("the prompt compiles");
     assert_eq!(sent_keys(&recorded), vec![Some("request-key".to_owned())]);
     assert!(reads(&reader).is_empty());
+}
+
+#[tokio::test]
+async fn live_key_removing_the_key_bypasses_a_cached_prompt() {
+    let clock = fake_clock();
+    let (transport, recorded) = replying(200, PROMPT_BODY);
+    let secrets = environment_key(Some("hl-key"));
+    let environment = Arc::clone(&secrets.environment);
+    let logger = logger(transport, &clock, secrets, None);
+    let dynamic = json(r#"{"humanloop_api_key": ""}"#);
+    let first = logger
+        .get_chat_completion_prompt(request(Some("pr_cached"), None, &dynamic))
+        .await
+        .unwrap();
+    assert_eq!(first.model, "gpt-4o");
+    environment.lock().await.remove(API_KEY_VARIABLE);
+    let second = logger
+        .get_chat_completion_prompt(request(Some("pr_cached"), None, &dynamic))
+        .await
+        .unwrap();
+    assert_eq!(second.model, "humanloop/gpt-3.5");
+    assert_eq!(sent_keys(&recorded), vec![Some("hl-key".to_owned())]);
 }
 
 #[tokio::test]
