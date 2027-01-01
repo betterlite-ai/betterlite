@@ -16,9 +16,11 @@ use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry::tool_owner::{ToolOwnerLookups as _, server_exposes_tool};
 use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::rest_access::headers::McpRequestHeaders;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
+use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
@@ -30,8 +32,10 @@ use betterlite_server_mcp::mcp::ops_execution::route::Routing;
 use betterlite_server_mcp::mcp::ops_execution::types::{
     Call, CallFailure, RequestData, StandardLoggingMcpToolCall,
 };
+use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
 use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use betterlite_server_mcp::mcp::tool_call::error::CallError;
+use betterlite_server_mcp::mcp::upstream_auth::Headers;
 use betterlite_server_mcp::mcp::upstream_client::environment::EnvError;
 use chrono::{DateTime, FixedOffset};
 use futures_util::future::BoxFuture;
@@ -266,5 +270,27 @@ impl Routing for LiveRoute<'_> {
         let shared = &self.ports.mcp.core.registry.owners;
         let owners = shared.read().unwrap_or_else(PoisonError::into_inner);
         server_exposes_tool(server, tool_name, &owners, self.policy())
+    }
+}
+
+pub(super) fn gateway_context(
+    auth: &UserAPIKeyAuth,
+    headers: &McpRequestHeaders,
+    oauth: &Headers,
+    client_ip: Option<&str>,
+) -> OperationContext {
+    let raw_headers = headers.raw_headers.clone().into_iter().collect();
+    OperationContext {
+        user_api_key_auth: Some(auth.clone()),
+        mcp_auth_header: headers.mcp_auth_header.clone(),
+        mcp_server_auth_headers: Some(headers.server_auth_headers.clone()),
+        oauth2_headers: Some(oauth.clone()),
+        raw_headers,
+        client_ip: client_ip.map(str::to_owned),
+        mcp_servers: None,
+        mcp_proxy_mode: false,
+        wire_compat: WireCompat::Legacy,
+        protocol_version: None,
+        diagnostics: None,
     }
 }

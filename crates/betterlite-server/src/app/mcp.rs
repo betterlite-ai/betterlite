@@ -66,8 +66,8 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
         any(move |mut request: Request| {
             let _previous = request.extensions_mut().remove::<MatchedPath>();
             let is_oauth = request.method() == method;
-            let routes = if is_oauth { named } else { stream };
-            routes.oneshot(request)
+            let matched = if is_oauth { named } else { stream };
+            matched.oneshot(request)
         })
     };
     router
