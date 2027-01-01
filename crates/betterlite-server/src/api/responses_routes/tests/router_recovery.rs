@@ -776,7 +776,7 @@ async fn late_recovery_estimates_only_the_backup_output() {
 }
 
 async fn usage_exchange(config: &Config) -> (Vec<Json>, Arc<FailedTokens>, Arc<SeenSuccesses>) {
-    let server = assembling_state(config);
+    let server = assembling_state(config, None);
     install(&server);
     let failed_log = failed_tokens(&server);
     let successes = Arc::new(SeenSuccesses::default());
