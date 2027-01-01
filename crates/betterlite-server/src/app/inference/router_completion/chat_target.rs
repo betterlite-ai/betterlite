@@ -1,9 +1,10 @@
 mod default_keys;
+mod own_attempt;
 mod sdk;
 pub(crate) mod tests;
 
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -19,6 +20,7 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
 use self::default_keys::ManagedContext;
+use self::own_attempt::OwnAttempt;
 use super::identity::{STARTUP_INDEX, r#override, position};
 use super::{RouterPortError, RouterSeam, attempt_exit};
 use crate::app::inference::attempt_logging::AttemptLogging;
@@ -52,6 +54,8 @@ pub(super) struct LoggedTarget {
     pub(super) failure: Arc<FailureExit>,
     // Logging.pre_call runs litellm.input_callback before the provider call, where least-busy counts the attempt
     pub(super) input: Arc<InputHooks>,
+    // weak, since the server holds the router calls this target sits in
+    pub(super) server: Weak<ServerState>,
 }
 
 impl LoggedTarget {
@@ -67,23 +71,30 @@ impl LoggedTarget {
         let attempts = AttemptLogging {
             exit: Arc::clone(&self.failure),
         };
-        let stamped = match logging {
+        let own = match logging {
+            Some(_) => None,
+            None => OwnAttempt::open(&self.server, &request),
+        };
+        let live = logging.or(own.as_ref().map(|opened| &opened.handle));
+        let stamped = match live {
             Some(handle) => {
                 let leg = Json::Bool(matches!(self.picker.leg, Leg::Async));
                 request.insert("acompletion".to_owned(), leg);
                 let started = attempts.stamp(handle, &request, None)?;
-                // only an attempt with a logging handle reaches the outcome hooks that release the count
                 self.input.log_pre_api_call(&request).await;
                 Some((handle, started))
             }
             None => None,
         };
-        let outcome = self.picker.invoke(request, logging, attempt).await;
+        let outcome = self.picker.invoke(request, live, attempt).await;
         if let (Some((handle, started)), Err(error)) = (stamped, &outcome) {
             let headers = error.response_headers.as_deref();
             attempts
                 .failed(handle, &error.class, headers, started)
                 .await;
+        }
+        if let Some(opened) = &own {
+            opened.served(&outcome);
         }
         outcome
     }
@@ -131,6 +142,7 @@ impl CallTarget for LoggedTarget {
             picker,
             failure,
             input,
+            server: Weak::clone(&self.server),
         }
         .call(request, logging)
         .await

@@ -2,14 +2,17 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_router::least_busy::identity::request_count_key;
 use betterlite_router::router_core::services::RouteServices as _;
 use futures_util::future::join;
+use rstest::rstest;
 use tokio::time::sleep;
 
-use super::install_router;
 use super::strategy_seeded_picks::{LATENCY_CALLS, answer, called, two_deployments};
+use super::{chat_request, install_router};
+use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::tests::booted_proxy::{
     ANSWER, Answer, CHAT, POLL, POLLS, Proxy, answering, boot, chat, header_text, key, open, read,
     stop,
@@ -17,6 +20,7 @@ use crate::app::inference::tests::booted_proxy::{
 
 const BODY: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#;
 const MODEL_ID: &str = "x-litellm-model-id";
+const REFUSAL: &str = r#"{"error":{"message":"upstream refused","type":"invalid_request_error"}}"#;
 // the held deployment answers after this long, so the first call is still in flight when the second is picked
 const HELD: Duration = Duration::from_secs(1);
 // the slow deployment's pause, well above the per-token latency of an immediate answer
@@ -86,6 +90,27 @@ async fn strategy_logged_least_busy_sends_the_next_call_to_the_idle_deployment()
     counts_settle(&proxy, &[Some(0_i64), Some(0_i64)]).await;
     assert!(called(first));
     assert!(called(second));
+    stop(&proxy).await;
+}
+
+// a classifier or judge call hands the router no logging object, so the attempt opens its own, counts itself and releases the count on its success or failure
+#[rstest]
+#[case::served(answer(), true)]
+#[case::refused(reply("400 Bad Request", &[("content-type", "application/json")], REFUSAL), false)]
+#[tokio::test]
+async fn strategy_logged_least_busy_releases_a_call_without_a_logging_handle(
+    #[case] upstream_reply: Vec<u8>,
+    #[case] served: bool,
+) {
+    let first = serve(upstream_reply, Duration::ZERO).unwrap();
+    let second = serve(answer(), Duration::ZERO).unwrap();
+    let proxy = booted("least-busy", "logged", first.address, second.address).await;
+    let completion = router_completion(&proxy.state).unwrap().completion;
+    let outcome = completion.acompletion(chat_request(), None, None).await;
+    assert_eq!(outcome.is_ok(), served);
+    counts_settle(&proxy, &[Some(0_i64), None]).await;
+    assert!(called(first));
+    assert!(!called(second));
     stop(&proxy).await;
 }
 

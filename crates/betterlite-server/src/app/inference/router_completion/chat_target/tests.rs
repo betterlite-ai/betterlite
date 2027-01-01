@@ -10,7 +10,7 @@ mod selection;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
@@ -106,6 +106,7 @@ fn target(state: &ServerState) -> LoggedTarget {
             least_busy: None,
         }),
         failure: Arc::new(exit),
+        server: Weak::new(),
         picker: ChatTarget {
             client: Arc::new(Client::over_calls(state, seam.calls)),
             rows: Arc::new(RowInputs::new(

@@ -168,6 +168,7 @@ pub(crate) fn assemble_completion(
             },
             failure: Arc::clone(&failure),
             input: Arc::clone(&input),
+            server: Arc::downgrade(state),
         })
     };
     assemble_with_targets(state, seam, target(Leg::Async), target(Leg::Blocking))

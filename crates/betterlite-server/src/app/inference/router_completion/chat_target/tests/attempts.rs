@@ -443,10 +443,10 @@ async fn text_deployment_keeps_its_gateway_endpoint() {
     );
 }
 
-// only an attempt with a logging handle reaches the outcome hooks that release a least-busy count, so a handle-less one counts nothing
+// a handle-less attempt opens its own logging only on a server whose wiring started, so without one nothing reaches the outcome hooks and nothing counts
 #[rstest]
 #[case::with_handle(true, Some(1_i64))]
-#[case::without_handle(false, None)]
+#[case::unwired_without_handle(false, None)]
 #[tokio::test]
 async fn a_least_busy_pre_call_counts_only_an_attempt_with_a_logging_handle(
     #[case] with_handle: bool,
