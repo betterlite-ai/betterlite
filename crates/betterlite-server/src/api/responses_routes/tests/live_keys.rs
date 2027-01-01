@@ -121,8 +121,10 @@ async fn live_keys_row_key_reads_no_default_key() {
     create(&routed).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(authorization(&sent.head), Some("Bearer row-key"));
-    let reads = routed.reader.reads.lock().unwrap().clone();
-    assert!(!reads.iter().any(|read| read == KEY), "{reads:?}");
+    {
+        let reads = routed.reader.reads.lock().unwrap();
+        assert!(!reads.iter().any(|read| read == KEY), "{reads:?}");
+    }
     drain_tasks(&routed.state).await;
 }
 
