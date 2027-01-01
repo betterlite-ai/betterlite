@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 
@@ -52,5 +53,11 @@ pub enum GatewayError {
         name: &'static str,
         #[source]
         source: RecvTimeoutError,
+    },
+    #[error("{name} could not be read: the secret lookup runtime did not start: {source}")]
+    SecretRuntime {
+        name: &'static str,
+        #[source]
+        source: io::Error,
     },
 }

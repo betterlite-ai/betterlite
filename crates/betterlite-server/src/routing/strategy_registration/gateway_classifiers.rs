@@ -1,6 +1,6 @@
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterlite_config::sections::jev_classifier::Config as JevConfig;
 use betterlite_router::complexity_scoring::classify::Scorer;
@@ -24,7 +24,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use secrecy::{ExposeSecret, SecretString};
-use tokio::runtime::Handle;
+use tokio::runtime::{Builder, Handle, RuntimeFlavor};
 use tokio::task::unconstrained;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -191,32 +191,72 @@ impl SecretReader {
     pub fn read(&self, name: &'static str) -> Result<Option<SecretString>, GatewayError> {
         let _context = self.runtime.enter();
         let mut lookup = (self.lookup)(name);
-        // the environment answers at once, so only a lookup that yields goes on to the runtime
+        // the environment answers at once, so only a lookup that yields goes on
         let inline = unconstrained(&mut lookup).now_or_never();
         let answer = match inline {
             Some(found) => found,
-            None => {
-                let (sender, receiver) = sync_channel(1);
-                // the deadline starts here, not at the task's first poll
-                let bounded = timeout(self.wait, lookup);
-                let reading = self.tasks.spawn_on(
-                    async move {
-                        if let Ok(found) = bounded.await {
-                            let _answered = sender.send(found);
-                        }
-                    },
-                    &self.runtime,
-                );
-                match receiver.recv_timeout(self.wait) {
-                    Ok(found) => found,
-                    Err(source) => {
-                        reading.abort();
-                        return Err(GatewayError::SecretWait { name, source });
-                    }
-                }
+            // registration can hold a current_thread runtime's only thread, and that runtime can't drive the lookup then
+            None if self.runtime.runtime_flavor() == RuntimeFlavor::CurrentThread => {
+                self.read_on_own_runtime(name, lookup)?
             }
+            None => self.read_on_runtime(name, lookup)?,
         };
         answer.map_err(|source| GatewayError::Secret { name, source })
+    }
+
+    fn read_on_runtime(
+        &self,
+        name: &'static str,
+        lookup: BoxFuture<'static, SecretRead>,
+    ) -> Result<SecretRead, GatewayError> {
+        let (sender, receiver) = sync_channel(1);
+        // the deadline starts here, not at the task's first poll
+        let bounded = timeout(self.wait, lookup);
+        let reading = self.tasks.spawn_on(
+            async move {
+                if let Ok(found) = bounded.await {
+                    let _answered = sender.send(found);
+                }
+            },
+            &self.runtime,
+        );
+        receiver.recv_timeout(self.wait).map_err(|source| {
+            reading.abort();
+            GatewayError::SecretWait { name, source }
+        })
+    }
+
+    fn read_on_own_runtime(
+        &self,
+        name: &'static str,
+        lookup: BoxFuture<'static, SecretRead>,
+    ) -> Result<SecretRead, GatewayError> {
+        let (sender, receiver) = sync_channel(1);
+        let started = Instant::now();
+        let wait = self.wait;
+        let _reading = self.tasks.spawn_blocking_on(
+            move || {
+                let left = wait.saturating_sub(started.elapsed());
+                match Builder::new_current_thread().enable_all().build() {
+                    Ok(own) => {
+                        // the deadline's timer has to belong to the runtime that drives it
+                        let _inside = own.enter();
+                        if let Ok(found) = own.block_on(timeout(left, lookup)) {
+                            let _answered = sender.send(Ok(found));
+                        }
+                    }
+                    Err(error) => {
+                        let _answered = sender.send(Err(error));
+                    }
+                }
+            },
+            &self.runtime,
+        );
+        match receiver.recv_timeout(self.wait) {
+            Ok(Ok(found)) => Ok(found),
+            Ok(Err(source)) => Err(GatewayError::SecretRuntime { name, source }),
+            Err(source) => Err(GatewayError::SecretWait { name, source }),
+        }
     }
 }
 

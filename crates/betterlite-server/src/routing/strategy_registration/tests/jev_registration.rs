@@ -1,6 +1,5 @@
 use std::future::pending;
 use std::sync::Arc;
-use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use betterlite_models::model_registration::JsonObject;
@@ -12,7 +11,14 @@ use betterlite_router::llm_classifier::service::ClassifierRequest;
 use betterlite_router::strategy_registration::complexity::classifier::Classifier;
 use betterlite_router::strategy_registration::complexity::gateway::GatewayError;
 use betterlite_router::strategy_registration::error::RegistrationError;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use futures_util::FutureExt as _;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -134,7 +140,7 @@ async fn jev_without_a_key_fails_its_registration() {
     );
 }
 
-// a lookup that yields before answering moves on to the runtime and still answers a tracked blocking worker
+// a lookup that yields before answering moves on and still answers a tracked blocking worker
 #[tokio::test]
 async fn jev_secret_reader_serves_a_lookup_that_yields() {
     let tasks = TaskTracker::new();
@@ -158,9 +164,8 @@ async fn jev_secret_reader_serves_a_lookup_that_yields() {
     assert_eq!(read.unwrap().expose_secret(), "secret-key");
 }
 
-// read blocks the only runtime thread, so the lookup's first poll comes after the wait, and it must not start a new deadline
-#[tokio::test]
-async fn jev_secret_reader_past_its_wait_answers_secret_wait_and_drains() {
+// the wait ends the lookup too, so the tracker drains while the secret source never answers
+async fn secret_reader_past_its_wait_drains() {
     let tasks = TaskTracker::new();
     let reader = SecretReader {
         lookup: Arc::new(|_name: &'static str| pending::<SecretRead>().boxed()),
@@ -178,31 +183,99 @@ async fn jev_secret_reader_past_its_wait_answers_secret_wait_and_drains() {
             error,
             GatewayError::SecretWait {
                 name: "TYPESAFE_API_KEY",
-                source: RecvTimeoutError::Timeout
+                ..
             }
         ),
         "{error}"
     );
-    assert_eq!(
-        error.to_string(),
-        "TYPESAFE_API_KEY was not read within the secret wait: timed out waiting on channel"
+    assert!(
+        error
+            .to_string()
+            .starts_with("TYPESAFE_API_KEY was not read within the secret wait: "),
+        "{error}"
     );
 }
 
-// the database sync admits on the runtime thread itself when the runtime is current_thread
 #[tokio::test]
-async fn jev_deployment_update_on_a_current_thread_runtime_reads_its_secrets_at_once() {
+async fn jev_secret_reader_past_its_wait_drains_on_a_current_thread_runtime() {
+    secret_reader_past_its_wait_drains().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jev_secret_reader_past_its_wait_drains_on_a_multi_thread_runtime() {
+    secret_reader_past_its_wait_drains().await;
+}
+
+// a custom manager whose read runs on a blocking worker, so its lookup yields before it answers
+struct TypesafeManager {
+    base: String,
+}
+
+impl CustomSecretManager for TypesafeManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "typesafe-test"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        Ok(match secret_name {
+            "TYPESAFE_API_KEY" => Some(SecretString::from("secret-key")),
+            "TYPESAFE_API_BASE" => Some(SecretString::from(self.base.as_str())),
+            _ => None,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TypesafeSource {
+    Environment,
+    Manager,
+}
+
+// the database sync admits on the runtime thread itself when the runtime is current_thread
+#[rstest]
+#[case::environment(TypesafeSource::Environment)]
+#[case::yielding_secret_manager(TypesafeSource::Manager)]
+#[tokio::test]
+async fn jev_deployment_update_on_a_current_thread_runtime_registers(
+    #[case] source: TypesafeSource,
+) {
     let (state, provider) = installed(SYSTEMONE, &|address| {
         format!("model_list:\n{TYPESAFE_DEPLOYMENT}").replace("ADDRESS", &address.to_string())
     });
     start(&state).await.unwrap();
-    let mut environment = state.shared.live_secrets.environment.lock().await;
-    environment.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
-    environment.insert(
-        "TYPESAFE_API_BASE".to_owned(),
-        format!("http://{}", provider.address),
-    );
-    drop(environment);
+    let base = format!("http://{}", provider.address);
+    match source {
+        TypesafeSource::Environment => {
+            let mut environment = state.shared.live_secrets.environment.lock().await;
+            environment.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
+            environment.insert("TYPESAFE_API_BASE".to_owned(), base);
+        }
+        TypesafeSource::Manager => {
+            let client: Arc<dyn CustomSecretManager> = Arc::new(TypesafeManager { base });
+            *state.shared.live_secrets.lookup.manager.write().unwrap() =
+                Some(Arc::new(ManagerState {
+                    client: SecretManagerClient::Custom(client),
+                    settings: Some(SecretManagerSettings::default()),
+                    system: Some(KeyManagementSystem::Custom),
+                    access_mode: SecretAccessMode::ReadOnly,
+                    hosted_keys: None,
+                    writer: None,
+                }));
+        }
+    }
     let spec = DeploymentSpec::new(
         "jev-db".to_owned(),
         serde_json::from_str(
