@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::app::callbacks::catalog::ResolvedLogger::Prometheus;
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
@@ -174,14 +175,10 @@ impl Slot {
     // B8655's one PrometheusHooks, so the guardrail metrics and B111 record through the collectors every caller shares
     #[must_use]
     pub fn prometheus(&self) -> Option<Arc<PrometheusHooks>> {
-        let ResolvedLogger::Prometheus(hooks) = self
-            .server
-            .callbacks
-            .resolve("prometheus", &BTreeMap::new())?
-        else {
-            return None;
-        };
-        Some(hooks)
+        let callbacks = &self.server.callbacks;
+        let found = callbacks.resolve("prometheus", &BTreeMap::new())?;
+        let Prometheus(hook) = found else { return None };
+        Some(hook)
     }
 }
 

@@ -11,8 +11,6 @@ pub(crate) mod request;
 mod signals;
 mod tests;
 
-use self::auth::RequestState;
-
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -63,6 +61,7 @@ use futures_util::FutureExt as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
 
+use self::auth::RequestState;
 use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::server::logging_start::live_privacy;
 use crate::state::shared::Shared;

@@ -70,9 +70,8 @@ impl Span for SharedSpan {
     where
         T: Into<Cow<'static, str>>,
     {
-        self.0
-            .lock()
-            .add_event_with_timestamp(name, time, attributes);
+        let mut span = self.0.lock();
+        span.add_event_with_timestamp(name, time, attributes);
     }
     fn add_link(&mut self, context: SpanContext, attributes: Vec<KeyValue>) {
         self.0.lock().add_link(context, attributes);
