@@ -118,6 +118,26 @@ pub(crate) fn audio_failure(error: GenericError) -> MessagesCallError {
     answer
 }
 
+// A class raised in the middle of a stream ends it with the status, type and param its exception carries.
+#[must_use]
+pub fn class_stream_failure(class: &ErrorClass) -> StreamFailure {
+    let details = class.metadata();
+    StreamFailure {
+        status_code: Some(details.status_code),
+        error_type: match details.error_type {
+            WireField::Missing(_) => FailureType::Missing,
+            WireField::Null => FailureType::Null,
+            WireField::Text(text) => FailureType::Text(text),
+        },
+        param: match details.param {
+            WireField::Missing(_) => FailureParam::Missing,
+            WireField::Null => FailureParam::Null,
+            WireField::Text(text) => FailureParam::Text(text),
+        },
+        ..stream_failure(class_message(class))
+    }
+}
+
 // An event the stream could not produce ends it with its text, as LiteLLM's iterator raises it.
 #[must_use]
 pub const fn stream_failure(message: String) -> StreamFailure {

@@ -9,6 +9,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
@@ -120,4 +121,28 @@ async fn an_invalid_argument_is_a_400_before_any_request() {
     };
     assert_eq!(error.class().metadata().status_code, 400);
     assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn a_provider_429_keeps_its_retry_after_header_on_the_routed_error() {
+    let fields = [("content-type", "application/json"), ("retry-after", "7")];
+    let body = r#"{"error":{"message":"slow down","status":"RESOURCE_EXHAUSTED"}}"#;
+    let mock = serve(
+        reply("429 Too Many Requests", &fields, body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let executors = registered(&mock);
+    let (_, executor) = &executors[2];
+    let args = r#"{"interaction_id":"job-1","custom_llm_provider":"gemini"}"#;
+    let Err(error) = executor.call(request("adelete_interaction", args)).await else {
+        panic!("a 429 is the call's failure");
+    };
+    assert_eq!(error.class().metadata().status_code, 429);
+    let GenericError::Failed(failure) = error else {
+        panic!("a provider failure is a failed call");
+    };
+    let headers = failure.response_headers.unwrap();
+    assert_eq!(headers.get("retry-after"), Some("7"));
+    mock.finish().unwrap();
 }

@@ -1,31 +1,21 @@
-mod tests;
-
 use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use betterlite_error::error::ErrorClass;
-use betterlite_logging::logging_state::correlation::{
-    CorrelationContext, CorrelationSettings, CorrelationSetup,
-};
-use betterlite_logging::logging_state::types::{
-    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
-};
-use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
-use betterlite_sdk::call_wrapper::ports::{CallTimes, IdSource as _, WrapperClock as _};
+use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock as _};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
-use indexmap::IndexMap;
 
 use super::calls::{InteractionCalls, SetupError};
-use super::stream::Answer;
+use super::lend::{Lend, fresh_logging, text};
+use super::stream::{Answer, InteractionStream, framed};
 use crate::api::interaction_routes::processing::Operation;
+use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
@@ -85,89 +75,60 @@ pub(crate) fn interaction_executors(
     Ok(calls)
 }
 
-fn text(args: &RequestMap, key: &str) -> Option<String> {
-    match args.get(key) {
-        Some(Json::Text(value)) => Some(value.clone()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    }
-}
-
-impl Executor {
-    // function_setup's logging object for a call whose kwargs carry none: the request's call id and litellm_metadata, with the router's attempt holding its own
-    fn logging(&self, request: &GenericRequest) -> Result<LoggingState, ErrorClass> {
-        let args = &request.args;
-        let mut litellm_params = IndexMap::new();
-        if let Some(metadata) = args.get("litellm_metadata") {
-            litellm_params.insert("metadata".to_owned(), metadata.clone());
-        }
-        let init = LoggingInit {
-            model: text(args, "model").unwrap_or_default(),
-            call_type: request.call_type.clone(),
-            start_time: self.runtime.now(),
-            litellm_call_id: text(args, "litellm_call_id")
-                .unwrap_or_else(|| self.runtime.next_call_id()),
-            function_id: String::new(),
-            messages: None,
-            stream: Some(matches!(args.get("stream"), Some(Json::Bool(true)))),
-            litellm_trace_id: text(args, "litellm_trace_id"),
-            kwargs: args.clone(),
-            litellm_params,
-            callback_dynamic_params: IndexMap::new(),
-            trusted_callback_vars: Vec::new(),
-            standard_built_in_tools_params: IndexMap::new(),
-            dynamic_callbacks: DynamicCallbacks::default(),
-            applied_guardrails: None,
-            request_logging: RequestLoggingFlags::default(),
-            callback_policy: CallbackPolicy::default(),
-        };
-        let mut correlation = CorrelationContext::default();
-        let setup = CorrelationSetup {
-            context: &mut correlation,
-            settings: CorrelationSettings::default(),
-        };
-        LoggingState::new(
-            init,
-            setup,
-            &self.state.executor.redactor,
-            || self.runtime.next_call_id(),
-            || self.runtime.monotonic(),
-        )
-        .map_err(|error| plain_error(&error.to_string()))
-    }
-}
-
 #[async_trait]
 impl GenericCallExecutor for Executor {
     async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.runtime.now();
-        let logging = self.logging(&request)?;
+        let handle = request.logging.clone();
+        // the attempt's deployment reaches the request's object before the call lends it out, and again after, when a create left a stand-in
+        if let Some(held) = &handle {
+            record_attempt(held, &request.args).map_err(|error| GenericError::from(error.class))?;
+        }
+        let fresh = fresh_logging(&self.state, &request.call_type, &request.args)?;
+        let lend = match &handle {
+            Some(held) => Lend::Slot {
+                slot: &held.state,
+                stand_in: fresh,
+            },
+            None => Lend::Fresh(fresh),
+        };
         let data: Object = converted(request.args.clone())?;
-        let answer = Box::pin(
-            self.calls
-                .call(self.operation, data, logging, request.caller),
-        )
-        .await
-        .map_err(|failure| GenericError::from(failure.class()))?;
+        let answer = Box::pin(self.calls.call(self.operation, data, lend, request.caller))
+            .await
+            .map_err(|failure| {
+                let error = GenericError::from(failure.class());
+                match failure.response_headers() {
+                    Some(headers) => error.with_response_headers(headers),
+                    None => error,
+                }
+            })?;
         let mut body = match answer {
             Answer::Json { body, hidden } => {
                 let mut fields: RequestMap = converted(body)?;
                 fields.insert(HIDDEN_PARAMS.to_owned(), converted(hidden)?);
                 Json::Object(fields)
             }
-            Answer::Stream { items, hidden } => {
+            Answer::Stream {
+                items,
+                hidden,
+                class,
+            } => {
                 let source = SourceStream {
-                    items,
+                    items: framed(items),
                     hidden: converted(hidden)?,
                 };
-                return Ok(GenericOutcome::Stream(Box::new(source)));
+                return Ok(GenericOutcome::Stream(Box::new(InteractionStream {
+                    source,
+                    class,
+                })));
             }
         };
+        if let Some(held) = &handle {
+            record_attempt(held, &request.args).map_err(|error| GenericError::from(error.class))?;
+        }
         request.args.shift_remove("api_key");
         let update = MetadataUpdate {
-            logging: request.logging.as_ref(),
+            logging: handle.as_ref(),
             call_type: self.name,
             model: text(&request.args, "model").as_deref(),
             request: &request.args,

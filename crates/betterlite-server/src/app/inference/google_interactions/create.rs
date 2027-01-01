@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use betterlite_anthropic::stream_state::state::UuidV4;
@@ -16,7 +16,9 @@ use betterlite_http::interactions::base::{Logging, Params};
 use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_interactions::types::json::Object as InteractionObject;
 use betterlite_interactions::types::tools::Tool;
+use betterlite_logging::logging_interactions::completion::InteractionLoggingState;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
+use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use jiff::tz::TimeZone;
@@ -25,6 +27,7 @@ use serde::Deserialize;
 
 use super::bridge::ResponsesBridge;
 use super::calls::{Configs, Failure, InteractionCalls, decode};
+use super::lend::{Lend, give_back};
 use super::polls::Registry;
 use super::stream::Answer;
 
@@ -88,7 +91,7 @@ impl Creation {
 pub(super) async fn create<Release>(
     calls: &InteractionCalls<Release>,
     data: Object,
-    handles: StreamHandles,
+    (handles, lend): (StreamHandles, Lend<'_>),
     configs: &Configs,
     caller: Option<Arc<UserAPIKeyAuth>>,
 ) -> Result<Answer, Failure>
@@ -128,7 +131,25 @@ where
         rows: Arc::clone(&calls.rows),
         caller,
     };
-    match Box::pin(acreate(deps, configs, &bridge, (), &request)).await? {
+    // the call owns the lent object from here; a failed create hands it back, a streamed or completed one logs on it
+    let (logging, slot) = lend.lent();
+    let held = Arc::clone(&handles.state);
+    *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(InteractionLoggingState {
+        logging,
+        correlation: CorrelationContext::default(),
+    });
+    let created = Box::pin(acreate(deps, configs, &bridge, (), &request)).await;
+    let answer = match created {
+        Ok(answer) => answer,
+        Err(failure) => {
+            let returned = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(state) = returned {
+                give_back(slot, state.logging);
+            }
+            return Err(Failure::from(failure));
+        }
+    };
+    match answer {
         CreateAnswer::Complete(response) => {
             if let Some(id) = &response.id {
                 calls.track(id, registry);

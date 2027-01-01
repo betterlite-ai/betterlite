@@ -1,13 +1,17 @@
-use std::fmt::Display;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_handler::async_iterator::InteractionsAsyncIterator;
 use betterlite_core::api::responses_handler::error::InteractionsStreamError;
-use betterlite_error::envelope::WireField;
-use betterlite_error::error::class_message;
+use betterlite_error::error::ErrorClass;
 use betterlite_http::interactions::streaming::AsyncStreamingConfig;
 use betterlite_interactions::types::json::Object as InteractionObject;
+use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::router_call_contract::GenericStream;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_vertex::studio_interactions::config::GoogleInteractionsConfig;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _, stream};
@@ -15,14 +19,28 @@ use serde::Serialize;
 
 use super::calls::Failure;
 use crate::api::responses_routes::provider::bridge::BridgedError;
-use crate::app::inference::router_routing::failure::stream_failure;
-use crate::sse_data_generator::types::{FailureParam, FailureType, ItemStream, StreamFailure};
-use crate::stream_chunks::StreamItem;
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::google_sdk_call::executors::SourceStream;
+use crate::app::inference::router_routing::failure::{class_stream_failure, stream_failure};
+use crate::sse_data_generator::types::{ItemStream, StreamFailure};
+use crate::stream_chunks::frames::sse_data_frame;
+use crate::stream_chunks::serialize::serialize_chunk;
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+
+// the class a bridged stream ended with, kept beside its text so a router attempt reads the exception the Responses hooks raised
+pub(crate) type FailureSlot = Arc<Mutex<Option<ErrorClass>>>;
 
 // what one interaction call answered: its JSON body, or the event frames the client reads, each with the hidden params the headers come from
 pub(crate) enum Answer {
-    Json { body: Object, hidden: Object },
-    Stream { items: ItemStream, hidden: Object },
+    Json {
+        body: Object,
+        hidden: Object,
+    },
+    Stream {
+        items: ItemStream,
+        hidden: Object,
+        class: FailureSlot,
+    },
 }
 
 impl Answer {
@@ -53,8 +71,11 @@ impl Answer {
             serde_json::to_value(&params.additional_headers)?,
         );
         Ok(Self::Stream {
-            items: frames(iterator.into_stream(), None),
+            items: frames(iterator.into_stream(), |error| {
+                stream_failure(error.to_string())
+            }),
             hidden,
+            class: FailureSlot::default(),
         })
     }
 
@@ -63,60 +84,128 @@ impl Answer {
             let next = source.next_event().await?;
             Some((next, source))
         });
+        let class = FailureSlot::default();
+        let raised = Arc::clone(&class);
         Self::Stream {
-            items: frames(events, Some(bridged_failure)),
+            items: frames(events, move |error| bridged_failure(error, &raised)),
             hidden: Object::new(),
+            class,
         }
     }
 }
 
 // a provider's error event ends the stream with the status, type and param of the class it maps to; any other failure ends it with its text
-fn bridged_failure(error: &InteractionsStreamError<BridgedError>) -> StreamFailure {
+fn bridged_failure(
+    error: &InteractionsStreamError<BridgedError>,
+    slot: &FailureSlot,
+) -> StreamFailure {
     let InteractionsStreamError::Upstream(BridgedError::Event(class)) = error else {
         return stream_failure(error.to_string());
     };
-    let details = class.metadata();
-    StreamFailure {
-        status_code: Some(details.status_code),
-        error_type: match details.error_type {
-            WireField::Missing(_) => FailureType::Missing,
-            WireField::Null => FailureType::Null,
-            WireField::Text(text) => FailureType::Text(text),
-        },
-        param: match details.param {
-            WireField::Missing(_) => FailureParam::Missing,
-            WireField::Null => FailureParam::Null,
-            WireField::Text(text) => FailureParam::Text(text),
-        },
-        ..stream_failure(class_message(class))
-    }
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(class.clone());
+    class_stream_failure(class)
 }
 
-// each chunk as one SSE data frame without its hidden params or null fields; the stream generator adds the [DONE] frame
-fn frames<Source, Chunk, Error>(
-    source: Source,
-    classify: Option<fn(&Error) -> StreamFailure>,
-) -> ItemStream
+// each chunk as one interaction event the stream generator restamps and frames; the [DONE] frame is its own
+fn frames<Source, Chunk, Error, Classify>(source: Source, classify: Classify) -> ItemStream
 where
     Source: Stream<Item = Result<Chunk, Error>> + Send + 'static,
     Chunk: Serialize,
-    Error: Display,
+    Error: Send + 'static,
+    Classify: Fn(&Error) -> StreamFailure + Send + 'static,
 {
     source
-        .map(|chunk| {
-            let item = chunk.map_err(|error| {
-                classify.map_or_else(
-                    || stream_failure(error.to_string()),
-                    |raised| raised(&error),
-                )
-            })?;
-            let mut fields: Object = serde_json::to_value(item)
-                .and_then(serde_json::from_value)
-                .map_err(|error| stream_failure(error.to_string()))?;
-            fields.retain(|name, value| name != "_hidden_params" && !value.is_null());
-            let text = serde_json::to_string(&fields)
-                .map_err(|error| stream_failure(error.to_string()))?;
-            Ok(StreamItem::Bytes(Bytes::from(format!("data: {text}\n\n"))))
+        .map(move |chunk| {
+            let item = chunk.map_err(|error| classify(&error))?;
+            let mut body: JsonObject =
+                converted(item).map_err(|class| class_stream_failure(&class))?;
+            body.shift_remove("_hidden_params");
+            Ok(StreamItem::Chunk(StreamChunk {
+                body,
+                kind: ChunkKind::Event,
+                hidden: JsonObject::new(),
+            }))
         })
         .boxed()
+}
+
+// a routed stream is read as bytes, so each event leaves as its own data frame
+pub(super) fn framed(items: ItemStream) -> ItemStream {
+    items
+        .map(|item| match item {
+            Ok(StreamItem::Chunk(chunk)) => Ok(StreamItem::Bytes(Bytes::from(sse_data_frame(
+                &serialize_chunk(&chunk),
+            )))),
+            other => other,
+        })
+        .boxed()
+}
+
+// the frames a router read back as events, so the stream generator restamps and serializes them as it does a direct call's
+pub(super) fn events(items: ItemStream) -> ItemStream {
+    items
+        .map(|item| {
+            let Ok(StreamItem::Bytes(frame)) = &item else {
+                return item;
+            };
+            let Some(data) = frame.strip_prefix(b"data: ") else {
+                return item;
+            };
+            match serde_json::from_slice::<JsonObject>(data) {
+                Ok(body) => Ok(StreamItem::Chunk(StreamChunk {
+                    body,
+                    kind: ChunkKind::Event,
+                    hidden: JsonObject::new(),
+                })),
+                Err(_) => item,
+            }
+        })
+        .boxed()
+}
+
+// what the router reads of a routed stream: the frames, with a bridged failure's own class when the Responses hooks raised one
+pub(crate) struct InteractionStream {
+    pub(super) source: SourceStream,
+    pub(super) class: FailureSlot,
+}
+
+#[async_trait]
+impl GenericStream for InteractionStream {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        match self.source.next_chunk().await {
+            Ok(chunk) => Ok(chunk),
+            Err(error) => {
+                let raised = self
+                    .class
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                Err(raised.map_or(error, GenericError::from))
+            }
+        }
+    }
+
+    async fn close(&mut self) {
+        self.source.close().await;
+    }
+
+    fn hidden_params(&self) -> HiddenParams {
+        self.source.hidden_params()
+    }
+
+    fn has_buffered_provider_output(&self) -> bool {
+        self.source.has_buffered_provider_output()
+    }
+
+    fn chunks(&self) -> Option<Vec<Json>> {
+        self.source.chunks()
+    }
+
+    fn messages(&self) -> Option<Vec<Json>> {
+        self.source.messages()
+    }
+
+    fn model(&self) -> Option<String> {
+        self.source.model()
+    }
 }

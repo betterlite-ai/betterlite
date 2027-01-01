@@ -28,7 +28,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, stream_failure};
+use self::failure::{class_failure, class_stream_failure};
 use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
 use crate::api::image_routes::provider::{EDIT, GENERATE};
@@ -273,7 +273,7 @@ pub(crate) fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
         match current.next_chunk().await {
             Ok(Some(chunk)) => Some((Ok(StreamItem::Bytes(Bytes::from(chunk))), Some(current))),
             Ok(None) => None,
-            Err(error) => Some((Err(stream_failure(error.to_string())), None)),
+            Err(error) => Some((Err(class_stream_failure(&error.class())), None)),
         }
     })
     .boxed()

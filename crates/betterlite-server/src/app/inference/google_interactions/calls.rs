@@ -19,10 +19,8 @@ use betterlite_error::error::ErrorClass;
 use betterlite_http::interactions::base::Logging;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_interactions::poll_settings::{PollSettings, PollSettingsError};
-use betterlite_logging::logging_interactions::completion::{BillingError, InteractionLoggingState};
+use betterlite_logging::logging_interactions::completion::BillingError;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
-use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::CatalogTables;
@@ -39,6 +37,7 @@ use tokio_util::task::TaskTracker;
 
 use super::bridge::ResponsesBridge;
 use super::create::create;
+use super::lend::{Lend, give_back};
 use super::polls::Polls;
 use super::stream::Answer;
 use crate::api::interaction_routes::processing::Operation;
@@ -171,12 +170,12 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
         )
     }
 
-    // litellm.acreate_interaction and its three siblings over one request's data and its logging state
+    // litellm.acreate_interaction and its three siblings over one request's data and its logging object
     pub(crate) async fn call(
         &self,
         operation: Operation,
         data: Object,
-        mut logging: LoggingState,
+        lend: Lend<'_>,
         caller: Option<Arc<UserAPIKeyAuth>>,
     ) -> Result<Answer, Failure> {
         let handles = StreamHandles {
@@ -186,21 +185,19 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
         };
         let configs = interaction_configs(&self.google, &handles);
         if matches!(operation, Operation::Create) {
-            *handles.state.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(InteractionLoggingState {
-                    logging,
-                    correlation: CorrelationContext::default(),
-                });
-            return create(self, data, handles, &configs, caller).await;
+            return create(self, data, (handles, lend), &configs, caller).await;
         }
+        let item = decode(data)?;
+        let (mut logging, slot) = lend.lent();
         let deps = InteractionLifecycleDeps {
             clients: self.clients(),
             http: &mut Logging::default(),
             logging: &mut logging,
             redactor: &self.state.executor.redactor,
         };
-        self.dispatch_item(operation, decode(data)?, deps, &configs)
-            .await
+        let answer = self.dispatch_item(operation, item, deps, &configs).await;
+        give_back(slot, logging);
+        answer
     }
 
     async fn dispatch_item(
