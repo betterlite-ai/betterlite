@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::{Extension, Router};
 use betterlite_config::types::Config;
+use betterlite_db::database_failures::gate::DbLookupStallTracker;
 use betterlite_db::health_check_rows::HealthCheckRows;
 use betterlite_env::EnvError;
 use betterlite_server_management::health_cycle::ports::ProviderHealth;
@@ -15,6 +16,7 @@ use crate::health_status_routes::state::{
     SystemRandom,
 };
 use crate::state::ServerState;
+use crate::state::central_auth_checks::build::tracker;
 use crate::state::shared::Shared;
 
 mod connection;
@@ -25,6 +27,7 @@ mod shared_status;
 mod tests;
 
 pub struct HealthSlot {
+    pub(crate) lookup_stalls: Arc<DbLookupStallTracker>,
     pub(crate) shared_status: Result<Router, EnvError>,
     results: Arc<HealthResultsCache>,
 }
@@ -35,6 +38,7 @@ impl HealthSlot {
         let shared_status = shared_status::router(config, shared)
             .map_err(|SharedHealthSettingsError::Environment(source)| source);
         Self {
+            lookup_stalls: Arc::new(tracker()),
             shared_status,
             results: Arc::new(HealthResultsCache::default()),
         }

@@ -485,11 +485,21 @@ async fn invalid_shared_ttl_stops_startup_even_without_redis(#[case] variable: &
 #[tokio::test]
 async fn readiness_reports_stalls_from_the_serving_key_reader() {
     use crate::state::auth_key_lookup::Slot;
+    use betterlite_auth::auth_key_lookup::error::KeyLookupError;
+    use betterlite_db::database_failures::deadline::DbLookupError;
 
-    let fixture = CatalogDatabase::open(2).await;
-    let state = fixture.state(&empty_config());
-    let keys = Slot::install(&state).await.unwrap();
+    let fixture = CatalogDatabase::open(1).await;
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([(
+            "PROXY_DB_LOOKUP_DEADLINE_SECONDS".to_owned(),
+            "0.1".to_owned(),
+        )]),
+    }
+    .load("")
+    .unwrap();
+    let state = fixture.state(&config);
     let app = super::readiness::routes(&state);
+    let keys = Slot::install(&state).await.unwrap();
     let request = || {
         Request::get("/health/readiness")
             .body(Body::empty())
@@ -497,10 +507,13 @@ async fn readiness_reports_stalls_from_the_serving_key_reader() {
     };
     let connected = app.clone().oneshot(request()).await.unwrap();
     assert_eq!(connected.status(), StatusCode::OK);
-    Slot::composed(&state.auth_key_lookup)
-        .unwrap()
-        .tracker
-        .record_hit();
+    let held = fixture.pool.session().await.unwrap();
+    let result = keys.authenticate("sk-health-blocked").await;
+    drop(held);
+    assert!(matches!(
+        result,
+        Err(KeyLookupError::Lookup(DbLookupError::Deadline(_)))
+    ));
     let stalled = app.oneshot(request()).await.unwrap();
     assert_eq!(stalled.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = to_bytes(stalled.into_body(), 8192_usize).await.unwrap();
@@ -549,4 +562,56 @@ async fn background_health_uses_the_slot_cache_and_the_current_catalog(#[case] n
     }
     let removed = services::get_health(application, path).await;
     assert_eq!(removed.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[rstest]
+#[case::unavailable(false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::allowed(true, StatusCode::OK)]
+#[tokio::test]
+async fn readiness_after_bounded_team_lookup_timeout(
+    #[case] allowed: bool,
+    #[case] status: StatusCode,
+) {
+    use crate::state::shared::shared_stores;
+    use betterlite_auth::auth_team_lookup::ports::{TeamStore as _, TeamStoreError};
+    use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
+
+    let fixture = CatalogDatabase::open(1).await;
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  allow_requests_on_db_unavailable: {allowed}\n"
+    ))
+    .unwrap();
+    let state = fixture.state(&config);
+    let app = super::readiness::routes(&state);
+    let stores = shared_stores(&state.shared).unwrap();
+    let teams = DatabaseTeamStore {
+        reader: stores.reader.as_ref().clone(),
+        writer: stores.writer.as_ref().clone(),
+        availability: Arc::clone(&stores.availability),
+        default_deadline_seconds: 0.1_f64,
+        tracker: Arc::clone(&state.health.lookup_stalls),
+        tasks: state.shared.http.tracker.clone(),
+    };
+    let held = fixture.pool.session().await.unwrap();
+    let result = teams.find_team("blocked-team", false).await;
+    drop(held);
+    assert!(matches!(result, Err(TeamStoreError::Read(_))));
+    let request = Request::get("/health/readiness")
+        .body(Body::empty())
+        .unwrap();
+    let answer = app.oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), status);
+    let body = to_bytes(answer.into_body(), 8192_usize).await.unwrap();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains("\"db\":\"stalled\"")
+    );
+    drop(teams);
+    drop(stores);
+    drop(state);
+    fixture.close().await;
 }

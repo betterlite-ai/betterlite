@@ -31,7 +31,6 @@ use crate::state::shared::{Shared, shared_stores};
 
 // The one composition the slot hands out: the authenticator a request reads through and the cache and invalidation the management routes evict.
 pub(crate) struct Composed {
-    pub(crate) tracker: Arc<DbLookupStallTracker>,
     pub(crate) authenticator: Arc<dyn KeyAuthenticator>,
     pub(crate) invalidation: Arc<AuthInvalidation>,
     pub(crate) cache: Arc<build::GatewayCache>,
@@ -50,16 +49,15 @@ pub(super) fn compose(
     let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
     let writer: Arc<dyn KeyCacheWriter> = Arc::<AuthInvalidation>::clone(&invalidation);
     let permissions = permission_source(state, &stores, &cache, tasks);
-    let reader = shared.key_reader(
+    let reader = shared.tracked_key_reader(
         &state.config.sections.database_failures,
-        stores,
-        reconnect,
+        (stores, reconnect),
         tasks,
+        Arc::clone(&state.health.lookup_stalls),
     )?;
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
-    let tracker = Arc::clone(&reader.tracker);
     let authenticator: Arc<dyn KeyAuthenticator> = Arc::new(HashedKeyAuthenticator {
         lookups: Arc::new(KeyLookups {
             reader: Some(reader),
@@ -69,7 +67,6 @@ pub(super) fn compose(
         }),
     });
     Ok(Composed {
-        tracker,
         authenticator,
         invalidation,
         cache,
@@ -103,6 +100,21 @@ impl Shared {
         reconnect: &Arc<ServingReconnect>,
         tasks: &TaskTracker,
     ) -> Result<Arc<KeyReader>, LockError> {
+        self.tracked_key_reader(
+            limits,
+            (stores, reconnect),
+            tasks,
+            Arc::new(build::tracker()),
+        )
+    }
+
+    fn tracked_key_reader(
+        &self,
+        limits: &Settings,
+        (stores, reconnect): (RoutedStores, &Arc<ServingReconnect>),
+        tasks: &TaskTracker,
+        tracker: Arc<DbLookupStallTracker>,
+    ) -> Result<Arc<KeyReader>, LockError> {
         let transport = Arc::clone(reconnect);
         Ok(Arc::new(KeyReader {
             source: Arc::new(DatabaseKeySource {
@@ -118,7 +130,7 @@ impl Shared {
                 value: limits.max_concurrency,
                 slot: Mutex::new(None),
             }),
-            tracker: Arc::new(build::tracker()),
+            tracker,
             tasks: tasks.clone(),
             default_deadline_seconds: limits.deadline_seconds,
         }))

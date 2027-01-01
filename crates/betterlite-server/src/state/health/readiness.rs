@@ -29,8 +29,6 @@ use crate::health_readiness::readiness_routes::{
 use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
-use crate::state::auth_key_lookup::Slot;
-use crate::state::central_auth_checks::build::tracker;
 
 use self::database::Database;
 
@@ -43,8 +41,7 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
     let readiness_config = &config.sections.health_readiness;
     let db = Arc::new(DbReadiness::new(
         Arc::new(Database::from(shared)),
-        Slot::composed(&server.auth_key_lookup)
-            .map_or_else(|| Arc::new(tracker()), |keys| Arc::clone(&keys.tracker)),
+        Arc::clone(&server.health.lookup_stalls),
         config.sections.database_availability.allow_requests.clone(),
         readiness_config.db_lookup_stall_window_seconds,
         readiness_config.disable_no_redis_warning,
