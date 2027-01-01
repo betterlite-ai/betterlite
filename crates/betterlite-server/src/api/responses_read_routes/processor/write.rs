@@ -11,9 +11,8 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
-use super::calls::{ProviderCallFailure, ProviderCalls};
+use super::calls::{ProviderCallFailure, ProviderCalls, provider_headers};
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
     ServerProcessor, extra_headers, provider_label, text,
@@ -57,7 +56,7 @@ pub(super) async fn write(
     body.map_err(|error| {
         let headers =
             if let LifecycleWriteError::Transport(WriteError::Provider(provider)) = &error.error {
-                Some(Box::new(ResponseHeaders::from(&provider.headers)))
+                Some(provider_headers(&provider.headers))
             } else {
                 None
             };

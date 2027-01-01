@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -18,6 +20,21 @@ use super::{
 };
 use crate::app::inference::router_routing::failure::wire_text;
 use crate::state::ServerState;
+
+// BaseLLMException.headers holds the provider's header text, so a value that is not text is no header
+pub(super) fn provider_headers(headers: &BTreeMap<String, Json>) -> Box<ResponseHeaders> {
+    Box::new(
+        headers
+            .iter()
+            .filter_map(|(name, value)| match value {
+                Json::Text(held) => Some((name.clone(), held.clone())),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            })
+            .collect(),
+    )
+}
 
 // a provider call's failure as the router sees it: the exception's class and the provider's response headers
 pub(crate) struct ProviderCallFailure {
@@ -60,8 +77,7 @@ impl ProviderCallFailure {
         };
         Self {
             class: dispatch(&DispatchInput::Raw(Box::new(raw)), redactor),
-            headers: raised
-                .map(|provider_error| Box::new(ResponseHeaders::from(&provider_error.headers))),
+            headers: raised.map(|provider_error| provider_headers(&provider_error.headers)),
         }
     }
 

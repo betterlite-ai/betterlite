@@ -21,6 +21,7 @@ use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSet
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
@@ -203,7 +204,25 @@ impl CompletionClient for Provider {
         };
         if request.stream {
             let answer = calls.stream(input, control).await?;
-            return Ok(CompletionOutput::Stream(CompletionBody(answer.body)));
+            // CompletionBody carries HttpError, so a read failure that is not one is logged and ends the body as a timeout
+            let body = answer
+                .body
+                .map(|read| {
+                    read.map_err(|error| match error {
+                        StreamReadError::Transport(source) => source,
+                        StreamReadError::Timeout(_) => HttpError::Timeout,
+                        StreamReadError::Provider(_)
+                        | StreamReadError::Connection(_)
+                        | StreamReadError::Encode(_)
+                        | StreamReadError::Local(_)
+                        | StreamReadError::Unsupported(_) => {
+                            tracing::warn!(%error, "the bridged chat stream failed");
+                            HttpError::Timeout
+                        }
+                    })
+                })
+                .boxed();
+            return Ok(CompletionOutput::Stream(CompletionBody(body)));
         }
         let answer = calls.complete(input, control).await?;
         let decode = |source: serde_json::Error| ChatFailure::Route(ChatError::Decode { source });
