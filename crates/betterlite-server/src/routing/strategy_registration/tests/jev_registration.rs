@@ -1,7 +1,7 @@
 use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
 use betterlite_models::model_registration::JsonObject;
@@ -149,14 +149,15 @@ async fn jev_without_a_key_fails_its_registration() {
     );
 }
 
-// a lookup that yields before answering moves on and still answers a tracked blocking worker
-#[tokio::test]
-async fn jev_secret_reader_serves_a_lookup_that_yields() {
+// registration reads on a blocking worker, and the key reaches it whether the lookup answers at once or yields first
+async fn secret_reader_answers(yields: bool) {
     let tasks = TaskTracker::new();
     let reader = SecretReader {
-        lookup: Arc::new(|_name: &'static str| {
-            async {
-                yield_now().await;
+        lookup: Arc::new(move |_name: &'static str| {
+            async move {
+                if yields {
+                    yield_now().await;
+                }
                 Ok::<_, SecretLookupError>(Some(SecretString::from("secret-key")))
             }
             .boxed()
@@ -171,6 +172,18 @@ async fn jev_secret_reader_serves_a_lookup_that_yields() {
         .unwrap()
         .unwrap();
     assert_eq!(read.unwrap().expose_secret(), "secret-key");
+}
+
+#[tokio::test]
+async fn jev_secret_reader_serves_a_lookup_that_yields() {
+    secret_reader_answers(true).await;
+}
+
+// a multi-thread runtime reads an answer at once inline and hands a yielding lookup to a server task
+#[rstest]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jev_secret_reader_on_a_multi_thread_runtime_answers(#[values(false, true)] yields: bool) {
+    secret_reader_answers(yields).await;
 }
 
 // the wait ends the lookup too, so the tracker drains while the secret source never answers
@@ -237,7 +250,7 @@ fn jev_secret_worker_started_past_its_deadline_polls_nothing() {
     };
     worker.drive_on_own_runtime(&lookup);
     assert!(!polled.load(Ordering::SeqCst));
-    assert!(receiver.try_recv().is_err());
+    assert_eq!(receiver.try_recv().unwrap_err(), TryRecvError::Disconnected);
 }
 
 // a custom manager whose read runs on a blocking worker, so its lookup yields before it answers
@@ -301,6 +314,7 @@ async fn install_typesafe_secrets(state: &ServerState, source: TypesafeSource, b
             let mut environment = state.shared.live_secrets.environment.lock().await;
             environment.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
             environment.insert("TYPESAFE_API_BASE".to_owned(), manager.base);
+            drop(environment);
             return;
         }
         TypesafeSource::YieldingManager => (
