@@ -127,8 +127,10 @@ impl ProxyJevObserver {
         let model = serde_json::to_vec(&ModelBody {
             model: &record.request_body_model,
         })?;
-        // a base may carry userinfo or a signed query, and every logged copy of the url is masked
-        let endpoint = mask_api_base(&record.url_route);
+        // a base may carry credentials in its userinfo, query or fragment, so the logged endpoint keeps none of them
+        let mut endpoint = Url::parse(&mask_api_base(&record.url_route))?;
+        endpoint.set_query(None);
+        endpoint.set_fragment(None);
         Ok(SuccessJob {
             completion: Arc::clone(&self.runtime.completion),
             logging_obj: Arc::clone(&logging.object),
@@ -138,7 +140,7 @@ impl ProxyJevObserver {
                 status_code: record.status,
                 response_headers: HeaderMap::new(),
                 request_method: Method::POST,
-                request_url: Url::parse(&endpoint)?,
+                request_url: endpoint.clone(),
                 request_headers: HeaderMap::new(),
                 body: ExchangeBody::Bytes(Bytes::from(body)),
             },
@@ -150,7 +152,7 @@ impl ProxyJevObserver {
             state: PassThroughRequestState {
                 call: PassThroughCallState::default(),
                 payload: PassthroughLogPayload {
-                    url: endpoint,
+                    url: String::from(endpoint),
                     request_method: Some(Method::POST.as_str().to_owned()),
                     request_body: None,
                     response_body: None,

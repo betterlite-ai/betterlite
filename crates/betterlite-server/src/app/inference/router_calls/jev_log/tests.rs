@@ -267,7 +267,15 @@ async fn jev_log_a_body_without_usage_still_logs() {
 #[rstest]
 #[case::credentials_in_the_base(
     "https://user:token@proxy.example/v1/systemone?key=jev-signed-secret",
-    "https://proxy.example/v1/systemone?key=*****"
+    "https://proxy.example/v1/systemone"
+)]
+#[case::camel_case_token_in_the_query(
+    "https://proxy.example/v1/systemone?accessToken=jev-signed-secret&route=eu",
+    "https://proxy.example/v1/systemone"
+)]
+#[case::credential_in_the_fragment(
+    "https://proxy.example/v1/systemone#access_token=jev-signed-secret",
+    "https://proxy.example/v1/systemone"
 )]
 #[case::langfuse_in_the_base(
     "https://proxy.example/langfuse/jev/v1/systemone",

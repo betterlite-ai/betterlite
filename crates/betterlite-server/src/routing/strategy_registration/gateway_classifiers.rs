@@ -20,8 +20,11 @@ use betterlite_router::two_solver_classifier::validation::{RouterInputs, validat
 use betterlite_router_ports::classifier_ports::RouterClassifier;
 use betterlite_router_ports::classifier_ports::jev::JevClient;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use futures_util::FutureExt as _;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::runtime::Handle;
+use tokio::task::unconstrained;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -181,17 +184,29 @@ fn typesafe_secrets(
 
 impl SecretReader {
     pub fn read(&self, name: &'static str) -> Result<Option<SecretString>, GatewayError> {
-        let (sender, receiver) = sync_channel(1);
+        let _context = self.runtime.enter();
         let secrets = self.secrets.clone();
-        let lookup = async move {
-            // a read that outlived the wait finds the receiver gone and has nobody to answer
-            let _answered = sender.send(secrets.secret_str(name).await);
+        let mut lookup = Box::pin(async move { secrets.secret_str(name).await });
+        // the environment answers at once, so only a lookup that yields goes on to the runtime
+        let inline = unconstrained(&mut lookup).now_or_never();
+        let answer = match inline {
+            Some(found) => found,
+            None => {
+                let (sender, receiver) = sync_channel(1);
+                let wait = self.wait;
+                let reading = async move {
+                    // past its deadline the lookup ends unanswered, and the wait below sees the sender gone
+                    if let Ok(found) = timeout(wait, lookup).await {
+                        let _answered = sender.send(found);
+                    }
+                };
+                let _reading = self.tasks.spawn_on(reading, &self.runtime);
+                receiver
+                    .recv_timeout(self.wait)
+                    .map_err(|source| GatewayError::SecretWait { name, source })?
+            }
         };
-        let _reading = self.tasks.spawn_on(lookup, &self.runtime);
-        match receiver.recv_timeout(self.wait) {
-            Ok(read) => read.map_err(|source| GatewayError::Secret { name, source }),
-            Err(source) => Err(GatewayError::SecretWait { name, source }),
-        }
+        answer.map_err(|source| GatewayError::Secret { name, source })
     }
 }
 

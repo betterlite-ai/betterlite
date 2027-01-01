@@ -83,7 +83,15 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
                 }),
                 classifier: Some(Arc::<RouterClassifier>::clone(&classifier)),
                 capability: Some(classifier),
-                gateway: Some(Arc::new(server_classifiers(state, &tasks))),
+                gateway: Some(Arc::new(ServerClassifiers {
+                    state: Arc::downgrade(state),
+                    secrets: SecretReader {
+                        secrets: state.shared.live_secrets.clone(),
+                        runtime: Handle::current(),
+                        tasks: tasks.clone(),
+                        wait: SECRET_WAIT,
+                    },
+                })),
                 clock: wall_clock(),
                 // LiteLLM's AdaptiveRouter draws from the random module, which the OS seeds
                 sampler: || QualitySampler::Beta(Box::new(make_rng::<StdRng>())),
@@ -99,18 +107,6 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
         resources: Mutex::default(),
         bindings: local_store(&state.config.sections.local_ttl_cache, wall_clock()),
         claims: router_inputs(&state.config).map(|inputs| inputs.claims),
-    }
-}
-
-fn server_classifiers(state: &Arc<ServerState>, tasks: &TaskTracker) -> ServerClassifiers {
-    ServerClassifiers {
-        state: Arc::downgrade(state),
-        secrets: SecretReader {
-            secrets: state.shared.live_secrets.clone(),
-            runtime: Handle::current(),
-            tasks: tasks.clone(),
-            wait: SECRET_WAIT,
-        },
     }
 }
 

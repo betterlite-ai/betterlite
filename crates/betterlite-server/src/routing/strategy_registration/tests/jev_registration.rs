@@ -1,7 +1,9 @@
 use std::sync::mpsc::RecvTimeoutError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::jev_classifier::settings::SettingsError;
 use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
 use betterlite_router::llm_classifier::service::ClassifierRequest;
@@ -11,11 +13,12 @@ use betterlite_router::strategy_registration::error::RegistrationError;
 use futures_util::future::join;
 use rstest::rstest;
 use tokio::runtime::Handle;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::classifier_registration::{classified_router, installed, startup_log};
 use crate::app::inference::evals::tests::capture;
+use crate::routing::strategy_registration::catalog::Admission;
 use crate::routing::strategy_registration::gateway_classifiers::SecretReader;
 use crate::routing::strategy_registration::start;
 use crate::server::ServerError;
@@ -152,8 +155,9 @@ async fn jev_secret_read_that_yields_still_registers() {
     );
 }
 
+// the lookup carries its own deadline, so the tracker drains while the secret source stays unavailable
 #[tokio::test]
-async fn jev_secret_reader_past_its_wait_answers_secret_wait() {
+async fn jev_secret_reader_past_its_wait_answers_secret_wait_and_drains() {
     let router = classified_router("jev", "jev_classifier_config: {}\n");
     let (state, _provider) = installed(SYSTEMONE, &|_address| router.clone());
     let reader = SecretReader {
@@ -164,6 +168,10 @@ async fn jev_secret_reader_past_its_wait_answers_secret_wait() {
     };
     let held = state.shared.live_secrets.environment.lock().await;
     let error = reader.read("TYPESAFE_API_KEY").unwrap_err();
+    reader.tasks.close();
+    timeout(Duration::from_secs(5_u64), reader.tasks.wait())
+        .await
+        .unwrap();
     drop(held);
     assert!(
         matches!(
@@ -178,5 +186,44 @@ async fn jev_secret_reader_past_its_wait_answers_secret_wait() {
     assert_eq!(
         error.to_string(),
         "TYPESAFE_API_KEY was not read within the secret wait: timed out waiting on channel"
+    );
+}
+
+// the database sync admits on the runtime thread itself when the runtime is current_thread
+#[tokio::test]
+async fn jev_deployment_update_on_a_current_thread_runtime_reads_its_secrets_at_once() {
+    let (state, provider) = installed(SYSTEMONE, &|address| {
+        format!("model_list:\n{TYPESAFE_DEPLOYMENT}").replace("ADDRESS", &address.to_string())
+    });
+    start(&state).await.unwrap();
+    let mut environment = state.shared.live_secrets.environment.lock().await;
+    environment.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
+    environment.insert(
+        "TYPESAFE_API_BASE".to_owned(),
+        format!("http://{}", provider.address),
+    );
+    drop(environment);
+    let spec = DeploymentSpec::new(
+        "jev-db".to_owned(),
+        serde_json::from_str(
+            r#"{"model":"auto_router/complexity_router","complexity_router_config":
+            {"tiers":{"SIMPLE":"small","MEDIUM":"middle"},"classifier_type":"jev","jev_classifier_config":{}}}"#,
+        )
+        .unwrap(),
+        serde_json::from_str(r#"{"id":"jev-db","db_model":true}"#).unwrap(),
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let started = Instant::now();
+    Admission::default().admit(live, &catalog, &spec).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5_u64));
+    let published = live.registration.published.load_full();
+    let strategy = &published.complexity.entries["jev-db"][0].strategy;
+    assert!(
+        matches!(strategy.classifier, Classifier::Jev(_)),
+        "expected the jev classifier"
     );
 }
