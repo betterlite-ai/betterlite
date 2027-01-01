@@ -81,6 +81,13 @@ async fn counter_follows_a_swapped_cost_map() {
             .unwrap(),
         10
     );
+    store.store(Arc::default());
+    assert_eq!(
+        support::count_request(&counter, NAMED_REQUEST)
+            .await
+            .unwrap(),
+        10
+    );
 }
 
 #[tokio::test]
@@ -112,7 +119,23 @@ async fn runtime_counter_follows_a_swapped_cost_map() {
     );
     assert_eq!(support::count_request(&counter, request).await.unwrap(), 3);
     store.store(Arc::default());
+    assert_eq!(support::count_request(&counter, request).await.unwrap(), 3);
     assert_eq!(support::count_request(&fixed, request).await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn counter_retains_legacy_accounting_before_its_first_lookup() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = legacy_store();
+    let counter =
+        support::counter_with_store(Settings::default(), directory.path(), Arc::clone(&store));
+    store.store(Arc::default());
+    assert_eq!(
+        support::count_request(&counter, NAMED_REQUEST)
+            .await
+            .unwrap(),
+        10
+    );
 }
 
 #[tokio::test]

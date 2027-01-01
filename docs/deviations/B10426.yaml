@@ -3,8 +3,8 @@ deviations:
   - what: Each selector retains Anthropic and Cohere names from its starting map and the snapshots it observes. A model present only before construction or between two reads can be missed.
     why: The shared store accumulates OpenAI and AI21 names on publication. Anthropic and Cohere membership can only be accumulated by the selector until the store includes those providers.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2403-L2440
-  - what: Message accounting and the tiktoken encoding treat a model as an OpenAI chat model when the current cost map lists it under openai, where LiteLLM's token_counter checks open_ai_chat_completion_models, which keeps every model an earlier map listed.
-    why: is_openai_chat_model in betterlite-tokenizer selection.rs reads the loaded catalog's entries, and that file is outside this task's scope, so it does not read the store's append-only openai_chat set yet.
+  - what: Message accounting and encoding retain OpenAI rules from the counter's starting map and subsequent maps it reads. A chat name found only in an unseen map can still use the default accounting.
+    why: The token accounting helpers take a ModelCatalog. The store's append-only completion sets retain names but do not retain the entries those helpers read.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L753-L760
   - what: The self-hosted server slot and Google's A2A usage estimator keep the catalog selected when each runtime was built.
     why: B10413 owns state/self_hosted_runtime.rs and B10418 added the caller in app/inference/google_sdk_call.rs. Both supply a single catalog to CatalogInput. Passing the shared store at those two sites will let the same counters follow subsequent reloads.
