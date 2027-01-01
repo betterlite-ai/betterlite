@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use super::SdkSuggestModel;
+use super::provider::completion_provider;
 use async_trait::async_trait;
 use betterlite_core::api::chat_agentic_loop::{
     ChatLoopResult, LoggingHandle, fake_stream::FakeStreamPort,
@@ -89,17 +90,18 @@ pub(super) fn listed_params(
     provider: Option<&str>,
 ) -> Option<Vec<&'static str>> {
     let snapshot = client.chat.model_cost.load();
+    let sets = client.chat.capabilities(&snapshot);
     let identity = if let Some(name) = provider {
         name.parse::<ProviderId>().ok()?
     } else {
-        let resolved = client.resolved(&snapshot.catalog, model).ok()?;
+        let inferred = completion_provider(&sets, model);
+        let resolved = client.resolved(&snapshot.catalog, model, inferred).ok()?;
         let ProviderIdentity::Known(known) = resolved.provider else {
             return None;
         };
         known
     };
     let name = model.strip_prefix("openai/").unwrap_or(model);
-    let sets = client.chat.capabilities(&snapshot);
     let config = match model_family(name, &sets) {
         ModelFamily::Gpt | ModelFamily::Audio => OpenAiConfigTag::Gpt,
         ModelFamily::OSeries => OpenAiConfigTag::OSeries,
@@ -127,15 +129,23 @@ impl ModelMetadata for SdkSuggestModel {
         request: &ProviderLookup<'_>,
     ) -> Result<ResolvedModel, ResolutionError> {
         let snapshot = self.chat.model_cost.load();
-        resolve(
-            &ResolutionRequest {
-                model: request.model,
-                custom_llm_provider: request.custom_llm_provider,
-                api_base: request.api_base,
-                api_key: request.api_key,
-            },
-            &self.context(&snapshot.catalog),
-        )
+        let context = self.context(&snapshot.catalog);
+        let mut lookup = ResolutionRequest {
+            model: request.model,
+            custom_llm_provider: request.custom_llm_provider,
+            api_base: request.api_base,
+            api_key: request.api_key,
+        };
+        // A registered endpoint wins over the model sets, even for a name retained after a reload.
+        let resolved = resolve(&lookup, &context);
+        if matches!(resolved, Err(ResolutionError::MissingProvider { .. }))
+            && let Some(provider) =
+                completion_provider(&self.chat.capabilities(&snapshot), request.model)
+        {
+            lookup.custom_llm_provider = Some(provider);
+            return resolve(&lookup, &context);
+        }
+        resolved
     }
 
     fn chat_policy<'config>(

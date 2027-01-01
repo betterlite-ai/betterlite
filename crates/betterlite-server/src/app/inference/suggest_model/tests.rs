@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::ChatSuggestModel;
 use crate::app::inference::own_call_logging::tests::{Recorder, Seen, recorded};
 use crate::app::inference::router_completion::tests::state_from;
+use crate::routes::tests::snapshot_over;
 use crate::state::ServerState;
 
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
@@ -150,4 +151,17 @@ async fn suggest_model_supported_params_come_from_the_sdk_model(
         &state.shared.model_cost,
     );
     assert_eq!(Some(listed), sdk.supported_params(name, provider));
+}
+
+#[tokio::test]
+async fn server_suggestions_follow_a_swap_between_lookups() {
+    let (state, _seen, model) = suggester(SocketAddr::from(([127, 0, 0, 1], 9)));
+    assert_eq!(model.supported_params("my-chat", None), None);
+    let store = &state.shared.model_cost;
+    store.store(snapshot_over(
+        r#"{"my-chat":{"litellm_provider":"openai"}}"#,
+    ));
+    store.store(Arc::default());
+    let listed = model.supported_params("my-chat", None).unwrap();
+    assert!(listed.iter().any(|name| name == "user"));
 }

@@ -36,7 +36,7 @@ use serde_json::Number;
 use thiserror::Error;
 
 use self::ports::{Deadline, Runtime, listed_params};
-use self::provider::ProviderChat;
+use self::provider::{ProviderChat, completion_provider};
 use self::target::{TargetSpec, build};
 use super::{PolicySuggestModel, SuggestModelError, SuggestModelReply, SuggestModelRequest};
 
@@ -119,11 +119,12 @@ impl SdkSuggestModel {
         &self,
         catalog: &ModelCatalog,
         model: &str,
+        provider: Option<&str>,
     ) -> Result<ResolvedModel, ResolutionError> {
         resolve(
             &ResolutionRequest {
                 model,
-                custom_llm_provider: None,
+                custom_llm_provider: provider,
                 api_base: None,
                 api_key: None,
             },
@@ -133,7 +134,8 @@ impl SdkSuggestModel {
 
     fn deployment(&self, model: &str) -> Result<ChatDeployment, CompletionError> {
         let snapshot = self.chat.model_cost.load();
-        let resolved = self.resolved(&snapshot.catalog, model)?;
+        let provider = completion_provider(&self.chat.capabilities(&snapshot), model);
+        let resolved = self.resolved(&snapshot.catalog, model, provider)?;
         let key = self.chat.composition.secret("OPENAI_API_KEY");
         let defaults = OpenAiDefaults {
             api_bases: vec![self.credentials.api_base.clone()],
@@ -166,7 +168,7 @@ impl SdkSuggestModel {
         Ok(ChatDeployment::resolve_with(
             &declared,
             &defaults,
-            None,
+            provider,
             &self.context(&snapshot.catalog),
         )?)
     }

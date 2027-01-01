@@ -503,6 +503,7 @@ fn policy_catalog_routes_follows_a_swapped_cost_map() {
     let store = Arc::new(CatalogStore::default());
     let model = SdkSuggestModel::new(client(), BTreeMap::new(), &store);
     let unlisted = model.supported_params("my-chat", Some("openai")).unwrap();
+    assert_eq!(model.supported_params("my-chat", None), None);
     assert!(!unlisted.iter().any(|name| name == "user"));
     assert!(unlisted.iter().any(|name| name == "reasoning_effort"));
     let parsed = ModelCatalog::parse(CHAT_MAP.as_bytes(), UnknownFields::Reject).unwrap();
@@ -515,6 +516,33 @@ fn policy_catalog_routes_follows_a_swapped_cost_map() {
     let dropped = model.supported_params("my-chat", Some("openai")).unwrap();
     assert!(dropped.iter().any(|name| name == "user"));
     assert!(!dropped.iter().any(|name| name == "reasoning_effort"));
+    assert_eq!(model.supported_params("my-chat", None), Some(dropped));
+}
+
+#[test]
+fn suggestion_reads_a_map_adopted_before_its_first_lookup() {
+    let store = Arc::new(CatalogStore::default());
+    let data = br#"{
+        "ft:base": {"litellm_provider":"openai"},
+        "ft:base:custom": {"litellm_provider":"openai"},
+        "old-text": {"litellm_provider":"text-completion-openai"},
+        "azure-only": {"litellm_provider":"azure_text"}
+    }"#;
+    let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    store.store(Arc::default());
+    let model = SdkSuggestModel::new(client(), BTreeMap::new(), &store);
+    let has_user = |name| {
+        model
+            .supported_params(name, Some("openai"))
+            .unwrap()
+            .iter()
+            .any(|param| param == "user")
+    };
+    assert!(!has_user("ft:base"));
+    assert!(has_user("ft:base:custom"));
+    assert!(has_user("old-text"));
+    assert!(!has_user("azure-only"));
 }
 
 fn sdk_request() -> SuggestModelRequest {

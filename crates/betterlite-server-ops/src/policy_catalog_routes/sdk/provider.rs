@@ -7,6 +7,7 @@ use betterlite_core::operation::chat::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
@@ -34,6 +35,22 @@ impl ProviderChat {
             text_models: grown.openai_text_completion.clone(),
         })
     }
+}
+
+// Explicit prefixes precede both completion sets in get_llm_provider.
+pub(super) fn completion_provider(sets: &CatalogCapabilities, model: &str) -> Option<&'static str> {
+    if let Some((prefix, _)) = model.split_once('/')
+        && prefix.parse::<ProviderId>().is_ok()
+    {
+        return None;
+    }
+    if sets.chat_models.contains(model) {
+        return Some("openai");
+    }
+    if sets.text_models.contains(model) {
+        return Some("text-completion-openai");
+    }
+    None
 }
 
 fn failure(error: OperationError) -> ChatFailure {

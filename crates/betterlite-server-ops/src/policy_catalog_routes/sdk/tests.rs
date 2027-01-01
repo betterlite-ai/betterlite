@@ -16,10 +16,11 @@ use betterlite_core::api::chat_agentic_loop::{
 };
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ChatParameters, ParameterPolicy};
-use betterlite_models::source::CatalogStore;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_policy::policy_suggester::{DEFAULT_MODEL, SUGGEST_TEMPERATURE, suggest_tool};
 use betterlite_sdk::call_setup::RequestMap;
@@ -30,7 +31,7 @@ use betterlite_sdk::completion_request::args::JsonObject;
 use betterlite_sdk::completion_request::call::PreparedTimeout;
 use betterlite_sdk::completion_request::ports::{
     CompletionTimeout as _, ModelMetadata as _, ParameterMappingRequest, PromptManagement as _,
-    PromptRequest, TimeoutRequest,
+    PromptRequest, ProviderLookup, TimeoutRequest,
 };
 use chrono::Local;
 use rstest::rstest;
@@ -42,6 +43,47 @@ fn model() -> SdkSuggestModel {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     SdkSuggestModel::new(client, BTreeMap::new(), &Arc::new(CatalogStore::bundled()))
+}
+
+#[rstest]
+#[case::chat("my-chat", None, None, "openai")]
+#[case::text("my-text", None, None, "text-completion-openai")]
+#[case::explicit("my-chat", Some("groq"), None, "groq")]
+#[case::prefixed("groq/my-chat", None, None, "groq")]
+#[case::unregistered_base("my-chat", None, Some("https://example.test/v1"), "openai")]
+#[case::namespaced("my-org/my-chat", None, None, "openai")]
+#[case::endpoint("my-chat", None, Some("https://api.groq.com/openai/v1"), "groq")]
+fn suggestions_resolve_retained_models(
+    #[case] name: &str,
+    #[case] provider: Option<&str>,
+    #[case] api_base: Option<&str>,
+    #[case] expected: &str,
+) {
+    let data = br#"{
+        "my-chat":{"litellm_provider":"openai"},
+        "my-text":{"litellm_provider":"text-completion-openai"},
+        "my-org/my-chat":{"litellm_provider":"openai"},
+        "groq/my-chat":{"litellm_provider":"openai"}
+    }"#;
+    let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();
+    let store = Arc::new(CatalogStore::default());
+    let client = SdkSuggestModel::new(proxied_client(), BTreeMap::new(), &store);
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    let info = client.model_info("my-chat", "openai").unwrap();
+    assert_eq!(info["model"], "my-chat");
+    store.store(Arc::default());
+    assert!(client.model_info("my-chat", "openai").is_none());
+    let resolved = client
+        .resolve_provider(&ProviderLookup {
+            model: name,
+            custom_llm_provider: provider,
+            api_base,
+            api_key: None,
+        })
+        .unwrap();
+    assert_eq!(resolved.provider.slug(), expected);
+    let chat = client.deployment("my-chat").unwrap();
+    assert_eq!(chat.model_id, "my-chat");
 }
 
 #[test]
