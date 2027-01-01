@@ -6,6 +6,7 @@ use betterlite_openai::files::stream::flatten_headers;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::{Context, context::FutureExt as _};
 
+use super::diagnostics;
 use crate::api::responses_routes::handler::retain_log_headers;
 use crate::app::inference::router_calls::text_executors::{Answer, ProviderCall};
 
@@ -31,7 +32,7 @@ pub(crate) fn capture_chat(answer: &ChatCallAnswer) {
 
 pub(super) async fn complete(provider: ProviderCall<'_>) -> Result<Answer, GenericError> {
     let slot = ChatHeaders::default();
-    let context = Context::current_with_value(slot.clone());
+    let context = diagnostics::context(&provider).with_value(slot.clone());
     let call = Box::pin(provider.complete()).with_context(context);
     let (output, mut hidden) = call.await?;
     if let Some(headers) = slot.0.get() {

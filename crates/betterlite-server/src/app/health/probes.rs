@@ -1,6 +1,7 @@
+mod diagnostics;
 pub(crate) mod headers;
 
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::selection::{MockPermission, resolve_mock};
@@ -10,14 +11,10 @@ use betterlite_context::non_default_params::extra_body::{
 };
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::mock::chat::answer;
-use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::masking::mask_extra_fields;
-use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::spend_sanitize::REDACTED_BY_LITELM;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::client_mock;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::request::accepts;
@@ -25,7 +22,6 @@ use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
 use betterlite_openai::text_completion_request::{
     CUSTOM_PROMPT_PARAMS, extra_body::EXTRA_BODY_PARAMS,
 };
-use betterlite_openai::text_completion_transport::call::validate_environment;
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericRequest;
@@ -35,9 +31,9 @@ use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::{
     EmbeddingProbeCall, TextCompletionProbeCall,
 };
+use opentelemetry::context::FutureExt as _;
 use secrecy::ExposeSecret as _;
 
-use crate::api::responses_read_routes::processor::ServerProcessor;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::router_calls::text_executors::{
@@ -77,8 +73,8 @@ impl EmbeddingProbeCall for DirectProbes {
             );
         }
         let mut provider = self.provider_call(&request, row)?;
-        record_request(&provider, "input", None)?;
-        probe_reply(Box::pin(provider.embed()).await)
+        let context = diagnostics::context(&provider);
+        probe_reply(Box::pin(provider.embed()).with_context(context).await)
     }
 }
 
@@ -93,15 +89,6 @@ impl TextCompletionProbeCall for DirectProbes {
             return Ok(mock);
         }
         provider.fields = completion_fields(provider.fields, &provider.row)?;
-        // A diagnostic needs the authorization header's name but never its credential.
-        let mut headers = validate_environment(None);
-        if provider.row.api_key.is_some() {
-            headers
-                .0
-                .insert("Authorization".to_owned(), "<redacted>".to_owned());
-        }
-        let shown = transcode(&headers.0).map_err(unclassified)?;
-        record_request(&provider, "prompt", Some(shown))?;
         probe_reply(headers::complete(provider).await)
     }
 }
@@ -251,38 +238,4 @@ fn completion_fields(fields: Object, row: &ChatDeployment) -> Result<Object, Hea
     };
     let merged = add_provider_specific_params(standard, &options).map_err(unclassified)?;
     transcode(&merged).map_err(unclassified)
-}
-
-fn record_request(
-    call: &ProviderCall<'_>,
-    input: &str,
-    headers: Option<JsonObject>,
-) -> Result<(), HealthProbeError> {
-    let Some(log) = &call.request.logging else {
-        return Ok(());
-    };
-    let mut body: JsonObject = transcode(&call.fields).map_err(unclassified)?;
-    body.shift_remove("headers");
-    body.shift_remove("extra_headers");
-    let model = match &call.row.provider {
-        DeploymentProvider::OpenAi { model } | DeploymentProvider::Unsupported { model } => model,
-    };
-    body.insert("model".to_owned(), Json::Text(model.clone()));
-    mask_extra_fields(&mut body, call.fields.keys()).map_err(unclassified)?;
-    let event = PreCall {
-        input: body.get(input).cloned().unwrap_or(Json::Null),
-        model: Some(model.clone()),
-        additional_args: AdditionalArgs {
-            api_base: Some(call.row.api_base.clone()),
-            headers,
-            complete_input_dict: Some(RawBody::Object(body)),
-            request_str: None,
-            openai_sdk: None,
-            passthrough: JsonObject::new(),
-        },
-    };
-    let env = ServerProcessor::env(&call.server.redactor);
-    let mut state = log.state.lock().unwrap_or_else(PoisonError::into_inner);
-    pre_call(&mut state, &event, &env).map_err(unclassified)?;
-    Ok(())
 }

@@ -739,20 +739,29 @@ async fn background_loop_configured_mock_needs_no_upstream_request(
 }
 
 #[rstest]
-#[case::embedding("embedding", "text-embedding-3-small", "embeddings", "input")]
-#[case::completion("completion", "gpt-3.5-turbo-instruct", "completions", "prompt")]
+#[case::embedding("embedding", "text-embedding-3-small", "embeddings", "input", "")]
+#[case::completion("completion", "gpt-3.5-turbo-instruct", "completions", "prompt", "")]
+#[case::bridge("completion", "gpt-4o-mini", "chat/completions", "messages", "")]
+#[case::custom_headers(
+    "completion",
+    "gpt-3.5-turbo-instruct",
+    "completions",
+    "prompt",
+    ", health_check_params: {headers: {x-health-source: operator, x-api-key: private-header}, min_tokens: 2}"
+)]
 #[tokio::test]
 async fn background_loop_failed_probe_includes_a_masked_raw_request(
     #[case] mode: &str,
     #[case] model: &str,
     #[case] path: &str,
     #[case] input: &str,
+    #[case] options: &str,
 ) {
     let upstream = provider("401 Unauthorized", DENIED);
     let row = format!(
         "  - model_name: failing
     litellm_params: {{model: openai/{model}, api_base: 'http://{}/v1', api_key: key-sensitive}}
-    model_info: {{id: failing, mode: {mode}}}",
+    model_info: {{id: failing, mode: {mode}{options}}}",
         upstream.address
     );
     let settings = "background_health_checks: true\n  health_check_details: true";
@@ -766,39 +775,53 @@ async fn background_loop_failed_probe_includes_a_masked_raw_request(
     let report = get_health(app).await;
     let failed = &report.unhealthy_endpoints[0];
     assert_denied(failed, "failing");
-    assert_raw_request(failed, &sent_body, input, mode);
+    assert_raw_request(failed, &sent_body, input, !options.is_empty());
 }
 
-fn assert_raw_request(failed: &JsonObject, sent_body: &JsonObject, input: &str, mode: &str) {
+fn assert_raw_request(
+    failed: &JsonObject,
+    sent_body: &JsonObject,
+    input: &str,
+    custom_headers: bool,
+) {
     let Json::Object(record) = &failed["raw_request_typed_dict"] else {
         panic!("missing raw request record");
     };
     let Json::Object(body) = &record["raw_request_body"] else {
         panic!("missing raw request body");
     };
-    assert_eq!(body[input], sent_body[input]);
-    assert_eq!(body["model"], sent_body["model"]);
+    assert!(sent_body.contains_key(input));
+    assert_eq!(body, sent_body);
     assert_eq!(record["raw_request_api_base"], failed["api_base"]);
     let Json::Object(headers) = &record["raw_request_headers"] else {
         panic!("missing raw request headers");
     };
-    if mode == "embedding" {
+    if input == "input" {
         assert!(headers.is_empty());
-    } else {
+    } else if custom_headers {
         assert_eq!(
-            headers["content-type"],
-            Json::Text("application/json".to_owned())
+            headers["x-health-source"],
+            Json::Text("operator".to_owned())
         );
+        assert!(headers.contains_key("x-api-key"));
+        assert_eq!(body["min_tokens"], Json::Number(Number::from(2_u32)));
+    } else {
+        if input == "prompt" {
+            assert_eq!(
+                headers["content-type"],
+                Json::Text("application/json".to_owned())
+            );
+        } else {
+            assert!(!body.contains_key("prompt"));
+        }
         let Json::Text(authorization) = &headers["Authorization"] else {
             panic!("missing masked authorization header");
         };
         assert!(authorization.contains("****"));
     }
-    assert!(
-        !serde_json::to_string(record)
-            .unwrap()
-            .contains("key-sensitive")
-    );
+    let written = serde_json::to_string(record).unwrap();
+    assert!(!written.contains("key-sensitive"));
+    assert!(!written.contains("private-header"));
 }
 
 #[test]
