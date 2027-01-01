@@ -3,7 +3,10 @@ deviations:
 - what: 'After a realtime attempt fails on the client close (the close raised for a reason other than an already closed socket), every later attempt of that session raises the same error class at once and dials no provider. LiteLLM''s router retries _arealtime and falls back on the same websocket, so each retry and fallback opens a provider session for a client that is gone.'
   why: 'A retry cannot reach a closed client, so the extra provider sessions only cost upstream connections. The retry count, the failure log and the answer the client gets stay LiteLLM''s.'
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/realtime/handler.py#L179-L190
-- what: 'Each native Responses websocket attempt admits four concurrent Supabase input writes. Further frames continue to the provider and skip the input write with a warning until capacity returns.'
-  why: 'A slow logging endpoint could otherwise retain an unbounded number of client frames in outstanding HTTP requests.'
+- what: 'Responses websockets send the deployment API key for both gpt-4o and openai/gpt-4o when a global key is also configured.'
+  why: 'For a bare model name, get_llm_provider returns no dynamic key. LiteLLM then sends the global key, which can charge the wrong account or expose that key to the deployment endpoint.'
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L2363-L2407
+- what: 'All native Responses websockets on a server share four concurrent Supabase input writes. Further frames continue to the provider and skip the input write with a warning until capacity returns.'
+  why: 'HTTP deliveries can outlive a session. A per-session limit lets repeated short connections retain unbounded client frames while a slow logging endpoint catches up.'
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1423-L1435
 kept_bugs: []

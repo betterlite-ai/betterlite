@@ -10,7 +10,7 @@ use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_logging::dynamic_callbacks::DynamicCallbackLists;
 use betterlite_logging::fields::usage::Usage as LoggedUsage;
 use betterlite_logging::logging_pre_post::hooks::InputCallback;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::task::JoinHandle;
 // ast-grep-ignore: no-long-names - B3632's public partial usage function
 use betterlite_logging::logging_failure::partial_usage::record_partial_usage_for_failure as record_partial;
@@ -49,7 +49,6 @@ pub(crate) struct Native<'call> {
     plan: &'call Plan,
     lifecycle: Arc<LoggingLifecycle>,
     pending: Mutex<Pending>,
-    supabase: OnceLock<Option<input::Writes>>,
 }
 impl<'call> Native<'call> {
     pub(crate) fn start(
@@ -66,7 +65,6 @@ impl<'call> Native<'call> {
             plan,
             lifecycle,
             pending: Mutex::default(),
-            supabase: OnceLock::new(),
         };
         let update = WsCallUpdate {
             kwargs: args,

@@ -13,7 +13,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_ws_auth::{Failure, Status};
 use betterlite_error::error::{ErrorClass, details::ApiDetails};
+use betterlite_logging::http_analytics_loggers::delivery::PooledDelivery;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::registry::catalog::{CatalogError, CatalogInputs, supabase};
+use betterlite_logging::supabase::supabase_logging::callback::SupabaseCallback;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::model_catalog_lookup::fields::text;
@@ -28,10 +31,13 @@ use betterlite_sdk::router_completion::types::{
 };
 use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, GenericFallbacks};
 use std::sync::{Arc, Mutex};
-#[derive(Default)]
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 pub(crate) struct WebsocketHandoffs {
     pub(crate) realtime: UploadHandoff<RealtimeAttempt>,
     pub(crate) responses: UploadHandoff<ResponsesAttempt>,
+    pub(crate) supabase_slots: Arc<Semaphore>,
+    pub(crate) supabase: Result<Arc<SupabaseCallback<PooledDelivery>>, CatalogError>,
 }
 #[async_trait]
 pub(crate) trait WebsocketAttempt: Send + Sync + Sized + 'static {
@@ -62,7 +68,22 @@ pub(super) fn session_calls(
         owned: Arc::clone(&ports.generic.fallbacks),
         engine: Arc::clone(&ports.generic.completion.parts.fallbacks),
     });
-    let entries = Arc::new(WebsocketHandoffs::default());
+    let shared = &state.shared;
+    let settings = &state.config.sections.callback_settings;
+    let entries = Arc::new(WebsocketHandoffs {
+        realtime: UploadHandoff::default(),
+        responses: UploadHandoff::default(),
+        supabase_slots: Arc::new(Semaphore::new(4)),
+        supabase: supabase::build_callback(&CatalogInputs {
+            config: Arc::new(state.config.clone()),
+            http: shared.http.clone(),
+            env: Arc::new(shared.environment.clone()),
+            callback_settings: settings.callback_settings.clone(),
+            tracker: shared.http.tracker.clone(),
+            shutdown: CancellationToken::new(),
+            aws: Arc::new(shared.aws_credentials.clone()),
+        }),
+    });
     listed.extend(realtime_executors(state, attempts));
     let sessions = Sessions {
         entries: Arc::clone(&entries),

@@ -2,24 +2,16 @@ use super::Native;
 use crate::routing::router_core::strategy_state::loggers::{
     LEAST_BUSY_NAME, least_busy::LeastBusyLogger,
 };
-use betterlite_logging::http_analytics_loggers::delivery::PooledDelivery;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger, InputEventSink, PreCallEvent};
 use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
-use betterlite_logging::registry::catalog::{CatalogInputs, supabase::build_callback};
 use betterlite_logging::registry::{
     live::registered_loggers, phases::CallbackPhase, sink::CallbackEvent,
 };
 use betterlite_logging::supabase::supabase_logging::callback::SupabaseCallback;
 use betterlite_models::decisions::Json;
 use std::sync::{Arc, PoisonError};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
-pub(super) struct Writes(Arc<SupabaseCallback<PooledDelivery>>);
-impl Drop for Writes {
-    fn drop(&mut self) {
-        self.0.tasks.close();
-    }
-}
+use tokio_util::task::TaskTracker;
 impl InputEventSink for Native<'_> {
     fn log_input_event(&self, event: &PreCallEvent<'_>) -> Result<(), PrePostError> {
         let server = &self.attempt.server;
@@ -42,10 +34,13 @@ impl InputEventSink for Native<'_> {
                     .map_or(Ok(()), |hook| hook.log_pre_api_call(event)),
                 _ => {
                     let found = hooks.iter().find(|row| Arc::ptr_eq(&row.callback, &logger));
-                    let Some(hook) = found.and_then(|row| row.hooks.as_ref()) else {
-                        continue;
+                    let hook: &dyn ApiCallLogger = match found.and_then(|row| row.hooks.as_ref()) {
+                        Some(CallbackHooks::Generic(api)) => api.as_ref(),
+                        Some(CallbackHooks::Langfuse(api)) => api.as_ref(),
+                        Some(CallbackHooks::LangfuseContent(api)) => api.as_ref(),
+                        None => continue,
                     };
-                    input_logger(hook).log_pre_api_call(event)
+                    hook.log_pre_api_call(event)
                 }
             };
             if let Err(error) = result {
@@ -55,45 +50,30 @@ impl InputEventSink for Native<'_> {
         Ok(())
     }
 }
-fn input_logger(hooks: &CallbackHooks) -> &dyn ApiCallLogger {
-    match hooks {
-        CallbackHooks::Generic(api) => api.as_ref(),
-        CallbackHooks::Langfuse(api) => api.as_ref(),
-        CallbackHooks::LangfuseContent(api) => api.as_ref(),
-    }
-}
 fn supabase(native: &Native<'_>, event: &PreCallEvent<'_>) -> Result<(), PrePostError> {
-    let server = &native.attempt.server;
-    let shared = &server.shared;
-    // The catalog erases the input trait when it publishes the terminal logger.
-    let callback = native.supabase.get_or_init(|| {
-        let settings = &server.config.sections.callback_settings;
-        let sink = build_callback(&CatalogInputs {
-            config: Arc::new(server.config.clone()),
-            http: shared.http.clone(),
-            env: Arc::new(shared.environment.clone()),
-            callback_settings: settings.callback_settings.clone(),
-            tracker: TaskTracker::new(),
-            shutdown: CancellationToken::new(),
-            aws: Arc::new(shared.aws_credentials.clone()),
-        })
-        .inspect_err(|error| tracing::warn!(%error, "Supabase input logger unavailable"))
-        .ok()?;
-        let writes = sink.tasks.clone();
-        let tracker = &shared.http.tracker;
-        let _drain = tracker.spawn(async move { writes.wait().await });
-        Some(Writes(sink))
+    let shared = &native.attempt.server.shared;
+    let (Some(calls), Json::Object(fields)) = (shared.router_calls.get(), event.details) else {
+        return Ok(());
+    };
+    let sockets = &calls.websockets;
+    let Ok(permit) = Arc::clone(&sockets.supabase_slots).try_acquire_owned() else {
+        tracing::warn!("Responses websocket Supabase input writes at capacity");
+        return Ok(());
+    };
+    let Ok(callback) = &sockets.supabase else {
+        tracing::warn!("Supabase input logger unavailable");
+        return Ok(());
+    };
+    let messages = fields.get("input").unwrap_or(event.messages);
+    let logger = Arc::clone(&callback.logger);
+    let tasks = TaskTracker::new();
+    let sink = SupabaseCallback { logger, tasks };
+    sink.log_input_event(&PreCallEvent { messages, ..*event })?;
+    // The callback spawns the HTTP request, which can outlive the socket.
+    sink.tasks.close();
+    let _drain = callback.tasks.spawn(async move {
+        sink.tasks.wait().await;
+        drop(permit);
     });
-    if let Some(Writes(sink)) = callback
-        && let Json::Object(fields) = event.details
-    {
-        // StreamLoggingObject::edit serializes admissions, and each write stays tracked through the HTTP response.
-        if sink.tasks.len() >= 4 {
-            tracing::warn!("Supabase input writes at capacity for this Responses websocket");
-            return Ok(());
-        }
-        let messages = fields.get("input").unwrap_or(event.messages);
-        sink.log_input_event(&PreCallEvent { messages, ..*event })?;
-    }
     Ok(())
 }

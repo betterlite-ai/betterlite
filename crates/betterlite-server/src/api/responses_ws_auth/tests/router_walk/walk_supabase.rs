@@ -14,15 +14,15 @@ use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _, TryStreamExt as _, stream::iter};
 use rstest::rstest;
 use serde::Deserialize;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{Receiver, channel};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{WebSocketStream, accept_async};
 
-use super::{FIRST, LIMIT, connect, install_router, receive, router, state_in};
+use super::{Client, FIRST, LIMIT, connect, install_router, receive, router, state_in};
 use crate::server::logging_start::fill_registry;
 use crate::state::ServerState;
 
@@ -110,6 +110,64 @@ async fn walk_supabase_input(#[case] private: bool) {
     tasks.shutdown().await;
 }
 
+async fn open_session(
+    app: Router,
+    provider: &TcpListener,
+    tasks: &mut JoinSet<()>,
+) -> (Client, WebSocketStream<TcpStream>) {
+    let mut client = connect("/v1/responses?model=primary", app, tasks, "beta").await;
+    client.send(Message::text(FIRST)).await.unwrap();
+    let (stream, _) = timeout(LIMIT, provider.accept()).await.unwrap().unwrap();
+    (client, accept_async(stream).await.unwrap())
+}
+
+async fn short_sessions(app: &Router, provider: &TcpListener, tasks: &mut JoinSet<()>, count: u8) {
+    for _ in 0..count {
+        let (mut client, mut backend) = open_session(app.clone(), provider, tasks).await;
+        assert!(matches!(receive(&mut backend).await, Message::Text(_)));
+        client.close(None).await.unwrap();
+        assert!(matches!(receive(&mut backend).await, Message::Close(_)));
+    }
+}
+
+async fn four_writes(rows: &mut Receiver<Initiated>) {
+    for _ in 0..4_u8 {
+        let row = timeout(LIMIT, rows.recv()).await.unwrap().unwrap();
+        assert_eq!(row.status, "initiated");
+    }
+}
+
+#[tokio::test]
+async fn walk_slow_supabase_sessions() {
+    let mut tasks = JoinSet::new();
+    let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let replies = Arc::new(Semaphore::new(0));
+    let (address, mut rows) = supabase(&mut tasks, Arc::clone(&replies)).await;
+    let state = configured(provider.local_addr().unwrap(), address, false);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let calls = state.shared.router_calls.get().unwrap();
+    let slots = &calls.websockets.supabase_slots;
+    short_sessions(&app, &provider, &mut tasks, 2).await;
+    four_writes(&mut rows).await;
+    short_sessions(&app, &provider, &mut tasks, 3).await;
+    assert_eq!(slots.available_permits(), 0);
+    assert!(rows.is_empty());
+    replies.add_permits(1);
+    let released = timeout(LIMIT, slots.acquire()).await.unwrap().unwrap();
+    drop(released);
+    short_sessions(&app, &provider, &mut tasks, 1).await;
+    let resumed = timeout(LIMIT, rows.recv()).await.unwrap().unwrap();
+    assert_eq!(resumed.status, "initiated");
+    replies.add_permits(4);
+    let drained = timeout(LIMIT, slots.acquire_many(4))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rows.is_empty());
+    drop(drained);
+    tasks.shutdown().await;
+}
+
 #[tokio::test]
 async fn walk_slow_supabase() {
     let mut tasks = JoinSet::new();
@@ -118,10 +176,7 @@ async fn walk_slow_supabase() {
     let (address, mut rows) = supabase(&mut tasks, Arc::clone(&replies)).await;
     let state = configured(provider.local_addr().unwrap(), address, false);
     let app = router(state, Router::new(), Router::new());
-    let mut client = connect("/v1/responses?model=primary", app, &mut tasks, "beta").await;
-    client.send(Message::text(FIRST)).await.unwrap();
-    let (stream, _) = timeout(LIMIT, provider.accept()).await.unwrap().unwrap();
-    let mut backend = accept_async(stream).await.unwrap();
+    let (mut client, mut backend) = open_session(app, &provider, &mut tasks).await;
     let first = receive(&mut backend).await;
     let frames = repeat_n(Message::text(FIRST), 4).map(Ok);
     client.send_all(&mut iter(frames)).await.unwrap();
@@ -130,17 +185,7 @@ async fn walk_slow_supabase() {
         timeout(LIMIT, forwarded).await.unwrap().unwrap(),
         vec![first; 4]
     );
-    let delivered = timeout(LIMIT, async {
-        [
-            rows.recv().await.unwrap(),
-            rows.recv().await.unwrap(),
-            rows.recv().await.unwrap(),
-            rows.recv().await.unwrap(),
-        ]
-    })
-    .await
-    .unwrap();
-    assert!(delivered.iter().all(|row| row.status == "initiated"));
+    four_writes(&mut rows).await;
     timeout(Duration::from_millis(250), rows.recv())
         .await
         .unwrap_err();

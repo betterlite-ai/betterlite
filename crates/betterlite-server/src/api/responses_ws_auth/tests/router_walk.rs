@@ -422,15 +422,23 @@ fn install_secret(state: &ServerState, key: &str, value: &str) -> Arc<RecordingR
 }
 
 #[rstest]
-#[case::live("", "", "Bearer managed-key")]
-#[case::global("api_key: global-key", "", "Bearer global-key")]
-#[case::explicit(
+#[case::live("openai/gpt-4o", "", "", "Bearer managed-key")]
+#[case::global("openai/gpt-4o", "api_key: global-key", "", "Bearer global-key")]
+#[case::prefixed(
+    "openai/gpt-4o",
+    "api_key: global-key",
+    ", api_key: configured-key",
+    "Bearer configured-key"
+)]
+#[case::bare(
+    "gpt-4o",
     "api_key: global-key",
     ", api_key: configured-key",
     "Bearer configured-key"
 )]
 #[tokio::test]
 async fn walk_openai_credentials(
+    #[case] model: &str,
     #[case] global: &str,
     #[case] params: &str,
     #[case] expected: &str,
@@ -443,7 +451,7 @@ async fn walk_openai_credentials(
 litellm_settings: {{{global}}}
 model_list:
   - model_name: primary
-    litellm_params: {{model: openai/gpt-4o, api_base: http://{address}/v1{params}}}"
+    litellm_params: {{model: {model}, api_base: http://{address}/v1{params}}}"
     );
     let lookup = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "stale-key".to_owned())]);
     let state = state_from(&source, &lookup);
