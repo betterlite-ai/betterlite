@@ -31,24 +31,6 @@ pub(crate) struct OwnCall {
 }
 
 impl OwnCallLoggingSlot {
-    // function_setup raises when it cannot build the object, so the call fails before the provider sees it
-    pub(crate) async fn open(
-        &self,
-        server: &Weak<ServerState>,
-        request: &RequestMap,
-        route_type: RouteType,
-    ) -> Result<OwnCall, CallError> {
-        let live = server
-            .upgrade()
-            .ok_or_else(|| CallError::from(plain_error("the server this call logs on stopped")))?;
-        let logging = self
-            .0
-            .get_or_try_init(|| async { OwnCallLogging::for_server(&live).map(Arc::new) })
-            .await
-            .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
-        OwnCall::open(logging, request, route_type)
-    }
-
     // @client builds the object only for a router call whose caller handed it none
     pub(crate) async fn open_unhanded(
         &self,
@@ -59,7 +41,7 @@ impl OwnCallLoggingSlot {
         if request.logging.is_some() {
             return Ok(None);
         }
-        let opened = self.open(server, &request.args, route_type).await;
+        let opened = OwnCall::open(self, server, &request.args, route_type).await;
         opened
             .map(Some)
             .map_err(|error| GenericError::from(error.class))
@@ -67,13 +49,22 @@ impl OwnCallLoggingSlot {
 }
 
 impl OwnCall {
-    // the request map keeps its litellm_call_id, so every attempt of one request logs under the request's id
-    fn open(
-        logging: &Arc<OwnCallLogging>,
+    // function_setup raises when it cannot build the object, so the call fails before the provider sees it; the request map keeps its litellm_call_id, so every attempt of one request logs under the request's id
+    pub(crate) async fn open(
+        slot: &OwnCallLoggingSlot,
+        server: &Weak<ServerState>,
         request: &RequestMap,
         route_type: RouteType,
     ) -> Result<Self, CallError> {
         let started = Utc::now().fixed_offset();
+        let live = server
+            .upgrade()
+            .ok_or_else(|| CallError::from(plain_error("the server this call logs on stopped")))?;
+        let logging = slot
+            .0
+            .get_or_try_init(|| async { OwnCallLogging::for_server(&live).map(Arc::new) })
+            .await
+            .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
         let mut state = logging
             .state(request, route_type)
             .map_err(|error| CallError::from(plain_error(&error.to_string())))?;

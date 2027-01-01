@@ -62,10 +62,10 @@ async fn own_log_a_retried_generation_logs_one_failure_and_one_success_under_the
     let successes = logged.successes();
     assert_eq!(failures.len(), 1);
     assert_eq!(successes.len(), 1);
-    for event in failures.iter().chain(successes.iter()) {
-        assert_eq!(event.call_id.as_deref(), Some(CALL_ID));
-        assert_eq!(event.model_id.as_deref(), Some("picked"));
-    }
+    assert_eq!(failures[0].call_id.as_deref(), Some(CALL_ID));
+    assert_eq!(failures[0].model_id.as_deref(), Some("picked"));
+    assert_eq!(successes[0].call_id.as_deref(), Some(CALL_ID));
+    assert_eq!(successes[0].model_id.as_deref(), Some("picked"));
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 

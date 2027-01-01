@@ -25,7 +25,7 @@ use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
 
-use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
+use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot};
 use crate::pre_call::route_type::RouteType;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
@@ -109,7 +109,7 @@ impl RerankRouter for DirectRerank {
         let mut request = args.kwargs.clone();
         request.insert("model".to_owned(), Json::Text(args.model.clone()));
         let server = Arc::downgrade(&self.server);
-        let opened = self.own.open(&server, &request, RouteType::Rerank).await;
+        let opened = OwnCall::open(&self.own, &server, &request, RouteType::Rerank).await;
         let mut own = opened.map_err(|error| logging_failure(&args.model, &error))?;
         let answered = self.provider_rerank(args, own.state.get_mut()).await;
         match &answered {
