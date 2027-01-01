@@ -30,6 +30,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::KeyHeaderView;
 use crate::failure_hook::ports::RequestStatus;
@@ -86,6 +87,7 @@ pub struct SkillProcessor {
     state: Arc<ServerState>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     calls: Arc<SkillCalls>,
+    routing: steps::Routing,
     metadata: SkillMetadata,
 }
 
@@ -102,6 +104,7 @@ impl SkillProcessor {
             state: Arc::clone(state),
             step: pre_call_step(state),
             calls: Arc::new(SkillCalls::new(state)),
+            routing: AgentRoute::routing,
             metadata: router_metadata(state).map(Arc::new).map_err(Arc::new),
         }
     }
@@ -223,7 +226,8 @@ impl SkillProcessor {
             call_id: held.call_id.as_deref(),
             version: VERSION,
         };
-        let mut answer = finish_json::<Body>(&tail, &mut held.data, body, hidden.clone()).await?;
+        let mut answer =
+            finish_json::<Body, _>(&tail, &mut held.data, body, hidden.clone()).await?;
         self.logged_headers(call, held, &hidden, &mut answer.headers)?;
         Ok(answer)
     }

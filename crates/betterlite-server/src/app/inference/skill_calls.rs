@@ -43,8 +43,10 @@ pub type SkillLog<'log> = &'log mut LoggingState;
 pub type SkillResult = Result<Json, SkillCallError>;
 pub type SkillOutcome = Result<Json, SkillFailure>;
 // the provider's response headers sit beside the error so a Set-Cookie value stays out of SkillCallError's derived Debug
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
 pub struct SkillFailure {
+    #[source]
     pub error: SkillCallError,
     pub headers: SkillResponseHeaders,
 }

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,10 +25,22 @@ pub(crate) enum Source {
     Routed,
 }
 
-// an OCR call that failed, with the provider its request resolved when it got that far
+#[derive(thiserror::Error)]
+#[error("{error}")]
 pub(crate) struct Failed {
+    #[source]
     pub(crate) error: OcrError,
     pub(crate) provider: Option<&'static str>,
+}
+
+impl fmt::Debug for Failed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Failed")
+            .field("provider", &self.provider)
+            .field("status", &self.error.http_status_code())
+            .finish_non_exhaustive()
+    }
 }
 
 pub(crate) async fn execute(
@@ -113,12 +126,59 @@ fn routed_connection(data: &Object, connection: &mut OcrConnectionInputs) {
     }
 }
 
-// one variant carries the provider's headers, read the way OcrError::http_status_code reads its status
-pub(crate) fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> {
-    if let OcrError::Provider { headers, .. } = error {
-        Some(headers)
-    } else {
-        None
+// Document preparation can fail before the provider has received a request.
+macro_rules! document_errors {
+    () => {
+        OcrError::EmptyFile
+            | OcrError::FileRead { .. }
+            | OcrError::DocumentTask(_)
+            | OcrError::InvalidMimeType(_)
+            | OcrError::CohereImageOnly
+            | OcrError::MissingDocumentUrl
+            | OcrError::InvalidDataUri
+            | OcrError::ReductoSource
+            | OcrError::InlineDocumentTooLarge
+            | OcrError::BlockedDocumentUrl
+            | OcrError::DownloadDisabled
+            | OcrError::DownloadTooLarge
+            | OcrError::TooManyRedirects
+    };
+}
+
+pub(crate) const fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> {
+    match error {
+        OcrError::Provider { headers, .. } => Some(headers.as_slice()),
+        document_errors!()
+        | OcrError::RequestFormat
+        | OcrError::RequestField { .. }
+        | OcrError::MissingField(_)
+        | OcrError::Pages(_)
+        | OcrError::Features
+        | OcrError::DotModel
+        | OcrError::TooLarge { .. }
+        | OcrError::ResponseField { .. }
+        | OcrError::EmptyContent
+        | OcrError::MissingRedirectLocation
+        | OcrError::InvalidRedirect
+        | OcrError::OperationStatus(_)
+        | OcrError::NumericRange(_)
+        | OcrError::PollLocation
+        | OcrError::PollOrigin
+        | OcrError::PollTimeout
+        | OcrError::Unsupported(_)
+        | OcrError::InvalidProvider(_)
+        | OcrError::InvalidModel { .. }
+        | OcrError::InvalidRequest(_)
+        | OcrError::InvalidResponse(_)
+        | OcrError::MissingAzureAiCredentials
+        | OcrError::MissingDocIntelCredentials
+        | OcrError::MissingReductoApiKey
+        | OcrError::Secret(_)
+        | OcrError::Auth(_)
+        | OcrError::Transport(_)
+        | OcrError::Params(_)
+        | OcrError::Headers(_)
+        | OcrError::Http(_) => None,
     }
 }
 

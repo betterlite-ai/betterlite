@@ -3,6 +3,7 @@
 mod router_cases;
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_ocr::json::Json;
 use betterlite_ocr::ocr_config::connection::OcrInputSource;
+use betterlite_ocr::ocr_error::OcrError;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
@@ -30,7 +32,7 @@ use tower::ServiceExt as _;
 
 use super::{Pipeline, mount};
 use crate::api::ocr_request::{FormField, FormValue};
-use crate::api::ocr_routes::dispatch::{connection_inputs, options};
+use crate::api::ocr_routes::dispatch::{Failed, connection_inputs, options, provider_headers};
 use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::tests::started_state;
@@ -286,6 +288,27 @@ async fn parse_failure(#[case] data: &str, #[case] status: StatusCode, #[case] k
     assert!(body["error"]["param"].is_null());
     assert_eq!(recorded.hooks.calls().failures, 1);
     assert!(recorded.hooks.calls().during.is_empty());
+}
+
+#[test]
+fn router_failure_preserves_the_ocr_source_and_hides_provider_headers() {
+    let failure = Failed {
+        error: OcrError::Provider {
+            status: 429,
+            body: "slow down".to_owned(),
+            headers: vec![("set-cookie".to_owned(), "private-value".to_owned())],
+        },
+        provider: Some("mistral"),
+    };
+    let source = failure
+        .source()
+        .unwrap()
+        .downcast_ref::<OcrError>()
+        .unwrap();
+    assert_eq!(provider_headers(source).unwrap()[0].1, "private-value");
+    assert!(!format!("{failure:?}").contains("private-value"));
+    assert!(!failure.to_string().contains("private-value"));
+    assert_eq!(provider_headers(&OcrError::EmptyFile), None);
 }
 
 #[tokio::test]

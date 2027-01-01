@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -183,6 +184,7 @@ async fn a_failure_keeps_a_set_cookie_beside_the_error_and_its_debug_hides_the_v
         panic!("a 401 fails the call");
     };
     let shown = format!("{failure:?}");
+    assert!(failure.source().unwrap().is::<SkillCallError>());
     assert!(!shown.contains("sk-cookie-secret"), "{shown}");
     assert!(shown.contains("set-cookie"), "{shown}");
     assert_eq!(failure.headers.0["set-cookie"], "session=sk-cookie-secret");

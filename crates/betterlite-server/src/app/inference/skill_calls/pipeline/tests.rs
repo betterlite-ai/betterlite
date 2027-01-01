@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::str::from_utf8;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
@@ -13,13 +14,18 @@ use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::schema_identity_history::SCHEMA_UPDATE;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server_base::auth_context::testing::master_caller;
 use clap::Parser;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -31,6 +37,9 @@ use crate::api::claude_skill_read::mount;
 use crate::api::claude_skill_write::search::SkillSearch;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::keepalive_interval::DeploymentLookup;
+use crate::messages_call::MessagesCallError;
+use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::tests::{executor_and_shared, router};
 use crate::state::ServerState;
@@ -60,12 +69,12 @@ struct Environment {
 }
 
 // claude-account-1 is a deployment with its own key on mock A, and the anthropic credentials are mock B's with sk-direct
-fn harness(
+fn configuration(
     direct: &Serving,
     account: &str,
     retries: u32,
     database: Option<&PostgresFixture>,
-) -> Harness {
+) -> (Config, BTreeMap<String, String>) {
     let yaml = format!(
         "general_settings: {{master_key: sk-master}}\nmodel_list:\n  - model_name: claude-account-1\n    model_info: {{id: skill-account-1}}\n    litellm_params: {{model: anthropic/claude-sonnet-4-5, api_key: sk-account-1, api_base: '{account}'}}\nrouter_settings: {{num_retries: {retries}, retry_after: 0}}\n"
     );
@@ -82,6 +91,16 @@ fn harness(
     .load(&yaml)
     .unwrap();
     config.sections.database_urls.config_url = database.map(|db| db.options.url.clone());
+    (config, environment)
+}
+
+fn harness(
+    direct: &Serving,
+    account: &str,
+    retries: u32,
+    database: Option<&PostgresFixture>,
+) -> Harness {
+    let (config, environment) = configuration(direct, account, retries, database);
     let (executor, mut shared) = executor_and_shared(&config, environment, None);
     let recorded = proxy_logging().unwrap();
     shared.proxy_logging = Arc::clone(&recorded.logging);
@@ -360,6 +379,99 @@ async fn an_unregistered_agent_model_answers_bad_request_and_reaches_no_mock() {
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
     untouched(direct).await;
+    untouched(routed).await;
+}
+
+struct Passthrough;
+
+impl DeploymentLookup for Passthrough {
+    fn deployments_for(&self, _model_name: &str) -> Vec<JsonValue> {
+        Vec::new()
+    }
+}
+
+#[async_trait]
+impl MessagesRouting for Passthrough {
+    fn all_blocked(&self, _model: &str, _team: Option<&str>) -> bool {
+        false
+    }
+
+    fn map_team_model(&self, _model: Option<&str>, _team: &str) -> Option<String> {
+        None
+    }
+
+    fn is_recognized_model(&self, model: &str) -> bool {
+        assert_eq!(model, "unlisted");
+        false
+    }
+
+    fn model_names_has(&self, _model: &str) -> bool {
+        false
+    }
+
+    fn team_public_model_names_has(&self, _model: &str) -> bool {
+        false
+    }
+
+    fn pass_through_all_models(&self) -> bool {
+        true
+    }
+
+    fn has_default_or_pattern(&self) -> bool {
+        panic!("passthrough precedes wildcard routing")
+    }
+
+    fn is_deployment_name(&self, _model: &str) -> bool {
+        panic!("passthrough precedes deployment lookup")
+    }
+
+    async fn route_call(
+        &self,
+        _data: Object,
+        _specific_deployment: bool,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        panic!("a passthrough call must reach the direct provider")
+    }
+
+    async fn a2a_agent(&self, _data: Object) -> Option<Result<MessagesOutcome, MessagesCallError>> {
+        panic!("passthrough precedes agent routing")
+    }
+}
+
+#[rstest]
+#[case::unrecognized(false, StatusCode::BAD_REQUEST)]
+#[case::passthrough(true, StatusCode::OK)]
+#[tokio::test]
+async fn passthrough_lists_skills_without_a_deployment_model_name(
+    #[case] enabled: bool,
+    #[case] expected: StatusCode,
+) {
+    let direct = mock("200 OK", LIST);
+    let routed = mock("200 OK", LIST);
+    let harness = harness(&direct, &account(&routed), 0, None);
+    let state = &harness.state;
+    let mut processor = SkillProcessor::new(state);
+    if enabled {
+        processor.routing = |_, _, _, _, _| Some(Arc::new(Passthrough));
+    }
+    let reads = mount(
+        state,
+        ApiLimits::default(),
+        processor,
+        SkillSearch::new(state),
+    );
+    let mut request = call("GET", "/v1/skills?model=unlisted", ("x-none", "1"), "");
+    request.extensions_mut().insert(master_caller());
+    let (status, headers, text) = send(&reads, request).await;
+    assert_eq!(status, expected, "{text}");
+    if enabled {
+        assert!(!headers.contains_key("x-litellm-model-name"));
+        let sent = finished(direct).await.unwrap();
+        assert!(sent.line.starts_with("GET /v1/skills"));
+    } else {
+        untouched(direct).await;
+    }
     untouched(routed).await;
 }
 

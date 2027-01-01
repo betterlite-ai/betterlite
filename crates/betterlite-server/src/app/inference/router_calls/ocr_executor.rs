@@ -70,10 +70,10 @@ impl OcrExecutor {
     }
 }
 
-fn failed(server: &ServerState, target: (&str, Option<&str>), failure: Failed) -> GenericError {
+fn failed(server: &ServerState, target: (&str, Option<&str>), raised: Failed) -> GenericError {
     let (model, explicit) = target;
-    let resolved: Option<&str> = failure.provider;
-    let error = failure.error;
+    let resolved: Option<&str> = raised.provider;
+    let error = raised.error;
     let status = error.http_status_code().unwrap_or(500);
     // before its request was built a call names the provider it asked for, the model's prefix or the default, Mistral
     let provider = resolved.unwrap_or_else(|| {
