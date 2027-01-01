@@ -97,16 +97,12 @@ fn installed(state: ManagerState) -> SecretLookup {
 }
 
 fn vault_session(client: &Py<PyAny>) -> SkillCore {
-    let state = Python::attach(|py| {
-        let inputs = ManagerInputs {
-            client: client.clone_ref(py),
-            system: Some("hashicorp_vault".to_owned()),
-            settings: Some("{}".to_owned()),
-            kms_resource_name: None,
-            custom_base: py.None(),
-        };
-        manager_state(py, inputs).unwrap()
+    let inputs = Python::attach(|py| ManagerInputs {
+        client: Some(client.clone_ref(py)),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        settings: Some("{}".to_owned()),
     });
+    let state = manager_state(inputs).unwrap();
     SkillCore::build(r#"{"environment":{}}"#, installed(state))
         .ok()
         .unwrap()

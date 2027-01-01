@@ -23,7 +23,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::clients::PythonClient;
 use super::custom::PythonCustomManager;
 use super::error::UserManagerError;
-use super::{ManagerInputs, manager_state, session_lookup, session_secrets};
+use super::{ManagerInputs, manager_state, parse_system, session_lookup, session_secrets};
 
 const FAKES: &CStr = c"import enum
 import json
@@ -215,26 +215,27 @@ fn live(state: ManagerState) -> LiveSecrets {
     }
 }
 
-fn inputs(
-    fakes: &Bound<'_, PyModule>,
-    client: &Bound<'_, PyAny>,
-    manager: Manager,
-) -> ManagerInputs {
+fn inputs(client: &Bound<'_, PyAny>, manager: Manager) -> ManagerInputs {
     ManagerInputs {
-        client: client.clone().unbind(),
-        system: manager.system.map(str::to_owned),
+        client: Some(client.clone().unbind()),
+        system: manager.system.map(|value| parse_system(value).unwrap()),
         settings: manager.settings.map(str::to_owned),
-        kms_resource_name: manager.kms_resource_name.map(str::to_owned),
-        custom_base: fakes.getattr("Base").unwrap().unbind(),
     }
 }
 
+// the fake package holds the KMS resource name and the CustomSecretManager base the reader imports
 fn fixture(manager: Manager) -> Fixture {
     Python::initialize();
     Python::attach(|py| {
         let module = fakes(py);
+        module
+            .call_method1(
+                "install",
+                (py.None(), py.None(), py.None(), manager.kms_resource_name),
+            )
+            .unwrap();
         let client = client_object(&module, manager.class, manager.answer);
-        let built = manager_state(py, inputs(&module, &client, manager)).unwrap();
+        let built = manager_state(inputs(&client, manager)).unwrap();
         Fixture {
             secrets: live(built),
             client: client.unbind(),
@@ -504,32 +505,38 @@ async fn user_manager_unread_systems(#[case] system: &'static str, #[case] class
 }
 
 #[rstest]
-#[case::unknown_system(Some("vault"), Some("{}"))]
-#[case::not_a_dump(Some("hashicorp_vault"), Some("[]"))]
-#[case::wrong_mode(Some("hashicorp_vault"), Some(r#"{"access_mode":"read"}"#))]
-#[case::float_in_dump(Some("hashicorp_vault"), Some(r#"{"hosted_keys":["NAME",0.5]}"#))]
-#[case::int_past_i64(
-    Some("hashicorp_vault"),
-    Some(r#"{"hosted_keys":[18446744073709551615]}"#)
-)]
-fn user_manager_inputs_outside_the_types_build_no_state(
-    #[case] system: Option<&'static str>,
-    #[case] settings: Option<&'static str>,
-) {
+#[case::not_a_dump("[]")]
+#[case::wrong_mode(r#"{"access_mode":"read"}"#)]
+#[case::float_in_dump(r#"{"hosted_keys":["NAME",0.5]}"#)]
+#[case::int_past_i64(r#"{"hosted_keys":[18446744073709551615]}"#)]
+fn user_manager_inputs_outside_the_types_build_no_state(#[case] settings: &'static str) {
     Python::initialize();
-    Python::attach(|py| {
-        let module = fakes(py);
-        let client = client_object(&module, "Reader", Answer::Nothing);
-        let manager = Manager {
-            system,
-            settings,
-            ..VAULT
-        };
-        assert!(matches!(
-            manager_state(py, inputs(&module, &client, manager)),
-            Err(UserManagerError::System { .. } | UserManagerError::Settings { .. })
-        ));
-    });
+    let client = Python::attach(|py| client_object(&fakes(py), "Reader", Answer::Nothing).unbind());
+    let manager = Manager {
+        settings: Some(settings),
+        ..VAULT
+    };
+    let built = Python::attach(|py| manager_state(inputs(client.bind(py), manager)));
+    assert!(matches!(built, Err(UserManagerError::Settings { .. })));
+}
+
+#[test]
+fn user_manager_unknown_system_value_is_named() {
+    let Err(UserManagerError::System { value, .. }) = parse_system("vault") else {
+        panic!("vault parsed as a KeyManagementSystem");
+    };
+    assert_eq!(value, "vault");
+}
+
+#[tokio::test]
+async fn user_manager_no_client_reads_the_environment() {
+    let built = manager_state(ManagerInputs {
+        client: None,
+        system: Some(parse_system("hashicorp_vault").unwrap()),
+        settings: Some("{}".to_owned()),
+    })
+    .unwrap();
+    assert_eq!(text(&live(built), NAME).await.as_deref(), Some(FROM_ENV));
 }
 
 #[rstest]
@@ -644,7 +651,7 @@ async fn user_manager_session_reads_the_package_attributes(#[case] kms: &str) {
 #[case::unknown_system(READER, "System.UNKNOWN", DUMP, "None")]
 #[case::system_without_value(READER, "'hashicorp_vault'", DUMP, "None")]
 #[case::settings_without_dump(READER, MEMBER, "'{}'", "None")]
-#[case::resource_not_text(READER, MEMBER, DUMP, "7")]
+#[case::resource_not_text("KeyManagementServiceClient()", MEMBER, DUMP, "7")]
 fn user_manager_session_without_a_fitting_manager_reads_the_environment(
     #[case] client: &str,
     #[case] system: &str,

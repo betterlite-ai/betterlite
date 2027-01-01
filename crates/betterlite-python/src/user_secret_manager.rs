@@ -35,13 +35,11 @@ const KMS_RESOURCE: &str = "_google_kms_resource_name";
 const AZURE_SECRET_CLIENT: &str = "azure.keyvault.secrets._client.SecretClient";
 const GOOGLE_KMS_CLIENT: &str = "KeyManagementServiceClient";
 
-// the module attributes get_secret reads, as plain values: the system's enum value and the settings' model_dump_json
+// the module attributes get_secret reads, with the settings as their model_dump_json
 pub(crate) struct ManagerInputs {
-    pub(crate) client: Py<PyAny>,
-    pub(crate) system: Option<String>,
+    pub(crate) client: Option<Py<PyAny>>,
+    pub(crate) system: Option<KeyManagementSystem>,
     pub(crate) settings: Option<String>,
-    pub(crate) kms_resource_name: Option<String>,
-    pub(crate) custom_base: Py<PyAny>,
 }
 
 #[derive(Deserialize)]
@@ -98,7 +96,7 @@ fn read_state(py: Python<'_>) -> Result<Option<ManagerState>, UserManagerError> 
     if client.is_none() {
         return Ok(None);
     }
-    let system = package
+    let value = package
         .getattr(SYSTEM)
         .and_then(|system| enum_value(&system))
         .map_err(|error| unreadable(SYSTEM, error))?;
@@ -106,22 +104,12 @@ fn read_state(py: Python<'_>) -> Result<Option<ManagerState>, UserManagerError> 
         .getattr(SETTINGS)
         .and_then(|settings| settings_json(&settings))
         .map_err(|error| unreadable(SETTINGS, error))?;
-    let kms_resource_name = package
-        .getattr(KMS_RESOURCE)
-        .and_then(|name| name.extract::<Option<String>>())
-        .map_err(|error| unreadable(KMS_RESOURCE, error))?;
-    let custom_base = py
-        .import(CUSTOM_MODULE)
-        .and_then(|module| module.getattr("CustomSecretManager"))
-        .map_err(|error| unreadable(CUSTOM_MODULE, error))?;
     let inputs = ManagerInputs {
-        client: client.unbind(),
-        system,
+        client: Some(client.unbind()),
+        system: value.as_deref().map(parse_system).transpose()?,
         settings,
-        kms_resource_name,
-        custom_base: custom_base.unbind(),
     };
-    manager_state(py, inputs).map(Some)
+    manager_state(inputs).map(Some)
 }
 
 fn enum_value(system: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
@@ -141,32 +129,19 @@ fn settings_json(settings: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
         .map(Some)
 }
 
-pub(crate) fn manager_state(
-    py: Python<'_>,
-    inputs: ManagerInputs,
-) -> Result<ManagerState, UserManagerError> {
-    let system = inputs.system.as_deref().map(parse_system).transpose()?;
+pub(crate) fn manager_state(inputs: ManagerInputs) -> Result<ManagerState, UserManagerError> {
     let (settings, access_mode, hosted_keys) = match inputs.settings.as_deref() {
         Some(dump) => read_dump(dump)?,
         None => (None, SecretAccessMode::ReadOnly, None),
     };
-    let reader = PythonClient {
-        object: inputs.client.clone_ref(py),
-        kms_resource_name: inputs.kms_resource_name,
+    let client = match inputs.client {
+        Some(object) => Python::attach(|py| pick_client(py, &object, inputs.system))?,
+        None => SecretManagerClient::Uninitialized,
     };
-    let client = pick_client(
-        inputs.client.bind(py),
-        inputs.custom_base.bind(py),
-        reader,
-        system,
-    )
-    .map_err(|error| UserManagerError::Client {
-        source: PythonError::from_pyerr(py, &error),
-    })?;
     Ok(ManagerState {
         client,
         settings,
-        system,
+        system: inputs.system,
         access_mode,
         hosted_keys,
         writer: None,
@@ -202,15 +177,18 @@ fn read_dump(dump: &str) -> Result<DumpParts, UserManagerError> {
 
 // get_secret_from_manager's branch order: the Azure and Google KMS clients match by class before the system
 fn pick_client(
-    object: &Bound<'_, PyAny>,
-    custom_base: &Bound<'_, PyAny>,
-    wrapped: PythonClient,
+    py: Python<'_>,
+    object: &Py<PyAny>,
     system: Option<KeyManagementSystem>,
-) -> PyResult<SecretManagerClient> {
-    let class = object.get_type();
-    let type_name = class.name()?;
-    let class_name = type_name.to_str()?;
-    let qualified = format!("{}.{class_name}", class.module()?.to_str()?);
+) -> Result<SecretManagerClient, UserManagerError> {
+    let unreadable = |error: PyErr| UserManagerError::Client {
+        source: PythonError::from_pyerr(py, &error),
+    };
+    let class = object.bind(py).get_type();
+    let type_name = class.name().map_err(unreadable)?;
+    let class_name = type_name.to_str().map_err(unreadable)?;
+    let module = class.module().map_err(unreadable)?;
+    let qualified = format!("{}.{class_name}", module.to_str().map_err(unreadable)?);
     let branch = if qualified == AZURE_SECRET_CLIENT {
         Some(KeyManagementSystem::AzureKeyVault)
     } else if class_name == GOOGLE_KMS_CLIENT && system != Some(KeyManagementSystem::AzureKeyVault)
@@ -219,17 +197,27 @@ fn pick_client(
     } else {
         system
     };
-    let reader = Arc::new(wrapped);
+    let reader = |resource| {
+        Arc::new(PythonClient {
+            object: object.clone_ref(py),
+            kms_resource_name: resource,
+        })
+    };
     Ok(match branch {
-        Some(KeyManagementSystem::AzureKeyVault) => SecretManagerClient::AzureKeyVault(reader),
-        Some(KeyManagementSystem::GoogleKms) => SecretManagerClient::GoogleKms(reader),
-        Some(KeyManagementSystem::AwsKms) => SecretManagerClient::AwsKms(reader),
-        Some(KeyManagementSystem::GoogleSecretManager) => {
-            SecretManagerClient::GoogleSecretManager(reader)
+        Some(KeyManagementSystem::AzureKeyVault) => {
+            SecretManagerClient::AzureKeyVault(reader(None))
         }
-        Some(KeyManagementSystem::HashicorpVault) => SecretManagerClient::Vault(reader),
-        Some(KeyManagementSystem::Cyberark) => SecretManagerClient::CyberArk(reader),
-        Some(KeyManagementSystem::Custom) => custom_client(object, custom_base)?,
+        // only this branch reads _google_kms_resource_name, as LiteLLM's does
+        Some(KeyManagementSystem::GoogleKms) => {
+            SecretManagerClient::GoogleKms(reader(kms_resource_name(py)?))
+        }
+        Some(KeyManagementSystem::AwsKms) => SecretManagerClient::AwsKms(reader(None)),
+        Some(KeyManagementSystem::GoogleSecretManager) => {
+            SecretManagerClient::GoogleSecretManager(reader(None))
+        }
+        Some(KeyManagementSystem::HashicorpVault) => SecretManagerClient::Vault(reader(None)),
+        Some(KeyManagementSystem::Cyberark) => SecretManagerClient::CyberArk(reader(None)),
+        Some(KeyManagementSystem::Custom) => custom_client(object.bind(py))?,
         // LiteLLM's aws_secret_manager branch reads only its own AWSSecretsManagerV2, which the package does not ship
         Some(KeyManagementSystem::AwsSecretManager | KeyManagementSystem::Local) | None => {
             SecretManagerClient::Uninitialized
@@ -237,14 +225,36 @@ fn pick_client(
     })
 }
 
-fn custom_client(
-    object: &Bound<'_, PyAny>,
-    custom_base: &Bound<'_, PyAny>,
-) -> PyResult<SecretManagerClient> {
-    if !object.is_instance(custom_base)? {
+fn kms_resource_name(py: Python<'_>) -> Result<Option<String>, UserManagerError> {
+    py.import(PACKAGE)
+        .and_then(|package| package.getattr(KMS_RESOURCE))
+        .and_then(|name| name.extract::<Option<String>>())
+        .map_err(|error| UserManagerError::Attribute {
+            attribute: KMS_RESOURCE,
+            source: PythonError::from_pyerr(py, &error),
+        })
+}
+
+fn custom_client(object: &Bound<'_, PyAny>) -> Result<SecretManagerClient, UserManagerError> {
+    let py = object.py();
+    let unreadable = |attribute: &'static str, error: PyErr| UserManagerError::Attribute {
+        attribute,
+        source: PythonError::from_pyerr(py, &error),
+    };
+    let base = py
+        .import(CUSTOM_MODULE)
+        .and_then(|module| module.getattr("CustomSecretManager"))
+        .map_err(|error| unreadable(CUSTOM_MODULE, error))?;
+    if !object
+        .is_instance(&base)
+        .map_err(|error| unreadable(CUSTOM_MODULE, error))?
+    {
         return Ok(SecretManagerClient::Uninitialized);
     }
-    let name = object.getattr("secret_manager_name")?.extract::<String>()?;
+    let name = object
+        .getattr("secret_manager_name")
+        .and_then(|name| name.extract::<String>())
+        .map_err(|error| unreadable(CLIENT, error))?;
     Ok(SecretManagerClient::Custom(Arc::new(PythonCustomManager {
         object: Arc::new(object.clone().unbind()),
         name,
