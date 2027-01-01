@@ -1,5 +1,6 @@
-mod dispatch;
+pub(crate) mod dispatch;
 mod failure;
+mod routing;
 mod tests;
 
 use std::mem::take;
@@ -18,10 +19,10 @@ use betterlite_ocr::ocr_input::OcrDocumentInput;
 use betterlite_ocr::request_format::{
     OCR_REQUEST_FORMAT_HEADER, OCR_REQUEST_FORMAT_PARAM, RequestFormat,
 };
-use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
 
 use self::failure::{RouteError, failed};
+use self::routing::Routed;
 use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::ocr_request::{
@@ -105,12 +106,18 @@ impl Call<'_> {
         let (id, hooked) = hooks.attach(prepared);
         self.id = Some(id.clone());
         self.data = hooked.data;
-        let dispatch = dispatch::execute(self.server, self.data.clone(), upload);
-        let response = Box::pin(hooked.hooks.during(&mut self.data, &id, dispatch))
+        let routed = routing::route(
+            self.server,
+            self.key,
+            self.data.clone(),
+            upload,
+            &hooked.logging,
+        );
+        let response = Box::pin(hooked.hooks.during(&mut self.data, &id, routed))
             .await
             .map_err(|error| match error {
                 CallFailure::Hook(hook) => LlmApiFailure::from(hook),
-                CallFailure::Call(failure) => LlmApiFailure::from(failure),
+                CallFailure::Call(failure) => failure,
             })?;
         self.answer(&hooked.hooks, response, format, client_model.as_deref())
             .await
@@ -157,6 +164,9 @@ impl Call<'_> {
 
     fn unpack(&mut self, parsed: ParsedOcrRequest) -> Result<Option<OcrDocumentInput>, RouteError> {
         self.data = serde_json::from_value(serde_json::to_value(parsed.fields)?)?;
+        // the route never takes a caller's credentials, so the router alone chooses them
+        self.data.remove("api_key");
+        self.data.remove("api_base");
         if let Some(format) = parsed.req_format {
             let value = match format {
                 RequestFormat::Native => "native",
@@ -194,15 +204,15 @@ impl Call<'_> {
     async fn answer(
         &mut self,
         hooks: &RouteHooks,
-        response: OCRResponse,
+        routed: Routed,
         format: Option<RequestFormat>,
         client_model: Option<&str>,
     ) -> Result<Response, LlmApiFailure> {
+        let Routed { response, hidden } = routed;
         let body = serde_json::to_value(&response).map_err(RouteError::from)?;
         let mut headers = HeaderMap::new();
         let mut answered = hooks.answer(&mut self.data, body, &mut headers).await?;
         let view = KeyHeaderView::from_key(self.key).map_err(RouteError::from)?;
-        let hidden = Object::new();
         let cost = header_cost(&hidden, &self.data);
         let mut input = header_input(view, self.id.as_deref(), &hidden, &self.data, cost);
         input.version = Some(VERSION.to_owned());

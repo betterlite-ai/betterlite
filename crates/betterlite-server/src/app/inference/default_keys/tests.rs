@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use betterlite_http_fixture::reply::reply;
@@ -14,12 +14,17 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
+use tokio::runtime::Handle;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinSet;
 
-use super::{ManagedEnvironment, Reads, read_default};
+use super::managed_environment::{ManagedEnvironment, read_default};
+use super::{AttemptCall, attempt_deployment};
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
@@ -51,6 +56,7 @@ fn server(params: &str, variables: &[(&str, &str)]) -> Arc<ServerState> {
     );
     let state = state_from(&source, &environment);
     assert!(install_router(&state, false));
+    *state.shared.live_secrets.environment.try_lock().unwrap() = environment;
     state
 }
 
@@ -240,35 +246,61 @@ async fn default_key_settings_precede_the_manager(
     assert!(reader.reads.lock().unwrap().is_empty());
 }
 
+fn environment_only(values: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(strings(values))),
+    }
+}
+
 #[tokio::test]
 async fn default_key_lookup_discards_empty_and_boolean_secrets() {
-    let environment = strings(&[("EMPTY", ""), ("FLAG", "false"), ("KEY", "text")]);
-    let secrets = SecretLookup::environment_only();
-    assert!(
-        read_default(&secrets, &environment, "EMPTY")
-            .await
-            .is_none()
-    );
-    assert!(read_default(&secrets, &environment, "FLAG").await.is_none());
-    let key = read_default(&secrets, &environment, "KEY").await.unwrap();
+    let secrets = environment_only(&[("EMPTY", ""), ("FLAG", "false"), ("KEY", "text")]);
+    assert!(read_default(&secrets, "EMPTY").await.is_none());
+    assert!(read_default(&secrets, "FLAG").await.is_none());
+    let key = read_default(&secrets, "KEY").await.unwrap();
     assert_eq!(key.expose_secret(), "text");
 }
 
-#[test]
-fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
-    let reads = Reads::from([
-        ("KEY".to_owned(), Some(SecretString::from("text"))),
-        ("UNSET".to_owned(), None),
-    ]);
+#[tokio::test]
+async fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
     let lookup = ManagedEnvironment {
-        reads: &reads,
-        missed: Cell::default(),
+        secrets: environment_only(&[("KEY", "text")]),
+        runtime: Handle::current(),
+        withheld: Some("LATER"),
+        asked: AtomicBool::new(false),
     };
-    assert_eq!(lookup.lookup("KEY").as_deref(), Some("text"));
-    assert!(lookup.lookup("UNSET").is_none());
-    assert!(lookup.lookup("OTHER").is_none());
-    assert!(lookup.secret("LATER").is_none());
-    assert_eq!(lookup.missed.take().as_deref(), Some("OTHER"));
+    let mut jobs = JoinSet::new();
+    jobs.spawn_blocking(move || {
+        assert_eq!(lookup.lookup("KEY").as_deref(), Some("text"));
+        assert!(lookup.lookup("UNSET").is_none());
+        assert!(!lookup.asked.load(Ordering::Relaxed));
+        assert!(lookup.secret("LATER").is_none());
+        lookup.asked.into_inner()
+    });
+    assert!(jobs.join_next().await.unwrap().unwrap());
+}
+
+#[tokio::test]
+async fn default_key_live_map_reaches_the_next_attempt() {
+    let headers = [("content-type", "application/json")];
+    let mock = serve_each(vec![reply("200 OK", &headers, RESPONSE); 2]).unwrap();
+    let params = format!(
+        "model: openai/gpt-4o, api_base: 'http://{}/v1'",
+        mock.address
+    );
+    let state = server(&params, &[("OPENAI_API_KEY", "first")]);
+    send(&state).await;
+    let live = &state.shared.live_secrets.environment;
+    let second = "second".to_owned();
+    live.lock()
+        .await
+        .insert("OPENAI_API_KEY".to_owned(), second);
+    send(&state).await;
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_header(&sent[0].head, "Authorization: Bearer first");
+    assert_header(&sent[1].head, "Authorization: Bearer second");
 }
 
 const ROUTED: &str = r#""model_info":{"id":"startup"},"#;
@@ -430,7 +462,9 @@ async fn pick(state: &ServerState, mut request: RequestMap) -> ChatDeployment {
     };
     let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
     request.insert("model_info".to_owned(), info);
-    let (ready, arguments) = picker.prepare(request).await.unwrap();
+    let (ready, arguments) = attempt_deployment(&picker, request, AttemptCall::Completion)
+        .await
+        .unwrap();
     ready.pick(&arguments).unwrap()
 }
 

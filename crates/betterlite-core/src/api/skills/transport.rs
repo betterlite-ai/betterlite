@@ -7,6 +7,7 @@ use betterlite_anthropic::skills::error::SkillsError;
 use betterlite_anthropic::skills::wire::{DeleteSkillResponse, ListSkillsResponse, Skill};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::limits::body_text::{decode_value, header_encoding};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::transport_error::TransportError::{ConnectTimeout, Deadline};
@@ -17,7 +18,7 @@ use http::header::HeaderMap;
 use url::Url;
 
 use crate::api::skills::get_delete::handler::{
-    SkillHttpRequest, SkillsHandlerError, SkillsHttpHandler,
+    HeadedError, SkillHttpRequest, SkillResponseHeaders, SkillsHandlerError, SkillsHttpHandler,
 };
 use crate::api::skills::list::handler::{ListSkillsHttpRequest, SkillsListHttpHandler};
 
@@ -183,8 +184,27 @@ fn ensure_success(
         return Ok(());
     }
     let body = body_text(&response.body);
-    let class = config.get_error_class(&body, response.status, &BTreeMap::new());
-    Err(SkillsHandlerError::from(class))
+    // httpx reads the whole map in one encoding and joins a repeated header's values with a comma
+    let encoding = header_encoding(&response.headers);
+    let mut headers = BTreeMap::<String, String>::new();
+    for name in response.headers.keys() {
+        let values: Vec<String> = response
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|value| decode_value(value.as_bytes(), encoding))
+            .collect();
+        headers.insert(name.as_str().to_owned(), values.join(", "));
+    }
+    let class = config.get_error_class(&body, response.status, &headers);
+    let error = SkillsHandlerError::from(class);
+    if headers.is_empty() {
+        return Err(error);
+    }
+    Err(SkillsHandlerError::Headed(Box::new(HeadedError {
+        error,
+        response_headers: SkillResponseHeaders(headers),
+    })))
 }
 
 // The status LiteLLM gives one call's timeout: the httpx handler answers APITimeoutError, everything else is a server error.

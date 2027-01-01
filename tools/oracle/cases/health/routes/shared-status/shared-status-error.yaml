@@ -1,0 +1,24 @@
+# A Redis that refuses the connection: RedisCache swallows the failed reads, so LiteLLM answers 200 with no lock and no cache instead of the 500, which no config reaches.
+name: health-routes-shared-status-error
+config: |
+  general_settings:
+    master_key: oracle-master
+    use_shared_health_check: true
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: redis
+      url: redis://127.0.0.1:1
+env: {REDIS_PROTOCOL: "2"}
+request:
+  method: GET
+  path: /health/shared-status
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /status/pod_id, why: each process names its pod from its own start time}
