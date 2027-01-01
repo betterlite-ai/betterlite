@@ -15,7 +15,6 @@ use betterlite_core::api::image_generation_call::operations::{
     Params,
 };
 use betterlite_core::api::image_generation_call::plan::ImageGenerationAnswer;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::operation::image_generation::{ImageGenerationResult, ImageRouteFailure};
 use betterlite_error::dispatch::RawException;
 use betterlite_logging::logging_state::LoggingState;
@@ -28,33 +27,32 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::{ImageCalls, error, success::ImageMetadata};
+use super::super::{ImageCalls, error, success::ImageMetadata, transport::RecordingClient};
 use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
 use super::{GenerationSetup, azure, bedrock, bfl, generic, openai};
 
-// what an arm that answers the route itself leaves for finish: the SDK's own result, or a reply B998's response cannot carry
+// Replies with fields outside B998's response type.
 pub(super) enum Kept {
-    Sdk(ImageGenerationResult),
     Reply(ImageGenerationReply),
     Eden(ImageReply),
     // the hidden params an arm's reply set beside the ImageResponse B998 answers, such as OpenRouter's reported cost
     Hidden(ImageMetadata),
 }
 
-// B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
+// B998's operations for one route call.
 pub(super) struct RouteImageOperations<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
     // the picked deployment's model_list entry, which tells a key or base the deployment set from one resolution filled
     pub(super) entry: Option<&'call ModelDeployment>,
     pub(super) prompt_override: Option<Json>,
     pub(super) kept: Mutex<Option<Kept>>,
-    // ModelScope credentials and CometAPI response conversion depend on the config behind the OpenAI arm
+    // ModelScope credentials depend on the config behind the OpenAI arm.
     pub(super) picked: Mutex<Option<ImageGenerationConfigTag>>,
 }
 
 impl RouteImageOperations<'_> {
-    // CometAPI sends the SDK request but returns LiteLLM's converted ImageResponse
     pub(super) fn finish(
         &self,
         answer: Result<ImageGenerationAnswer, ImageGenerationException>,
@@ -65,45 +63,29 @@ impl RouteImageOperations<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         match (answer, kept) {
-            (Ok(_answer), Some(Kept::Sdk(result))) => {
-                let picked = self
-                    .picked
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
-                if matches!(picked, Some(ImageGenerationConfigTag::CometApi(_))) {
-                    answered(result.reply)
-                } else {
-                    Ok(result)
-                }
-            }
             (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
-            (Ok(_answer), Some(Kept::Eden(image))) => Ok(with_hidden_params(
-                answered(image.reply)?,
-                Json::Object(image.hidden_params),
-            )),
-            (Ok(planned), Some(Kept::Hidden(hidden))) => {
-                let params = transcode(&hidden)
-                    .map_err(|source| error::provider_failure(500, source.to_string()))?;
-                Ok(with_hidden_params(generated(planned.response)?, params))
+            (Ok(_answer), Some(Kept::Eden(mut image))) => {
+                let extra = image.hidden_params.shift_remove("additional_headers");
+                if let Some(Json::Object(headers)) = extra {
+                    let record = &self.client.record;
+                    let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
+                    metadata.additional.extend(headers);
+                }
+                answered(image.reply)
+            }
+            (Ok(planned), Some(Kept::Hidden(metadata))) => {
+                self.client.record_image(metadata);
+                generated(planned.response)
             }
             (Ok(planned), None) => generated(planned.response),
-            (Err(ImageGenerationException::Mapped { class, message }), _kept) => Err(
-                error::provider_failure(class.metadata().status_code, message),
-            ),
+            (Err(ImageGenerationException::Mapped { class, message }), _kept) => {
+                Err(self.client.mapped(class, message))
+            }
             (Err(ImageGenerationException::UnknownProvider { message }), _kept) => {
                 Err(error::provider_failure(400, message))
             }
         }
     }
-}
-
-// the route reads the cost header from _hidden_params and takes them off before the hooks and the public body
-fn with_hidden_params(mut result: ImageGenerationResult, params: Json) -> ImageGenerationResult {
-    if let Json::Object(body) = &mut result.body {
-        body.insert("_hidden_params".to_owned(), params);
-    }
-    result
 }
 
 // B998's ValueError for a provider without an image config, answered for every branch the route has no send for
@@ -242,6 +224,10 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
         model: Option<&str>,
         provider: &ProviderIdentity,
     ) -> Option<ImageGenerationConfigTag> {
+        let record = &self.client.record;
+        let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
+        provider.slug().clone_into(&mut metadata.provider);
+        drop(metadata);
         let ProviderIdentity::Known(id) = provider else {
             return None;
         };

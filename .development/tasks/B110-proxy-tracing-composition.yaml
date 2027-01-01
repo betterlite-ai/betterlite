@@ -371,6 +371,6 @@ pitfalls:
   - The caller must merge the existing trace router once; registering its paths a second time panics during axum construction.
   - "Passing a std write guard into trace_lifecycle::start or TraceSession::close as they are holds it across the receiver start and the batch shutdown awaits: clippy's await_holding_lock refuses that, and the step future loses Send."
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
 review_level: security

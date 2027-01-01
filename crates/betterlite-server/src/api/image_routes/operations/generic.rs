@@ -8,7 +8,6 @@ use betterlite_core::api::image_generation_call::operations::{BranchAnswer, Gene
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::client_kind::ClientKind;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::utf8_text::decode_replacing_invalid;
@@ -32,7 +31,7 @@ use http::Method;
 use secrecy::ExposeSecret as _;
 use url::Url;
 
-use super::super::success::now_seconds;
+use super::super::{success::now_seconds, transport::RecordingClient};
 use super::GenerationSetup;
 use super::seam::{
     Kept, RouteImageOperations, SecretNames, config_secrets, looked_up, not_supported, text_param,
@@ -152,7 +151,7 @@ async fn eden_image(
 ) -> Result<BranchAnswer, Box<RawException>> {
     let plan = eden_plan(&operations.calls.generation, request).await?;
     let post = eden_post(request, &plan)?;
-    let client = &operations.calls.executor.client;
+    let client = operations.client;
     let raw = client.generate(post).await.map_err(|error| {
         let message = error.to_string();
         eden_failure(request, eden_transport_status(error), &message)
@@ -204,9 +203,7 @@ where
 {
     let deps = ImageGenerationDeps {
         config,
-        source: &RouteClients {
-            client: operations.calls.executor.client.clone(),
-        },
+        source: operations.client,
         supplied: None,
     };
     let call = ImageGenerationCall {
@@ -221,13 +218,9 @@ where
         api_key: None,
         timeout: request.timeout,
     };
-    let prepared = prepare(
-        &deps,
-        ClientKind::Asynchronous,
-        &call,
-        &mut UnrecordedPreCall,
-    )
-    .map_err(|failure| raised(&failure, request))?;
+    let mode = ClientKind::Asynchronous;
+    let prepared = prepare(&deps, mode, &call, &mut UnrecordedPreCall)
+        .map_err(|failure| raised(&failure, request))?;
     let outcome = send_generation(prepared)
         .await
         .map_err(|failure| raised(&failure, request))?;
@@ -247,21 +240,15 @@ fn keep_price(slot: &Mutex<Option<Kept>>, params: &ImageParams, mut headers: Add
             hidden.entry(COST_HEADER.to_owned()).or_insert(price);
         }
         metadata.optional_params.clone_from(params);
-        metadata.optional_params.shift_remove("extra_headers");
     }
 }
 
-// the route's one outbound client; no call passes its own, so ssl_verify is the client's own setting
-struct RouteClients {
-    client: ProxiedClient,
-}
-
-impl ClientSource for RouteClients {
-    type Client = ProxiedClient;
+impl ClientSource for RecordingClient {
+    type Client = Self;
     type Error = Infallible;
 
-    fn client(&self, _ssl_verify: Option<bool>) -> Result<ProxiedClient, Infallible> {
-        Ok(self.client.clone())
+    fn client(&self, _ssl_verify: Option<bool>) -> Result<Self, Infallible> {
+        Ok(self.clone())
     }
 }
 

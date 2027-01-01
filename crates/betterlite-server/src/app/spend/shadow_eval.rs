@@ -164,7 +164,7 @@ fn shadow_prices(state: &ServerState) -> Result<B068Costs, ShadowWiringError> {
     let counter = runtime_counter(
         &state.config,
         &Arc::new(shared.http.clone()),
-        &state.executor.model_cost.load().catalog,
+        &state.executor.model_cost,
     )
     .map_err(|error| ShadowWiringError::Counter(Box::new(error)))?;
     Ok(B068Costs {

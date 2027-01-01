@@ -3,6 +3,7 @@ pub(crate) mod audio;
 pub mod batch;
 pub mod completion;
 pub mod failure;
+pub(crate) mod images;
 pub(crate) mod realtime;
 pub(crate) mod responses;
 pub(crate) mod single;
@@ -31,6 +32,7 @@ use futures_util::stream;
 use self::failure::{class_failure, stream_failure};
 use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
+use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
@@ -226,7 +228,10 @@ impl MessagesRouting for RouterRouting {
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: None,
+            caller: match (&self.agents, self.route_type) {
+                (Some(agents), GENERATE | EDIT) => agents.key.clone().map(Arc::new),
+                _ => None,
+            },
         };
         self.dispatch(request, &scope).await
     }
