@@ -16,6 +16,7 @@ use betterlite_context::agentic_loop_plan::{AgenticLoopRequestPatch, FollowupMes
 use betterlite_core::api::chat_agentic_loop::{
     ChatContinuation, ChatLoopCall, ChatLoopResult, LoggingHandle,
 };
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::Provider as Adapter;
 use rstest::rstest;
 use serde_json::value::RawValue;
@@ -23,7 +24,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::run_provider_hooks;
+use super::error::ProviderStepError;
+use super::{provider_inputs, run_provider_hooks};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::list::SdkCallbackEntry;
@@ -310,6 +312,55 @@ async fn openai_dropped_tools_never_reach_the_provider_gate() {
     assert_eq!(sent.len(), 1);
     let hook = callback.unwrap();
     assert_eq!(*hook.gate_tools.lock().unwrap(), [0]);
+    let runs = hook.runs.lock().unwrap();
+    assert!(!runs[0].contains_key("tools"));
+}
+
+#[test]
+fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
+    let options: JsonMap = serde_json::from_str(
+        r#"{
+            "metadata":{"user_api_key_auth":{"team_id":"blue"}},
+            "litellm_metadata":{"session_id":"abc"},
+            "litellm_params":{"litellm_session_id":"xyz"},
+            "_litellm_internal":true,
+            "litellm_trace_id":"trace",
+            "max_agentic_loops":1,
+            "tools":[{"type":"function","function":{"name":"lookup","strict":true}}],
+            "temperature":0.2
+        }"#,
+    )
+    .unwrap();
+    let mut request: JsonMap =
+        serde_json::from_str(r#"{"model":"routed","messages":[],"stream":false}"#).unwrap();
+    request.extend(options.clone());
+    let drops = [String::from("tools[0].function.strict")];
+    let (params, kwargs) = provider_inputs(&options, &request, &drops).unwrap();
+    assert_eq!(params.len(), 2);
+    assert_eq!(params["temperature"].get(), "0.2");
+    let expected = r#"[{"type":"function","function":{"name":"lookup"}}]"#;
+    assert_eq!(
+        serde_json::from_str::<Json>(params["tools"].get()).unwrap(),
+        serde_json::from_str::<Json>(expected).unwrap()
+    );
+    assert_eq!(kwargs.len(), 6);
+    assert_eq!(kwargs["metadata"].get(), request["metadata"].get());
+    assert_eq!(kwargs["litellm_metadata"].get(), r#"{"session_id":"abc"}"#);
+    assert_eq!(
+        kwargs["litellm_params"].get(),
+        r#"{"litellm_session_id":"xyz"}"#
+    );
+    assert_eq!(kwargs["_litellm_internal"].get(), "true");
+    assert_eq!(kwargs["litellm_trace_id"].get(), r#""trace""#);
+    assert_eq!(kwargs["max_agentic_loops"].get(), "1");
+}
+
+#[test]
+fn openai_invalid_nested_drop_returns_the_path_error() {
+    let options = JsonMap::new();
+    let drops = [format!("tools.{}", "x".repeat(512))];
+    let result = provider_inputs(&options, &options, &drops);
+    assert!(matches!(result, Err(ProviderStepError::DropPath(_))));
 }
 
 #[derive(Default)]
