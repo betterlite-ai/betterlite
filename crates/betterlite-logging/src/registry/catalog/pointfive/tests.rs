@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::iter::repeat_with;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -248,19 +249,19 @@ async fn pointfive_concurrent_first_resolutions_share_one_logger() {
     let tracker = inputs.tracker.clone();
     let catalog = Arc::new(CatalogSources::from(inputs).with_pointfive(environment_only(&[])));
     let barrier = Arc::new(Barrier::new(RESOLVERS));
-    let resolutions = (0..RESOLVERS)
-        .map(|_| {
-            let racing = Arc::clone(&catalog);
-            let start = Arc::clone(&barrier);
-            async move {
-                start.wait().await;
-                racing
-                    .resolve_logger(CALLBACK_NAME)
-                    .unwrap()
-                    .expect("the configured key passes the init check")
-            }
-        })
-        .collect::<JoinSet<_>>();
+    let resolutions = repeat_with(|| {
+        let racing = Arc::clone(&catalog);
+        let start = Arc::clone(&barrier);
+        async move {
+            start.wait().await;
+            racing
+                .resolve_logger(CALLBACK_NAME)
+                .unwrap()
+                .expect("the configured key passes the init check")
+        }
+    })
+    .take(RESOLVERS)
+    .collect::<JoinSet<_>>();
     let loggers = timeout(Duration::from_secs(10), resolutions.join_all())
         .await
         .expect("the resolutions finish");
