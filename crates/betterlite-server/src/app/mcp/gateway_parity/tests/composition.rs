@@ -351,8 +351,7 @@ async fn refused(app: &Router, target: &str) -> String {
     timeout(WAIT, polling).await.unwrap()
 }
 
-// rmcp 3.9 instruments the spawned service loop with serve_inner through transport.close().
-// Its last span handle outlives removal of the session from the SSE transport's map.
+// rmcp 3.9 keeps the serve_inner span alive through transport.close() after session removal.
 struct SseLifetime(TaskTracker);
 
 impl Layer<Registry> for SseLifetime {

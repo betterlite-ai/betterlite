@@ -155,8 +155,7 @@ pub(crate) async fn stop_logging(state: &Arc<ServerState>) -> Result<(), ServerE
 }
 
 fn drain_providers(runtime: &LoggerRuntime, drains: &mut JoinSet<OTelSdkResult>) {
-    // Each factory construction owns one set of providers. Catalog aliases and the
-    // generic fallback reference those same loggers.
+    // Catalog aliases and the generic fallback share the factory loggers' providers.
     let mut loggers = runtime
         .loggers
         .lock()

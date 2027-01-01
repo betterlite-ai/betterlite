@@ -125,14 +125,15 @@ async fn serve_collector(tasks: &mut JoinSet<()>) -> (Arc<Collector>, BTreeMap<S
 async fn shutdown_delivers_both_configured_providers_and_stops_recorders() {
     let mut tasks = JoinSet::new();
     let (collector, mut lookup) = serve_collector(&mut tasks).await;
-    for (name, value) in [
-        ("ARIZE_SPACE_ID", "arize"),
-        ("ARIZE_API_KEY", "test-key"),
-        ("LITELLM_OTEL_INTEGRATION_ENABLE_METRICS", "true"),
-        ("LITELLM_OTEL_INTEGRATION_ENABLE_EVENTS", "true"),
-    ] {
-        lookup.insert(name.to_owned(), value.to_owned());
-    }
+    lookup.extend(
+        [
+            ("ARIZE_SPACE_ID", "arize"),
+            ("ARIZE_API_KEY", "test-key"),
+            ("LITELLM_OTEL_INTEGRATION_ENABLE_METRICS", "true"),
+            ("LITELLM_OTEL_INTEGRATION_ENABLE_EVENTS", "true"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned())),
+    );
     let settings = "litellm_settings:\n  callbacks: [otel, arize]\n";
     let booted = boot("", lookup, settings).await;
     let slot = &booted.state.callback_loggers;
@@ -140,12 +141,15 @@ async fn shutdown_delivers_both_configured_providers_and_stops_recorders() {
     let fallback = runtime.sdk_provider.tracer("test");
     let loggers = runtime.loggers.lock().unwrap().clone();
     assert_eq!(loggers.len(), 2);
-    for logger in &loggers {
-        let tracer = logger.provider.tracer("test");
-        tracer
-            .start(logger.callback.callback_name().to_owned())
-            .end();
-    }
+    let emit = |name: &'static str| {
+        let logger = loggers
+            .iter()
+            .find(|logger| logger.callback.callback_name() == name)
+            .unwrap();
+        logger.provider.tracer("test").start(name).end();
+    };
+    emit("otel");
+    emit("arize");
     booted.stop(&mut tasks).await;
     assert!(!fallback.start("closed").is_recording());
     assert_providers_stopped(loggers).await;
