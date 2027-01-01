@@ -1,3 +1,4 @@
+mod default_keys;
 mod handoff;
 mod sdk;
 pub(crate) mod tests;
@@ -19,6 +20,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
+use self::default_keys::ManagedContext;
 use super::deadlines::record_deadline;
 use super::identity::r#override;
 use super::{RouterPortError, RouterSeam, attempt_exit};
@@ -28,7 +30,7 @@ pub(in crate::app::inference) use crate::app::inference::attempt_logging::record
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
-use crate::server::chat_setup::entry::{RowError, RowInputs};
+use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 use crate::state::ServerState;
@@ -39,6 +41,7 @@ pub(crate) enum Leg {
     Blocking,
 }
 
+#[derive(Clone)]
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
@@ -58,14 +61,18 @@ impl LoggedTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        match (model_info_id(&request), logging) {
-            (None, _) => self.picker.direct(request, logging, attempt).await,
-            (Some(_), None) => self.picker.dispatch(request, None, attempt).await,
-            (Some(_), Some(handle)) => {
-                let clock = Arc::clone(&self.failure.runtime);
-                self.logged_attempt(request, handle, attempt, clock).await
-            }
+        let Some(handle) = logging else {
+            return self.picker.invoke(request, None, attempt).await;
+        };
+        let runtime = Arc::clone(&self.failure.runtime);
+        let clock: Arc<dyn FailureClock> = runtime;
+        if model_info_id(&request).is_none() {
+            return self
+                .picker
+                .invoke(request, Some((handle, clock)), attempt)
+                .await;
         }
+        self.logged_attempt(request, handle, attempt, clock).await
     }
 
     pub(super) async fn logged_attempt(
@@ -84,7 +91,7 @@ impl LoggedTarget {
         let started = attempts.stamp(handle, &request, None)?;
         let outcome = self
             .picker
-            .dispatch(request, Some((handle, clock)), attempt)
+            .invoke(request, Some((handle, clock)), attempt)
             .await;
         if let Err(error) = &outcome {
             let headers = error.response_headers.as_deref();
@@ -151,14 +158,29 @@ impl DeploymentPick for ChatTarget {
     }
 
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
+        // A chat call has already resolved its row off the runtime. Other callers only need the picker.
+        if let Some(result) = &self.rows.prepared {
+            return result.clone();
+        }
+        self.pick_with(request, None)
+    }
+}
+
+impl ChatTarget {
+    fn pick_with(
+        &self,
+        request: &RequestMap,
+        context: Option<&ManagedContext<'_>>,
+    ) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
         let index = r#override::startup_index(startup, request, wanted);
         let matching = index.and_then(|slot| startup.get(slot));
-        let declared = index.and_then(|slot| self.rows.declarations.get(slot)?.as_deref());
+        let original = index.and_then(|slot| self.rows.startup.get(slot));
+        let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
         let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
-            r#override::for_attempt(found, request)?
+            self.startup_attempt(found, request, original, context)?
         } else {
             let (model, arguments) = change.unzip();
             let params = arguments.as_ref().unwrap_or(request);
@@ -167,9 +189,12 @@ impl DeploymentPick for ChatTarget {
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
                 row.model_info.id = Some(self.direct_key(params, &row.litellm_params)?);
             }
-            let mut rebuilt = self.rows.resolve(&row, params).map_err(|error| {
-                row_error(&self.client, &row.model_name, error, wanted.is_some())
-            })?;
+            let mut rebuilt = match context {
+                Some(resolution) => EntrySections::of_row(params, &self.rows.environment)
+                    .and_then(|sections| self.rows.resolve_sections(&row, sections, resolution)),
+                None => self.rows.resolve(&row, params),
+            }
+            .map_err(|error| row_error(&self.client, &row.model_name, error, wanted.is_some()))?;
             if let Some(found) = matching {
                 r#override::apply_parameters(&mut rebuilt, found, request)?;
                 let mut pins = VertexPins::default();

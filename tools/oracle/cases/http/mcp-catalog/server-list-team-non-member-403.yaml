@@ -1,0 +1,18 @@
+name: mcp-catalog-server-list-team-non-member-403
+config: |
+  general_settings: {master_key: sk-mcp-master}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: reader}]
+    keys: [{token: sk-mcp-reader, user_id: reader, role: internal_user}]
+    teams: [{team_id: finance}]
+steps:
+  - request:
+      method: GET
+      path: "/v1/mcp/server?team_id=finance"
+      headers: {authorization: Bearer sk-mcp-reader}
+      body: null
+    captures: [{name: observed, source: {body: {pointer: /detail}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
