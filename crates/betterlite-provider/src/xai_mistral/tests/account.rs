@@ -1,5 +1,6 @@
 #![cfg(test)]
 use super::*;
+use crate::provider::credentials::Purpose;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -81,7 +82,7 @@ async fn chat_keys_skip_the_generic_key(#[case] yaml: &str, #[case] expected: Op
     let prepared = target::resolve(&deployment, "xai").unwrap();
     assert!(prepared.api_key.is_none());
     let secrets = environment_secrets(BTreeMap::new());
-    let resolved = target::resolve_live(&deployment, "xai", &secrets)
+    let resolved = target::resolve_live(&deployment, "xai", Purpose::Chat, &secrets)
         .await
         .unwrap();
     let key = resolved.api_key.as_ref().map(SecretString::expose_secret);

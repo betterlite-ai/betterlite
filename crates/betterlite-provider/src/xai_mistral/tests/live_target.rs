@@ -9,6 +9,7 @@ use super::{
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::compatible_providers::tests::live_credentials::{config, embedding, entry};
 use crate::provider::Provider;
+use crate::provider::credentials::Purpose;
 use crate::regional_host_dispatch::gateway::tests::live_gigachat::{
     asked, live_runtime as regional, manager,
 };
@@ -279,13 +280,9 @@ async fn live_codestral_invalid_manager_text_names_the_base_only() {
 #[rstest]
 #[case::xai(XAI, "https://api.x.ai/v1/chat/completions", None)]
 #[case::codestral(CODESTRAL, "https://codestral.mistral.ai/v1/chat/completions", None)]
-#[case::mistral(
-    "mistral/m",
-    "https://old.example/chat/completions",
-    Some("Bearer old")
-)]
+#[case::mistral("mistral/m", "https://api.mistral.ai/v1/chat/completions", None)]
 #[tokio::test]
-async fn live_without_regional_runtime_only_mistral_uses_startup(
+async fn live_without_regional_runtime_ignores_startup_values(
     #[case] model: &str,
     #[case] expected: &str,
     #[case] bearer: Option<&str>,
@@ -336,7 +333,7 @@ async fn live_xai_uses_account_key_only() {
         "XAI_API_KEY".to_owned(),
         "live".to_owned(),
     )]));
-    let resolved = target::resolve_live(&deployment, "xai", &secrets)
+    let resolved = target::resolve_live(&deployment, "xai", Purpose::Chat, &secrets)
         .await
         .unwrap();
     assert_eq!(resolved.api_key.unwrap().expose_secret(), "configured");

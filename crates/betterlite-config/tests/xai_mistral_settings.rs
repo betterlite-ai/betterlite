@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::Sections;
 use rstest::rstest;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret;
 
 const GLOBALS: &str =
     "litellm_settings: {api_base: os.environ/BASE, api_key: os.environ/KEY, xai_key: xkey}";
@@ -20,47 +20,49 @@ const ENV: &[(&str, &str)] = &[
     ("KEY", "global"),
 ];
 
-#[rstest]
-#[case::absent("", &[],None, "https://api.mistral.ai/v1",(None,None))]
-#[case::empty("", &[("MISTRAL_API_KEY",""),("MISTRAL_API_BASE",""),("CODESTRAL_API_KEY",""),("CODESTRAL_API_BASE","")],None,"https://api.mistral.ai/v1",(None,None))]
-#[case::environment("", ENV, Some("m"), "https://m", (None, None))]
-#[case::global(
-    GLOBALS,
-    ENV,
-    Some("global"),
-    "https://global",
-    (Some("global"), Some("https://global"))
-)]
-fn xai_mistral_settings(
-    #[case] source: &str,
-    #[case] environment: &[(&str, &str)],
-    #[case] key: Option<&str>,
-    #[case] base: &str,
-    #[case] fim: (Option<&str>, Option<&str>),
-) {
-    let (fim_key, fim_base) = fim;
+fn load(source: &str, environment: &[(&str, &str)]) -> Sections {
     let lookup = environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
-    let settings = ConfigLoader { lookup }.load(source).unwrap().sections;
-    let mistral = &settings.mistral_credentials;
-    assert_eq!(
-        mistral.api_key.as_ref().map(ExposeSecret::expose_secret),
-        key
-    );
-    assert_eq!(mistral.api_base, base);
+    ConfigLoader { lookup }.load(source).unwrap().sections
+}
+
+#[rstest]
+#[case::absent("", &[], false, (None, None))]
+#[case::empty("", &[("MISTRAL_API_KEY",""),("MISTRAL_API_BASE",""),("CODESTRAL_API_KEY",""),("CODESTRAL_API_BASE","")], false, (None, None))]
+#[case::environment("", ENV, true, (None, None))]
+#[case::global(GLOBALS, ENV, true, (Some("global"), Some("https://global")))]
+fn xai_mistral_settings(
+    #[case] source: &str,
+    #[case] environment: &[(&str, &str)],
+    #[case] configured: bool,
+    #[case] fim: (Option<&str>, Option<&str>),
+) {
+    let (fim_key, fim_base) = fim;
+    let settings = load(source, environment);
     let codestral = &settings.codestral_credentials;
     assert_eq!(
         codestral.api_key.as_ref().map(ExposeSecret::expose_secret),
         fim_key
     );
     assert_eq!(codestral.global_base.as_deref(), fim_base);
-    assert_leaf_settings(&settings, key.is_some());
-    let explicit = SecretString::from("explicit");
-    let (url, token) = mistral.resolve(Some("https://explicit"), Some(&explicit));
-    assert_eq!(url, "https://explicit");
-    assert_eq!(token.unwrap().expose_secret(), "explicit");
+    assert_leaf_settings(&settings, configured);
+}
+
+// the resource SDK section still reads litellm_settings' api_base and api_key, so neither key is unknown
+#[test]
+fn litellm_globals_stay_known_without_the_mistral_section() {
+    let settings = load(
+        "litellm_settings: {api_base: https://global, api_key: global}",
+        &[],
+    );
+    let global = &settings.resource_sdk_settings;
+    assert_eq!(global.api_base.as_deref(), Some("https://global"));
+    assert_eq!(
+        global.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("global")
+    );
 }
 
 fn assert_leaf_settings(settings: &Sections, configured: bool) {
