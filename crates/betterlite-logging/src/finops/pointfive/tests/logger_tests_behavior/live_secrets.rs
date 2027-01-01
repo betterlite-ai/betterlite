@@ -6,6 +6,7 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use http::Method;
 use secrecy::SecretString;
 
+use crate::exporter_options::health::HealthState;
 use crate::finops::pointfive::logger::PointFiveLogger;
 use crate::finops::pointfive::logger::flush::flush_queue;
 use crate::finops::pointfive::types::DEFAULT_API_URL;
@@ -142,19 +143,78 @@ async fn live_an_environment_reference_reads_through_the_manager() {
 async fn live_a_literal_key_never_reaches_the_reader() {
     let reader = reader(&[]);
     let http = FakeHttp::uploading(1);
-    let logger = logger_over(
-        &http,
-        managed(&reader, None),
-        params_with_key("pf-literal-key"),
-    );
+    let mut params = params_with_key("pf-literal-key");
+    params.api_url = Some("https://literal.example/ingestion".to_owned());
+    let logger = logger_over(&http, managed(&reader, None), params);
     flush_one(&logger, "evt-1").await;
     assert_eq!(http.authorizations(), vec!["Bearer pf-literal-key"]);
-    let names = reads(&reader);
-    assert!(!names.contains(&"pf-literal-key".to_owned()), "{names:?}");
-    assert!(
-        !names.contains(&"POINTFIVE_API_KEY".to_owned()),
-        "{names:?}"
+    assert_eq!(
+        posted_urls(&http),
+        ["https://literal.example/ingestion/upload-url"]
     );
+    assert!(reads(&reader).is_empty());
+}
+
+#[tokio::test]
+async fn live_ping_and_health_reread_the_configured_url_and_key() {
+    let reader = reader(&[
+        ("POINTFIVE_API_KEY", "pf-first"),
+        ("PF_URL", "https://first.example"),
+    ]);
+    let mut params = default_params();
+    params.api_url = Some("os.environ/PF_URL".to_owned());
+    let http = FakeHttp::default();
+    let logger = logger_over(&http, managed(&reader, None), params);
+    flush_queue(&logger.core, false).await;
+    answer(&reader, "POINTFIVE_API_KEY", "pf-second");
+    answer(&reader, "PF_URL", "https://second.example");
+    assert_eq!(
+        logger.async_health_check().await.status,
+        HealthState::Healthy
+    );
+    answer(&reader, "POINTFIVE_API_KEY", "True");
+    assert_eq!(
+        logger.async_health_check().await.status,
+        HealthState::Unhealthy
+    );
+    assert_eq!(
+        http.authorizations(),
+        ["Bearer pf-first", "Bearer pf-second"]
+    );
+    assert_eq!(
+        posted_urls(&http),
+        ["https://first.example/ping", "https://second.example/ping"]
+    );
+    assert_eq!(
+        reads(&reader),
+        [
+            "POINTFIVE_API_KEY",
+            "PF_URL",
+            "POINTFIVE_API_KEY",
+            "PF_URL",
+            "POINTFIVE_API_KEY"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_unhosted_url_uses_the_map_and_a_failed_key_read_falls_back_to_it() {
+    let reader = reader(&[("POINTFIVE_API_URL", "https://ignored.example")]);
+    let environment = MutableEnvironment::with(&[
+        ("POINTFIVE_API_KEY", "pf-local"),
+        ("POINTFIVE_API_URL", "https://local.example"),
+    ]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["POINTFIVE_API_KEY".to_owned()]),
+        environment.0,
+    );
+    let http = FakeHttp::uploading(1);
+    let logger = logger_over(&http, secrets, default_params());
+    flush_one(&logger, "evt-1").await;
+    assert_eq!(http.authorizations(), ["Bearer pf-local"]);
+    assert_eq!(posted_urls(&http), ["https://local.example/upload-url"]);
+    assert_eq!(reads(&reader), ["POINTFIVE_API_KEY"]);
 }
 
 #[tokio::test]

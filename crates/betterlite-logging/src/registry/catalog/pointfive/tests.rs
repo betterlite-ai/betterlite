@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Barrier, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
@@ -11,11 +11,12 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use indexmap::IndexMap;
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::{JoinSet, spawn_blocking};
+use tokio::sync::{Barrier, Mutex as AsyncMutex};
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -136,6 +137,29 @@ async fn pointfive_init_refuses_a_missing_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pointfive_init_rejects_a_lookup_error_without_using_the_fallback() {
+    let inputs = inputs(&format!(
+        "    api_key: os.environ/oidc/circleci/audience\n{LISTED}"
+    ));
+    let secrets = environment_only(&[(KEY_VARIABLE, "pf-fallback")]);
+    let error = build(
+        &inputs,
+        None,
+        &SharedOtel::new(&inputs),
+        &mut Vec::new(),
+        Some(&secrets),
+    )
+    .err()
+    .expect("the referenced token is absent");
+    let expected = PointFiveError::Secret(SecretLookupError::CircleCiTokenMissing);
+    assert!(matches!(error, CatalogError::Init { message } if message == expected.to_string()));
+    let catalog = CatalogSources::from(inputs).with_pointfive(secrets);
+    assert!(catalog.resolve_logger(CALLBACK_NAME).unwrap().is_none());
+    assert!(catalog.in_memory_loggers().is_empty());
+    assert_eq!(catalog.inputs.tracker.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn pointfive_named_only_by_a_key_runs_the_init_check() {
     let refused = CatalogSources::from(inputs("")).with_pointfive(environment_only(&[]));
     assert!(refused.resolve_logger(CALLBACK_NAME).unwrap().is_none());
@@ -168,21 +192,26 @@ async fn pointfive_resolves_once_and_rereads_per_flush() {
         .resolve_logger(CALLBACK_NAME)
         .unwrap()
         .expect("the key resolves at init");
-    assert!(key_reads(&reader) >= 1);
+    // The periodic task also pings at startup. Wait for it before measuring the second resolution.
+    wait_for_reads(&reader, 2).await;
+    assert_eq!(key_reads(&reader), 2);
     let second = catalog
         .resolve_logger(CALLBACK_NAME)
         .unwrap()
         .expect("the built logger comes back");
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(catalog.in_memory_loggers().len(), 1);
-    // the periodic flush pings once at start, so the init read and the ping come first
-    wait_for_reads(&reader, 2).await;
+    assert_eq!(key_reads(&reader), 2);
     first
         .async_log_success_event(event())
         .await
         .expect("the event is queued");
     wait_for_reads(&reader, 3).await;
-    sleep(Duration::from_millis(200)).await;
+    catalog.inputs.shutdown.cancel();
+    catalog.inputs.tracker.close();
+    timeout(Duration::from_secs(10), catalog.inputs.tracker.wait())
+        .await
+        .expect("the periodic and batch tasks finish");
     assert_eq!(key_reads(&reader), 3);
 }
 
@@ -213,7 +242,7 @@ async fn pointfive_hands_back_the_logger_already_in_memory() {
     assert_eq!(inputs.tracker.len(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pointfive_concurrent_first_resolutions_share_one_logger() {
     let inputs = inputs(&format!("    api_key: configured-key\n{LISTED}"));
     let tracker = inputs.tracker.clone();
@@ -224,19 +253,17 @@ async fn pointfive_concurrent_first_resolutions_share_one_logger() {
             let racing = Arc::clone(&catalog);
             let start = Arc::clone(&barrier);
             async move {
-                spawn_blocking(move || {
-                    start.wait();
-                    racing
-                        .resolve_logger(CALLBACK_NAME)
-                        .unwrap()
-                        .expect("the configured key passes the init check")
-                })
-                .await
-                .expect("the resolution finishes")
+                start.wait().await;
+                racing
+                    .resolve_logger(CALLBACK_NAME)
+                    .unwrap()
+                    .expect("the configured key passes the init check")
             }
         })
         .collect::<JoinSet<_>>();
-    let loggers = resolutions.join_all().await;
+    let loggers = timeout(Duration::from_secs(10), resolutions.join_all())
+        .await
+        .expect("the resolutions finish");
     let first = loggers.first().expect("every resolution answers");
     assert_eq!(loggers.len(), RESOLVERS);
     assert!(loggers.iter().all(|logger| Arc::ptr_eq(logger, first)));

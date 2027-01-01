@@ -38,7 +38,10 @@ where
     {
         return Ok(Arc::clone(existing));
     }
-    started(CatalogSources::from(sources), live)
+    started(
+        CatalogSources::<&'inputs CatalogInputs>::from(sources),
+        live,
+    )
 }
 
 fn started(

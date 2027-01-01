@@ -20,7 +20,6 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
-use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app::start;
@@ -28,6 +27,7 @@ use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
+use crate::server::steps::stop_logging;
 use crate::state::ServerState;
 
 const KEY: &str = "pf-delivery-key";
@@ -136,7 +136,8 @@ async fn boot(upstream: &str, api_url: &str, extra: &str) -> (Router, Arc<Server
     live.lock()
         .await
         .insert("POINTFIVE_API_URL".to_owned(), api_url.to_owned());
-    let (app, state) = application(&config, chat, Arc::new(values), &TaskTracker::new())
+    let tasks = values.http.tracker.clone();
+    let (app, state) = application(&config, chat, Arc::new(values), &tasks)
         .await
         .unwrap();
     start(&state).await.unwrap();
@@ -190,11 +191,17 @@ async fn delivered(extra: &str, enable_redaction: bool) -> (Recorder, Vec<String
             .set("turn_off_message_logging", JsonValue::Bool(true));
     }
     exchange(&app, &recorder, StatusCode::TOO_MANY_REQUESTS, 2).await;
+    drop(app);
     let mut finished = JoinSet::new();
     finished.spawn_blocking(move || upstream.finish());
     let asked = finished.join_next().await.unwrap().unwrap().unwrap();
     assert_eq!(asked.len(), 2);
     drain_tasks(&state).await;
+    timeout(PATIENCE, stop_logging(&state))
+        .await
+        .unwrap()
+        .unwrap();
+    servers.shutdown().await;
     let objects = recorder.objects();
     (recorder, objects)
 }
