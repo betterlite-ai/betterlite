@@ -1,6 +1,12 @@
 task: B10486
 deviations:
   - what: A failed vector store file call answers without an x-litellm-model-id header, also when the router had picked a deployment before the provider failed; LiteLLM reads the id off the logging object's model_info.
-    why: The failure path gets no deployment id back from the router's file calls yet, the same gap the Google agent routes (B10199) have.
+    why: The processing port hands the failure answer only the request data, and the router's file calls write no deployment id back into it, the same gap the Google agent routes (B10199) have.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3659
+  - what: With a router the pipeline does not write data["deployment"] = llm_router.get_deployment(model_id) after the call, so the success and headers hooks read no deployment entry.
+    why: The router views expose no deployment object by id to this route yet, as B10178 records for the Google generation routes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2657-L2658
+  - what: A create or update body with stream true answers the file object as JSON, where LiteLLM takes its streaming branch for a record that is not a stream, the generator's `async for` over it raises, and the 200 event stream carries only the error frame.
+    why: The streaming branch over a pydantic record is a bug no setup relies on; the six file calls have no stream form.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2665-L2667
 kept_bugs: []

@@ -16,6 +16,9 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Sent;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::StreamExt as _;
+use futures_util::stream;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -33,11 +36,14 @@ use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::messages_call::outcome::MessagesOutcome;
 use crate::pre_call::route_type::RouteType;
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
 use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
+use crate::shared_stream::call::SharedSource;
+use crate::sse_data_generator::types::ItemStream;
 
 const OK: &str = r#"{"id":"file_7","object":"vector_store.file"}"#;
 const MISSING: &str = r#"{"error":{"message":"file missing","type":"invalid_request_error","param":"file_id","code":"no_file"}}"#;
@@ -59,8 +65,8 @@ fn upstream(status: &str, body: &str) -> Serving {
 }
 
 // vs-group's deployment sits on one mock and litellm_settings.api_base on the other, so each request shows which client ran
-fn configured(deployed: SocketAddr, direct: SocketAddr, routed: bool) -> Harness {
-    let source = format!(
+fn config_source(deployed: SocketAddr, direct: SocketAddr) -> String {
+    format!(
         "model_list:
   - model_name: vs-group
     model_info: {{id: vs-one}}
@@ -73,7 +79,11 @@ litellm_settings:
 router_settings:
   num_retries: 0
 "
-    );
+    )
+}
+
+fn configured(deployed: SocketAddr, direct: SocketAddr, routed: bool) -> Harness {
+    let source = config_source(deployed, direct);
     let environment = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-direct".to_owned())]);
     let state = state_from(&source, &environment);
     if routed {
@@ -91,7 +101,23 @@ router_settings:
     );
     let calls = router_calls(&state).unwrap();
     let processor = Arc::new(VectorFileProcessor::new(&state, &calls));
-    let processing: Arc<dyn VectorFileProcessing> = Arc::<VectorFileProcessor>::clone(&processor);
+    let (files, mutations) = route_states(Arc::<VectorFileProcessor>::clone(&processor));
+    Harness {
+        files,
+        mutations,
+        processor,
+        hooks,
+        statuses,
+    }
+}
+
+// the route modules' own store and grant fakes, over the processing value under test
+fn route_states(
+    processing: Arc<dyn VectorFileProcessing>,
+) -> (
+    Arc<VectorFileRoutesState<Catalog, Grants>>,
+    Arc<VectorFileMutationRoutesState<Catalog, Grants>>,
+) {
     let files = Arc::new(VectorFileRoutesState {
         catalog: None,
         grants: Arc::new(Grants::default()),
@@ -113,13 +139,7 @@ router_settings:
         request_body: RequestBodySettings::default(),
         limits: ApiLimits::default(),
     });
-    Harness {
-        files,
-        mutations,
-        processor,
-        hooks,
-        statuses,
-    }
+    (files, mutations)
 }
 
 // the read routes answer GET and the mutation routes every other method, as B10487 mounts them
@@ -288,9 +308,115 @@ async fn upstream_not_found_keeps_the_provider_error_and_the_call_id() {
         Some("invalid_request_error")
     );
     assert_eq!(header(&answered, "x-litellm-call-id"), CALL_ID);
+    assert_eq!(
+        header(&answered, "x-litellm-version"),
+        env!("CARGO_PKG_VERSION")
+    );
     direct.finish().unwrap();
     assert_eq!(harness.hooks.calls().failures, 1);
     assert!(harness.statuses.statuses().is_empty());
+}
+
+// the router picked vs-one before the provider failed, and the failure answer still names no model id (docs/deviations/B10486.yaml)
+#[tokio::test]
+async fn routed_not_found_answers_the_status_without_a_model_id() {
+    let deployed = upstream("404 Not Found", MISSING);
+    let direct = upstream("200 OK", OK);
+    let harness = configured(deployed.address, direct.address, true);
+    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
+    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    assert_eq!(
+        answered.status,
+        StatusCode::NOT_FOUND,
+        "{:?}",
+        answered.body
+    );
+    assert_eq!(header(&answered, "x-litellm-call-id"), CALL_ID);
+    assert!(!answered.headers.contains_key("x-litellm-model-id"));
+    assert_sent(
+        &deployed.finish().unwrap(),
+        "POST /vector_stores/vs_a/files",
+        "sk-deployment",
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+}
+
+// the pre-call step stamps litellm_call_id before its hooks run, and the refusal hands that data to the failure answer
+#[tokio::test]
+async fn pre_call_refusal_answers_with_the_call_id_and_no_request() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let harness = configured(deployed.address, direct.address, true);
+    harness.hooks.set_pre_call(Err(ProxyHookError::Http {
+        status: 403,
+        detail: "blocked file".to_owned(),
+    }));
+    let answered = send(&harness, "GET", RETRIEVE_PATH, "").await;
+    assert_eq!(
+        answered.status,
+        StatusCode::FORBIDDEN,
+        "{:?}",
+        answered.body
+    );
+    assert_eq!(header(&answered, "x-litellm-call-id"), CALL_ID);
+    assert_eq!(harness.hooks.calls().failures, 1);
+    assert!(harness.hooks.calls().during.is_empty());
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
+    assert!(harness.statuses.statuses().is_empty());
+}
+
+// LiteLLM streams a non-stream record for stream true and fails inside the event stream; the file calls answer JSON (docs/deviations/B10486.yaml)
+#[tokio::test]
+async fn stream_true_still_answers_the_file_object() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let harness = configured(deployed.address, direct.address, true);
+    let payload = r#"{"file_id":"file_7","stream":true}"#;
+    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
+    assert_eq!(answered.body, json(OK));
+    direct.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_stream_outcome_fails_with_a_500() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let harness = configured(deployed.address, direct.address, true);
+    let caller = context("{}");
+    let key = caller.principal.source_key.0.as_ref().unwrap();
+    let (parts, ()) = Request::get(RETRIEVE_PATH).body(()).unwrap().into_parts();
+    let mut data = object(r#"{"vector_store_id":"vs_a","file_id":"file_7"}"#);
+    let processor_settings = settings();
+    let call = VectorFileCall {
+        data: &mut data,
+        request: &parts,
+        key,
+        route_type: RouteType::VectorStoreFileRetrieve,
+        model: None,
+        settings: &processor_settings,
+    };
+    let items: ItemStream = stream::empty().boxed();
+    let outcome = MessagesOutcome::Stream {
+        source: SharedSource {
+            items,
+            snapshot: None,
+            buffered: None,
+        },
+        hidden: JsonMap::new(),
+    };
+    let mut held = JsonMap::new();
+    let replied = harness
+        .processor
+        .replied(&call, &mut held, CALL_ID, outcome)
+        .await;
+    let Err(LlmApiFailure::Other(plain)) = replied else {
+        panic!("a stream outcome is not a vector store file answer");
+    };
+    assert_eq!(plain.status, Some(500));
+    assert_eq!(plain.message, "vector store file calls do not stream");
+    assert_eq!(harness.hooks.calls().successes, 0);
 }
 
 #[tokio::test]
