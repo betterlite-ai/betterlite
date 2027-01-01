@@ -1,7 +1,10 @@
 name: ui-model-forms-unsaved-form-connection-test
 config: |
   general_settings: {master_key: oracle-master, store_model_in_db: true}
-  model_list: []
+  # Start the serving router without a deployment matching either unsaved probe.
+  model_list:
+    - model_name: forms-other
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: sk-unrelated}
   credential_list:
     - credential_name: forms-openai
       credential_info: {custom_llm_provider: openai}
