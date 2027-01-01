@@ -13,7 +13,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::model_catalog_lookup::alias::{AliasTarget, from_config};
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::types::{RouterError, Selection};
+use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_vertex::model_policy::partners::is_vertex_partner_model;
 use betterlite_vertex::studio_identity::{AuthValue, Headers};
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
@@ -24,8 +24,8 @@ use super::local_count::count_local;
 use super::provider_counter::{ProviderChoice, SelectedDeployment, provider_token_counter};
 use super::token_counter as route_token_counter;
 use super::{TokenCountRequest, TokenCountResponse, UtilityRouteError, error_response, internal};
-use crate::app::inference::router_calls::realtime_executors::credential_order::load_credentials;
 use crate::app::inference::router_routing::realtime::request_calls;
+use crate::app::inference::router_routing::selection::routed_row;
 use crate::state::ServerState;
 
 const DISABLED_MESSAGE: &str = "Token counting is disabled and no provider API result available";
@@ -133,10 +133,7 @@ pub(super) async fn select(state: &ServerState, model: &str) -> Result<Picked, R
         return Err(RouterError::from("no router"));
     }
     let calls = state.shared.router_calls.get().ok_or("no router calls")?;
-    let request = RequestMap::new();
-    let selection = Selection(model, &ModelJson::Null, None, &request, None, None);
-    let mut row = calls.completion.parts.routing.select(&selection).await?;
-    load_credentials(state, &mut row.litellm_params);
+    let row = routed_row(state, calls, model, &RequestMap::new(), None).await?;
     let full = text(&row.litellm_params, "model").unwrap_or_default();
     let cut = full.split_once('/').map_or(full, |(_provider, rest)| rest);
     let litellm_model_name = (!cut.is_empty()).then(|| cut.to_owned());

@@ -7,6 +7,7 @@ mod create_stream_failure_and_security;
 mod emulated_file_search;
 mod failure_log;
 mod failure_reporter;
+mod live_keys;
 mod polling_admission_and_owner;
 mod router_recovery;
 mod session_history;

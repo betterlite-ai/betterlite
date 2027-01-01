@@ -2,6 +2,10 @@
 
 use super::access_group_read;
 use crate::app::inference::router_calls::router_calls;
+use crate::pre_call::rewrites::CliOverrides;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
+use crate::routes::embeddings::tests::router_logging_calls::ensure_router;
+use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
@@ -9,7 +13,7 @@ use crate::server::shared_state::tests::{DatabaseFixture, shared_for};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::sdk_callbacks::code_interpreter::sandbox::ToolRegistry;
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, SharedCli};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -31,6 +35,10 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as FixtureRequest;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -50,6 +58,8 @@ use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::task::JoinSet;
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -760,4 +770,221 @@ async fn sandbox_cleanup_captures_the_container_before_remote_deletion() {
         registry.delete(&owned, &handle).await,
         Err(InterceptionSandboxError::UnknownContainer)
     ));
+}
+
+const CLI_CHAT: &str = r#"{"model":"openai/gpt-cli","messages":[{"role":"user","content":"hi"}]}"#;
+const CLI_CHAT_ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"gpt-cli","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
+const CLI_TEXT_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const CLI_EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+const CLI_JSON: [(&str, &str); 1] = [("content-type", "application/json")];
+const CLI_MESSAGES: &str =
+    r#"{"model":"openai/gpt-cli","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+const CLI_MESSAGE_ANSWER: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-cli","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
+const CLI_ROUTED: &str = "model_list:\n  - {model_name: known, litellm_params: {model: openai/known-model, api_base: 'http://127.0.0.1:9/v1', api_key: sk-known}}\n";
+const CLI_EMBEDDING: &str = r#"{"model":"client-model","input":"hi"}"#;
+const CLI_PROMPT: &str = r#"{"model":"client-model","prompt":"hi"}"#;
+const CLI_TEXT_MODEL: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
+const CLI_SSE: [(&str, &str); 1] = [("content-type", "text/event-stream")];
+const CLI_CHUNKS: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-cli\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
+#[derive(Deserialize)]
+struct SentBody {
+    model: String,
+    temperature: Option<f64>,
+    max_tokens: Option<i64>,
+    max_completion_tokens: Option<i64>,
+}
+
+// the proxy as a `litellm --model` start hands it over: the source's model_list, and the CLI values in Shared
+async fn cli_app(
+    source: &str,
+    cli: SharedCli,
+    environment: BTreeMap<String, String>,
+) -> (Router, Arc<ServerState>) {
+    // the loader reads REQUEST_TIMEOUT and the other settings from the same environment the process starts with
+    let loader = ConfigLoader {
+        lookup: environment,
+    };
+    let config = loader.load(source).unwrap();
+    let (executor, mut shared) = executor_and_shared(&config, loader.lookup.clone(), None);
+    // the direct branch reads provider keys through the live secrets, not the startup environment
+    let secrets = &shared.live_secrets.environment;
+    secrets.lock().await.extend(loader.lookup);
+    shared.cli = cli;
+    application(&config, executor, Arc::new(shared), &TaskTracker::new())
+        .await
+        .unwrap()
+}
+
+fn cli_values(model: Option<&str>, base: Option<String>, temperature: Option<f64>) -> SharedCli {
+    SharedCli {
+        user_model: model.map(str::to_owned),
+        cli_overrides: CliOverrides {
+            temperature,
+            request_timeout: None,
+            max_tokens: None,
+            api_base: base,
+            headers: None,
+        },
+    }
+}
+
+fn cli_environment(base: Option<String>) -> BTreeMap<String, String> {
+    let mut environment = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), "sk-cli".to_owned()),
+        ("ANTHROPIC_API_KEY".to_owned(), "sk-ant-cli".to_owned()),
+    ]);
+    if let Some(address) = base {
+        environment.insert("ANTHROPIC_API_BASE".to_owned(), address.clone());
+        environment.insert("OPENAI_API_BASE".to_owned(), address);
+    }
+    environment
+}
+
+async fn cli_answer(app: Router, path: &str, body: &str) -> (StatusCode, String) {
+    let response = app.oneshot(posted(path, body)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+// Serving::finish blocks on a TCP connect and a thread join, so it runs off the runtime's workers
+async fn cli_sent(upstream: Serving) -> Result<FixtureRequest, FixtureError> {
+    let mut finishing = JoinSet::new();
+    finishing.spawn_blocking(move || upstream.finish());
+    finishing.join_next().await.unwrap().unwrap()
+}
+
+#[rstest]
+#[case::chat(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, (Some(0.25_f64), None, None))]
+#[case::o_series(("/v1/chat/completions", r#"{"model":"client-model","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}"#), "openai/o3", CLI_CHAT_ANSWER, (None, None, Some(64_i64)))]
+#[case::completions(("/v1/completions", CLI_PROMPT), CLI_TEXT_MODEL, CLI_TEXT_ANSWER, (None, None, None))]
+#[case::embeddings(("/v1/embeddings", CLI_EMBEDDING), "openai/text-embedding-3-small", CLI_EMBEDDING_ANSWER, (None, None, None))]
+#[case::messages(("/v1/messages", CLI_MESSAGES), "anthropic/claude-cli", CLI_MESSAGE_ANSWER, (None, Some(16_i64), None))]
+#[tokio::test]
+async fn cli_model_requests_take_the_direct_branch(
+    #[case] route: (&str, &str),
+    #[case] cli_model: &str,
+    #[case] answer: &str,
+    #[case] expected: (Option<f64>, Option<i64>, Option<i64>),
+    #[values(true, false)] cli_base: bool,
+) {
+    let (path, request) = route;
+    let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    // with a CLI api_base the plan takes the api_base branch, without one the user_model branch
+    let (cli_api_base, environment_base) = if cli_base {
+        (Some(base), None)
+    } else {
+        (None, Some(base))
+    };
+    let cli = cli_values(Some(cli_model), cli_api_base, expected.0);
+    let (app, state) = cli_app("", cli, cli_environment(environment_base)).await;
+    assert!(state.shared.router.get().is_none());
+    let (status, body) = cli_answer(app, path, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let got: SentBody = serde_json::from_str(&cli_sent(upstream).await.unwrap().body).unwrap();
+    let upstream_model = cli_model.split_once('/').map(|(_, name)| name);
+    assert_eq!(Some(got.model.as_str()), upstream_model);
+    let fields = (got.temperature, got.max_tokens, got.max_completion_tokens);
+    assert_eq!(fields, expected);
+    drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::chat_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), None, StatusCode::REQUEST_TIMEOUT)]
+#[case::chat_override_beats_cli(("/v1/chat/completions", r#"{"model":"client-model","router_settings_override":{"timeout":1},"messages":[{"role":"user","content":"hi"}]}"#), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(5.0_f64), None, StatusCode::REQUEST_TIMEOUT)]
+#[case::chat_without_a_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, None, None, StatusCode::OK)]
+#[case::chat_environment_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, None, Some("0.5"), StatusCode::REQUEST_TIMEOUT)]
+#[case::stream_ignores_stream_timeout(("/v1/chat/completions", r#"{"model":"client-model","stream":true,"stream_timeout":5,"messages":[{"role":"user","content":"hi"}]}"#), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), None, StatusCode::REQUEST_TIMEOUT)]
+#[case::text_deadline(("/v1/completions", CLI_PROMPT), CLI_TEXT_MODEL, CLI_TEXT_ANSWER, Some(0.5_f64), None, StatusCode::REQUEST_TIMEOUT)]
+#[case::text_environment_deadline(("/v1/completions", CLI_PROMPT), CLI_TEXT_MODEL, CLI_TEXT_ANSWER, None, Some("0.5"), StatusCode::REQUEST_TIMEOUT)]
+#[case::embedding_keeps_its_own_timeout(("/v1/embeddings", CLI_EMBEDDING), "openai/text-embedding-3-small", CLI_EMBEDDING_ANSWER, Some(0.5_f64), Some("0.5"), StatusCode::OK)]
+#[tokio::test]
+async fn cli_model_request_timeout_bounds_the_direct_calls(
+    #[case] route: (&str, &str),
+    #[case] cli_model: &str,
+    #[case] answer: &str,
+    #[case] request_timeout: Option<f64>,
+    #[case] environment_timeout: Option<&str>,
+    #[case] expected: StatusCode,
+) {
+    let (path, request) = route;
+    let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::from_secs(3)).unwrap();
+    let mut environment = cli_environment(Some(format!("http://{}/v1", upstream.address)));
+    if let Some(seconds) = environment_timeout {
+        environment.insert("REQUEST_TIMEOUT".to_owned(), seconds.to_owned());
+    }
+    let mut cli = cli_values(Some(cli_model), None, None);
+    cli.cli_overrides.request_timeout = request_timeout;
+    let (app, state) = cli_app("", cli, environment).await;
+    let (status, body) = cli_answer(app, path, request).await;
+    assert_eq!(status, expected, "{body}");
+    let sent: SentBody = serde_json::from_str(&cli_sent(upstream).await.unwrap().body).unwrap();
+    let upstream_model = cli_model.split_once('/').map(|(_, name)| name);
+    assert_eq!(Some(sent.model.as_str()), upstream_model);
+    drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::openai("openai/gpt-cli", false, &CLI_JSON, CLI_CHAT_ANSWER)]
+#[case::openai_stream("openai/gpt-cli", true, &CLI_SSE, CLI_CHUNKS)]
+#[case::anthropic("anthropic/claude-cli", false, &CLI_JSON, CLI_MESSAGE_ANSWER)]
+#[case::text_completion(CLI_TEXT_MODEL, false, &CLI_JSON, CLI_TEXT_ANSWER)]
+#[tokio::test]
+async fn cli_model_headers_reach_the_direct_chat_upstream(
+    #[case] cli_model: &str,
+    #[case] stream: bool,
+    #[case] content: &[(&str, &str)],
+    #[case] answer: &str,
+) {
+    let upstream = serve(reply("200 OK", content, answer), Duration::ZERO).unwrap();
+    let environment = cli_environment(Some(format!("http://{}/v1", upstream.address)));
+    let mut cli = cli_values(Some(cli_model), None, None);
+    cli.cli_overrides.headers = Some(BTreeMap::from([
+        ("x-cli".to_owned(), "from-cli".to_owned()),
+        ("x-shared".to_owned(), "cli-value".to_owned()),
+    ]));
+    let (app, state) = cli_app("", cli, environment).await;
+    let request = format!(
+        r#"{{"model":"client-model","stream":{stream},"messages":[{{"role":"user","content":"hi"}}],"headers":{{"X-Shared":"client-value"}},"extra_headers":{{"x-client":"kept"}}}}"#
+    );
+    let (status, body) = cli_answer(app, "/v1/chat/completions", &request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let head = cli_sent(upstream).await.unwrap().head.to_ascii_lowercase();
+    let names = ["x-cli:", "x-client:", "x-shared:"];
+    let mut sent: Vec<&str> = head
+        .lines()
+        .map(str::trim)
+        .filter(|line| names.iter().any(|name| line.starts_with(name)))
+        .collect();
+    sent.sort_unstable();
+    let expected = ["x-cli: from-cli", "x-client: kept", "x-shared: cli-value"];
+    assert_eq!(sent, expected, "{head}");
+    drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::chat_without_a_cli_model("", None, "/v1/chat/completions", CLI_CHAT)]
+#[case::chat_with_a_router(CLI_ROUTED, Some("openai/gpt-cli"), "/v1/chat/completions", CLI_CHAT)]
+#[case::messages_without_a_cli_model("", None, "/v1/messages", CLI_MESSAGES)]
+#[tokio::test]
+async fn cli_model_answers_not_found_without_the_user_model_branch(
+    #[case] source: &str,
+    #[case] cli_model: Option<&str>,
+    #[case] path: &str,
+    #[case] request: &str,
+) {
+    let upstream = serve(reply("200 OK", &CLI_JSON, CLI_CHAT_ANSWER), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let cli = cli_values(cli_model, None, None);
+    let (app, state) = cli_app(source, cli, cli_environment(Some(base))).await;
+    if !source.is_empty() {
+        ensure_router(&state);
+    }
+    assert_eq!(state.shared.router.get().is_some(), !source.is_empty());
+    let (status, body) = cli_answer(app, path, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(cli_sent(upstream).await.ok().map(|sent| sent.body), None);
+    drain_tasks(&state).await;
 }

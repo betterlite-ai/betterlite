@@ -41,7 +41,6 @@ pub(super) struct Booting<'booting, 'inputs> {
     pub(super) opened: Option<OpenDatabase>,
     pub(super) registration: Registration,
 }
-
 // what start made before the Redis selection, read by serving and then moved into Started
 pub(super) struct Assembled {
     pub(super) prometheus_directory: Option<PathBuf>,
@@ -70,6 +69,7 @@ impl Booting<'_, '_> {
             path: config_path.as_deref(),
             resolved: &resolved,
             worker_prompt,
+            cli_model: cli.user_model.as_deref(),
         };
         let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
         let overrides = Arc::new(RuntimeOverrides::default());
