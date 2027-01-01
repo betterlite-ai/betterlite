@@ -2,7 +2,7 @@ mod moderation;
 pub(crate) mod route;
 
 use std::mem;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -195,15 +195,12 @@ impl GenericCallExecutor for ReadExecutor {
         let start = self.parts.runtime.now();
         let deployment = self.parts.deployment(&request.args)?;
         let data = converted::<_, JsonMap>(&request.args).map_err(GenericError::from)?;
-        let mut logging = self.parts.logging(&request)?;
-        // function_setup reuses a passed litellm_logging_obj, so the provider call runs on the handle's state; nothing fails between the two swaps
-        if let Some(handle) = &request.logging {
-            logging = swapped(handle, logging)?;
-        }
+        // function_setup reuses a passed litellm_logging_obj, so the provider call runs on the handle's state
+        let mut lease = leased(request.logging.as_ref(), self.parts.logging(&request)?)?;
         let provider = ProviderRequest {
             operation: self.operation,
             data,
-            logging: &mut logging,
+            logging: &mut lease.state,
             litellm_metadata: match request.args.get("litellm_metadata") {
                 Some(Json::Object(metadata)) => Some(metadata.clone()),
                 Some(
@@ -213,9 +210,7 @@ impl GenericCallExecutor for ReadExecutor {
             },
         };
         let reply = self.reads.call(provider, &deployment).await;
-        if let Some(handle) = &request.logging {
-            let _placeholder = swapped(handle, logging)?;
-        }
+        drop(lease);
         let (body, additional_headers) = reply.map_err(|failure| failed(*failure))?;
         let converted_body = match body {
             ProviderBody::Response(response) => converted(&*response),
@@ -233,12 +228,36 @@ impl GenericCallExecutor for ReadExecutor {
     }
 }
 
-fn swapped(handle: &LoggingHandle, state: LoggingState) -> Result<LoggingState, GenericError> {
-    let mut held = handle
+// the handle's own state while the provider call borrows it; dropping the lease puts it back, a cancelled call's included
+struct Lease<'handle> {
+    handle: Option<&'handle LoggingHandle>,
+    state: LoggingState,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle {
+            let mut held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+            mem::swap(&mut *held, &mut self.state);
+        }
+    }
+}
+
+// the handle keeps the fresh state while its own is lent out; a call without a handle runs on the fresh one
+fn leased(handle: Option<&LoggingHandle>, fresh: LoggingState) -> Result<Lease<'_>, GenericError> {
+    let Some(lent) = handle else {
+        return Ok(Lease {
+            handle,
+            state: fresh,
+        });
+    };
+    let mut held = lent
         .state
         .lock()
         .map_err(|poisoned| GenericError::from(plain_error(&poisoned.to_string())))?;
-    Ok(mem::replace(&mut *held, state))
+    let state = mem::replace(&mut *held, fresh);
+    drop(held);
+    Ok(Lease { handle, state })
 }
 
 // the router sees the provider's exception with its class, so a class-specific retry policy applies

@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
@@ -8,7 +9,7 @@ use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::response_id_codecs::response::build_response_id;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as SentRequest;
-use betterlite_http_fixture::server::{Serving, serve_each};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
 
@@ -17,8 +18,14 @@ use super::harness::{
     no_cache_store, provider_request, read_state, routed_state, router_for, send,
 };
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
+use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::RecordingProxyHooks;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::state::ServerState;
 
 // the provider's own header and a rate limit header, each with a value no other fixture uses
 const PROVIDER_HEADERS: [(&str, &str); 3] = [
@@ -40,12 +47,8 @@ fn groups(first: SocketAddr, second: SocketAddr, settings: &str) -> String {
 }
 
 // the read routes over an installed router, with no completion_model, so only the body or the id names a model
-fn rig(
-    first: &Serving<Vec<SentRequest>>,
-    second: &Serving<Vec<SentRequest>>,
-    settings: &str,
-) -> Router {
-    let server = routed_state(&config(&groups(first.address, second.address, settings)));
+fn routed(first: SocketAddr, second: SocketAddr, settings: &str) -> (Arc<ServerState>, Router) {
+    let server = routed_state(&config(&groups(first, second, settings)));
     let processor: Arc<dyn ResponsesProcessor> = Arc::new(ServerProcessor {
         state: Arc::clone(&server),
     });
@@ -55,7 +58,15 @@ fn rig(
         processor,
         no_cache_store(),
     );
-    router_for(state)
+    (server, router_for(state))
+}
+
+fn rig(
+    first: &Serving<Vec<SentRequest>>,
+    second: &Serving<Vec<SentRequest>>,
+    settings: &str,
+) -> Router {
+    routed(first.address, second.address, settings).1
 }
 
 fn upstream(answers: &[(&str, &[(&str, &str)], &str)]) -> Serving<Vec<SentRequest>> {
@@ -257,6 +268,37 @@ async fn router_read_retries_then_falls_back_and_keeps_the_served_model() {
     assert_eq!(answer.header("x-litellm-max-retries").as_deref(), Some("1"));
     assert_eq!(first.finish().unwrap().len(), 2);
     assert_eq!(second.finish().unwrap().len(), 2);
+}
+
+// the during-call hook refuses while the provider still holds the request, so the dropped call hands the route's own logging object back
+#[tokio::test]
+async fn router_read_refused_mid_call_hands_the_failure_hook_the_routes_logging_state() {
+    let first = upstream(&[]);
+    let json: &[(&str, &str)] = &[("content-type", "application/json")];
+    let held = serve(reply("200 fixture", json, GET_BODY), Duration::from_secs(2)).unwrap();
+    let (server, router) = routed(first.address, held.address, NO_RETRIES);
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_during(Err(ProxyHookError::Http {
+        status: 403,
+        detail: String::from("refused mid call"),
+    }));
+    let slow = ScriptedHooks {
+        inner: Arc::clone(&hooks),
+        during_delay: Duration::from_millis(300),
+        guardrail_entry: None,
+    };
+    install_hooks_service(&server.shared.proxy_logging, Arc::new(slow));
+    let path = format!("/v1/responses/{}", second_id());
+    let answer = read(&router, Method::GET, &path, "{}", &master_caller()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    drain_tasks(&server).await;
+    let handed = hooks.failure_logging();
+    assert_eq!(handed.len(), 1);
+    let details = handed[0].details();
+    assert!(details.start_time.is_some());
+    // the provider's pre_call stamped the first handoff on the route's state, which the executor's placeholder never had
+    assert!(details.first_api_call_start_time.is_some());
+    assert!(first.finish().unwrap().is_empty());
 }
 
 // an ordinary GET is a management call priced at zero, and the key's allowed region rides on the answer
