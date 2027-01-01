@@ -39,7 +39,7 @@ fn config(upstream: &str, settings: &str) -> String {
           REASONING: strong
         context_compaction: {{model: compactor, trigger_ratio: 0.5, max_tokens: 512}}
   - model_name: member
-    model_info: {{id: member-id, member_auto_router: true, team_id: team-a}}
+    model_info: {{id: member-id}}
     litellm_params:
       model: auto_router/complexity_router
       complexity_router_config:
@@ -66,20 +66,26 @@ router_settings:
 async fn tiered(upstream: &str, settings: &str) -> Arc<ServerState> {
     let state = state_from(&config(upstream, settings), &environment());
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    // betterlite-config declares no model_info token-limit keys, so the test hands the tier its window here
-    for entry in parts
-        .entries
-        .iter_mut()
-        .filter(|row| row.model_name == "fast")
-    {
-        entry.model_info.insert(
-            String::from("max_input_tokens"),
-            Json::Number(Number::from(1_200_u32)),
-        );
-        entry.model_info.insert(
-            String::from("max_output_tokens"),
-            Json::Number(Number::from(200_u32)),
-        );
+    // betterlite-config declares no model_info token-limit or member keys, so the test hands the rows their values here
+    for entry in &mut parts.entries {
+        if matches!(entry.model_name.as_str(), "smart" | "fast") {
+            entry.model_info.insert(
+                String::from("max_input_tokens"),
+                Json::Number(Number::from(1_200_u32)),
+            );
+            entry.model_info.insert(
+                String::from("max_output_tokens"),
+                Json::Number(Number::from(200_u32)),
+            );
+        }
+        if entry.model_name == "member" {
+            entry
+                .model_info
+                .insert(String::from("member_auto_router"), Json::Bool(true));
+            entry
+                .model_info
+                .insert(String::from("team_id"), Json::Text(String::from("team-a")));
+        }
     }
     assert!(
         state

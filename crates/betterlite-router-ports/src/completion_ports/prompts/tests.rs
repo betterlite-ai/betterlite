@@ -201,6 +201,8 @@ async fn the_hooks_pins_reach_the_prompt_call() {
     prompts.compiler = Arc::new(Renamed("openai/direct"));
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), text("greeting"));
+    // record_pre_routing_selection stamps only a metadata bucket the caller sent
+    request.insert(String::from("metadata"), Json::Object(JsonObject::new()));
     request.insert(
         String::from("max_completion_tokens"),
         Json::Number(Number::from(900_u16)),

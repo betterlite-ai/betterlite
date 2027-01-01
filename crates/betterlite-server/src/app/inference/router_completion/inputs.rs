@@ -227,13 +227,13 @@ fn started_services(
         .with_health(Arc::clone(&runtime.health), seam.config))
 }
 
-// the strategy registration is the proxy's, so only the proxy router's selection runs its hook, and only once it started
+// the strategy registration is the proxy's, so only the proxy router's selection runs its hook
 fn proxy_pre_routing(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     timeouts: &timeouts::TimeoutSettings,
 ) -> Result<Option<Arc<ProxyPreRouting>>, RouterPortError> {
-    if !Arc::ptr_eq(&seam.router, &state.shared.router) || state.shared.strategies.get().is_none() {
+    if !Arc::ptr_eq(&seam.router, &state.shared.router) {
         return Ok(None);
     }
     let timeout = timeouts

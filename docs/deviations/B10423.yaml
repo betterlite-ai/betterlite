@@ -3,7 +3,4 @@ deviations:
   - what: The complexity router's tier health probes stop at the caller's deadline, litellm_settings.request_timeout from the moment the hook starts, where LiteLLM gathers the probes with no deadline.
     why: B352's placement gates take the caller's remaining deadline, and RouterCompletion's selection has no per-call deadline of its own before the attempt, so the proxy's request timeout bounds the probes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L3799-L3801
-  - what: A selection that fails after the hook stamped its pick (no healthy deployment in the selected tier) hands the fallback walk no pre_routing_selected_model, so the walk looks up the requested group's chains; a failed provider call does carry the pick.
-    why: The stamp rides back on the attempt's RetryFailure, built once a deployment was picked; RouterError has no room under clippy's 128-byte result_large_err limit for a second channel.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13311-L13334
 kept_bugs: []

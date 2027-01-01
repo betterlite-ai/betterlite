@@ -26,6 +26,7 @@ use crate::call_wrapper::error::{CallError, plain_error};
 use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
+use crate::router_completion::acompletion::RouterAsyncAttempt;
 use crate::router_completion::ports::{
     CallCompaction, Compaction, CompletionTimeouts, DeploymentClients, ErrorStamps, FallbackRuns,
     PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
@@ -951,12 +952,14 @@ pub(super) struct Harness {
 }
 
 impl Harness {
-    // one attempt over a fresh compaction handle, as with_fallbacks begins one per call
+    // one attempt over a fresh compaction handle, as with_fallbacks begins one per call and the walk runs it
     pub(super) async fn attempt(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let compaction = self.router.parts.compaction.begin("chat");
-        self.router
-            .acompletion_attempt(request, &compaction, &AttemptScope::default())
-            .await
+        let attempt = RouterAsyncAttempt {
+            router: self.router.clone(),
+            compaction: self.router.parts.compaction.begin("chat"),
+            scope: AttemptScope::default(),
+        };
+        attempt.call(request).await
     }
 
     pub(super) fn new(settings: RouterSettings, deployment: Deployment) -> Self {

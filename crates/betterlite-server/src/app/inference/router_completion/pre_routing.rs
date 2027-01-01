@@ -36,12 +36,21 @@ impl PreRoutingHook for ProxyPreRouting {
         arm: Option<&dyn CompactionArm>,
         context: CallContext<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
+        let Some(live) = self.state.upgrade() else {
+            return Err(unavailable("the proxy is not running"));
+        };
+        // before the registration starts no strategy is selected, so the call arms by its own group and keeps it
+        if live.shared.strategies.get().is_none() {
+            if let Some(handle) = arm {
+                handle.arm(None, call.messages).await?;
+            }
+            return Ok(None);
+        }
         let adapter = self.eligibility.get().and_then(Weak::upgrade);
-        let (Some(live), Some(proxy), Some(selection)) =
-            (self.state.upgrade(), self.router.get(), adapter)
-        else {
+        let (Some(proxy), Some(selection)) = (self.router.get(), adapter) else {
             return Err(unavailable("the proxy router is not running"));
         };
+        let responses_call = call.input.is_some() && call.messages.is_none();
         let deadline = Instant::now()
             .checked_add(self.timeout)
             .ok_or_else(|| unavailable("the request timeout has no deadline"))?;
@@ -52,8 +61,12 @@ impl PreRoutingHook for ProxyPreRouting {
             router: &proxy,
             caller: context.caller,
             eligibility: selection.as_ref(),
-            // RouterCompletion serves the chat surface, and the routing compression arms no model hop of its own
-            surface: Surface::Chat,
+            // the selection's call shape names the surface, and the routing compression arms no model hop of its own
+            surface: if responses_call {
+                Surface::Responses
+            } else {
+                Surface::Chat
+            },
             compaction: context.compaction,
             model_hop_armed: false,
             deadline,
