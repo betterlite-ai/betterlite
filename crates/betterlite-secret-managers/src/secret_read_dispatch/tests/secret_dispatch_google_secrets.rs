@@ -7,8 +7,8 @@ use super::support::{
     google_secrets_fake,
 };
 
-#[test]
-fn google_secrets_returns_the_secret() {
+#[tokio::test]
+async fn google_secrets_returns_the_secret() {
     let fake = google_secrets_fake(Some("gsm-value"));
     let client = google_secrets_client(&fake);
     let result = get_secret_from_manager(
@@ -17,13 +17,14 @@ fn google_secrets_returns_the_secret() {
         "db-password",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert_secret(result, "gsm-value");
     assert_eq!(fake.names(), ["db-password"]);
 }
 
-#[test]
-fn google_secrets_client_failure_propagates() {
+#[tokio::test]
+async fn google_secrets_client_failure_propagates() {
     let client = google_secrets_client(&google_secrets_failing_fake());
     let result = get_secret_from_manager(
         &client,
@@ -31,7 +32,8 @@ fn google_secrets_client_failure_propagates() {
         "db-password",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert!(matches!(
         result,
         Err(SecretDispatchError::GoogleSecretManager(_))

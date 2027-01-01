@@ -4,8 +4,8 @@ use rstest::rstest;
 
 use super::{Json, obj, router, set_vertex_default, text};
 
-#[test]
-fn environment_variables_fill_the_default() {
+#[tokio::test]
+async fn environment_variables_fill_the_default() {
     let env = [
         ("DEFAULT_VERTEXAI_PROJECT", "environment-project"),
         ("DEFAULT_VERTEXAI_LOCATION", "environment-location"),
@@ -15,7 +15,7 @@ fn environment_variables_fill_the_default() {
         ),
     ];
     let mut resolver = router(vec![], &env);
-    set_vertex_default(&mut resolver, None, &env).unwrap();
+    set_vertex_default(&mut resolver, None, &env).await.unwrap();
     let config = resolver
         .get_vertex_credentials(None, None)
         .expect("environment default");
@@ -30,8 +30,8 @@ fn environment_variables_fill_the_default() {
     assert_eq!(config.vertex_credentials, Some(text("/environment.json")));
 }
 
-#[test]
-fn provided_values_resolve_os_environ_references() {
+#[tokio::test]
+async fn provided_values_resolve_os_environ_references() {
     let env = [
         ("PROJECT", "resolved-project"),
         ("GOOGLE_CREDS", "resolved-credentials"),
@@ -46,6 +46,7 @@ fn provided_values_resolve_os_environ_references() {
         ])),
         &env,
     )
+    .await
     .unwrap();
     let config = resolver
         .get_vertex_credentials(None, None)
@@ -58,8 +59,8 @@ fn provided_values_resolve_os_environ_references() {
     );
 }
 
-#[test]
-fn an_unset_reference_leaves_the_field_absent() {
+#[tokio::test]
+async fn an_unset_reference_leaves_the_field_absent() {
     let env = [("EMPTY", "")];
     let mut resolver = router(vec![], &env);
     set_vertex_default(
@@ -70,6 +71,7 @@ fn an_unset_reference_leaves_the_field_absent() {
         ])),
         &env,
     )
+    .await
     .unwrap();
     let config = resolver
         .get_vertex_credentials(None, None)
@@ -78,15 +80,15 @@ fn an_unset_reference_leaves_the_field_absent() {
     assert_eq!(config.vertex_location, None);
 }
 
-#[test]
-fn empty_environment_variables_count_as_unset() {
+#[tokio::test]
+async fn empty_environment_variables_count_as_unset() {
     let env = [
         ("DEFAULT_VERTEXAI_PROJECT", ""),
         ("DEFAULT_VERTEXAI_LOCATION", ""),
         ("DEFAULT_GOOGLE_APPLICATION_CREDENTIALS", ""),
     ];
     let mut resolver = router(vec![], &env);
-    set_vertex_default(&mut resolver, None, &env).unwrap();
+    set_vertex_default(&mut resolver, None, &env).await.unwrap();
     let config = resolver
         .get_vertex_credentials(None, None)
         .expect("empty default");
@@ -95,8 +97,8 @@ fn empty_environment_variables_count_as_unset() {
     assert_eq!(config.vertex_credentials, None);
 }
 
-#[test]
-fn stored_credentials_beat_the_default_for_their_key() {
+#[tokio::test]
+async fn stored_credentials_beat_the_default_for_their_key() {
     let mut resolver = router(vec![], &[]);
     set_vertex_default(
         &mut resolver,
@@ -106,6 +108,7 @@ fn stored_credentials_beat_the_default_for_their_key() {
         ])),
         &[],
     )
+    .await
     .unwrap();
     resolver.add_vertex_credentials("other-project", "us-central1", None);
     let by_key = resolver
@@ -123,15 +126,18 @@ fn stored_credentials_beat_the_default_for_their_key() {
 #[case::location("vertex_location")]
 #[case::credentials("vertex_credentials")]
 #[case::unknown("unknown")]
-fn invalid_config_keeps_the_previous_default(#[case] field: &str) {
+#[tokio::test]
+async fn invalid_config_keeps_the_previous_default(#[case] field: &str) {
     let mut resolver = router(vec![], &[]);
     set_vertex_default(
         &mut resolver,
         Some(obj(&[("vertex_project", text("kept"))])),
         &[],
     )
+    .await
     .unwrap();
     let error = set_vertex_default(&mut resolver, Some(obj(&[(field, Json::Bool(true))])), &[])
+        .await
         .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -148,8 +154,8 @@ fn invalid_config_keeps_the_previous_default(#[case] field: &str) {
     );
 }
 
-#[test]
-fn explicit_null_empty_and_object_values_do_not_read_defaults() {
+#[tokio::test]
+async fn explicit_null_empty_and_object_values_do_not_read_defaults() {
     let env = [("DEFAULT_VERTEXAI_PROJECT", "ignored")];
     let mut resolver = router(vec![], &env);
     set_vertex_default(
@@ -164,6 +170,7 @@ fn explicit_null_empty_and_object_values_do_not_read_defaults() {
         ])),
         &env,
     )
+    .await
     .unwrap();
     let record = resolver.default_vertex_config.as_ref().unwrap();
     assert!(record.vertex_project.is_none());
@@ -172,7 +179,9 @@ fn explicit_null_empty_and_object_values_do_not_read_defaults() {
         record.vertex_credentials,
         Some(Json::Object(obj(&[("key", text("value"))])))
     );
-    set_vertex_default(&mut resolver, Some(obj(&[])), &env).unwrap();
+    set_vertex_default(&mut resolver, Some(obj(&[])), &env)
+        .await
+        .unwrap();
     assert!(
         resolver
             .default_vertex_config

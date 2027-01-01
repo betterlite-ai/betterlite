@@ -5,7 +5,7 @@ mod size;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -43,6 +43,7 @@ use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::callback_config::ports::ConfigSaver;
 use betterlite_server_ops::config_fields::ports::object_entries;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -90,9 +91,8 @@ fn names(groups: &[&str]) -> Vec<String> {
 
 fn seeded(loaded: &Config) -> PublicAgentGroups {
     PublicAgentGroups {
-        current: Arc::new(Mutex::new(
-            loaded.sections.agent_routes.public_agent_groups.clone(),
-        )),
+        overrides: Arc::new(RuntimeOverrides::default()),
+        seed: loaded.sections.agent_routes.public_agent_groups.clone(),
     }
 }
 

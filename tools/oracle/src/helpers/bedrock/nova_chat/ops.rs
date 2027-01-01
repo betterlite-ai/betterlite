@@ -20,6 +20,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, from_value, json};
+use tokio::runtime::Builder;
 use uuid::Uuid;
 
 use super::input::{
@@ -143,8 +144,12 @@ fn endpoint(case: &EndpointInput) -> HelperResult {
         global_api_key: global_key.as_ref(),
         litellm_api_key: litellm_key.as_ref(),
     };
-    let resolved =
-        resolve_endpoint(&request, &case.environment, &secrets()).map_err(helper_error)?;
+    let lookup = secrets();
+    let resolved = Builder::new_current_thread()
+        .build()
+        .map_err(helper_error)?
+        .block_on(resolve_endpoint(&request, &case.environment, &lookup))
+        .map_err(helper_error)?;
     Ok(json!({
         "api_base": resolved.api_base,
         "api_key": resolved.api_key.map(|key| key.expose_secret().to_owned()),

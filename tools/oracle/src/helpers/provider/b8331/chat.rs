@@ -27,9 +27,12 @@ pub(super) fn chat_failure(error: &WatsonxChatError) -> Failure {
 }
 
 // the IAM auth both watsonx arms build, over the case environment and the fixture transport
-pub(super) fn watsonx_auth(fixture: &Fixture) -> Result<WatsonxAuth<SharedTransport<'_>>, Failure> {
-    let environment =
-        watsonx_environment(&fixture.source()).map_err(|error| failure(error.status(), &error))?;
+pub(super) async fn watsonx_auth(
+    fixture: &Fixture,
+) -> Result<WatsonxAuth<SharedTransport<'_>>, Failure> {
+    let environment = watsonx_environment(&fixture.source())
+        .await
+        .map_err(|error| failure(error.status(), &error))?;
     let transport = SharedTransport {
         inner: &fixture.transport,
     };

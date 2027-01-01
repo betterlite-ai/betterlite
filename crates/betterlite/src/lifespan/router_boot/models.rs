@@ -24,7 +24,7 @@ const MODEL_INFO: &str = "model_info";
 const LITELLM_PARAMS: &str = "litellm_params";
 const COMPLEXITY_CONFIG: &str = "complexity_router_config";
 
-pub(super) fn run(
+pub(super) async fn run(
     config: &mut Config,
     secrets: &SecretLookup,
     references: &BTreeMap<String, String>,
@@ -41,7 +41,7 @@ pub(super) fn run(
     };
     let mut deployments = Vec::with_capacity(models.len());
     for entry in models {
-        deployments.push(resolver.resolve_deployment(entry)?);
+        deployments.push(resolver.resolve_deployment(entry).await?);
     }
     let checked: Vec<JsonObject> = deployments
         .iter()

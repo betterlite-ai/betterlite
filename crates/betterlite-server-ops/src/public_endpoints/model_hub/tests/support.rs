@@ -6,7 +6,7 @@ use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_server_ops::public_endpoints::model_hub::ModelHubState;
 use betterlite_server_ops::public_endpoints::model_hub::health::HealthCheck;
 use betterlite_server_ops::public_endpoints::model_hub::ports::{
-    CatalogError, HealthSnapshots, ModelGroupCatalog, PublicModelGroups,
+    CatalogError, HealthSnapshots, ModelGroupCatalog, PublicModelGroups, RouterSource,
 };
 use chrono::{DateTime, Utc};
 
@@ -17,6 +17,14 @@ pub(crate) struct Groups {
 impl PublicModelGroups for Groups {
     fn groups(&self) -> Option<Vec<String>> {
         self.groups.clone()
+    }
+}
+
+pub(crate) struct InstalledRouter(pub(crate) Option<Arc<dyn ModelGroupCatalog>>);
+
+impl RouterSource for InstalledRouter {
+    fn current(&self) -> Option<Arc<dyn ModelGroupCatalog>> {
+        self.0.clone()
     }
 }
 
@@ -118,7 +126,7 @@ pub(crate) fn state(
     let health_port: Option<Arc<dyn HealthSnapshots>> =
         checks.map(|source| -> Arc<dyn HealthSnapshots> { Arc::new(source) });
     ModelHubState {
-        catalog: catalog_port,
+        catalog: Arc::new(InstalledRouter(catalog_port)),
         public_model_groups: Arc::new(Groups { groups }),
         health: health_port,
     }

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
 
 use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
@@ -61,7 +60,7 @@ impl<'env> DatabricksProvider<'env> {
         }
     }
 
-    fn api_key(
+    async fn api_key(
         &self,
         explicit: Option<&SecretString>,
     ) -> Result<Option<SecretString>, ConfigFailure> {
@@ -70,6 +69,7 @@ impl<'env> DatabricksProvider<'env> {
         }
         self.source()
             .secret("DATABRICKS_API_KEY")
+            .await
             .map_err(|error| dispatch_failure(&error))
     }
 }
@@ -81,9 +81,10 @@ impl CreateConfig for DatabricksProvider<'_> {
         _model: &str,
         params: &CreateParams,
     ) -> Result<Headers, ConfigFailure> {
-        let key = self.api_key(params.api_key.as_ref())?;
-        let env =
-            databricks_environment(&self.source()).map_err(|error| dispatch_failure(&error))?;
+        let key = self.api_key(params.api_key.as_ref()).await?;
+        let env = databricks_environment(&self.source())
+            .await
+            .map_err(|error| dispatch_failure(&error))?;
         let pooled = Pooled {
             client: &self.client,
         };
@@ -99,18 +100,13 @@ impl CreateConfig for DatabricksProvider<'_> {
             .map_err(databricks_failure)
     }
 
-    fn complete_url(
-        &self,
-        params: &CreateParams,
-    ) -> impl Future<Output = Result<String, ConfigFailure>> + Send {
-        let result = databricks_environment(&self.source())
-            .map_err(|error| dispatch_failure(&error))
-            .and_then(|env| {
-                DatabricksResponsesAPIConfig
-                    .complete_url(params.api_base.as_deref(), &env)
-                    .map_err(databricks_failure)
-            });
-        ready(result)
+    async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
+        let env = databricks_environment(&self.source())
+            .await
+            .map_err(|error| dispatch_failure(&error))?;
+        DatabricksResponsesAPIConfig
+            .complete_url(params.api_base.as_deref(), &env)
+            .map_err(databricks_failure)
     }
 
     fn transform_request(

@@ -20,16 +20,26 @@ description: >-
 
   GET /public/litellm_model_cost_map returns the current adopted model-cost mapping as
   the top-level object, with no data or models envelope, no paging and no filtering to
-  configured/public model groups. Read B194's live catalog service per request, not
-  a second bundled catalog or a startup-only copy. Use the lossless public serialization
-  supplied by the catalog prerequisite: preserve explicit null and absent members,
-  sample_spec, expanded aliases and runtime price registrations, while
-  fallback_generalizations and aliases directives have already been consumed by
-  finalization. Prices remain exact decimals serialized as JSON numbers. Do not
-  reconstruct this response by serializing ModelFields and PriceFields: today's
-  ModelCatalog discards sample_spec and input-member presence and those serializers
-  inject default fields. The architect must correct B193/B194's public snapshot
-  contract and arrange the shared handoff before dispatch, as detailed in the report.
+  configured/public model groups. Read it per request, never a second bundled catalog
+  or a startup-only copy. At the pin the route returns litellm.model_cost itself: the
+  loaded map after _finalize_model_cost_map (fallback_generalizations removed, aliases
+  expanded into their own keys and the aliases member dropped, sample_spec kept), with
+  every register_model merge written into it. In betterlite that object is the
+  installed router's published map, router.costs().map, which registered_cost_map
+  rebuilds from the router's registry together with its runtime registrations. With
+  no router installed, read shared.router.cost_store().load().cost_map, the store that
+  the catalog reloads swap. router.costs() only clones an Arc, so the route never holds
+  the LiveRegistry mutex while it serializes. Both sources hold raw ModelCostMap
+  entries, so finalize them on read. Move finalize and rules_from out of
+  crates/betterlite-python/src/model_info/map.rs into a new
+  betterlite_models::model_metadata_resolution::finalize module with its own error
+  enum, call it from betterlite-python's reload.rs and state.rs and from the
+  public_hubs adapter, and keep no second copy. Leave CatalogSnapshot.cost_map and its
+  other readers unchanged. Serialize the finalized raw entry values as one JSON object,
+  so explicit null and absent members pass through and prices stay exact decimals
+  serialized as JSON numbers. Do not reconstruct this response by serializing
+  ModelFields and PriceFields: today's ModelCatalog discards sample_spec and
+  input-member presence and those serializers inject default fields.
   Catalog read/serialization failures take the existing HTTPException-style 500
   boundary; there is no request-triggered reload and no new failure code.
 
@@ -63,33 +73,61 @@ description: >-
 
   Supply the model hub with Shared's live RouterHandle through B8611's views, and
   the existing health-store adapters over shared.db; never freeze a missing router
-  at mount time. Read public lists and useful links from B8380's live litellm settings
-  snapshot, using B839's public_model_groups view and B10009's useful-link view.
+  at mount time. LiteLLM answers the no-router 400 before it reads
+  public_model_groups, so router presence is a per-request read. Replace
+  ModelHubState.catalog's Option with a live source port in model_hub/ports.rs whose
+  one method returns the current Option of the ModelGroupCatalog. hub_rows in
+  model_hub.rs and legacy_model_hub in legacy.rs call it once per request and pass the
+  result to published_rows unchanged. The adapter under public_hubs/ reads
+  shared.router_views.current() and answers through proxy_router::source::model_group_info.
+  Update the ModelHubState literals in model_hub/tests.rs, model_hub/tests/support.rs
+  and model_hub/tests/model_hub_postgres.rs. Read public lists and useful links from
+  B8380's live litellm settings snapshot: B839's writes land in
+  shared.config_sync.runtime_overrides under public_model_groups and
+  public_model_groups_links, read over their config seeds.
   A successful B839 update must be visible on the next hub request without restart;
-  reuse its saved-state/publication path and preserve its write order. Pass
-  shared.agents.registry from B8612 together with B8647's one PublicAgentGroups
-  holder to the agent projection; the holder used by make_public must be shared
-  with this reader, as the report's B8647/B8610 correction specifies. Pass
-  shared.mcp_registry from B9997 to the MCP projection and use its live
+  reuse its saved-state/publication path and preserve its write order.
+
+  Pass shared.agents.registry from B8612 together with one PublicAgentGroups value to
+  the agent projection. agent_routes in app/agents/api.rs builds its holder over a
+  private Mutex today, so make_public writes a value no other reader sees. Make
+  PublicAgentGroups in app/agents/api/public_groups.rs a view over
+  shared.config_sync.runtime_overrides under the public_agent_groups key, with the
+  config seed as its startup value, the way B839's RoutePorts::public_model_groups
+  reads public_model_groups; set_groups writes that key. Parse the stored value with
+  listed_groups from app/agents/api/group_writer.rs, raised to pub(super), the parser
+  make_public already uses, rather than a second one. agent_routes builds it over
+  that shared Arc, and public_hubs builds its own over the same Arc, so make_public and
+  the agent hub read one value. Update the PublicAgentGroups literals in
+  app/agents/api/tests.rs, app/agents/api/tests/publication.rs,
+  app/agents/api/tests/size.rs and app/mcp/server_admin/config/tests.rs.
+
+  Pass shared.mcp_registry from B9997 to the MCP projection and use its live
   RegistrySettings.public_mcp_servers for the explicit flag, since B8627's
-  PublicServerSetting writes that value. Pass shared.db to B3194's plugin repository.
+  PublicServerSetting writes that value. Remove ResourceHubsState.public_mcp_servers:
+  mcp_hub already holds the registry read guard, so it passes
+  PublicMcpServers::public_mcp_servers from that guard to public_mcp_servers. LiteLLM
+  tests membership in litellm.public_mcp_servers or an empty tuple, so an empty list
+  and None answer the same. Update the ResourceHubsState literals in
+  resource_hubs/tests.rs and resource_hubs/routes/resource_hubs_routes.rs.
+  Pass shared.db to B3194's plugin repository.
   B3194 owns agent stable/legacy-id intersection, the request-base URL projection,
   MCP public/explicit flags and the enabled-plugin query. No second registry or
   database pool is created. Constructor adapters live under public_hubs/ and call
   the merged part APIs, rather than copying filters, SQL or list-framework code.
 
-  The architect adds the public_hubs module declaration and exactly one call from
-  app::admin::mount_public; neither that aggregator nor app.rs/routes.rs is in scope.
-  Shared must expose the SAME catalog service used by startup, reloads and runtime
-  registrations. B8676/B8681 already claim provider metadata mounts and B8647 owns
+  app/admin.rs already declares the public_hubs module. Add exactly one
+  public_hubs::mount_public(router, state) call to app::admin::mount_public and
+  change nothing else in that file; app.rs and routes.rs stay out of scope. The cost
+  map reads the same RouterHandle and CatalogStore that startup, reloads and runtime
+  registrations use. B8676/B8681 already claim provider metadata mounts and B8647 owns
   /public/agents/fields, so none of those routers is merged here. No router returned
-  here carries a fallback. The duplicate provider mount in the other tasks is an
-  architect prerequisite, not permission to register a third copy.
+  here carries a fallback, and nothing here registers a provider route.
 
   Native hub_surface tests cover exact response shape, links read again after an
   update, live catalog replacement, outer blog fallback warning/order, five-post
   slicing and a failing second backup load. public_hubs tests boot the real
-  application constructor, so they fail if the architect's call is absent. Cover
+  application constructor, so they fail if the mount_public call is absent. Cover
   every listed path, v1 custom_auth_runs_once, legacy_skips_custom_auth,
   unknown_facet_requires_auth, late_router_installation, shared_registry_updates,
   useful_links_after_save and no_duplicate_route_or_fallback. Reuse B860's equivalent
@@ -139,15 +177,48 @@ description: >-
   records, B10163 owns RSS decoding, B10009 settings decoding and the existing list framework owns
   query parsing. The unassigned handlers occupy 46 nonblank noncomment source
   lines including decorators and excluding docstrings; composition and native/HTTP tests
-  bring this to roughly 700 changed non-fixture lines, below the fixed budget.
+  bring this to roughly 700 changed non-fixture lines. The mount call, the three live
+  reads, their test literals and the moved finalize add roughly 500 more, inside the
+  raised budget.
 
   Public hub page transcripts. B9693 proves the admin AI Hub table's model group reads; the public side of each publish flow is this task's, since it mounts the public routes. The public page (app/model_hub_table with publicPage true) calls GET /public/model_hub with no auth and only Content-Type and shows an empty list on a non-2xx. public_model_hub reads GET /public/model_hub/info for useful_links, GET /public/agent_hub, GET /public/mcp_hub and GET /public/skill_hub, all without auth, the list through GET /public/v1/model_hub?page=1&page_size=50&sort=model_group, adding q=<trimmed search>, sort=-<field> for descending and filter[providers][in]=a,b, filter[mode][in]=... or filter[features][in]=... joined by commas, and the three facets through GET /public/v1/model_hub/{providers,modes,features}?page_size=100. The admin writes these cases send first: POST /model_group/make_public {model_groups:[...]} with the full selected list (B839); agents from GET /v1/agents (B4784, mounted by B8647) and POST /v1/agents/make_public {agent_ids:[...]} (B4786); MCP servers from GET /v1/mcp/server (B4720, mounted by B8625) and POST /v1/mcp/make_public {mcp_server_ids:[...]} (B4721, mounted by B8627); skills from GET /claude-code/plugins?enabled_only=false (B993) and one POST /claude-code/plugins/<name>/enable or /disable per skill whose state changes, sent in parallel (B992); useful links saved with POST /model_hub/update_useful_links {useful_links: {name: url or {url, index}}} with the whole map (B839). Add these transcripts under tools/oracle/cases/ui/model-hub/: model-publish-then-public-lists (two groups published, then /public/model_hub and /public/v1/model_hub list only those), agent-publish-then-agent-hub, mcp-publish-then-mcp-hub, skill-toggle-then-skill-hub (one enabled and one disabled, then enabled_only=true and /public/skill_hub), useful-links-then-info (an indexed and a plain link), public-list-default-query (the page's exact default query), public-list-search-sort-filters (q, a descending sort and all three filters) and public-facets-page-size. The agent, MCP and skill publish transcripts also send their write as an internal_user and as a proxy_admin_viewer and keep the 403 bodies. Use B860's Postgres fixture with B9942's bootstrap, two configured model groups with model_info metadata, one stored agent, one stored MCP server and two registered plugins.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/mcp/rest/tools/virtual_tools.rs"
+    - "tools/oracle/src/helpers/server/b3194.rs"
+    - "tools/oracle/src/helpers/server/b3193.rs"
+    - "tools/oracle/src/helpers/server/b3193/tests.rs"
+    - "tools/oracle/fixtures/multipart-oracle/public/hub-composition/**"
     - crates/betterlite-server-ops/src/public_endpoints/hub_surface.rs
     - crates/betterlite-server-ops/src/public_endpoints/hub_surface/**
     - crates/betterlite-server/src/app/admin/public_hubs.rs
     - crates/betterlite-server/src/app/admin/public_hubs/**
+    - crates/betterlite-server/src/app/admin.rs
+    - crates/betterlite-server/src/app/agents/api.rs
+    - crates/betterlite-server/src/app/agents/api/public_groups.rs
+    - crates/betterlite-server/src/app/agents/api/group_writer.rs
+    - crates/betterlite-server/src/app/agents/api/tests.rs
+    - crates/betterlite-server/src/app/agents/api/tests/publication.rs
+    - crates/betterlite-server/src/app/agents/api/tests/size.rs
+    - crates/betterlite-server/src/app/mcp/server_admin/config/tests.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/ports.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/legacy.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/tests.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/tests/support.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/tests/model_hub_postgres.rs
+    - crates/betterlite-server-ops/src/public_endpoints/resource_hubs.rs
+    - crates/betterlite-server-ops/src/public_endpoints/resource_hubs/mcp_hub.rs
+    - crates/betterlite-server-ops/src/public_endpoints/resource_hubs/tests.rs
+    - crates/betterlite-server-ops/src/public_endpoints/resource_hubs/routes/resource_hubs_routes.rs
+    - crates/betterlite-models/src/model_metadata_resolution.rs
+    - crates/betterlite-models/src/model_metadata_resolution/finalize.rs
+    - crates/betterlite-models/src/model_metadata_resolution/finalize/**
+    - crates/betterlite-python/src/model_info/map.rs
+    - crates/betterlite-python/src/model_info/error.rs
+    - crates/betterlite-python/src/model_info/reload.rs
+    - crates/betterlite-python/src/model_info/state.rs
+    - crates/betterlite-python/src/model_info/state/tests.rs
     - tools/oracle/cases/public/hub-composition/**
     - tools/oracle/cases/public/model-hub/**
     - tools/oracle/cases/public/resource-hubs/**
@@ -187,7 +258,9 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L823-L844
     why: B868's exact public set contains the three known facet paths, not a /public/v1 wildcard.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L481-L566
-    why: Catalog prerequisite context, owned by B193/B194, explaining which finalized live mapping the route must return.
+    why: _finalize_model_cost_map and adopt_model_cost_map, the finalized litellm.model_cost the route returns.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3317-L3426
+    why: register_model merges every runtime registration into that same litellm.model_cost.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2870-L2911
     why: B839 saves before publishing useful_links; the public reader must observe that same live value.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/health_check_latest.py#L82-L100
@@ -292,14 +365,14 @@ deviations:
     why: Reporting LiteLLM's package version as the native server's version would be false; the compatibility pin remains separate from executable versioning.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L378-L382
 out_of_scope:
-  - "public_endpoints.py L48-L66 and L101-L210: B3190 owns provider/endpoint records, metadata, _clean_display_name, _build_endpoints and _load_endpoints; get_supported_providers, get_provider_fields and get_supported_endpoints also remain B3190. Its data fragments are B3180-B3189. B8676/B8681 already own the provider mount and must be reconciled by the architect."
-  - "public_endpoints.py L69-L94 and L268-L359: B3194 owns _PluginRow's properties, _PluginTableActions.find_many, _plugin_table, get_agents, get_mcp_servers and public_skill_hub; only their production adapter composition and HTTP cases are here."
-  - "public_endpoints.py L216-L265: B3193 owns public_model_hub; it also owns every function/protocol in public_v1/model_hub.py and the exports/prefix in both public_endpoints/__init__.py and public_v1/__init__.py."
+  - "public_endpoints.py L48-L66 and L101-L210: B3190 owns provider/endpoint records, metadata, _clean_display_name, _build_endpoints and _load_endpoints; get_supported_providers, get_provider_fields and get_supported_endpoints also remain B3190. Its data fragments are B3180-B3189. B8676/B8681 already own the provider mount, so this task never mounts provider routes."
+  - "public_endpoints.py L69-L94 and L268-L359: B3194 owns _PluginRow's properties, _PluginTableActions.find_many, _plugin_table, get_agents, get_mcp_servers and public_skill_hub; their production adapter composition, the HTTP cases and the live public_mcp_servers read in mcp_hub are here."
+  - "public_endpoints.py L216-L265: B3193 owns public_model_hub; it also owns every function/protocol in public_v1/model_hub.py and the exports/prefix in both public_endpoints/__init__.py and public_v1/__init__.py. Only the per-request router source in ModelHubState is changed here."
   - "public_endpoints.py L422-L449 and L495-L572: B3192 owns get_complexity_scorer_defaults, get_public_fuse_presets, _load_bundled_autorouter_presets, _fetch_remote_autorouter_presets, _resolve_autorouter_presets, _AutoRouterPresetsCache, get_autorouter_presets and get_public_autorouter_presets."
   - "public_endpoints.py L593-L639: B3191 owns get_agent_fields and its agent credential projection; B8647 owns its existing mount and HTTP coverage."
   - "types/proxy/public_endpoints/public_endpoints.py: B3190 owns ProviderCredentialField, ProviderCreateInfo, EndpointProvider, SupportedEndpoint and SupportedEndpointsResponse; B3191 owns AgentCredentialField and AgentCreateInfo; B3192 owns AutoRouterPresetTiers, AutoRouterPresetConfig, AutoRouterPresetRecord and ComplexityScorerDefaults. B7947 owns the separate Python exports. Only the native PublicModelHubInfo is added here."
-  - B9300 owns the get_blog_posts.py feed functions and production BlogPostsResponse, and B10163 owns parse_rss_to_posts, BlogPost and RSS decoding in public_endpoints::blog_feed_parser; B10009 owns the public_discovery settings and their defaults; B193/B194 own catalog loading, finalization, serialization retention and adoption, which must be corrected before this task runs.
-  - B8610 owns the shared server inputs, B10082 the aggregate mount calls, B8611 router views, B8612 agent read-through, B9997 the MCP registry in shared.mcp_registry, B8647 the live public-agent holder, B8380 settings snapshots and B839 model/link writes; this task implements only the adapters into the already owned handlers.
+  - B9300 owns the get_blog_posts.py feed functions and production BlogPostsResponse, and B10163 owns parse_rss_to_posts, BlogPost and RSS decoding in public_endpoints::blog_feed_parser; B10009 owns the public_discovery settings and their defaults; B193/B194 own catalog loading and adoption, and this task only moves the existing finalize function down to betterlite-models and applies it on read.
+  - B8610 owns the shared server inputs, B10082 the aggregate mount calls, B8611 router views, B8612 agent read-through, B9997 the MCP registry in shared.mcp_registry, B8647 the live public-agent holder, B8380 settings snapshots and B839 model/link writes; besides the adapters, this task changes only the mount call, the three live reads and the moved finalize the description names.
   - The import of EnterpriseProxyConfig.get_custom_docs_description has no open-source implementation and is not built; the reachable exception fallback is custom_docs_description null.
 pitfalls:
   - A v1 path in B868's public set still executes user_api_key_auth, so moving it wholly outside auth silently bypasses custom auth.
@@ -311,5 +384,5 @@ pitfalls:
   - "The skill form sends no request for a skill whose state did not change, so a transcript that toggles one skill on and one off sends exactly two writes."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2400
   max_new_expects: 0
