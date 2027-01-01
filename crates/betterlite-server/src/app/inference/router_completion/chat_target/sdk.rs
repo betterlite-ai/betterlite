@@ -1,7 +1,6 @@
 use std::sync::PoisonError;
 use std::time::Instant;
 
-use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
@@ -30,7 +29,8 @@ use crate::app::inference::completion_target::targets::{
 use crate::app::inference::router_completion::deadlines::{
     bounded_calls, ordinary_timeout, seconds,
 };
-use crate::app::inference::router_completion::identity::STARTUP_INDEX;
+use crate::app::inference::router_completion::identity::aws::strip_loaded_auth;
+use crate::app::inference::router_completion::identity::{STARTUP_INDEX, position};
 
 struct Prepared<'call>(Option<&'call LoggingHandle>);
 
@@ -136,10 +136,9 @@ impl ChatTarget {
         let deployment = self.pick(&request)?;
         let started = Instant::now();
         let calls = bounded_calls(self, &deployment, &request).await?;
+        let startup = position(&request);
         request.shift_remove(STARTUP_INDEX);
-        if calls.attempt.bedrock.is_some() {
-            request.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
-        }
+        strip_loaded_auth(&calls, startup, &mut request);
         let usage = calls.executor.mock.usage;
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));

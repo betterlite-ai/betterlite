@@ -1,3 +1,4 @@
+pub(super) mod aws;
 pub(super) mod catalog;
 pub(super) mod r#override;
 
@@ -27,7 +28,6 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_server_management::model_ptu_pricing::zeroed::write_ptu_pricing;
 use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
-use secrecy::SecretString;
 use serde_json::Number;
 use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
@@ -231,12 +231,7 @@ fn provider_settings(
         let position = index.filter(|_| shared.owns_bedrock);
         let aws = shared.anthropic.bedrock.as_ref();
         let key = position.map_or_else(|| aws?.ids.last(), |slot| aws?.ids.get(slot));
-        let secret = |name| text(request, name).map(SecretString::from);
-        let keys = AttemptKeys {
-            access_key_id: secret("aws_access_key_id"),
-            secret_access_key: secret("aws_secret_access_key"),
-            session_token: secret("aws_session_token"),
-        };
+        let keys = aws::attempt_keys(request, row);
         return (None, key.cloned().map(|found| (found, keys)));
     }
     let Ok(Provider::Legacy(_)) = provider else {

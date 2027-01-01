@@ -1,3 +1,4 @@
+use super::credentials::attempt_settings;
 use super::gateway::{classified, malformed, unavailable};
 use super::runtime::{call_values, regions, signing_settings};
 use super::transform::{Environment, Inputs};
@@ -131,11 +132,12 @@ impl RerankTransport for Buffered {
 #[rustfmt::skip]
 pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
-    let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let loaded = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let (aws, _) = attempt_settings(loaded, input.chat, input.deployment)?;
     let sources=runtime.sources; let now=(sources.now)();
     let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
-        credentials: &Identity(&runtime.credentials, aws, input.deployment), signer: &gateway, factory: &gateway,
+        credentials: &Identity(&runtime.credentials, &aws, input.deployment), signer: &gateway, factory: &gateway,
         supplied_buffered: None, supplied_stream: None, ids: Arc::new(sources),
         clock: sources.clock,
         redactor: &shared.redactor, betas: &betas, now,
@@ -185,7 +187,9 @@ fn call_input<'request>(input:&'request Inputs<'_>, settings:ConverseSettings<'r
     let mut params:Object=convert(&call.metadata)?;
     params.insert("custom_prompt_dict".to_owned(), convert(&call.prompts)?);
     let mut optional_params=call.optional.clone();
-    if let Some(region)=&aws.region_name{optional_params.insert("aws_region_name".to_owned(),convert(region)?);}
+    // _get_aws_region_name reads the attempt's own region before any environment fallback
+    let (routed, _) = attempt_settings(aws, input.chat, input.deployment)?;
+    if let Some(region)=&routed.region_name{optional_params.insert("aws_region_name".to_owned(),convert(region)?);}
     Ok(ConverseCall {
         model: &call.model, messages,
         optional_params, litellm_params: params,
