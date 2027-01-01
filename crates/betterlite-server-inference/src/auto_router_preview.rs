@@ -5,6 +5,7 @@ use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_server_base::json_body::BodyError;
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, text};
 use serde::Deserialize;
+use std::fmt;
 
 use crate::router_preview_validation::{self, error::PreviewError};
 
@@ -29,7 +30,6 @@ struct Input {
     team_id: Option<String>,
 }
 
-#[derive(Debug)]
 pub struct Request {
     pub body: JsonObject,
     pub config: JsonObject,
@@ -37,6 +37,12 @@ pub struct Request {
     pub default_model: Option<String>,
     pub saved_model_id: Option<String>,
     pub team_id: Option<String>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Request").finish_non_exhaustive()
+    }
 }
 
 impl Request {

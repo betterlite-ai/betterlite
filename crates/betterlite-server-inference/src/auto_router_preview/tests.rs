@@ -60,6 +60,8 @@ mod limits {
         assert!(custom.config.is_empty());
         body.push(b' ');
         assert!(matches!(route_probe(&body), Err(PreviewError::TooLarge)));
+        let secret = route_probe(br#"{"prompt":"hi","complexity_router_config":{"tiers":{"SIMPLE":{"model_name":"small","litellm_params":{"api_key":"sentinel"}}}}}"#).unwrap();
+        assert!(!format!("{secret:?}").contains("sentinel"));
         route_probe(br#"{"prompt":"hi"}"#).unwrap_err();
         route_probe(
             br#"{"prompt":"hi","complexity_router_config":{"semantic_keyword_matching":true}}"#,
