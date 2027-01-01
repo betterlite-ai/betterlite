@@ -611,6 +611,7 @@ async fn legacy_state(source: &str, environment: &BTreeMap<String, String>) -> A
         environment.clone(),
     )
     .unwrap();
+    *memory.live_secrets.environment.try_lock().unwrap() = environment.clone();
     memory.legacy_providers = Arc::new(
         LegacyProviders::load(
             &loaded.config,
