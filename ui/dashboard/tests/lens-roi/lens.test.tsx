@@ -87,7 +87,11 @@ const failBillingEdit = async (user: ReturnType<typeof userEvent.setup>, confirm
     () => jsonReply(registered),
     () => jsonReply({ lenses: [], workers: confirmed, tracing_enabled: false }),
   );
-  const sent = stubProxy((request) => (request.method === "PUT" ? failure(REVOKED, 409) : answer(request)));
+  const sent = stubProxy((request) => {
+    if (request.method === "PUT") return failure(REVOKED, 409);
+    if (request.path.startsWith("/key/list")) return jsonReply({ keys: [], total_pages: 0 });
+    return answer(request);
+  });
   const changed = vi.fn();
   const view = renderWithProviders(
     <WorkerSetup accessToken={SESSION} workers={[seededWorker]} onClose={vi.fn()} onChanged={changed} />,
