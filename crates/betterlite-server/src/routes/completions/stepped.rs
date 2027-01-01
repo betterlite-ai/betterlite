@@ -38,7 +38,6 @@ use crate::routes::chat::provider_fields::provider_body;
 use crate::server::chat_setup::provider_call::{chat_error, posted_error};
 use crate::utility_routes::metadata::MetadataState;
 
-use self::header_order::encode_fields;
 use super::bridge::{MISMATCHED, chat_bridge};
 use super::cached::cached_call;
 use super::error::{chat_call_failure, chat_reply, internal_failure, render, request_failure};
@@ -116,7 +115,7 @@ async fn routed_completion(
     let drop_params = deployment.global_drop_params || call_drop;
     // Intake controls travel with the request but are outside the text endpoint's parameter list.
     let intake = ["ttl", "drop_params"].map(|key| fields.remove_entry(key));
-    let encoded = match encode_fields(request.body, fields) {
+    let encoded = match header_order::encode_fields(request.body, fields) {
         Ok(encoded) => encoded,
         Err(error) => return internal_failure(&error.to_string(), &call_id, include),
     };
@@ -231,10 +230,9 @@ async fn prepare(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, TextCompletionFailure> {
     let failure = |error| chat_call_failure(chat_error(error), calls, &call.deployment);
-    let input = call_input(calls, call)?;
     let mut chat = Box::new(ChatOperation {
         model: deployment.model.clone(),
-        request: merged_request(&call.deployment, &input),
+        request: merged_request(&call.deployment, &call_input(calls, call)?),
         control: ControlOptions::default(),
     });
     if let Provider::Azure(adapter) = provider {
@@ -275,7 +273,6 @@ async fn openai_operation(
     paths: &[String],
 ) -> Result<OperationRequest, OperationError> {
     let request = &mut chat.request;
-    // prepare rebuilds the request through serde, and the text headers never serialize
     let text = request.text_headers.take();
     let live = calls.execution.model_cost.load();
     let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
@@ -301,6 +298,5 @@ async fn openai_operation(
         ChatCallMode::Streamed => OperationRequest::Stream(chat),
     })
 }
-
 mod header_order;
 mod tests;
