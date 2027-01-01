@@ -1,5 +1,6 @@
 mod assistants;
 mod attempt_executor;
+pub(crate) mod audio_executors;
 mod batch_calls;
 pub mod batch_cancel;
 pub mod batch_create;
@@ -49,6 +50,7 @@ use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
 use self::attempt_executor::attempt_executors;
+use self::audio_executors::{AudioExecutor, audio_executors, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
 use self::ports::{CallPorts, call_ports};
 use self::realtime_executors::realtime_executors;
@@ -81,6 +83,7 @@ pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 #[derive(Clone)]
 pub struct RouterCalls {
+    pub(crate) audio: Arc<AudioExecutor>,
     pub(crate) batch: Arc<RouterBatchCalls>,
     pub(crate) completion: Arc<RouterCompletion>,
     pub(crate) containers: Arc<dyn ContainerSdk>,
@@ -154,6 +157,9 @@ fn assemble(
     unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
+    let picker = Arc::new(chat_target(state, seam));
+    let (audio, media) = audio_executors(state, seam, picker)?;
+    unwrapped.extend(media);
     let attempts = attempt_logging(state, seam)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
@@ -169,6 +175,7 @@ fn assemble(
     let semantic = single_calls(&ports, cache)?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
+        audio,
         batch: Arc::new(batch),
         completion: Arc::new(assembled.completion),
         containers,
@@ -241,7 +248,7 @@ fn single_calls(
     executors: CallExecutors,
 ) -> Result<Arc<RouterSingleCalls>, RouterCallsError> {
     let calls = RouterSingleCalls::new(
-        ports.generic.completion.clone(),
+        for_single_calls(&ports.generic.completion),
         Arc::new(BlockingFallbacksAdapter {
             source: Arc::clone(&ports.source),
             config: Arc::clone(&ports.fallbacks),
