@@ -1,0 +1,6 @@
+task: B10423
+deviations:
+  - what: The complexity router's tier health probes stop at the caller's deadline, litellm_settings.request_timeout from the moment the hook starts, where LiteLLM gathers the probes with no deadline.
+    why: B352's placement gates take the caller's remaining deadline, and RouterCompletion's selection has no per-call deadline of its own before the attempt, so the proxy's request timeout bounds the probes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L3799-L3801
+kept_bugs: []
