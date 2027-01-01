@@ -337,3 +337,23 @@ async fn live_nova_the_module_key_and_a_deployment_base_read_nothing() {
     assert_eq!(url, "https://upstream.example/chat/completions");
     assert_eq!(authorization, "Bearer module-nova-key");
 }
+
+// the row's endpoint stays with its own call, so a later call on the same deployment that drops it reads BEDROCK_MANTLE_API_BASE
+#[tokio::test]
+async fn converse_like_mantle_endpoint_stays_per_call() {
+    let model = "converse_like/mantle/anthropic.claude-mythos-preview";
+    let mut live = live_deployment(model, NAMED_REGION, None, &[]);
+    live.answer(BEDROCK_MANTLE_API_BASE, "https://reader-mantle.example");
+    live.answer(AWS_BEARER_TOKEN_BEDROCK, "vault-aws-bearer");
+    live.route(None, Some("https://row-mantle.example/v1"), &[]);
+    let (first, _) = signed(&mut live, BedrockChat::Runtime).await;
+    let dropped = ["aws_bedrock_runtime_endpoint"];
+    live.route(None, Some("https://row-mantle.example/v1"), &dropped);
+    let (second, _) = signed(&mut live, BedrockChat::Runtime).await;
+    assert_eq!(first, "https://row-mantle.example/v1/anthropic/v1/messages");
+    assert_eq!(
+        second,
+        "https://reader-mantle.example/anthropic/v1/messages"
+    );
+    assert!(live.inputs.api_base.is_empty());
+}

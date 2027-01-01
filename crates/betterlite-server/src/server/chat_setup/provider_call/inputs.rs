@@ -1,3 +1,4 @@
+use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
@@ -9,7 +10,6 @@ use http::HeaderMap;
 use std::{sync::PoisonError, time::Duration};
 
 use super::{CallAttempt, CallError, Runtimes, answer_chat, chat_mocks_resolve, provider_chat};
-use crate::routes::completions::streaming::attempt_environment;
 
 // OPENAI_SYSTEM_MESSAGES_FIRST_PROVIDERS; azure_text shares the Azure chat adapter, yet LiteLLM keeps its prompt in the sent order
 const SYSTEM_FIRST_PROVIDERS: [&str; 2] = ["openai", "azure"];
@@ -45,7 +45,8 @@ impl Runtimes<'_> {
             return inputs;
         };
         inputs.additional_drop_params.clone_from(&signing.dropped);
-        inputs.aws_environment = Some(attempt_environment(signing));
+        let environment = inputs.aws_environment.insert(AwsEnvironment::default());
+        environment.attempt_keys = Some(signing.clone());
         inputs
     }
 }

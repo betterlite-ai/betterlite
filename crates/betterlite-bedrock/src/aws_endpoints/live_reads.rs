@@ -55,6 +55,8 @@ pub struct AttemptKeys {
     pub runtime_endpoint: Option<String>,
     pub dropped: Vec<String>,
     pub resolved: Option<AwsSettings>,
+    pub routed: bool,
+    pub mantle_base: Option<String>,
 }
 
 // the message names the variable and never a value the manager or the environment answered

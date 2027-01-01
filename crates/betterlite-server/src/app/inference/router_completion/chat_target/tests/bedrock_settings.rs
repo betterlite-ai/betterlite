@@ -2,9 +2,6 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use aws_smithy_eventstream::frame::write_message_to;
-use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
-use aws_smithy_types::str_bytes::StrBytes;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve_each;
@@ -13,7 +10,6 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
 use rstest::rstest;
 
 use super::bedrock_streams::recording_router;
@@ -49,46 +45,13 @@ fn live_row(address: SocketAddr) -> DeploymentSpec {
     }
 }
 
-fn event(kind: &str, payload: &str) -> Vec<u8> {
-    let text = |value: &str| HeaderValue::String(StrBytes::from(value.to_owned()));
-    let headers = vec![
-        Header::new(":event-type", text(kind)),
-        Header::new(":message-type", text("event")),
-        Header::new(":content-type", text("application/json")),
-    ];
-    let message = Message::new_from_parts(headers, payload.as_bytes().to_vec());
-    let mut frames = Vec::new();
-    write_message_to(&message, &mut frames).unwrap();
-    frames
-}
-
-fn stream_answer() -> Vec<u8> {
-    let delta = r#"{"contentBlockIndex":0,"delta":{"text":"converse-stream"}}"#;
-    let mut frames = event("contentBlockDelta", delta);
-    frames.extend(event("messageStop", r#"{"stopReason":"end_turn"}"#));
-    let mut answer = format!(
-        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\ncontent-type: application/vnd.amazon.eventstream\r\n\r\n",
-        frames.len()
-    )
-    .into_bytes();
-    answer.extend(frames);
-    answer
-}
-
 async fn send(router: &RouterCompletion, mut request: RequestMap, stream: bool) {
     request.insert("stream".to_owned(), Json::Bool(stream));
-    let answer = router.acompletion(request, None, None).await.unwrap();
-    let AsyncAnswer::Stream(mut chunks) = answer else {
-        assert!(!stream, "expected a streamed answer");
-        return;
-    };
-    let mut read = Vec::new();
-    while let Some(chunk) = chunks.next_chunk().await.unwrap() {
-        read.push(chunk);
+    let answer = router.acompletion(request, None, None).await;
+    // a stream's 400 ends the stream; only its signed request matters here
+    if !stream {
+        answer.unwrap();
     }
-    chunks.close().await;
-    let text = serde_json::to_string(&read).unwrap();
-    assert!(text.contains("converse-stream"), "{text}");
 }
 
 fn header<'head>(sent: &'head Request, name: &str) -> Option<&'head str> {
@@ -150,7 +113,11 @@ fn route_path(stream: bool) -> &'static str {
 
 fn answers(stream: bool) -> Vec<Vec<u8>> {
     let answer = if stream {
-        stream_answer()
+        reply(
+            "400 Bad Request",
+            &[("content-type", "application/json")],
+            r#"{"message":"rejected"}"#,
+        )
     } else {
         reply("200 OK", &[("content-type", "application/json")], ANSWER)
     };

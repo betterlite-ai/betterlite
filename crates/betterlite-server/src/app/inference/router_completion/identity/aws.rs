@@ -6,7 +6,6 @@ use betterlite_router::model_group_info::{error::GroupInfoError, fields::text_li
 use secrecy::SecretString;
 use thiserror::Error;
 
-// each message names the field and never its value, since the field can hold a secret
 #[derive(Debug, Error)]
 pub(in crate::app::inference::router_completion) enum AwsParameterError {
     #[error("{field} must be a string")]
@@ -72,5 +71,7 @@ pub(super) fn attempt_keys(
         runtime_endpoint: merged.text("aws_bedrock_runtime_endpoint")?,
         dropped: merged.dropped,
         resolved: None,
+        routed: true,
+        mantle_base: None,
     })
 }

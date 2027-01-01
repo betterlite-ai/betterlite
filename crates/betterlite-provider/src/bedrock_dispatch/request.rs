@@ -41,7 +41,8 @@ pub(super) fn plan_request(
 
 #[rustfmt::skip]
 pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream: bool, provider: BedrockChat, ) -> Result<Call, OperationError> {
-    let plan = plan_request(chat, deployment)?;
+    let mut plan = plan_request(chat, deployment)?;
+    plan.api_base = plan.api_base.or_else(|| deployment.aws_environment.as_ref()?.attempt_keys.as_ref()?.mantle_base.clone());
     let mut optional = plan.request_params.clone();
     let headers = merged_headers(&mut optional, &plan.model)?;
     let prompts = optional
@@ -169,20 +170,19 @@ pub(super) fn merged_settings(
     let mut settings = runtime.settings.deployments.get(index)?.clone();
     let targets = runtime.settings.embedding_targets.get(index);
     settings.region_name = targets.and_then(|(region, _)| region.clone());
-    let Some(attempt) = keys.cloned() else {
-        return Some(settings);
-    };
-    settings.access_key_id = attempt.access_key_id.or(settings.access_key_id);
-    settings.secret_access_key = attempt.secret_access_key.or(settings.secret_access_key);
-    settings.session_token = attempt.session_token.or(settings.session_token);
-    settings.region_name = attempt.region_name.or(settings.region_name);
-    settings.session_name = attempt.session_name.or(settings.session_name);
-    settings.profile_name = attempt.profile_name.or(settings.profile_name);
-    settings.role_name = attempt.role_name.or(settings.role_name);
-    settings.web_identity_token = attempt.web_identity_token.or(settings.web_identity_token);
-    settings.external_id = attempt.external_id.or(settings.external_id);
-    settings.session_tags = attempt.session_tags.or(settings.session_tags);
-    settings.sts_endpoint = attempt.sts_endpoint.or(settings.sts_endpoint);
+    if let Some(attempt) = keys.cloned() {
+        settings.access_key_id = attempt.access_key_id.or(settings.access_key_id);
+        settings.secret_access_key = attempt.secret_access_key.or(settings.secret_access_key);
+        settings.session_token = attempt.session_token.or(settings.session_token);
+        settings.region_name = attempt.region_name.or(settings.region_name);
+        settings.session_name = attempt.session_name.or(settings.session_name);
+        settings.profile_name = attempt.profile_name.or(settings.profile_name);
+        settings.role_name = attempt.role_name.or(settings.role_name);
+        settings.web_identity_token = attempt.web_identity_token.or(settings.web_identity_token);
+        settings.external_id = attempt.external_id.or(settings.external_id);
+        settings.session_tags = attempt.session_tags.or(settings.session_tags);
+        settings.sts_endpoint = attempt.sts_endpoint.or(settings.sts_endpoint);
+    }
     Some(settings)
 }
 

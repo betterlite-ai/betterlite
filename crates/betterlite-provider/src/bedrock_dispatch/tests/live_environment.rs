@@ -73,6 +73,8 @@ impl Live {
             runtime_endpoint: endpoint.map(str::to_owned),
             dropped: dropped.iter().map(|name| (*name).to_owned()).collect(),
             resolved: None,
+            routed: true,
+            mantle_base: None,
         };
         self.inputs.aws_environment = Some(AwsEnvironment {
             region_name: None,
@@ -512,17 +514,12 @@ async fn converse_like_chat_completions_region() {
     );
 }
 
-// the effective drop list leaves the startup row's session token out of the keys a call without router keys signs with
-#[rstest]
-#[case::dropped(r#""additional_drop_params":["aws_session_token"]"#, None)]
-#[case::kept(r#""max_tokens":5"#, Some("row-token"))]
-#[tokio::test]
-async fn startup_drop_skips_session_token(#[case] fields: &str, #[case] token: Option<&str>) {
-    let keys = "      aws_access_key_id: row-access\n      aws_secret_access_key: row-key\n      aws_session_token: row-token\n";
-    let params = format!("{NAMED_REGION}{keys}");
-    let mut live = live_deployment("converse/test", &params, None, &[]);
-    live.inputs.api_base = String::new();
-    stage_fields(&mut live, fields).await;
+const DROP_TOKEN: &str = r#""additional_drop_params":["aws_session_token"]"#;
+const KEEP_TOKEN: &str = r#""max_tokens":5"#;
+
+// stages and signs one call that sends these fields, and answers the session token it signed with
+async fn signed_token(live: &mut Live, fields: &str) -> Option<String> {
+    stage_fields(live, fields).await;
     let prepared = prepare(&live.inputs, false);
     let (_, headers, _) = signed_call(&live.inputs, prepared).await;
     let authorization = headers.get("authorization").unwrap().to_str().unwrap();
@@ -531,5 +528,27 @@ async fn startup_drop_skips_session_token(#[case] fields: &str, #[case] token: O
         "{authorization}"
     );
     let sent = headers.get("x-amz-security-token");
-    assert_eq!(sent.map(|value| value.to_str().unwrap()), token);
+    sent.map(|value| value.to_str().unwrap().to_owned())
+}
+
+// every stage rebuilds the startup row's keys from its own drop list, so two calls on one deployment sign in either order
+#[rstest]
+#[case::drop_then_keep(DROP_TOKEN, KEEP_TOKEN, None, Some("row-token"))]
+#[case::keep_then_drop(KEEP_TOKEN, DROP_TOKEN, Some("row-token"), None)]
+#[tokio::test]
+async fn startup_drop_skips_session_token(
+    #[case] first: &str,
+    #[case] second: &str,
+    #[case] first_token: Option<&str>,
+    #[case] second_token: Option<&str>,
+) {
+    let keys = "      aws_access_key_id: row-access\n      aws_secret_access_key: row-key\n      aws_session_token: row-token\n";
+    let params = format!("{NAMED_REGION}{keys}");
+    let mut live = live_deployment("converse/test", &params, None, &[]);
+    live.inputs.api_base = String::new();
+    assert_eq!(signed_token(&mut live, first).await.as_deref(), first_token);
+    assert_eq!(
+        signed_token(&mut live, second).await.as_deref(),
+        second_token
+    );
 }

@@ -1,7 +1,6 @@
 use super::BedrockChat;
 use super::gateway::provider_error;
 use super::request::{drop_field, merged_settings, plan_request};
-use super::selection;
 use crate::bedrock_dispatch_contract::BedrockPlanRequest;
 use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::deployment::Deployment;
@@ -37,23 +36,18 @@ pub(super) async fn stage(
     let mut environment = read_in_order(&plan, &deployment.model)
         .await
         .map_err(|error| provider_error(500, error))?;
-    let mantle_base = plan.route == BedrockRoute::Mantle && deployment.api_base.is_empty();
-    match plan.trusted {
-        Some(endpoint) if mantle_base => deployment.api_base = endpoint,
-        Some(endpoint) => environment.runtime_endpoint = Some(endpoint),
-        None => {}
-    }
+    environment.runtime_endpoint = plan.trusted.clone().or(environment.runtime_endpoint);
     let seeded = deployment.aws_environment.take();
     environment.attempt_keys = seeded.and_then(|attempt| attempt.attempt_keys);
-    let startup = environment.attempt_keys.is_none();
     let keys = environment.attempt_keys.get_or_insert_default();
-    if startup {
+    if !keys.routed {
         keys.access_key_id.clone_from(&plan.settings.access_key_id);
         keys.secret_access_key
             .clone_from(&plan.settings.secret_access_key);
         keys.session_token.clone_from(&plan.settings.session_token);
     }
     keys.resolved = Some(plan.settings);
+    keys.mantle_base = plan.trusted.filter(|_| plan.mantle_base);
     deployment.aws_environment = Some(environment);
     Ok(())
 }
@@ -102,7 +96,7 @@ struct StagePlan {
     reads: Vec<AwsRead>,
     trusted: Option<String>,
     settings: AwsSettings,
-    route: BedrockRoute,
+    mantle_base: bool,
     request: BedrockPlanRequest,
     mantle: bool,
     session_region: Option<String>,
@@ -116,7 +110,7 @@ fn stage_plan(
     let (shared, runtime, index) = deployment.bedrock().ok()?;
     let staged = deployment.aws_environment.as_ref();
     let keys = staged.and_then(|read| read.attempt_keys.as_ref());
-    let mut settings = merged_settings(runtime, index, keys)?;
+    let mut settings = merged_settings(runtime, index, keys.filter(|attempt| attempt.routed))?;
     let (route, planned) = routed_plan(request, deployment)?;
     let seeded = keys.into_iter().flat_map(|attempt| &attempt.dropped);
     let mut dropped = false;
@@ -141,7 +135,7 @@ fn stage_plan(
         reads,
         trusted,
         settings,
-        route,
+        mantle_base: route == BedrockRoute::Mantle && deployment.api_base.is_empty(),
         request: planned,
         mantle,
         session_region: runtime.endpoints.session_region.clone(),
@@ -158,7 +152,7 @@ fn routed_plan(
         return None;
     };
     let mut plan = plan_request(chat, deployment).ok()?;
-    selection::catalog_entries(&shared.map.entries, &mut plan).ok()?;
+    super::selection::catalog_entries(&shared.map.entries, &mut plan).ok()?;
     let owned = runtime.policy.is_some();
     let selector = ModelRouteSelector::new(&plan.price_map, &plan.converse_models, owned).ok()?;
     let drops = plan.additional_drop_params.as_slice();
@@ -176,12 +170,10 @@ fn routed_plan(
     plan.aws_region_name = if route == BedrockRoute::ChatCompletions {
         split_bedrock_region_path(&plan.model).0
     } else {
-        let normalized = without_bedrock_route_prefix(&plan.model);
-        let (region, _) =
-            split_region_prefix(normalized.strip_prefix("bedrock/").unwrap_or(&normalized));
-        region
-            .filter(|_| converse && plan.model_id.is_none())
-            .map(str::to_owned)
+        let name = without_bedrock_route_prefix(&plan.model);
+        let (region, _) = split_region_prefix(name.strip_prefix("bedrock/").unwrap_or(&name));
+        let bare = converse && plan.model_id.is_none();
+        region.filter(|_| bare).map(str::to_owned)
     };
     Some((route, plan))
 }
