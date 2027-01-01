@@ -1,6 +1,6 @@
 #![cfg(test)]
-
-// the attempt step's tests sit beside its file, under the name the task's check filters on
+#[path = "attempt_executor/read_tests.rs"]
+mod attempt_executor_read_cases;
 #[path = "attempt_executor/tests.rs"]
 mod attempt_executor_logging_in_the_list;
 #[path = "audio_executors/tests.rs"]

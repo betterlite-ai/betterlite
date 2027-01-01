@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_core::api::responses_write_http::service::ClientSource as WriteClientSource;
 use betterlite_core::api::responses_write_http::service::SharedSession;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
@@ -23,6 +24,7 @@ use betterlite_openai::api::responses_shapes::DeleteResponseResult;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use chrono::Utc;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -30,6 +32,7 @@ use std::collections::BTreeMap;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
+use crate::api::responses_read_routes::error::denial_response;
 use crate::app::inference::router_calls::router_calls;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
@@ -64,6 +67,8 @@ pub(crate) struct ProviderRequest<'call> {
     pub(crate) operation: ProviderOperation,
     pub(crate) data: JsonMap,
     pub(crate) logging: &'call mut LoggingState,
+    // the request's own logging object, which the read's update is written to before the provider call
+    pub(crate) handle: Option<&'call LoggingHandle>,
     // the router's litellm_metadata, whose model_info.id the retrieved response's id is re-encoded with
     pub(crate) litellm_metadata: Option<IndexMap<String, Json>>,
 }
@@ -133,6 +138,18 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
         auth: &UserAPIKeyAuth,
         logging: LoggingState,
     ) -> Result<ProviderOutcome, Box<Response>>;
+
+    // the id security denial is raised in async_pre_call_hook, after the request's logging object exists, so the route's failure step runs on it
+    async fn denied(
+        &self,
+        error: ResponsesIdSecurityError,
+        data: JsonMap,
+        _auth: &UserAPIKeyAuth,
+        _logging: LoggingState,
+    ) -> Response {
+        let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
+        denial_response(error.to_string(), error.status_code(), call_id)
+    }
 }
 
 pub(crate) struct ProxiedSource {

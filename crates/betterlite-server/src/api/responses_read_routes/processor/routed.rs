@@ -5,6 +5,7 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_logging::logging_failure::FailureClock as _;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
@@ -63,6 +64,19 @@ impl ResponsesProcessor for ServerProcessor {
                 Err(Box::new(self.failed(failure, data, auth, &shared).await))
             }
         }
+    }
+
+    async fn denied(
+        &self,
+        error: ResponsesIdSecurityError,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+        logging: LoggingState,
+    ) -> Response {
+        let shared = Arc::new(Mutex::new(logging));
+        let failure =
+            LlmApiFailure::from((error.status_code(), JsonValue::String(error.to_string())));
+        self.failed(failure, data, auth, &shared).await
     }
 }
 

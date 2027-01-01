@@ -1,7 +1,6 @@
 mod moderation;
 pub(crate) mod route;
 
-use std::mem;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -21,7 +20,6 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, IdSource as _, WrapperClock as _};
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_container::stack::init;
@@ -195,15 +193,13 @@ impl GenericCallExecutor for ReadExecutor {
         let start = self.parts.runtime.now();
         let deployment = self.parts.deployment(&request.args)?;
         let data = converted::<_, JsonMap>(&request.args).map_err(GenericError::from)?;
+        // the provider call runs on its own state; the read's update reaches the request's object through the handle before it
         let mut logging = self.parts.logging(&request)?;
-        // function_setup reuses a passed litellm_logging_obj, so the provider call runs on the handle's state; nothing fails between the two swaps
-        if let Some(handle) = &request.logging {
-            logging = swapped(handle, logging)?;
-        }
         let provider = ProviderRequest {
             operation: self.operation,
             data,
             logging: &mut logging,
+            handle: request.logging.as_ref(),
             litellm_metadata: match request.args.get("litellm_metadata") {
                 Some(Json::Object(metadata)) => Some(metadata.clone()),
                 Some(
@@ -213,9 +209,6 @@ impl GenericCallExecutor for ReadExecutor {
             },
         };
         let reply = self.reads.call(provider, &deployment).await;
-        if let Some(handle) = &request.logging {
-            let _placeholder = swapped(handle, logging)?;
-        }
         let (body, additional_headers) = reply.map_err(|failure| failed(*failure))?;
         let converted_body = match body {
             ProviderBody::Response(response) => converted(&*response),
@@ -231,14 +224,6 @@ impl GenericCallExecutor for ReadExecutor {
         };
         Ok(self.parts.answered(answer).await)
     }
-}
-
-fn swapped(handle: &LoggingHandle, state: LoggingState) -> Result<LoggingState, GenericError> {
-    let mut held = handle
-        .state
-        .lock()
-        .map_err(|poisoned| GenericError::from(plain_error(&poisoned.to_string())))?;
-    Ok(mem::replace(&mut *held, state))
 }
 
 // the router sees the provider's exception with its class, so a class-specific retry policy applies

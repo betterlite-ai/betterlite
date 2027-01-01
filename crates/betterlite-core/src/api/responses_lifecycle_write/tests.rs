@@ -566,3 +566,42 @@ async fn lifecycle_write_context(
     assert_eq!(cancel_wire.requests().len(), 1);
     assert_eq!(cancel_wire.requests()[0].method, Method::POST);
 }
+
+// the synchronous update writes the decoded id and provider on the given state, sends nothing, and refuses a call with no provider before writing
+#[rstest]
+#[case::delete(LifecycleOperation::Delete)]
+#[case::cancel(LifecycleOperation::Cancel)]
+fn update_call_logging_writes_the_state_and_sends_nothing(#[case] operation: LifecycleOperation) {
+    let settings = credentials();
+    let config = openai_config(&settings);
+    let wire = Wire::returning(200, DELETED);
+    let source = Source::new(wire.clone());
+    let service = writing(&config, &source, configured(&[]));
+    let mut call = configured_call(operation, "resp_a");
+    call.custom_llm_provider = Some(String::from("openai"));
+    call.params.litellm_call_id = Some(String::from("call-a"));
+    let mut state = logging_state("gpt-5", "call-1");
+    service
+        .update_call_logging(&call, &mut state)
+        .expect("openai is supported");
+    assert_eq!(
+        state.optional_params.get("response_id"),
+        Some(&Json::Text(String::from("resp_a")))
+    );
+    assert_eq!(
+        state.litellm_params.get("litellm_call_id"),
+        Some(&Json::Text(String::from("call-a")))
+    );
+    assert!(wire.requests().is_empty());
+
+    let mut bare = logging_state("gpt-5", "call-1");
+    let missing = configured_call(operation, "resp_a");
+    let refused = service
+        .update_call_logging(&missing, &mut bare)
+        .expect_err("the provider is missing");
+    assert!(matches!(
+        refused.error,
+        LifecycleWriteError::MissingProvider
+    ));
+    assert!(bare.optional_params.is_empty());
+}

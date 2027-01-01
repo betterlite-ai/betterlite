@@ -23,7 +23,8 @@ use super::call_plan::{
 use super::error::{LifecycleError, LifecycleFailure};
 use super::executor::{ReadRequest, ResponsesReadExecutor};
 use super::input::{
-    ReadExtras, ReadIdentity, ResponsesInputItemsCall, ResponsesRetrieveCall, SdkRead,
+    LifecycleOperation, ReadExtras, ReadIdentity, ResponsesInputItemsCall, ResponsesRetrieveCall,
+    SdkRead,
 };
 
 pub struct LifecycleLog<'borrow, 'env> {
@@ -36,6 +37,12 @@ pub struct ResponsesLifecycle<Executor> {
     pub default_timeout: Duration,
     pub facts: ResponsesModelFacts,
     pub redactor: Redactor,
+}
+
+// the read a state update is run for
+pub enum ReadLog<'call> {
+    Retrieve(&'call ResponsesRetrieveCall),
+    InputItems(&'call ResponsesInputItemsCall),
 }
 
 struct ReadSpec<'call> {
@@ -102,6 +109,27 @@ where
         twin.identity = decode(&twin.identity);
         twin.alist_input_items = Some(Json::Bool(true));
         self.list_input_items(&twin, log).await
+    }
+
+    // the synchronous update aget_responses and alist_input_items run on the logging object before the provider call: decode, provider selection, then the call's own update
+    pub fn update_logging(
+        &self,
+        read: ReadLog<'_>,
+        state: &mut LoggingState,
+    ) -> Result<(), Box<LifecycleFailure>> {
+        let (identity, operation) = match read {
+            ReadLog::Retrieve(call) => (&call.identity, LifecycleOperation::Retrieve),
+            ReadLog::InputItems(call) => (&call.identity, LifecycleOperation::InputItems),
+        };
+        let decoded = decode(identity);
+        let plan = select(
+            &decoded.response_id,
+            decoded.custom_llm_provider.as_deref(),
+            operation,
+            self.facts,
+            &self.redactor,
+        )?;
+        log_call(state, &plan, &decoded, &self.redactor)
     }
 
     async fn run_read(

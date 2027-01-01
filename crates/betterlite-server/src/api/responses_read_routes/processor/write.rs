@@ -14,6 +14,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use std::sync::PoisonError;
 
 use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
@@ -43,6 +44,13 @@ pub(super) async fn write(
         request_timeout: calls.request_timeout,
     };
     let call = write_call(&request.data, deployment, operation);
+    if let Some(handle) = request.handle {
+        // one lock for the synchronous update only, never across the provider await
+        let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        lifecycle
+            .update_call_logging(&call, &mut state)
+            .map_err(|error| Box::new(write_failure(&error, redactor)))?;
+    }
     let logging = request.logging;
     let body = match operation {
         LifecycleOperation::Delete => lifecycle

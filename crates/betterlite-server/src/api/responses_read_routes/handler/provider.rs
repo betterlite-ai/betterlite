@@ -145,10 +145,17 @@ async fn finish_provider(
         client_model,
     } = completion;
     let call_id = output.logging.litellm_call_id.clone();
+    let mut denied_data = output.data.clone();
+    denied_data
+        .entry(String::from("litellm_call_id"))
+        .or_insert_with(|| JsonValue::String(call_id.clone()));
     let routed = match authorize(state, context, output.data, operation) {
         Ok(routed) => routed,
         Err(error) => {
-            return denial_response(error.to_string(), error.status_code(), Some(&call_id));
+            let answered = state
+                .processor
+                .denied(error, denied_data, auth, output.logging);
+            return answered.await;
         }
     };
     let mut provider_data = routed.clone();

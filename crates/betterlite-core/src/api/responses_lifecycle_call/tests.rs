@@ -17,6 +17,7 @@ use super::error::{LifecycleError, LifecycleFailure};
 use super::input::{
     LifecyclePhases, LifecycleTimeout, ResponsesInputItemsCall, ResponsesRetrieveCall,
 };
+use super::service::ReadLog;
 use crate::api::response_id_codecs::response::{build_response_id, decode_response_id};
 use crate::api::responses_read_http::error::ReadError;
 use betterlite_http::client_kind::ClientKind;
@@ -601,4 +602,47 @@ async fn assert_auth_failure(fixture: &mut Fixture) {
     let auth = expect_failure(fixture, "the 401 fails").await;
     let message = "AuthenticationError: OpenAIException - unauthorized";
     assert_sdk_failure(&auth, "AuthenticationError", 401, message);
+}
+
+// the synchronous update writes the decoded id and provider on the given state and reaches no provider
+#[test]
+fn update_logging_writes_the_decoded_id_and_provider() {
+    let mut fixture = Fixture::new(Vec::new());
+    let call = encoded_retrieve();
+    fixture
+        .update(ReadLog::Retrieve(&call))
+        .expect("the encoded id selects openai");
+    let state = fixture.state();
+    assert_eq!(
+        state.optional_params.get("response_id"),
+        Some(&Json::Text(String::from("resp_a")))
+    );
+    assert_eq!(state.custom_llm_provider.as_deref(), Some("openai"));
+    assert!(fixture.service.executor.records().is_empty());
+}
+
+#[test]
+fn update_logging_writes_an_input_items_read_the_same_way() {
+    let mut fixture = Fixture::new(Vec::new());
+    let call = input_items(CALL);
+    fixture
+        .update(ReadLog::InputItems(&call))
+        .expect("openai is selected");
+    let state = fixture.state();
+    assert_eq!(
+        state.optional_params.get("response_id"),
+        Some(&Json::Text(String::from("resp_a")))
+    );
+    assert_eq!(state.custom_llm_provider.as_deref(), Some("openai"));
+}
+
+#[test]
+fn update_logging_refuses_a_call_without_a_provider_and_writes_nothing() {
+    let mut fixture = Fixture::new(Vec::new());
+    let call = retrieve(MISSING_PROVIDER);
+    let failure = fixture
+        .update(ReadLog::Retrieve(&call))
+        .expect_err("no provider selects no config");
+    assert_eq!(failure.class, "APIConnectionError");
+    assert!(fixture.state().optional_params.is_empty());
 }
