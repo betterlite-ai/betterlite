@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::time::TryFromFloatSecsError;
 
 use betterlite_anthropic::skills::error::SkillsError;
@@ -9,7 +8,7 @@ use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
 use super::call::SkillCall;
-use super::handler::SkillsHandlerError;
+use super::handler::{SkillResponseHeaders, SkillsHandlerError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillAction {
@@ -54,18 +53,21 @@ pub struct SkillsFailureError {
     #[source]
     pub error: SkillsCallError,
     pub class: ErrorClass,
-    pub response_headers: BTreeMap<String, String>,
+    pub response_headers: SkillResponseHeaders,
 }
 
 impl SkillsCallError {
     #[must_use]
-    pub fn without_headers(self) -> (Self, BTreeMap<String, String>) {
+    pub fn without_headers(self) -> (Self, SkillResponseHeaders) {
         match self {
             Self::Handler(handler) => {
-                let (handler, headers) = handler.without_headers();
-                (Self::Handler(handler), headers)
+                let (unheaded, headers) = handler.without_headers();
+                (Self::Handler(unheaded), headers)
             }
-            other => (other, BTreeMap::new()),
+            unheaded @ (Self::Unsupported { .. }
+            | Self::Skills(_)
+            | Self::Logging(_)
+            | Self::Timeout { .. }) => (unheaded, SkillResponseHeaders::default()),
         }
     }
 }

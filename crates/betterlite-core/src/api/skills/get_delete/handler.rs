@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
@@ -30,15 +31,29 @@ pub enum SkillsHandlerError {
 pub struct HeadedError {
     #[source]
     pub error: SkillsHandlerError,
-    pub response_headers: BTreeMap<String, String>,
+    pub response_headers: SkillResponseHeaders,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SkillResponseHeaders(pub BTreeMap<String, String>);
+
+// never the derived Debug: a provider Set-Cookie value must not escape through format!("{:?}")
+impl fmt::Debug for SkillResponseHeaders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SkillResponseHeaders")
+            .field(&self.0.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl SkillsHandlerError {
     #[must_use]
-    pub fn without_headers(self) -> (Self, BTreeMap<String, String>) {
+    pub fn without_headers(self) -> (Self, SkillResponseHeaders) {
         match self {
             Self::Headed(headed) => (headed.error, headed.response_headers),
-            other => (other, BTreeMap::new()),
+            unheaded @ (Self::Provider { .. } | Self::Skills(_)) => {
+                (unheaded, SkillResponseHeaders::default())
+            }
         }
     }
 }

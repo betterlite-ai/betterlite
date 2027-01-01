@@ -17,7 +17,7 @@ use http::header::HeaderMap;
 use url::Url;
 
 use crate::api::skills::get_delete::handler::{
-    HeadedError, SkillHttpRequest, SkillsHandlerError, SkillsHttpHandler,
+    HeadedError, SkillHttpRequest, SkillResponseHeaders, SkillsHandlerError, SkillsHttpHandler,
 };
 use crate::api::skills::list::handler::{ListSkillsHttpRequest, SkillsListHttpHandler};
 
@@ -204,7 +204,7 @@ fn ensure_success(
     }
     Err(SkillsHandlerError::Headed(Box::new(HeadedError {
         error,
-        response_headers: headers,
+        response_headers: SkillResponseHeaders(headers),
     })))
 }
 

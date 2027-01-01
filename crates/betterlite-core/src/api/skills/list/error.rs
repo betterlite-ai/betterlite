@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_anthropic::skills::error::SkillsError;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::error::details::ResponseDetails;
@@ -9,7 +7,7 @@ use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
 use crate::api::skills::get_delete::error::SkillsCallError;
-use crate::api::skills::get_delete::handler::SkillsHandlerError;
+use crate::api::skills::get_delete::handler::{SkillResponseHeaders, SkillsHandlerError};
 
 use super::call::ListSkillsCall;
 
@@ -47,17 +45,19 @@ pub struct ListSkillsFailureError {
     #[source]
     pub error: ListSkillsError,
     pub class: ErrorClass,
-    pub response_headers: BTreeMap<String, String>,
+    pub response_headers: SkillResponseHeaders,
 }
 
 impl ListSkillsError {
-    fn without_headers(self) -> (Self, BTreeMap<String, String>) {
+    fn without_headers(self) -> (Self, SkillResponseHeaders) {
         match self {
             Self::Call(call) => {
-                let (call, headers) = call.without_headers();
-                (Self::Call(call), headers)
+                let (unheaded, headers) = call.without_headers();
+                (Self::Call(unheaded), headers)
             }
-            other => (other, BTreeMap::new()),
+            unheaded @ (Self::Unsupported { .. } | Self::FieldType { .. }) => {
+                (unheaded, SkillResponseHeaders::default())
+            }
         }
     }
 }
