@@ -41,11 +41,10 @@ pub(super) async fn build_state(
     let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
     chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, shared)?;
     let executor = Arc::new(chat);
-    let state = Arc::new(ServerState::new(
-        config,
-        Arc::clone(&executor),
-        Arc::clone(shared),
-    ));
+    let mut server = ServerState::new(config, Arc::clone(&executor), Arc::clone(shared));
+    // The server drains its background tasks before the outbound HTTP pool.
+    server.health.tasks = tasks.clone();
+    let state = Arc::new(server);
     let runtime = &state.callback_loggers.runtime;
     runtime.as_ref().map_err(Arc::clone)?;
     start_limits(&state, tasks).await;

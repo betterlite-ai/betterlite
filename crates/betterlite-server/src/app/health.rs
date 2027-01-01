@@ -1,4 +1,5 @@
 use std::future::{Ready, ready};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,14 +10,28 @@ use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use betterlite_db::health_check_rows::HealthCheckRows;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_logging::langfuse_settings::export::timeout_seconds;
+use betterlite_server_management::model_deprecation::clock::SystemClock;
 use serde::Serialize;
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
 
 use crate::error_body::json_error;
+use crate::health_cycle::rss::{format_rss_mb, measure_process};
+use crate::health_shared::background::{BackgroundHealthLoop, SAVE_DEADLINE, background_loop};
+use crate::health_shared::cache::RedisHealthCache;
+use crate::health_shared::database_probe::{DatabaseHealthProbe, ShutdownSleeper};
+use crate::health_shared::error::SharedHealthSettingsError;
+use crate::health_shared::manager::SharedHealthCheckManager;
+use crate::health_shared::settings::SharedHealthSettings;
 use crate::routes::with_request_timeout;
+use crate::routing::cooldown_state::health_writer::health_writer;
 use crate::server::shared_state::SharedStateError;
 use crate::state::ServerState;
+use crate::state::health::health_rows;
 
 pub(crate) mod probes;
 mod tests;
@@ -83,7 +98,6 @@ struct ShutdownBody {
     status: &'static str,
 }
 
-#[cfg_attr(test, mutants::skip)]
 pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), SharedStateError>> {
     if let Err(source) = &state.health.shared_status {
         return ready(Err(SharedStateError::Settings(Box::new(source.clone()))));
@@ -100,5 +114,112 @@ pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), SharedStateError>> {
         sections.cooldown_state.enable_health_check_routing,
         sections.health_probe_policy.model_groups,
     );
+    if !health.background_health_checks || health.health_check_interval <= 0 {
+        return ready(Ok(()));
+    }
+    let background = &state.health.background;
+    if background.get().is_some() {
+        tracing::warn!(
+            "background_health_check_loop_overlap_detected existing_loop_active=true interval_seconds={} max_concurrency={:?} shared={}",
+            health.health_check_interval,
+            health.health_check_concurrency,
+            health.use_shared_health_check,
+        );
+        return ready(Ok(()));
+    }
+    let manager = match shared_manager(state) {
+        Ok(manager) => manager,
+        Err(SharedHealthSettingsError::Environment(source)) => {
+            return ready(Err(SharedStateError::Settings(Box::new(source))));
+        }
+    };
+    background.get_or_init(|| spawn(state, manager));
     ready(Ok(()))
+}
+
+fn shared_manager(
+    state: &ServerState,
+) -> Result<Option<Arc<SharedHealthCheckManager>>, SharedHealthSettingsError> {
+    let settings = &state.config.sections.health_check_settings;
+    let Some(redis) = state
+        .shared
+        .redis
+        .usage
+        .as_ref()
+        .filter(|_| settings.use_shared_health_check)
+    else {
+        return Ok(None);
+    };
+    let ttl = SharedHealthSettings::resolve(&state.shared.environment)?;
+    let cache = RedisHealthCache {
+        cache: Arc::clone(redis),
+    };
+    Ok(Some(Arc::new(SharedHealthCheckManager::new(
+        Some(Arc::new(cache)),
+        ttl,
+        Arc::new(SystemClock),
+        state.health.tasks.clone(),
+    ))))
+}
+
+fn spawn(
+    state: &Arc<ServerState>,
+    manager: Option<Arc<SharedHealthCheckManager>>,
+) -> JoinHandle<()> {
+    let settings = &state.config.sections.health_check_settings;
+    let server = &state.health.tasks;
+    let deployments = state.health.deployments(state);
+    let probe = DatabaseHealthProbe {
+        database: state.shared.db.clone(),
+        cycle: Arc::clone(&deployments.cycle),
+        tasks: server.clone(),
+        deadline_seconds: SAVE_DEADLINE.as_secs_f64(),
+    };
+    // Closing this tracker stops the loop without closing the server to other jobs during drain.
+    let tasks = TaskTracker::new();
+    let sleeper = ShutdownSleeper {
+        shutdown: Arc::clone(&state.shared.shutdown),
+        server: server.clone(),
+        tasks: tasks.clone(),
+    };
+    let cycle = BackgroundHealthLoop {
+        interval_seconds: settings.health_check_interval,
+        details: settings.health_check_details,
+        max_concurrency: settings.health_check_concurrency,
+        manager,
+        probe: Arc::new(probe),
+        deployments: Some(Arc::new(deployments)),
+        results: Arc::clone(&state.health.results),
+        store: health_rows(state),
+        lock: Some(Arc::clone(&state.shared.model_sync.spend_lock)),
+        health_state: health_writer(state),
+        clock: Arc::new(SystemClock),
+        save_deadline: SAVE_DEADLINE,
+        tasks,
+    };
+    server.spawn(run(cycle, sleeper, settings.use_shared_health_check))
+}
+
+async fn run(
+    cycle: BackgroundHealthLoop<HealthCheckRows, RedisLockCache>,
+    sleeper: ShutdownSleeper,
+    shared: bool,
+) {
+    let tasks = cycle.tasks.clone();
+    let metrics = measure_process(&tasks, Path::new("/proc/self/status")).await;
+    if sleeper.shutdown.is_shutting_down() || sleeper.server.is_closed() {
+        return;
+    }
+    tracing::info!(
+        "background_health_check_loop_started interval_seconds={} max_concurrency={:?} shared={} details={} thread_count={} rss_mb={}",
+        cycle.interval_seconds,
+        cycle.max_concurrency,
+        shared,
+        cycle.details,
+        metrics.thread_count,
+        format_rss_mb(metrics.rss_mb),
+    );
+    background_loop(cycle, sleeper).await;
+    tasks.close();
+    tasks.wait().await;
 }

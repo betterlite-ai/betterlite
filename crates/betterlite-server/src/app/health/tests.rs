@@ -64,3 +64,5 @@ async fn mounted_history_times_out_while_the_database_query_waits_for_a_lock() {
     drop(state);
     database.close().await;
 }
+
+mod background;

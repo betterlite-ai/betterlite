@@ -1,0 +1,491 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_server_base::auth_context::testing::master_caller;
+use rstest::rstest;
+use serde::Deserialize;
+use serde_json::Number;
+use tokio::task::yield_now;
+use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+use tracing::Level;
+
+use crate::app::health::{mount, shared_manager, start};
+use crate::app::inference::router_completion::tests::install_router;
+use crate::budget_services::tests::support::redis_cache;
+use crate::health_cycle::ports::ProbeRequest;
+use crate::health_readiness::tests::support::capture_logs;
+use crate::health_status_routes::state::HealthResultsSource as _;
+use crate::routes::tests::{CatalogDatabase, empty_config, state_for, state_from};
+use crate::server::inputs::StartupOutputs;
+use crate::state::ServerState;
+
+const CHAT: &str = r#"{"id":"chatcmpl-health","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+const DENIED: &str = r#"{"error":{"message":"provider refused this health key","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+const EMBEDDING: &str = r#"{"object":"list","data":[{"index":0,"object":"embedding","embedding":[1,2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":3,"total_tokens":3}}"#;
+const TEXT: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"ok","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const LIMIT: Duration = Duration::from_secs(15);
+
+fn provider(status: &str, body: &str) -> Serving {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-ratelimit-remaining-requests", "17"),
+        ("x-ratelimit-remaining-tokens", "111"),
+        ("x-ms-region", "east"),
+    ];
+    serve(reply(status, &headers, body), Duration::ZERO).unwrap()
+}
+
+fn config(settings: &str, rows: &str) -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  {settings}\nmodel_list:\n{rows}"
+    ))
+    .unwrap()
+}
+
+fn chat_row(upstream: &Serving, id: &str) -> String {
+    format!(
+        "  - model_name: shared\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{}/v1', api_key: key-{id}}}\n    model_info: {{id: {id}, mode: chat}}\n",
+        upstream.address
+    )
+}
+
+async fn published(state: &ServerState, count: usize) {
+    timeout(LIMIT, async {
+        loop {
+            let results = state.health.results.snapshot();
+            if results
+                .healthy_count
+                .saturating_add(results.unhealthy_count)
+                == count
+            {
+                break;
+            }
+            yield_now().await;
+        }
+    })
+    .await
+    .expect("the background cycle publishes the deployment results");
+}
+
+async fn stop(state: &ServerState) {
+    state.shared.shutdown.start_shutdown();
+    timeout(Duration::from_secs(3), async {
+        while !state.health.background.get().unwrap().is_finished() {
+            yield_now().await;
+        }
+    })
+    .await
+    .expect("shutdown interrupts the interval");
+}
+
+#[derive(Deserialize)]
+struct Report {
+    healthy_count: usize,
+    unhealthy_count: usize,
+    healthy_endpoints: Vec<JsonObject>,
+    unhealthy_endpoints: Vec<JsonObject>,
+}
+
+async fn get_health(app: Router) -> Report {
+    let mut request = Request::get("/health").body(Body::empty()).unwrap();
+    request.extensions_mut().insert(master_caller());
+    let response = timeout(LIMIT, app.oneshot(request)).await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 32768_usize).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+struct Upstreams {
+    chat: Serving,
+    denied: Serving,
+    embedding: Serving,
+    completion: Serving,
+}
+
+impl Upstreams {
+    fn config(&self) -> Config {
+        let first = chat_row(&self.chat, "good");
+        let second = chat_row(&self.denied, "bad");
+        let rows = format!(
+            "{first}{second}  - model_name: vector
+    litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: key-vector}}
+    model_info: {{id: vector, mode: embedding, health_check_params: {{dimensions: 2}}}}
+  - model_name: writer
+    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: 'http://{}/v1', api_key: key-text}}
+    model_info: {{id: text, mode: completion, health_check_max_tokens: 7}}
+",
+            self.embedding.address, self.completion.address
+        );
+        config(
+            "background_health_checks: true\n  enable_health_check_routing: true\n  health_check_concurrency: 2",
+            &rows,
+        )
+    }
+
+    fn assert_calls(self) {
+        let chat = sent(self.chat, "chat/completions", "good");
+        let denied = sent(self.denied, "chat/completions", "bad");
+        assert!(chat.contains_key("messages"));
+        assert!(denied.contains_key("messages"));
+        let embedding = sent(self.embedding, "embeddings", "vector");
+        assert_eq!(
+            embedding["input"],
+            Json::List(vec![Json::Text("test from litellm".to_owned())])
+        );
+        assert_eq!(embedding["dimensions"], Json::Number(Number::from(2_u32)));
+        assert!(!embedding.contains_key("messages"));
+        let text = sent(self.completion, "completions", "text");
+        assert_eq!(text["prompt"], Json::Text("test from litellm".to_owned()));
+        assert_eq!(text["max_tokens"], Json::Number(Number::from(7_u32)));
+        assert!(!text.contains_key("messages"));
+    }
+}
+
+fn sent(upstream: Serving, path: &str, key: &str) -> JsonObject {
+    let request = upstream.finish().unwrap();
+    assert_eq!(request.line, format!("POST /v1/{path} HTTP/1.1"));
+    assert!(request.head.contains(&format!("Bearer key-{key}")));
+    assert!(!request.body.contains("key-"));
+    let fields: JsonObject = serde_json::from_str(&request.body).unwrap();
+    assert!(!fields.contains_key("api_base"));
+    assert!(!fields.contains_key("litellm_metadata"));
+    fields
+}
+
+#[tokio::test]
+async fn background_loop_probes_each_row_once_and_feeds_health_and_routing() {
+    let upstreams = Upstreams {
+        chat: provider("200 OK", CHAT),
+        denied: provider("401 Unauthorized", DENIED),
+        embedding: provider("200 OK", EMBEDDING),
+        completion: provider("200 OK", TEXT),
+    };
+    let mut state = state_for(&upstreams.config());
+    let server = TaskTracker::new();
+    Arc::get_mut(&mut state).unwrap().health.tasks = server.clone();
+    assert!(install_router(&state, false));
+    let app = mount(Router::new(), &state);
+    start(&state).await.unwrap();
+    start(&state).await.unwrap();
+    assert_eq!(server.len(), 1);
+    published(&state, 4).await;
+    stop(&state).await;
+    assert!(!server.is_closed());
+    upstreams.assert_calls();
+    let report = get_health(app).await;
+    assert_eq!(report.healthy_count, 3);
+    assert_eq!(report.unhealthy_count, 1);
+    assert_eq!(
+        report.unhealthy_endpoints[0]["model_id"],
+        Json::Text("bad".to_owned())
+    );
+    assert_eq!(
+        report.unhealthy_endpoints[0]["exception_status"],
+        Json::Number(Number::from(401_u16))
+    );
+    assert_headers(&report, "vector");
+    assert_headers(&report, "text");
+    let health = &state.token_limits.as_ref().unwrap().health;
+    assert_eq!(health.unhealthy().await, BTreeSet::from(["bad".to_owned()]));
+}
+
+fn assert_headers(report: &Report, id: &str) {
+    let row = report
+        .healthy_endpoints
+        .iter()
+        .find(|row| row["model_id"] == Json::Text(id.to_owned()))
+        .unwrap();
+    assert_eq!(
+        row["x-ratelimit-remaining-requests"],
+        Json::Text("17".to_owned())
+    );
+    assert_eq!(
+        row["x-ratelimit-remaining-tokens"],
+        Json::Text("111".to_owned())
+    );
+    assert_eq!(row["x-ms-region"], Json::Text("east".to_owned()));
+}
+
+#[rstest]
+#[case::disabled("background_health_checks: false")]
+#[case::zero("background_health_checks: true\n  health_check_interval: 0")]
+#[case::negative("background_health_checks: true\n  health_check_interval: -1")]
+#[tokio::test]
+async fn background_loop_does_not_spawn_when_disabled(#[case] settings: &str) {
+    let upstream = provider("200 OK", CHAT);
+    let state = state_for(&config(settings, &chat_row(&upstream, "unused")));
+    assert!(install_router(&state, false));
+    let tasks = state.shared.http.tracker.len();
+    start(&state).await.unwrap();
+    assert_eq!(state.shared.http.tracker.len(), tasks);
+    yield_now().await;
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn background_loop_saves_the_result_to_the_server_database() {
+    let database = CatalogDatabase::open(2).await;
+    let upstream = provider("401 Unauthorized", DENIED);
+    let row = chat_row(&upstream, "db");
+    let state = database.state(&config("background_health_checks: true", &row));
+    assert!(install_router(&state, false));
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    upstream.finish().unwrap();
+    let client = database.pool.session().await.unwrap();
+    let saved = client
+        .query_one(
+            r#"SELECT "model_id", "status", "checked_by" FROM "LiteLLM_HealthCheckTable""#,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.get::<_, String>(0), "db");
+    assert_eq!(saved.get::<_, String>(1), "unhealthy");
+    assert_eq!(saved.get::<_, String>(2), "background_health_check");
+    assert!(
+        state
+            .token_limits
+            .as_ref()
+            .unwrap()
+            .health
+            .unhealthy()
+            .await
+            .is_empty()
+    );
+    drop(client);
+    drop(state);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn background_loop_shares_results_only_when_redis_and_sharing_are_enabled() {
+    let redis = RedisFixture::start().await.unwrap();
+    let cache = redis_cache(&redis).await;
+    let upstream = provider("200 OK", CHAT);
+    let row = chat_row(&upstream, "shared-id");
+    let settings = "background_health_checks: true\n  use_shared_health_check: true";
+    let enabled = config(settings, &row);
+    assert!(shared_manager(&state_for(&enabled)).unwrap().is_none());
+    let mut startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
+    startup.redis.usage = Some(Arc::clone(&cache));
+    let state = state_from(&enabled, startup).await;
+    assert!(install_router(&state, false));
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    upstream.finish().unwrap();
+    let reader = shared_manager(&state).unwrap().unwrap();
+    let stored = reader.cached_health_check_results().await.unwrap();
+    assert_eq!(
+        stored.healthy_endpoints[0]["model_id"],
+        Json::Text("shared-id".to_owned())
+    );
+    assert!(stored.unhealthy_endpoints.is_empty());
+    let mut direct = StartupOutputs::in_memory(&Arc::default()).unwrap();
+    direct.redis.usage = Some(cache);
+    let disabled = config(
+        "background_health_checks: true\n  use_shared_health_check: false",
+        &row,
+    );
+    let local = state_from(&disabled, direct).await;
+    assert!(shared_manager(&local).unwrap().is_none());
+}
+
+#[rstest]
+#[case::embedding("embedding", "text-embedding-3-small", "embeddings", EMBEDDING)]
+#[case::completion("completion", "gpt-3.5-turbo-instruct", "completions", TEXT)]
+#[tokio::test]
+async fn background_loop_entry_dispatches_supplied_inputs_without_a_router(
+    #[case] mode: &str,
+    #[case] model: &str,
+    #[case] path: &str,
+    #[case] body: &str,
+) {
+    let upstream = provider("200 OK", body);
+    let state = state_for(&empty_config());
+    let source = state.health.deployments(&state);
+    let cycle = source.cycle.load_full();
+    let request = ProbeRequest {
+        params: JsonObject::from([
+            ("model".to_owned(), Json::Text(format!("openai/{model}"))),
+            (
+                "api_base".to_owned(),
+                Json::Text(format!("http://{}/v1", upstream.address)),
+            ),
+            ("api_key".to_owned(), Json::Text("key-direct".to_owned())),
+            ("messages".to_owned(), Json::List(Vec::new())),
+        ]),
+        mode: Some(mode.to_owned()),
+        prompt: "our prompt".to_owned(),
+        input: vec!["our input".to_owned()],
+    };
+    let response = cycle.provider.check(request).await.unwrap();
+    assert_eq!(response.region.as_deref(), Some("east"));
+    let fields = sent(upstream, path, "direct");
+    assert!(!fields.contains_key("messages"));
+    if mode == "embedding" {
+        assert_eq!(
+            fields["input"],
+            Json::List(vec![Json::Text("our input".to_owned())])
+        );
+    } else {
+        assert_eq!(fields["prompt"], Json::Text("our prompt".to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn background_loop_uses_current_rows_and_only_the_enabled_groups() {
+    let live = provider("200 OK", CHAT);
+    let disabled = provider("200 OK", CHAT);
+    let other = provider("200 OK", CHAT);
+    let first = chat_row(&live, "live");
+    let second = chat_row(&disabled, "disabled")
+        .replace("mode: chat", "disable_background_health_check: true");
+    let third = chat_row(&other, "other").replace("shared", "other-group");
+    let settings = "background_health_checks: true\n  background_health_check_model_groups: [shared]\n  health_check_details: false\n  use_shared_health_check: true";
+    let state = state_for(&config(settings, &format!("{first}{second}{third}")));
+    start(&state).await.unwrap();
+    assert!(install_router(&state, false));
+    published(&state, 1).await;
+    stop(&state).await;
+    let result = state.health.results.snapshot();
+    assert_eq!(
+        result.healthy_endpoints[0]["model_id"],
+        Json::Text("live".to_owned())
+    );
+    assert!(!result.healthy_endpoints[0].contains_key("api_base"));
+    live.finish().unwrap();
+    assert!(matches!(disabled.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn background_loop_shutdown_interrupts_a_long_interval() {
+    let upstream = provider("200 OK", CHAT);
+    let settings = "background_health_checks: true\n  health_check_interval: 3600";
+    let state = state_for(&config(settings, &chat_row(&upstream, "up")));
+    assert!(install_router(&state, false));
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    upstream.finish().unwrap();
+    stop(&state).await;
+    assert!(!state.shared.http.tracker.is_closed());
+}
+
+#[tokio::test]
+async fn background_loop_skips_the_first_cycle_if_shutdown_already_started() {
+    let upstream = provider("200 OK", CHAT);
+    let row = chat_row(&upstream, "stopped");
+    let state = state_for(&config("background_health_checks: true", &row));
+    assert!(install_router(&state, false));
+    state.shared.shutdown.start_shutdown();
+    start(&state).await.unwrap();
+    stop(&state).await;
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+    assert!(state.health.results.snapshot().healthy_endpoints.is_empty());
+}
+
+#[tokio::test]
+async fn background_loop_logs_one_start_an_overlap_and_an_empty_group_selection() {
+    let upstream = provider("200 OK", CHAT);
+    let settings = "background_health_checks: true\n  health_check_interval: 90\n  background_health_check_model_groups: [absent]";
+    let state = state_for(&config(settings, &chat_row(&upstream, "filtered")));
+    assert!(install_router(&state, false));
+    let (logs, _guard) = capture_logs(Level::INFO);
+    start(&state).await.unwrap();
+    start(&state).await.unwrap();
+    timeout(LIMIT, async {
+        while !logs
+            .contents()
+            .contains("background_health_check_model_groups matched no deployments")
+        {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    stop(&state).await;
+    let output = logs.contents();
+    assert_eq!(
+        output
+            .matches("background_health_check_loop_started")
+            .count(),
+        1
+    );
+    assert!(output.contains("background_health_check_loop_overlap_detected"));
+    assert!(output.contains("interval_seconds=90"));
+    assert!(output.contains("thread_count="));
+    assert!(output.contains("rss_mb="));
+    assert!(output.contains("absent"));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::throttled_embedding("embedding", "text-embedding-3-small", "429 Too Many Requests", 429)]
+#[case::timeout_completion("completion", "gpt-3.5-turbo-instruct", "408 Request Timeout", 408)]
+#[tokio::test]
+async fn background_loop_keeps_transient_failures_out_of_routing_only(
+    #[case] mode: &str,
+    #[case] model: &str,
+    #[case] status: &str,
+    #[case] expected: u16,
+) {
+    let upstream = provider(
+        status,
+        r#"{"error":{"message":"busy","type":"server_error"}}"#,
+    );
+    let row = format!(
+        "  - model_name: transient
+    litellm_params: {{model: openai/{model}, api_base: 'http://{}/v1', api_key: key-transient}}
+    model_info: {{id: transient, mode: {mode}}}
+",
+        upstream.address
+    );
+    let settings = "background_health_checks: true\n  enable_health_check_routing: true\n  health_check_ignore_transient_errors: true";
+    let state = state_for(&config(settings, &row));
+    assert!(install_router(&state, false));
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    let result = state.health.results.snapshot();
+    assert_eq!(
+        result.unhealthy_endpoints[0]["exception_status"],
+        Json::Number(Number::from(expected))
+    );
+    assert!(
+        state
+            .token_limits
+            .as_ref()
+            .unwrap()
+            .health
+            .unhealthy()
+            .await
+            .is_empty()
+    );
+    assert!(
+        upstream
+            .finish()
+            .unwrap()
+            .head
+            .contains("Bearer key-transient")
+    );
+}

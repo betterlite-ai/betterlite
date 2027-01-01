@@ -1,18 +1,22 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use arc_swap::ArcSwap;
 use axum::{Extension, Router};
 use betterlite_config::types::Config;
 use betterlite_db::health_check_rows::HealthCheckRows;
 use betterlite_env::EnvError;
 use betterlite_server_management::health_cycle::ports::ProviderHealth;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
+use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 
+use crate::health_shared::database_probe::{RouterDeployments, configured_probes};
 use crate::health_shared::error::SharedHealthSettingsError;
 use crate::health_shared::results::HealthResultsCache;
 use crate::health_status_routes;
 use crate::health_status_routes::state::{
-    DetailVisibility, HealthCheckSource, HealthCycleState, HealthStatusState, SkipDisabledModels,
-    SystemRandom,
+    DetailVisibility, HealthCheckSource, HealthCycleState, HealthStatusState, LiveHealth,
+    SkipDisabledModels, SystemRandom,
 };
 use crate::state::ServerState;
 use crate::state::shared::Shared;
@@ -27,7 +31,10 @@ mod tests;
 
 pub struct HealthSlot {
     pub(crate) shared_status: Result<Router, EnvError>,
-    results: Arc<HealthResultsCache>,
+    pub(crate) tasks: TaskTracker,
+    pub(crate) results: Arc<HealthResultsCache>,
+    pub(crate) background: OnceLock<JoinHandle<()>>,
+    probes: OnceLock<(Arc<native::Provider>, LiveHealth)>,
 }
 
 impl HealthSlot {
@@ -36,12 +43,25 @@ impl HealthSlot {
         Self {
             shared_status: shared_status::router(config, shared)
                 .map_err(|SharedHealthSettingsError::Environment(source)| source),
+            tasks: shared.http.tracker.clone(),
             results: Arc::new(HealthResultsCache::default()),
+            background: OnceLock::new(),
+            probes: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn deployments(&self, server: &Arc<ServerState>) -> RouterDeployments {
+        let (provider, live) = self.probes.get_or_init(|| native::probes(server));
+        let cycle = health_cycle(server, Arc::<native::Provider>::clone(provider));
+        RouterDeployments {
+            cycle: Arc::new(ArcSwap::from_pointee(cycle)),
+            live: live.clone(),
+            configured: configured_probes(&server.config),
         }
     }
 
     pub(crate) fn routes(&self, server: &Arc<ServerState>) -> Router {
-        let (provider, live) = native::probes(server);
+        let (provider, live) = self.probes.get_or_init(|| native::probes(server)).clone();
         let connection = connection::router(server, Arc::clone(&provider), live.clone());
         let status = health_status(server, provider, Arc::clone(&self.results));
         self.shared_status
@@ -103,7 +123,7 @@ fn health_cycle(server: &ServerState, provider: Arc<dyn ProviderHealth>) -> Heal
     }
 }
 
-fn health_rows(server: &ServerState) -> Option<Arc<HealthCheckRows>> {
+pub(crate) fn health_rows(server: &ServerState) -> Option<Arc<HealthCheckRows>> {
     let store = server.shared.db.as_deref()?.clone();
     let next_id = server.executor.next_id;
     Some(Arc::new(HealthCheckRows {

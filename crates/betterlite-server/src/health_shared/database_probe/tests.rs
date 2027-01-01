@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::health_probe_policy::Settings as ProbePolicy;
@@ -28,14 +29,14 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
-use super::{DatabaseHealthProbe, RouterDeployments, ShutdownSleeper};
+use super::{DatabaseHealthProbe, ShutdownSleeper};
+use crate::app::inference::router_completion::tests::install_router;
 use crate::health_cycle::ports::{ProbeFailure, ProbeRequest, ProbeResponse, ProviderHealth};
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::health_shared::background::DeploymentSource as _;
 use crate::health_shared::probe::{SharedHealthProbe as _, SharedProbeCall};
 use crate::health_status_routes::state::{CycleCatalog, HealthCycleState, RandomSource};
-use crate::proxy_router::handle::RouterHandle;
-use crate::proxy_router::tests::router_from_config;
+use crate::routes::tests::{empty_config, state_for};
 
 const COMPLEXITY_ROUTER: &str = r#"{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"leaf"}}}"#;
 
@@ -149,13 +150,13 @@ fn health_probe(
 ) -> DatabaseHealthProbe {
     DatabaseHealthProbe {
         database,
-        cycle: HealthCycleState {
+        cycle: Arc::new(ArcSwap::from_pointee(HealthCycleState {
             provider,
             models: Arc::new(ModelCatalog::default()),
             policy: ProbePolicy::default(),
             catalog: None,
             random,
-        },
+        })),
         tasks: TaskTracker::new(),
         deadline_seconds: 5.0_f64,
     }
@@ -326,13 +327,15 @@ async fn database_probe_evaluates_each_deployment_through_the_provider() {
 #[tokio::test]
 async fn database_probe_uses_the_cycle_catalog_for_strategy_router_verdicts() {
     let provider = recording_provider(Vec::new());
-    let mut probe = health_probe(None, Arc::clone(&provider), Arc::new(SeededRandom(7_u64)));
-    probe.cycle.catalog = Some(CycleCatalog {
+    let probe = health_probe(None, Arc::clone(&provider), Arc::new(SeededRandom(7_u64)));
+    let mut snapshot = probe.cycle.load_full();
+    Arc::make_mut(&mut snapshot).catalog = Some(CycleCatalog {
         handle: Arc::new(CatalogHandle::from_pointee(DeploymentCatalog::default())),
         aliases: Arc::new(AliasMap::new()),
         routing_groups: Arc::new(RoutingGroupIndex::default()),
         inferred_provider: Arc::new(|_: &str| None),
     });
+    probe.cycle.store(snapshot);
     let params: JsonObject = serde_json::from_str(COMPLEXITY_ROUTER).unwrap();
     let models = [deployment(params, "outer-id")];
     let result = probe.probe(probe_call(&models)).await.unwrap();
@@ -381,27 +384,81 @@ async fn database_probe_marks_deployments_unhealthy_when_the_random_source_fails
     assert_eq!(provider.calls().len(), 0_usize);
 }
 
-#[test]
-fn database_probe_router_source_is_empty_without_a_router() {
-    let source = RouterDeployments {
-        router: Arc::new(RouterHandle::new(None)),
-    };
+#[tokio::test]
+async fn database_probe_router_source_is_empty_without_a_router() {
+    let state = state_for(&empty_config());
+    let source = state.health.deployments(&state);
     assert!(source.snapshot().is_none());
 }
 
-#[test]
-fn database_probe_router_source_lists_the_router_deployments() {
+#[tokio::test]
+async fn database_probe_router_source_lists_the_router_deployments() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load("model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: dep-1\n")
+    .load("model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info: {id: dep-1, mode: chat}\nrouter_settings:\n  model_group_alias: {alias: gpt-4o}\n")
     .unwrap();
-    let source = RouterDeployments {
-        router: Arc::new(RouterHandle::new(Some(router_from_config(&config, false)))),
-    };
+    let state = state_for(&config);
+    let source = state.health.deployments(&state);
+    assert!(install_router(&state, false));
     let listed = source.snapshot().unwrap();
     assert_eq!(listed.len(), 1_usize);
     assert_eq!(listed[0].model_name, "gpt-4o");
+    assert_eq!(listed[0].model_info["mode"], Json::Text("chat".to_owned()));
+    let router = state.shared.router.get().unwrap();
+    {
+        let mut catalog = router.catalog.write().unwrap();
+        let row = &mut Arc::make_mut(&mut catalog).models[0];
+        row.model_info
+            .insert("mode".to_owned(), Json::Text("responses".to_owned()));
+    }
+    let updated = source.snapshot().unwrap();
+    assert_eq!(
+        updated[0].model_info["mode"],
+        Json::Text("responses".to_owned())
+    );
+    {
+        let mut catalog = router.catalog.write().unwrap();
+        Arc::make_mut(&mut catalog).remove("dep-1", 0).unwrap();
+    }
+    assert!(source.snapshot().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn database_probe_rejoins_configured_fields_by_generated_id_after_group_filtering() {
+    let fields = r#"{
+        "mode": "completion", "health_check_timeout": 4.5,
+        "health_check_model": "alternate", "health_check_voice": "test",
+        "health_check_max_tokens": 0, "health_check_max_tokens_reasoning": 1,
+        "health_check_max_tokens_non_reasoning": 2, "health_check_reasoning_effort": "low",
+        "health_check_supports_max_tokens": false, "disable_background_health_check": false,
+        "health_check_params": {"temperature": 0}
+    }"#;
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&format!(
+        "general_settings: {{background_health_check_model_groups: [configured]}}
+model_list:
+  - model_name: excluded
+    litellm_params: {{model: openai/gpt-4o}}
+    model_info: {{id: ignored, mode: chat}}
+  - model_name: configured
+    litellm_params: {{model: openai/gpt-3.5-turbo-instruct}}
+    model_info: {fields}"
+    ))
+    .unwrap();
+    let state = state_for(&config);
+    assert!(install_router(&state, false));
+    let source = state.health.deployments(&state);
+    let rows = source.snapshot().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.model_name, "configured");
+    let expected: JsonObject = serde_json::from_str(fields).unwrap();
+    for (name, value) in expected {
+        assert_eq!(row.model_info[&name], value);
+    }
 }
 
 fn shutdown_sleeper() -> (ShutdownSleeper, Arc<ShutdownState>, TaskTracker) {
@@ -410,6 +467,7 @@ fn shutdown_sleeper() -> (ShutdownSleeper, Arc<ShutdownState>, TaskTracker) {
     let sleeper = ShutdownSleeper {
         shutdown: Arc::clone(&shutdown),
         tasks: tasks.clone(),
+        server: TaskTracker::new(),
     };
     (sleeper, shutdown, tasks)
 }
@@ -440,6 +498,16 @@ async fn database_probe_sleeper_wakes_and_closes_the_loop_tracker_on_shutdown() 
 async fn database_probe_sleeper_returns_at_once_after_shutdown() {
     let (mut sleeper, shutdown, tasks) = shutdown_sleeper();
     shutdown.start_shutdown();
+    let started = Instant::now();
+    sleeper.sleep(Duration::from_secs(3600)).await;
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert!(tasks.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn database_probe_sleeper_stops_when_the_server_tracker_closes() {
+    let (mut sleeper, _shutdown, tasks) = shutdown_sleeper();
+    sleeper.server.close();
     let started = Instant::now();
     sleeper.sleep(Duration::from_secs(3600)).await;
     assert_eq!(started.elapsed(), Duration::ZERO);
