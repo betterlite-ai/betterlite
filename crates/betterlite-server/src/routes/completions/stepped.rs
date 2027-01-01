@@ -91,7 +91,7 @@ struct TextInput {
 
 // The shared executor filters these text controls out of the provider body.
 fn text_controls(data: &JsonMap) -> JsonMap {
-    const TEXT_CONTROLS: [&str; 4] = ["timeout", "max_retries", "metadata", "litellm_metadata"];
+    const TEXT_CONTROLS: [&str; 3] = ["max_retries", "metadata", "litellm_metadata"];
     let callbacks = data
         .get(TRUSTED_CALLBACK_VARS_FIELD)
         .and_then(JsonValue::as_object);

@@ -199,7 +199,8 @@ fn parameters(
     let options = "base_model provider_specific_header provider_affinity_header session_id litellm_session_id";
     let accepted = CUSTOM_PROMPT_PARAMS
         .into_iter()
-        .chain(options.split_whitespace());
+        .chain(options.split_whitespace())
+        .chain((route == COMPLETION).then_some("timeout"));
 
     // Keep the provider name until the route applies the client's naming policy.
     let fields = provider_body(&JsonMap::new(), &data, accepted);

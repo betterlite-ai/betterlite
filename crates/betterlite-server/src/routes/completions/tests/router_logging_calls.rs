@@ -14,12 +14,12 @@ use tower::ServiceExt as _;
 
 use axum::http::StatusCode;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 
 use super::{ANSWER, CHAT_ANSWER, STREAM};
 use crate::app::inference::router_routing::single::HeaderError;
 use crate::custom_headers::input::CustomHeadersError;
-use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
+use crate::routes::chat::call_hooks::tests::{Exchanged, drain_tasks, exchanged, posted};
 use crate::routes::embeddings::tests::router_logging_calls::{Endpoint, routed_app};
 use crate::routes::tests::state_for;
 
@@ -217,6 +217,47 @@ async fn router_refresh_before_agent_lookup() {
     endpoint.empty_handle(true).await;
 }
 
+async fn fallback_response(target: &str, data: &str, backup: Serving) -> Exchanged {
+    let primary = serve(
+        reply(
+            "500 Internal Server Error",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"failed","type":"server_error"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let extra = format!(
+        "  - model_name: backup\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1}}\nrouter_settings:\n  num_retries: 0\n  model_group_alias: {{public-backup: backup}}\n  fallbacks: [{{routed: [{target}]}}]",
+        TEXT.model, backup.address
+    );
+    let (app, state, _) = routed_app(TEXT.model, primary.address, &extra).await;
+    let response = exchanged(app, posted(TEXT.path, data), backup).await;
+    assert!(primary.finish().unwrap().body.contains("hi"));
+    drain_tasks(&state).await;
+    response
+}
+
+#[rstest]
+#[case::inherited("backup", StatusCode::OK)]
+#[case::shorter("{model: backup, timeout: 0.1}", StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn router_fallback_timeout(#[case] target: &str, #[case] expected: StatusCode) {
+    let headers = [("content-type", "application/json")];
+    let backup = serve(
+        reply("200 OK", &headers, ANSWER),
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    let data = r#"{"model":"routed","prompt":"hi","timeout":5}"#;
+    let response = fallback_response(target, data, backup).await;
+    let sent: JsonValue = serde_json::from_str(&response.sent).unwrap();
+    assert_eq!(sent["prompt"], "hi");
+    assert!(sent.get("timeout").is_none());
+    // LiteLLM returns the primary error when the backup times out.
+    assert_eq!(response.status, expected, "{}", response.body);
+}
+
 #[rstest]
 #[case::group("backup", false, "backup")]
 #[case::alias("public-backup", false, "public-backup")]
@@ -227,28 +268,13 @@ async fn router_stream_fallback_model(
     #[case] raw: bool,
     #[case] model: &str,
 ) {
-    let primary = serve(
-        reply(
-            "500 Internal Server Error",
-            &[("content-type", "application/json")],
-            r#"{"error":{"message":"failed","type":"server_error"}}"#,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
     let headers = [("content-type", "text/event-stream")];
     let backup = serve(reply("200 OK", &headers, STREAM), Duration::ZERO).unwrap();
-    let extra = format!(
-        "  - model_name: backup\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1}}\nrouter_settings:\n  num_retries: 0\n  model_group_alias: {{public-backup: backup}}\n  fallbacks: [{{routed: [{target}]}}]",
-        TEXT.model, backup.address
-    );
-    let (app, state, _) = routed_app(TEXT.model, primary.address, &extra).await;
     let data = format!(
         r#"{{"model":"routed","prompt":"hi","stream":true,"metadata":{{"_complexity_router_return_raw_model_name":{raw}}}}}"#
     );
-    let response = exchanged(app, posted(TEXT.path, &data), backup).await;
+    let response = fallback_response(target, &data, backup).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    assert!(primary.finish().unwrap().body.contains("hi"));
     assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
     assert_eq!(response.headers["x-litellm-model-group"], target);
     let stamp = format!(r#""model":"{model}""#);
@@ -259,7 +285,6 @@ async fn router_stream_fallback_model(
         response.body
     );
     assert!(response.body.ends_with("data: [DONE]\n\n"));
-    drain_tasks(&state).await;
 }
 
 #[tokio::test]

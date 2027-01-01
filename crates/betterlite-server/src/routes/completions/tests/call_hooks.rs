@@ -560,7 +560,7 @@ async fn private_text_headers(
         Duration::ZERO,
     )
     .unwrap();
-    let (app, _state, _test) = hooked_app("openai/gpt-4", upstream.address, config).await;
+    let (app, _state, _test) = routed_app("openai/gpt-4", upstream.address, config).await;
     let input = r#"{"model":"routed","prompt":"hi","stream":STREAM,"session_id":"session-123","provider_affinity_header":"x-session","extra_headers":{"x-scope":"extra","X-Scope":"second","x-extra":"winner","Cookie":"credential-sentinel"},"provider_specific_header":[{"custom_llm_provider":"mistral, openai","extra_headers":{"x-scope":"first"}},{"custom_llm_provider":"openai","extra_headers":{"x-scope":"last"}},{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"wrong"}}]}"#.replace("STREAM", &stream.to_string());
     let mut request = posted("/v1/completions", &input);
     let forwarded = [
@@ -617,7 +617,7 @@ async fn azure_affinity_uses_configured_headers(#[case] affinity: &str, #[case] 
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let config = "litellm_settings:\n  api_version: '2024-06-01'\n  headers: {X-Session: configured, x-tenant: global}\n";
-    let (app, _state, _test) = hooked_app("azure/chat-up", upstream.address, config).await;
+    let (app, _state, _test) = routed_app("azure/chat-up", upstream.address, config).await;
     let input = format!(
         r#"{{"model":"routed","prompt":"hi","session_id":"generated","provider_affinity_header":"{affinity}"}}"#
     );
@@ -641,7 +641,7 @@ async fn azure_affinity_uses_configured_headers(#[case] affinity: &str, #[case] 
 
 #[tokio::test]
 async fn invalid_azure_text_header_name_is_a_client_error() {
-    let (app, _state, _test) = hooked_app(
+    let (app, _state, _test) = routed_app(
         "azure/chat-up",
         "127.0.0.1:1".parse().unwrap(),
         "litellm_settings:\n  api_version: '2024-06-01'\n",
