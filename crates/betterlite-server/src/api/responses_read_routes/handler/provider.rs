@@ -207,12 +207,35 @@ async fn body_response(input: BodyResponse<'_>) -> Response {
         request_headers,
         ..
     } = input;
+    let custom = headers_input(state, key, call_id, outcome, request_data);
+    let headers = custom_headers(&custom, state.detailed_timing);
+    let hooks = &state.hooks;
+    let hooked = hooks.response_headers(&custom.request_data, auth, &sent, request_headers);
+    let callback_headers = hooked.await;
+    let mut response = match &body {
+        ProviderBody::Response(answer) => Json(answer).into_response(),
+        ProviderBody::Delete(result) => Json(result).into_response(),
+        ProviderBody::InputItems(items) => Json(items).into_response(),
+    };
+    response.headers_mut().extend(headers);
+    response.headers_mut().extend(callback_headers);
+    response
+}
+
+// get_custom_headers over the read's hidden params and the hooked request data
+fn headers_input(
+    state: &ResponsesReadState,
+    key: &MessagesKey,
+    call_id: &str,
+    outcome: &ProviderOutcome,
+    request_data: JsonMap,
+) -> CustomHeadersInput {
     let hidden = &outcome.hidden;
     let mut extra = Vec::new();
     if let Some(JsonValue::Object(additional)) = hidden.get("additional_headers") {
         extra.extend(additional.clone());
     }
-    let headers_input = CustomHeadersInput {
+    CustomHeadersInput {
         key: key.headers.clone(),
         call_id: Some(call_id.to_owned()),
         model_id: (!outcome.model_id.is_empty()).then(|| outcome.model_id.clone()),
@@ -228,21 +251,7 @@ async fn body_response(input: BodyResponse<'_>) -> Response {
         logging: None,
         read_timing_from_logging: false,
         extra,
-    };
-    let headers = custom_headers(&headers_input, state.detailed_timing);
-    let hooked =
-        state
-            .hooks
-            .response_headers(&headers_input.request_data, auth, &sent, request_headers);
-    let callback_headers = hooked.await;
-    let mut response = match &body {
-        ProviderBody::Response(answer) => Json(answer).into_response(),
-        ProviderBody::Delete(result) => Json(result).into_response(),
-        ProviderBody::InputItems(items) => Json(items).into_response(),
-    };
-    response.headers_mut().extend(headers);
-    response.headers_mut().extend(callback_headers);
-    response
+    }
 }
 
 // the route's model override and id encryption, over the answer the post-call hook returned

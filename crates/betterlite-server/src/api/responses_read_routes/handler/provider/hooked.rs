@@ -39,20 +39,13 @@ pub(super) async fn finish_provider(
     // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
     data.entry(String::from("litellm_call_id"))
         .or_insert_with(|| JsonValue::String(call_id.clone()));
-    let exit = match SuccessExit::for_server(&state.server) {
-        Ok(exit) => exit,
-        Err(error) => return internal(&error.to_string()),
-    };
-    let logging = Arc::new(Mutex::new(output.logging));
-    // a read never streams
-    exit.defer_for_guardrails(&logging, false).await;
     let mut read = ReadCall {
         state,
         auth: completion.auth,
         data,
-        logging,
+        logging: Arc::new(Mutex::new(output.logging)),
     };
-    let outcome = match served(&mut read, &exit, operation, &call_id).await {
+    let outcome = match served(&mut read, operation, &call_id).await {
         Ok(outcome) => outcome,
         Err(response) => return *response,
     };
@@ -79,15 +72,18 @@ struct ReadCall<'call> {
     logging: Arc<Mutex<LoggingState>>,
 }
 
-// the call beside the during-call hook, the spawned status, then the post-call hook the success log waits on when deferred
+// the deferral flag, the call beside the during-call hook, the spawned status, then the post-call hook the success log waits on when deferred
 async fn served(
     read: &mut ReadCall<'_>,
-    exit: &SuccessExit,
     operation: ProviderOperation,
     call_id: &str,
 ) -> Result<ProviderOutcome, Box<Response>> {
     let state = read.state;
     let auth = read.auth;
+    let exit = SuccessExit::for_server(&state.server)
+        .map_err(|error| Box::new(internal(&error.to_string())))?;
+    // a read never streams
+    exit.defer_for_guardrails(&read.logging, false).await;
     let invoked = state
         .processor
         .invoke(operation, read.data.clone(), auth, &read.logging);
