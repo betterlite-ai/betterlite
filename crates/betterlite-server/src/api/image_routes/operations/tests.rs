@@ -29,6 +29,8 @@ use serde_json::Number;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::api::image_routes::ImageCalls;
+use crate::api::image_routes::provider::Attempt;
+use crate::api::image_routes::transport::RecordingClient;
 use crate::server::chat_setup::chat_executor;
 
 use super::GenerationSetup;
@@ -589,6 +591,30 @@ async fn route_recraft_deployment_without_a_key_raises_before_the_base_read() {
         failure.message
     );
     assert_eq!(reads(&reader), ["RECRAFT_API_KEY"]);
+}
+
+#[tokio::test]
+async fn bfl_submit_failure_keeps_headers_for_the_executor() {
+    let headers = [("x-request-id", "submit-failure")];
+    let response = http_reply("400 Bad Request", &headers, "bad image");
+    let serving = serve(response, Duration::ZERO).unwrap();
+    let base = format!("http://{}", serving.address);
+    let config = loaded("black_forest_labs/flux-dev", None, None);
+    let answers = [("BFL_API_KEY", "bfl-key"), ("BFL_API_BASE", base.as_str())];
+    let (route, _reader) = recorded(&config, &answers);
+    let attempt = Attempt {
+        calls: &route,
+        client: RecordingClient::from(&route),
+    };
+    let row = route.executor.deployments[0].clone();
+    let result = attempt.generate(row, "paint", &IndexMap::new()).await;
+    assert!(result.is_err());
+    let record = attempt.client.record.lock().unwrap();
+    let received = record.headers.as_ref().unwrap();
+    assert_eq!(received.get("x-request-id"), Some("submit-failure"));
+    assert!(record.additional.is_empty());
+    drop(record);
+    serving.finish().unwrap();
 }
 
 // the deployment's own key and base never reach the BFL handler, so it posts with BFL_API_KEY to BFL_API_BASE and refuses a polling URL outside bfl.ai

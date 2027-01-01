@@ -68,6 +68,45 @@ async fn generation_uses_startup_credentials_by_id() {
     );
 }
 
+#[rstest]
+#[case::azure("azure/dall-e-3", "api_version: '2024-02-01'")]
+#[case::bedrock("bedrock/amazon.titan-image-generator-v1", "")]
+#[tokio::test]
+async fn generation_failure_keeps_the_provider_headers(#[case] model: &str, #[case] extra: &str) {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-request-id", "failed-attempt"),
+    ];
+    let body = r#"{"error":{"message":"bad image","type":"invalid_request_error"}}"#;
+    let upstream = serve_each(vec![reply("400 Bad Request", &headers, body)]).unwrap();
+    let state = installed(&format!(
+        "model_list:
+  - model_name: drawings
+    model_info: {{id: image-one}}
+    litellm_params:
+      model: {model}
+      api_base: http://{}
+      api_key: deployment-key
+      {extra}",
+        upstream.address
+    ));
+    let calls = router_calls(&state).unwrap();
+    let request = GenericRequest {
+        call_type: GENERATE.to_owned(),
+        args: json_request(&format!(
+            r#"{{"model":"{model}","model_info":{{"id":"image-one"}},"prompt":"blue","size":"1024x1024","n":1}}"#
+        )),
+        logging: None,
+        caller: None,
+    };
+    let Err(GenericError::Failed(error)) = calls.images.call(request).await else {
+        panic!("the provider rejected the generation");
+    };
+    let received = error.response_headers.unwrap();
+    assert_eq!(received.get("x-request-id"), Some("failed-attempt"));
+    assert_eq!(upstream.finish().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn edit_requires_a_live_upload() {
     let state = installed(
