@@ -22,7 +22,7 @@ use crate::failure_hook::ports::{
     AlertType, BudgetAlertKind, CallInfo, Clock, FailureService, ServiceLogging, SlackAlert,
     SlackAlerting, UsageCache,
 };
-use crate::routes::tests::state_for;
+use crate::routes::tests::auth_state;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::config as lookup_config;
 
@@ -295,7 +295,7 @@ async fn db_failure_alerts_composed_key_reader_reports_get_data_failure() {
     let settings = lookup_config(Some(&SecretString::from(
         "postgresql://betterlite:betterlite@127.0.0.1:1/betterlite",
     )));
-    let state = state_for(&settings);
+    let state = auth_state(&settings);
     let authenticator = Slot::install(&state)
         .await
         .expect("the key lookup installs");
