@@ -23,7 +23,7 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use indexmap::IndexMap;
 
-use super::calls::{Failure, InteractionCalls, SetupError};
+use super::calls::{InteractionCalls, SetupError};
 use super::stream::Answer;
 use crate::api::interaction_routes::processing::Operation;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
