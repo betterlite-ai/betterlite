@@ -384,7 +384,7 @@ where
 
 // clippy's large_futures threshold: debug builds overflowed the test stack on bigger transport futures
 fn assert_small(sizes: &[(&str, usize)]) {
-    let oversized = sizes.iter().any(|(_, size)| *size > 16_384);
+    let oversized = sizes.iter().any(|(_, size)| *size > 0x4000);
     assert!(!oversized, "{sizes:?}");
 }
 
