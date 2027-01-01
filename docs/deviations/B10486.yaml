@@ -1,0 +1,6 @@
+task: B10486
+deviations:
+  - what: A failed vector store file call answers without an x-litellm-model-id header, also when the router had picked a deployment before the provider failed; LiteLLM reads the id off the logging object's model_info.
+    why: The failure path gets no deployment id back from the router's file calls yet, the same gap the Google agent routes (B10199) have.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3659
+kept_bugs: []
