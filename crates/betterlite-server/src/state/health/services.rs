@@ -1,221 +1,150 @@
-use std::sync::Arc;
+use std::fmt::Display;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
-use betterlite_config::sections::alert_settings::types::AlertType;
-use betterlite_config::sections::alert_settings::webhooks::WebhookUrl;
-use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
-use betterlite_logging::budget_email::event::WebhookEvent;
-use betterlite_logging::exporter_options::health::{HealthState, IntegrationHealthStatus};
-use chrono::{DateTime, FixedOffset, Utc};
-use indexmap::IndexMap;
-use secrecy::SecretString;
+use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
+use chrono::{DateTime, FixedOffset, Local, Utc};
 
+use crate::app::inference::completion_target::Client;
+use crate::app::inference::completion_target::targets::SdkBlockingTarget;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::failure_hook::ports::Clock;
 use crate::health_readiness::callback_listing::CallbackEntry;
-use crate::health_services::alert_tests::{AlertActions, TeamsDelivery, UserBudgetAlert};
 use crate::health_services::mock_requests::{MockRequest, MockRequests};
-use crate::health_services::service_probes::{
-    CallbackSource, IntegrationChecks, PointFiveSetupError, ServiceTestError,
-};
+use crate::health_services::service_probes::{CallbackSource, ServiceTestError};
 use crate::health_services::service_routes::{HealthServicesState, health_services_routes};
-use crate::state::shared::Shared;
+use crate::state::ServerState;
 
-pub(super) fn router(config: &betterlite_config::types::Config, shared: &Shared) -> axum::Router {
-    let callbacks: Arc<dyn CallbackSource> = Arc::new(Callbacks {
-        names: config.sections.callback_settings.success_callback.clone(),
-    });
+mod alerts;
+mod checks;
+
+use self::alerts::Alerts;
+
+pub(super) fn router(server: &Arc<ServerState>) -> axum::Router {
+    let config = &server.config;
+    let shared = &server.shared;
+    let callbacks: Arc<dyn CallbackSource> = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
     let state = HealthServicesState {
-        mock: Arc::new(MockCompletion),
-        checks: Arc::new(Checks),
+        mock: Arc::new(MockCompletion::new(server)),
+        checks: Arc::new(checks::Checks::new(config, shared)),
         alerts: Arc::new(Alerts {
             shared: Arc::clone(&shared.proxy_logging),
-            database: shared.db.clone(),
+            database: shared.db.as_ref().map(Arc::clone),
+            tasks: shared.http.tracker.clone(),
         }),
         callbacks,
-        clock: Arc::new(UtcClock),
+        clock: Arc::new(LocalClock),
         settings: config.sections.health_services.clone(),
         alerting: config.sections.alert_settings.alerting.clone(),
     };
     health_services_routes(state)
 }
 
-struct MockCompletion;
+struct MockCompletion {
+    ports: Result<CompletionPorts, ServiceTestError>,
+}
+
+struct CompletionPorts {
+    target: SdkBlockingTarget,
+    logging: OwnCallLogging,
+}
+
+impl MockCompletion {
+    fn new(server: &Arc<ServerState>) -> Self {
+        let ports = Client::from_server(server)
+            .map_err(service_error)
+            .and_then(|client| {
+                let logging = OwnCallLogging::for_server(server).map_err(service_error)?;
+                Ok(CompletionPorts {
+                    target: SdkBlockingTarget {
+                        client: Arc::new(client),
+                    },
+                    logging,
+                })
+            });
+        Self { ports }
+    }
+}
 
 #[async_trait]
 impl MockRequests for MockCompletion {
-    async fn send_mock_request(&self, _request: &MockRequest) -> Result<(), ServiceTestError> {
+    async fn send_mock_request(&self, request: &MockRequest) -> Result<(), ServiceTestError> {
+        let ports = self.ports.as_ref().map_err(Clone::clone)?;
+        let messages = request
+            .messages
+            .iter()
+            .map(|message| {
+                Json::Object(RequestMap::from([
+                    (String::from("role"), Json::Text(message.role.to_owned())),
+                    (
+                        String::from("content"),
+                        Json::Text(message.content.to_owned()),
+                    ),
+                ]))
+            })
+            .collect();
+        let mut arguments = RequestMap::from([
+            (String::from("model"), Json::Text(request.model.to_owned())),
+            (String::from("messages"), Json::List(messages)),
+            (String::from("user"), Json::Text(request.user.to_owned())),
+            (
+                String::from("mock_response"),
+                Json::Text(request.mock_response.to_owned()),
+            ),
+        ]);
+        let logging = ports
+            .logging
+            .start_dispatch(&mut arguments)
+            .map_err(service_error)?;
+        let outcome = ports
+            .target
+            .call(arguments, Some(&logging))
+            .await
+            .map_err(service_error)?;
+        let CallOutcome::Response(reply) = outcome else {
+            return Err(ServiceTestError {
+                message: String::from("the mock completion returned a stream"),
+            });
+        };
+        ports.logging.served(
+            &logging,
+            SuccessResult::Chat(reply),
+            Utc::now().fixed_offset(),
+        );
         Ok(())
     }
 }
 
-struct Checks;
-
-#[async_trait]
-impl IntegrationChecks for Checks {
-    async fn datadog(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        Ok(unavailable("Datadog"))
-    }
-
-    async fn datadog_metrics(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        Ok(unavailable("Datadog Metrics"))
-    }
-
-    async fn arize(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        Ok(unavailable("Arize"))
-    }
-
-    async fn galileo(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        Ok(unavailable("Galileo"))
-    }
-
-    async fn newrelic(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        Ok(unavailable("New Relic"))
-    }
-
-    async fn sqs(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        Ok(unavailable("SQS"))
-    }
-
-    async fn pointfive(&self) -> Result<IntegrationHealthStatus, PointFiveSetupError> {
-        Err(PointFiveSetupError {
-            message: "PointFive is not configured".to_owned(),
-        })
-    }
-
-    async fn langfuse_auth_check(&self) -> Result<Option<String>, ServiceTestError> {
-        Ok(None)
-    }
-}
-
-fn unavailable(service: &str) -> IntegrationHealthStatus {
-    IntegrationHealthStatus {
-        status: HealthState::Unhealthy,
-        error_message: Some(format!("{service} health adapter is unavailable")),
-    }
-}
-
-struct Callbacks {
-    names: Vec<String>,
-}
+struct Callbacks(Arc<RwLock<CallbackRegistry>>);
 
 impl CallbackSource for Callbacks {
-    fn success_callback_entries(
-        &self,
-    ) -> Vec<crate::health_readiness::callback_listing::CallbackEntry> {
-        self.names
+    fn success_callback_entries(&self) -> Vec<CallbackEntry> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .list_identities(CallbackList::Success)
             .iter()
             .cloned()
-            .map(CallbackEntry::Plain)
+            .map(CallbackEntry::Registered)
             .collect()
     }
 }
 
-struct Alerts {
-    shared: Arc<crate::proxy_logging::state::ProxyLogging>,
-    database: Option<Arc<betterlite_db::postgres_store::session::PostgresStore>>,
-}
-
-#[async_trait]
-impl AlertActions for Alerts {
-    async fn send_user_budget_test(
-        &self,
-        _alert: &UserBudgetAlert,
-    ) -> Result<(), ServiceTestError> {
-        Ok(())
-    }
-
-    async fn send_alert(
-        &self,
-        message: &str,
-        level: AlertLevel,
-        alert_type: AlertType,
-    ) -> Result<(), ServiceTestError> {
-        let metadata = IndexMap::new();
-        let kwargs = IndexMap::new();
-        self.shared
-            .slack_alerting()
-            .send_alert(Alert {
-                message,
-                level,
-                alert_type,
-                alerting_metadata: &metadata,
-                user_info: None,
-                request_model: None,
-                api_base: None,
-                kwargs: &kwargs,
-            })
-            .await
-            .map_err(|error| ServiceTestError {
-                message: error.to_string(),
-            })
-    }
-
-    async fn send_test_email(&self, event: &WebhookEvent) -> Result<bool, ServiceTestError> {
-        self.shared
-            .slack_alerting()
-            .send_key_invitation_email(event)
-            .await
-            .map_err(|error| ServiceTestError {
-                message: error.to_string(),
-            })
-    }
-
-    async fn post_teams(
-        &self,
-        _url: &SecretString,
-        _text: &str,
-    ) -> Result<TeamsDelivery, ServiceTestError> {
-        Ok(TeamsDelivery {
-            status_code: 200,
-            body: String::new(),
-        })
-    }
-
-    fn webhook_alert_types(&self) -> Option<Vec<AlertType>> {
-        self.shared
-            .slack_alerting()
-            .snapshot()
-            .settings
-            .alert_to_webhook_url
-            .map(|urls| urls.into_keys().collect())
-    }
-
-    fn active_alert_types(&self) -> Option<Vec<AlertType>> {
-        Some(self.shared.alert_types())
-    }
-
-    fn ms_teams_webhook_url(&self) -> Option<SecretString> {
-        match self
-            .shared
-            .slack_alerting()
-            .snapshot()
-            .settings
-            .default_webhook_url
-        {
-            Some(WebhookUrl::Single(url)) => Some(url),
-            Some(WebhookUrl::Multiple(_)) | None => None,
-        }
-    }
-
-    fn has_database(&self) -> bool {
-        self.database
-            .as_ref()
-            .is_some_and(|database| database.pool.is_some())
-    }
-
-    fn send_monthly_spend_report(&self) {
-        tracing::debug!("the health service requested a monthly spend report");
-    }
-
-    fn send_weekly_spend_report(&self) {
-        tracing::debug!("the health service requested a weekly spend report");
+fn service_error<Source: Display>(source: Source) -> ServiceTestError {
+    ServiceTestError {
+        message: source.to_string(),
     }
 }
 
-struct UtcClock;
+struct LocalClock;
 
-impl Clock for UtcClock {
+impl Clock for LocalClock {
     fn now(&self) -> DateTime<FixedOffset> {
-        Utc::now().fixed_offset()
+        Local::now().fixed_offset()
     }
 }

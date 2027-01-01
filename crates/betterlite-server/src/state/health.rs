@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -8,15 +9,15 @@ use betterlite_server_management::health_cycle::ports::{
     ProbeFailure, ProbeRequest, ProbeResponse, ProviderHealth,
 };
 use betterlite_server_management::model_deprecation::clock::SystemClock;
-use tokio_util::task::TaskTracker;
 
-use crate::health_access_and_connections::visibility::HealthRouter as _;
+use crate::health_access_and_connections::visibility::HealthRouter;
 use crate::health_shared::results::HealthResultsCache;
 use crate::health_status_routes;
 use crate::health_status_routes::state::{
     DetailVisibility, HealthCheckSource, HealthCycleState, HealthResultsSource, HealthStatusState,
     SkipDisabledModels, SystemRandom,
 };
+use crate::state::ServerState;
 use crate::state::shared::Shared;
 
 mod connection;
@@ -30,6 +31,8 @@ pub struct HealthSlot {
     routes: Router,
     settings: HealthCheckSettings,
     results: Arc<HealthResultsCache>,
+    health_check_routing: bool,
+    model_groups: Option<BTreeSet<String>>,
 }
 
 impl HealthSlot {
@@ -42,20 +45,18 @@ impl HealthSlot {
         let router = shared.router.get();
         let deployments = router
             .as_ref()
-            .and_then(|router| router.get_model_list(None, None).ok())
+            .and_then(|installed| installed.get_model_list(None, None).ok())
             .map(Arc::new);
-        let health_router = router.map(|router| {
-            let router: Arc<dyn crate::health_access_and_connections::visibility::HealthRouter> =
-                router;
-            router
+        let health_router = router.map(|installed| {
+            let port: Arc<dyn HealthRouter> = installed;
+            port
         });
-        let connection_test = connection::router(config, &shared, health_router.clone());
-        let shared_status = shared_status::router(config);
-        let services = services::router(config, shared);
+        let connection_test = connection::router(config, shared, health_router.clone());
+        let shared_status = shared_status::router(config, shared);
         let status = HealthStatusState {
             deployments,
             router: health_router,
-            user_model: None,
+            user_model: shared.cli.user_model.clone(),
             health_check_details: if config.sections.health_check_settings.health_check_details {
                 DetailVisibility::Shown
             } else {
@@ -88,7 +89,7 @@ impl HealthSlot {
                 })
             }),
             clock: Arc::new(SystemClock),
-            tasks: TaskTracker::new(),
+            tasks: shared.http.tracker.clone(),
             cycle: HealthCycleState {
                 provider: Arc::new(UnavailableProvider),
                 models,
@@ -102,26 +103,30 @@ impl HealthSlot {
             routes: health_status_routes::health_status_routes(status)
                 .merge(readiness)
                 .merge(connection_test)
-                .merge(shared_status)
-                .merge(services),
+                .merge(shared_status),
             settings: config.sections.health_check_settings.clone(),
             results,
+            health_check_routing: config.sections.cooldown_state.enable_health_check_routing,
+            model_groups: config.sections.health_probe_policy.model_groups.clone(),
         }
     }
 
-    pub(crate) fn mount(&self) -> Router {
-        self.routes.clone()
+    pub(crate) fn mount(&self, server: &Arc<ServerState>) -> Router {
+        let services = services::router(server);
+        self.routes.clone().merge(services)
     }
 
     pub(crate) fn start(&self) {
         let _cache = Arc::clone(&self.results);
         tracing::info!(
-            "background_health_check_config enabled={} shared={} interval_seconds={} max_concurrency={:?} details={} health_check_routing=false model_groups=None",
+            "background_health_check_config enabled={} shared={} interval_seconds={} max_concurrency={:?} details={} health_check_routing={} model_groups={:?}",
             self.settings.background_health_checks,
             self.settings.use_shared_health_check,
             self.settings.health_check_interval,
             self.settings.health_check_concurrency,
             self.settings.health_check_details,
+            self.health_check_routing,
+            self.model_groups,
         );
     }
 }

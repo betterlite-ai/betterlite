@@ -3,6 +3,7 @@
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::worker_heartbeat::{HeartbeatDatabase as _, PostgresDatabase};
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
@@ -15,8 +16,45 @@ use tracing_subscriber::fmt::{MakeWriter, fmt};
 use crate::health_readiness::db_readiness::DatabaseProbe as _;
 use crate::routes::router;
 use crate::routes::tests::{
-    CatalogDatabase, ServingDatabase, empty_config, executor_and_shared, state_for,
+    CatalogDatabase, ServingDatabase, empty_config, executor_and_shared, state_for, state_in,
 };
+
+#[rstest]
+#[case::configured(true, "Arize is healthy")]
+#[case::unconfigured(false, "ARIZE_")]
+#[tokio::test]
+async fn arize_checks_loaded_credentials(#[case] configured: bool, #[case] expected: &str) {
+    let environment = if configured {
+        BTreeMap::from([
+            ("ARIZE_SPACE_ID".to_owned(), "health-space".to_owned()),
+            ("ARIZE_API_KEY".to_owned(), "health-key".to_owned()),
+        ])
+    } else {
+        BTreeMap::new()
+    };
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-health-master\n")
+    .unwrap();
+    let app = router(
+        state_in(&config, environment),
+        axum::Router::new(),
+        axum::Router::new(),
+    );
+    let response = app
+        .oneshot(
+            Request::get("/health/services?service=arize")
+                .header("authorization", "Bearer sk-health-master")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 8192_usize).await.unwrap();
+    assert!(std::str::from_utf8(&body).unwrap().contains(expected));
+}
 
 #[rstest]
 #[case::unconfigured(&[], true)]
@@ -108,6 +146,24 @@ async fn readiness_reconnect_uses_the_serving_policy() {
             .await
             .unwrap()
     );
+    drop(state);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn readiness_reads_the_writer_pool() {
+    let fixture = CatalogDatabase::open(2).await;
+    let state = fixture.state(&empty_config());
+    let database = super::readiness::Database::from(state.shared.as_ref());
+    assert!(database.configured());
+    database.health_check().await.unwrap();
+    let store = state.shared.db.as_ref().unwrap();
+    let writer = PostgresDatabase {
+        client: store.session().await.unwrap(),
+    };
+    writer.upsert("health-worker", "health-host").await.unwrap();
+    assert_eq!(database.live_worker_count().await, Some(1));
+    drop(writer);
     drop(state);
     fixture.close().await;
 }

@@ -16,7 +16,7 @@ mod tests;
 
 #[cfg_attr(test, mutants::skip)]
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    router.merge(state.health.mount())
+    router.merge(state.health.mount(state))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
