@@ -118,6 +118,24 @@ pub(crate) fn audio_failure(error: GenericError) -> MessagesCallError {
     answer
 }
 
+#[must_use]
+pub fn class_stream_failure(class: &ErrorClass) -> StreamFailure {
+    let details = class.metadata();
+    let mut failure = stream_failure(class_message(class));
+    failure.status_code = Some(details.status_code);
+    failure.error_type = match details.error_type {
+        WireField::Missing(_) => FailureType::Missing,
+        WireField::Null => FailureType::Null,
+        WireField::Text(text) => FailureType::Text(text),
+    };
+    failure.param = match details.param {
+        WireField::Missing(_) => FailureParam::Missing,
+        WireField::Null => FailureParam::Null,
+        WireField::Text(text) => FailureParam::Text(text),
+    };
+    failure
+}
+
 // An event the stream could not produce ends it with its text, as LiteLLM's iterator raises it.
 #[must_use]
 pub const fn stream_failure(message: String) -> StreamFailure {

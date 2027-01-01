@@ -874,12 +874,12 @@ async fn reversed_install_discovers_live() {
 
 fn staged_config(oauth_url: Option<&str>, spec: &str) -> JsonValue {
     let first = oauth_url.map_or_else(
-        || String::from(r#""plain":{"server_id":"id","transport":"http","url":"https://plain.test"}"#),
-        |url| {
-            format!(
-                r#""docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code"}}"#
-            )
-        },
+        || String::from(
+            r#""plain":{"server_id":"id","transport":"http","url":"https://plain.test"}"#,
+        ),
+        |url| format!(
+            r#""docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code"}}"#
+        ),
     );
     // The sorted mapping must install id before the spec fetch pauses the load.
     serde_json::from_str(&format!(r#"{{
