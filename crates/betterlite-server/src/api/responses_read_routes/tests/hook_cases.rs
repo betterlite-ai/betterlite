@@ -418,6 +418,7 @@ async fn read_hooks_get_attaches_an_empty_guardrail_record_when_asked() {
 #[case::guarded_hook_ok(true, false, StatusCode::OK, 1)]
 #[case::guarded_hook_raises(true, true, StatusCode::FORBIDDEN, 0)]
 #[case::unguarded_hook_raises(false, true, StatusCode::FORBIDDEN, 1)]
+#[case::unguarded_hook_ok(false, false, StatusCode::OK, 1)]
 #[tokio::test]
 async fn read_hooks_success_log_waits_for_the_post_call_hook_when_a_guardrail_defers_it(
     #[case] guarded: bool,
