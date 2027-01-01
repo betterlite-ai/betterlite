@@ -45,7 +45,10 @@ pub(super) async fn speech<Context>(
     deployment: &ChatDeployment,
     provider: &ProviderCall<'_, Context>,
     route: &SpeechRoute<'_>,
-) -> Result<ServedSpeech, AudioFailure> {
+) -> Result<ServedSpeech, AudioFailure>
+where
+    Context: Sync,
+{
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
     let names = custom_providers(&state.config);

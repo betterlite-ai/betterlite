@@ -23,7 +23,10 @@ pub(super) async fn speech<Context>(
     model: &str,
     call: SpeechCallInput<'_>,
     provider: &ProviderCall<'_, Context>,
-) -> Result<ServedSpeech, AudioFailure> {
+) -> Result<ServedSpeech, AudioFailure>
+where
+    Context: Sync,
+{
     let mut logging = call_logging(server, "speech", model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;

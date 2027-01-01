@@ -131,7 +131,6 @@ async fn attempt(
             };
             grants
                 .authorize_model(&model)
-                .boxed()
                 .await
                 .map_err(Raised::Proxy)?;
             *data = transcription::data(&body, &model);
@@ -149,9 +148,7 @@ async fn exchange(
 ) -> Result<UpstreamAnswer, Raised> {
     let call_type = call.route.call_type();
     *data = enrich(call.state, call.caller, data)?;
-    *data = pre_call(call.state, call.auth, data, call_type)
-        .boxed()
-        .await?;
+    *data = pre_call(call.state, call.auth, data, call_type).await?;
     wire::routing_model(data)?;
     let key = call.auth.principal.source_key.0.as_ref();
     let upstream = realtime::send(&call.state.server, call_type, data, key)
@@ -184,7 +181,6 @@ async fn prepare(
         max_recurse_depth: call.state.max_recurse_depth,
     };
     prepare_client_secret_session(record, &call.auth.principal, None, None::<&()>, &grants)
-        .boxed()
         .await
         .map_err(|error| match error {
             PrepareError::Grant(exception) => Raised::Proxy(exception),

@@ -29,10 +29,9 @@ impl Slot {
                 read_through: SharedLookup(Arc::clone(&services.agents.read_through)),
                 store: services.store,
             })),
-            destinations: telemetry.map(|runtime| -> Arc<dyn TenantDestinations> {
+            destinations: telemetry.map(|otel| -> Arc<dyn TenantDestinations> {
                 let decrypt = Decrypt(stored_cipher(config.general_settings.cipher.clone()));
-                let adapter = LiveTenantDestinations::new(config, shared, runtime, decrypt);
-                Arc::new(adapter)
+                Arc::new(LiveTenantDestinations::new(config, shared, otel, decrypt))
             }),
         }
     }
