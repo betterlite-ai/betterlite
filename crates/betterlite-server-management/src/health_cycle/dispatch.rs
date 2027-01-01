@@ -30,5 +30,29 @@ pub async fn perform_health_checks(
         settings.max_concurrency,
         peak_in_flight,
     );
-    separate_results(checked, &outcomes, settings.details)
+    separate_results(
+        &displayed_deployments(checked, prepared),
+        &outcomes,
+        settings.details,
+    )
+}
+
+// LiteLLM edits the copied litellm_params in place before the call and builds the row from that dict, so a probe that ran shows its prepared params
+fn displayed_deployments(
+    checked: &[DeploymentSpec],
+    prepared: &[PreparedProbe],
+) -> Vec<DeploymentSpec> {
+    checked
+        .iter()
+        .zip(prepared)
+        .map(|(deployment, probe)| match probe {
+            PreparedProbe::Ready { request, .. } => DeploymentSpec {
+                model_name: deployment.model_name.clone(),
+                litellm_params: request.params.clone(),
+                model_info: deployment.model_info.clone(),
+                extra: deployment.extra.clone(),
+            },
+            PreparedProbe::Skipped | PreparedProbe::Failed(_) => deployment.clone(),
+        })
+        .collect()
 }
