@@ -1,5 +1,6 @@
 use crate::operation::{
-    ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
+    ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
+    RequestKind,
 };
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
@@ -14,6 +15,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::params::{ParameterError, ParameterPolicy};
 use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
+use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -35,7 +37,6 @@ mod tests;
 mod wire;
 // The call kwargs LiteLLM reads before the provider body; none of them is sent to Azure
 const DISCARDED_KEYS: &str = "api_type drop_params allowed_openai_params additional_drop_params stream_timeout num_retries organization mock_delay mock_timeout";
-// default_headers is one of main.py's embedding default_params, so neither the body nor the Azure call carries it
 const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata default_headers";
 const OPTION_KEYS: &str = "api_base api_version api_key headers extra_headers max_retries extra_body azure_ad_token timeout";
 #[derive(Deserialize)]
@@ -132,7 +133,7 @@ fn call_request(
         RequestKind::Chat(chat) => chat_call(chat, deployment, false, None),
         RequestKind::Stream(chat) => chat_call(chat, deployment, true, None),
         RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
-            embedding::embedding_call(embedding, deployment)?,
+            embedding_call(embedding, deployment)?,
         ))),
         RequestKind::Other => Err(reply::unsupported()),
     }
@@ -244,6 +245,26 @@ fn map_reasoning(
     let mut mapped = body::convert(result.map_err(|error| unsupported(model, &error))?)?;
     overrides::restore(&mut mapped, body::convert(params)?, policy);
     Ok(mapped)
+}
+fn embedding_call(
+    embedding: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<call::EmbeddingCall, OperationError> {
+    let mut request: EmbeddingRequest = embedding.request.clone();
+    let mut passthrough = Object::new();
+    for name in EMBEDDING_KEYS.split(' ') {
+        if let Some(value) = request.passthrough.shift_remove(name) {
+            let parsed: Json = serde_json::from_value(value)
+                .map_err(|source| OperationError::Encode { source })?;
+            passthrough.insert(name.to_owned(), parsed);
+        }
+    }
+    let credentials = credentials(&mut passthrough, deployment)?;
+    Ok(call::EmbeddingCall {
+        model: embedding.model.clone(),
+        request,
+        credentials,
+    })
 }
 fn options(optional: &mut Object) -> Result<CallOptions, OperationError> {
     let mut values = Object::new();

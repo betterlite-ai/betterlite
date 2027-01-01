@@ -1,15 +1,19 @@
-use std::time::Duration;
 use std::{collections::BTreeSet, sync::Arc};
+use std::{ptr, time::Duration};
 
 use crate::state::ServerState;
 use axum::http::HeaderMap;
+use betterlite_config::loader::parse_deployment;
+use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
+use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
-use betterlite_config::sections::mock_response::{MockResponse, selection::resolve_mock};
+use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
@@ -26,13 +30,15 @@ use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 use super::provider_route::embed as provider_embed;
 use super::{EmbeddingState, embedding_port_failure, wildcard};
-use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::chat_setup::entry::{RowError, RowInputs};
+use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::chat_setup::provider_call::embedding::validate_without_adapter;
-use crate::server::chat_setup::provider_call::embedding::{Source, provider_embedding_with};
+use crate::server::chat_setup::provider_call::embedding::credentials::Credentials;
+use crate::server::chat_setup::provider_call::embedding::{
+    RowSource, Source, provider_embedding_with, validate_without_adapter,
+};
 
 mod settings;
-pub(super) use settings::{Settings, resolve, startup_settings};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -164,6 +170,30 @@ pub(super) async fn pooled(
     client.tracker = base.tracker.clone();
     Ok(client)
 }
+pub(super) struct Settings {
+    pub verify: Option<bool>,
+    pub configured: Configured,
+    pub mock: Option<MockResponse>,
+    pub credentials: Credentials,
+    pub defaults: EmbeddingDefaults,
+    pub row: RowSource,
+}
+pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
+    let is_selected = |candidate: &ChatDeployment| ptr::addr_eq(candidate, row);
+    let index = server.executor.deployments.iter().position(is_selected)?;
+    let (config, sections) = (&server.config, &server.config.sections);
+    let (aws, azure) = (&sections.bedrock_settings, &sections.azure_credentials);
+    let defaults = sections.deployment_request_params.embeddings.get(index)?;
+    let params = &config.model_list.get(index)?.litellm_params;
+    Some(Settings {
+        verify: params.ssl_verify,
+        configured: Configured::from(params),
+        mock: sections.mock_response.deployments.get(index)?.clone(),
+        credentials: Credentials::at(index, aws, azure, params.api_base.clone())?,
+        defaults: defaults.clone(),
+        row: RowSource::startup(config, index)?,
+    })
+}
 pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
 fn mocked(
@@ -242,4 +272,20 @@ impl Selected {
             defaults: &settings.defaults,
         })
     }
+}
+type Resolved = Result<(ChatDeployment, Settings), RowError>;
+pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
+    let params = &spec.litellm_params;
+    let encoded = serde_json::to_string(&spec.to_json())?;
+    let azure_api = Arc::clone(&server.azure_runtime.composition);
+    let costs = Arc::clone(&server.executor.model_cost);
+    let mut env = server.shared.environment.clone();
+    // RowInputs inherits ConfigLoader's normalized policy through OpenAiDefaults.
+    env.remove("LITELLM_DROP_PARAMS");
+    let inputs = RowInputs::new(&server.config, env, costs, azure_api);
+    let lookup = &inputs.environment;
+    let entry = parse_deployment(&encoded, lookup)?;
+    let deployment = inputs.resolve(&entry, params)?;
+    let settings = settings::catalog(&entry, params, &encoded, lookup)?;
+    Ok((deployment, settings))
 }
