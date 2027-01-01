@@ -1,14 +1,10 @@
-use std::collections::BTreeMap;
-use std::time::Duration;
-use std::{mem, sync::Arc};
+use std::{collections::BTreeMap, mem, sync::Arc, time::Duration};
 
 use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, bypass::endpoint::httpx_proxy_error};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap};
-use reqwest::redirect::Policy;
-use reqwest::retry::never;
-use reqwest::{Client, ClientBuilder, Request, Response, Url};
+use reqwest::{Client, ClientBuilder, Request, Response, Url, redirect::Policy, retry::never};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -20,6 +16,7 @@ use crate::proxy::redirect::RedirectCookies;
 use crate::proxy::transport_error::TransportError;
 use crate::tls::{TlsError, apply_policy};
 
+pub mod handoff;
 pub mod limits;
 pub mod mock;
 pub mod model_info;
@@ -47,6 +44,7 @@ pub struct ProxiedClient {
     pub deployments: Arc<BTreeMap<String, Self>>,
     // litellm_settings.network_mock: requests are answered by the OpenAI mock transport and never leave the host
     pub network_mock: bool,
+    pub handoff: Option<Arc<dyn handoff::Handoff>>,
 }
 
 pub fn base_builder() -> ClientBuilder {
@@ -128,6 +126,7 @@ impl ProxiedClient {
             tracker: TaskTracker::new(),
             deployments: Arc::default(),
             network_mock: false,
+            handoff: None,
         })
     }
 
@@ -145,6 +144,7 @@ impl ProxiedClient {
         if let Some(rejection) = self.rejected(request.url()) {
             return Err(rejection);
         }
+        handoff::notify(self, &request);
         let response = self.client.execute(request).await;
         response.map_err(HttpError::Request)
     }
@@ -208,6 +208,7 @@ impl ProxiedClient {
         follow: Follow,
         cookies: Option<RedirectCookies>,
     ) -> Result<StreamResponse, TransportError> {
+        handoff::notify(self, &built);
         let response = match (self.network_mock, follow) {
             (true, _) => mock::respond(&built).map_err(TransportError::Mock)?,
             // boxed so the hop state machine does not ride inside every caller's future

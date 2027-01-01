@@ -14,6 +14,7 @@ use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnost
 use crate::api::anthropic_messages_routes::hooks::MessagesHooks;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::pipeline::MessagesPipeline;
+use crate::app::agents::services::AgentServices;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::MessagesCallParts;
 use crate::pre_call::step_port::PreCall;
@@ -21,6 +22,7 @@ use crate::router_views::RouterViews;
 use crate::shared_stream::call::{SharedCall, StreamAbort};
 use crate::shared_stream::generator::DEFAULT_LIMITS;
 use crate::shared_stream::sse::Emitted;
+use crate::state::ServerState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Authentication {
@@ -92,6 +94,8 @@ pub(crate) struct MessagesRouteParts {
     pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) agents: Arc<AgentServices>,
     pub(crate) calls: MessagesCallParts,
     // LiteLLM's llm_router is None until the config or the database sync installs one, so each request asks this slot; None keeps the routing for every request
     pub(crate) router_slot: Option<Arc<RouterViews>>,
@@ -106,6 +110,8 @@ impl MessagesRouteServices {
             success: parts.success,
             pre_call: parts.pre_call,
             streams: parts.streams,
+            server: parts.server,
+            agents: parts.agents,
             calls: parts.calls,
             router_slot: parts.router_slot,
             hooks: parts.hooks,
