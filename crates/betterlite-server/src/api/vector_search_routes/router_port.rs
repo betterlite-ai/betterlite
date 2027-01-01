@@ -1,3 +1,4 @@
+pub(in crate::api) mod dispatch;
 pub(in crate::api) mod store;
 
 use std::sync::Arc;
@@ -71,6 +72,12 @@ pub(crate) trait VectorStoreRouter: Send + Sync {
         input: &MessagesRouteInput,
         context: StoreContext,
     ) -> Option<Result<Json, GenericError>>;
+    async fn update(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+        context: StoreContext,
+    ) -> Option<Result<Json, GenericError>>;
     async fn delete(
         &self,
         data: Object,
@@ -117,6 +124,12 @@ pub(crate) fn vector_store_executors(
         named(CREATE, Endpoint::SearchCreate(RouteType::VectorStoreCreate)),
     ];
     calls.extend(read_executors(named));
+    // Router.avector_store_update: a body model picks a deployment, and none calls the SDK with the same write
+    let update_executor = named(
+        <&str>::from(RouteType::VectorStoreUpdate),
+        Endpoint::Store(Action::Update),
+    );
+    calls.push(update_executor);
     Ok(calls)
 }
 
