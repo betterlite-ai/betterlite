@@ -654,7 +654,7 @@ pub(super) async fn register_readers(state: &ServerState, address: SocketAddr) {
     inventory.fields.tool_name_to_display_name = None;
     let mut live = state.shared.mcp_registry.servers.write().await;
     let settings = RegistrySettings {
-        public_mcp_servers: live.public_mcp_servers().to_vec(),
+        public_mcp_servers: live.public_mcp_servers(),
         public_hub_strict: false,
         internal_ip_ranges: None,
     };
@@ -710,7 +710,7 @@ async fn responses_app(
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let mut live = state.shared.mcp_registry.servers.write().await;
     let settings = RegistrySettings {
-        public_mcp_servers: live.public_mcp_servers().to_vec(),
+        public_mcp_servers: live.public_mcp_servers(),
         public_hub_strict: false,
         internal_ip_ranges: network.map(|range| vec![range.to_owned()]),
     };

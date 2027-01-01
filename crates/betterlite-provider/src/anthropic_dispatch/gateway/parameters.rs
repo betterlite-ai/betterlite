@@ -16,7 +16,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::params::{ParameterMapping, ParameterPolicy};
-use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::text_completion_execution::http::headers::Headers;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -146,7 +146,7 @@ fn take_headers(
     supplied
         .into_iter()
         .flatten()
-        .map(|(name, value)| (name.clone(), SecretString::from(value.clone())))
+        .map(|(name, value)| (name.clone(), value.0.clone()))
         .collect()
 }
 

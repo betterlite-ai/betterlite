@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -52,8 +53,6 @@ pub(super) async fn chat(
     deployment: &Deployment,
     operation: &ChatOperation,
 ) -> Result<Authenticated, OperationError> {
-    let request = &operation.request;
-    let extra = request.supplied_header_entries().map_err(supplied_error)?;
     match member {
         Subscription::Chatgpt => {
             let login = chatgpt_login_parts(runtime)?;
@@ -63,6 +62,7 @@ pub(super) async fn chat(
                 .await
                 .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
             // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
+            let extra = operation.request.caller_entries().map_err(supplied_error)?;
             let supplied = if runtime.experimental_handler {
                 chatgpt_defaults(&mut config, provider.api_key.clone(), &extra)
             } else {
@@ -71,9 +71,7 @@ pub(super) async fn chat(
             let token = provider.api_key;
             authenticated(deployment, runtime, token, supplied, &provider.api_base)
         }
-        Subscription::GithubCopilot => {
-            copilot_authenticated(runtime, deployment, operation, &extra).await
-        }
+        Subscription::GithubCopilot => copilot_authenticated(runtime, deployment, operation).await,
     }
 }
 
@@ -81,7 +79,6 @@ async fn copilot_authenticated(
     runtime: &SubscriptionRuntime,
     deployment: &Deployment,
     operation: &ChatOperation,
-    extra: &HeaderEntries,
 ) -> Result<Authenticated, OperationError> {
     let authenticator = copilot_authenticator_parts(runtime)?;
     let mut config = copilot_config(runtime, authenticator);
@@ -94,7 +91,8 @@ async fn copilot_authenticated(
         .api_key
         .unwrap_or_else(|| SecretString::from("None"));
     let experimental = runtime.experimental_handler;
-    let supplied = copilot_validated(&mut config, operation, &token, extra, experimental).await?;
+    let extra = operation.request.caller_entries().map_err(supplied_error)?;
+    let supplied = copilot_validated(&mut config, operation, &token, &extra, experimental).await?;
     authenticated(deployment, runtime, token, supplied, &provider.api_base)
 }
 

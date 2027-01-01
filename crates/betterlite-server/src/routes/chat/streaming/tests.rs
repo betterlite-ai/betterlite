@@ -11,13 +11,16 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::{loader::ConfigLoader, types::Config};
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::chat::{ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode};
+use betterlite_core::operation::chat::{
+    ChatCall as _, ChatCallInput, ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode,
+};
 use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_openai::chat::deployment::vertex::{VertexChatFailure, VertexRejection};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, deployment::Provider};
+use betterlite_openai::completion_chat_bridge::ChatEndpoint;
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
@@ -42,6 +45,7 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
 use crate::routes::completions::streaming::pump::{FrameSource as _, Pump, next_frame};
+use crate::routes::tests::snapshot_over;
 use crate::server::{
     chat_setup::chat_executor, error::STREAM_FAILURE_MESSAGE, shared_state::shared,
 };
@@ -79,15 +83,7 @@ async fn routed_at_with_headers(
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .expect("request");
-    let shared = shared(
-        Arc::clone(&executor.model_cost),
-        executor.client.clone(),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    let state = ServerState::new(config, Arc::new(executor), Arc::new(shared));
-    let calls = ChatCalls::new(config, Arc::clone(&state.executor), &state).expect("calls");
-    let response = chat_routes_with_call_id(Arc::new(calls), false)
+    let response = chat_routes_with_call_id(Arc::new(calls_over(config, executor)), false)
         .expect("router")
         .oneshot(request)
         .await
@@ -100,6 +96,13 @@ async fn routed_at_with_headers(
     (status, headers, collected.to_vec())
 }
 
+fn calls_over(config: &Config, executor: ChatExecutor) -> ChatCalls {
+    let model_cost = Arc::clone(&executor.model_cost);
+    let shared = shared(model_cost, executor.client.clone(), BTreeMap::new()).unwrap();
+    let state = ServerState::new(config, Arc::new(executor), Arc::new(shared));
+    ChatCalls::new(config, Arc::clone(&state.executor), &state).expect("calls")
+}
+
 #[derive(serde::Deserialize)]
 struct Frame {
     choices: Vec<FrameChoice>,
@@ -109,15 +112,12 @@ struct Frame {
 struct FrameChoice {
     index: u32,
     delta: FrameDelta,
-    #[serde(default)]
     finish_reason: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
 struct FrameDelta {
-    #[serde(default)]
     role: Option<String>,
-    #[serde(default)]
     content: Option<String>,
 }
 
@@ -184,12 +184,9 @@ struct UsageFrame {
 
 #[derive(serde::Deserialize)]
 struct UsageCounts {
-    #[serde(rename = "prompt_tokens")]
-    prompt: u64,
-    #[serde(rename = "completion_tokens")]
-    completion: u64,
-    #[serde(rename = "total_tokens")]
-    total: u64,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    total_tokens: u64,
 }
 
 #[tokio::test]
@@ -216,9 +213,9 @@ async fn an_included_usage_chunk_closes_the_mock_stream() {
     assert_eq!(choice.delta.role, None);
     assert_eq!(choice.delta.content, None);
     assert_eq!(choice.finish_reason, None);
-    assert_eq!(usage.usage.prompt, 10);
-    assert_eq!(usage.usage.completion, 20);
-    assert_eq!(usage.usage.total, 30);
+    assert_eq!(usage.usage.prompt_tokens, 10);
+    assert_eq!(usage.usage.completion_tokens, 20);
+    assert_eq!(usage.usage.total_tokens, 30);
 }
 
 #[tokio::test]
@@ -277,12 +274,6 @@ struct ErrorFields {
     litellm_call_id: Option<String>,
 }
 
-fn sentinel_source(sentinel: &str) -> String {
-    format!(
-        "model_list:\n  - {{model_name: g, litellm_params: {{model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: '{sentinel}', timeout: 0.1}}}}\n"
-    )
-}
-
 #[rstest]
 #[case::streaming_error("Exception: mock_streaming_error", 529, "internal_server_error")]
 #[case::content_filter(
@@ -298,11 +289,10 @@ async fn mock_calls_behavior_tests_behavior(
     #[case] status: u16,
     #[case] error_type: &str,
 ) {
-    let (observed, body) = mock_call(
-        &sentinel_source(sentinel),
-        r#"{"model":"g","messages":[],"stream":true}"#,
-    )
-    .await;
+    let source = format!(
+        "model_list:\n  - {{model_name: g, litellm_params: {{model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: '{sentinel}', timeout: 0.1}}}}\n"
+    );
+    let (observed, body) = mock_call(&source, r#"{"model":"g","messages":[],"stream":true}"#).await;
     assert_eq!(observed.as_u16(), status);
     let reply: ErrorReply = serde_json::from_slice(&body).expect("error body");
     assert_eq!(reply.error.error_type, error_type);
@@ -330,7 +320,7 @@ fn empty_relay() -> RelaySource {
     let config = config_for(TEXT_CALL_CONFIG);
     let executor = Arc::new(executor_for(&config));
     let client = Arc::new(executor.client.clone());
-    let counter = runtime_counter(&config, &client, &executor.model_cost.load().catalog).unwrap();
+    let counter = runtime_counter(&config, &client, &executor.model_cost).unwrap();
     RelaySource {
         origin: Origin::Provider(ProviderOrigin::new("openai")),
         usage: Accumulator::default(),
@@ -397,14 +387,12 @@ struct BridgedFrame {
     object: String,
     model: String,
     choices: Vec<FrameChoice>,
-    #[serde(default)]
     usage: Option<BridgedUsage>,
 }
 
 #[derive(serde::Deserialize)]
 struct BridgedUsage {
     total_tokens: u64,
-    #[serde(default)]
     completion_tokens_details: Option<BridgedDetails>,
 }
 
@@ -531,6 +519,32 @@ async fn answered_result_takes_the_buffered_conversion_and_the_stream() {
     assert_eq!(&**frames[0].as_ref().expect("done"), b"data: [DONE]\n\n");
 }
 
+#[tokio::test]
+async fn chat_calls_follows_a_swapped_cost_map() {
+    let answer = upstream_reply("200 OK", &[], TEXT_CALL_RESPONSE);
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let config = config_for(&TEXT_CALL_CONFIG.replace("127.0.0.1:1", &serving.address.to_string()));
+    let calls = calls_over(&config, executor_for(&config));
+    let mut deployment = calls.executor.deployments.first().unwrap().clone();
+    let model = String::from("my-instruct");
+    deployment.provider = Provider::Unsupported { model };
+    assert_eq!(calls.endpoint(&deployment), ChatEndpoint::Chat);
+    let text_map = r#"{"my-instruct": {"litellm_provider": "text-completion-openai"}}"#;
+    calls.executor.model_cost.store(snapshot_over(text_map));
+    let text = ChatEndpoint::Text { convert: true };
+    assert_eq!(calls.endpoint(&deployment), text);
+    let call = ChatCallInput {
+        deployment,
+        request: &ChatRequest::parse(TEXT_CALL_REQUEST).unwrap(),
+        logging: None,
+    };
+    let mode = TextCallMode::Buffered { convert: true };
+    Box::pin(calls.text(call, mode)).await.unwrap();
+    let sent = serving.finish().unwrap();
+    assert!(sent.head.starts_with("POST /completions "), "{}", sent.head);
+    assert!(sent.body.contains(r#""prompt":"#), "{}", sent.body);
+}
+
 // Collect the client-facing frames for one upstream response and stream_options setting.
 async fn relayed(stream_options: &str, upstream: Vec<Result<Vec<u8>, StreamReadError>>) -> String {
     let body = format!(
@@ -541,9 +555,8 @@ async fn relayed(stream_options: &str, upstream: Vec<Result<Vec<u8>, StreamReadE
         executor, counter, ..
     } = empty_relay();
     let mut deployment = executor.deployments.first().unwrap().clone();
-    deployment.provider = Provider::Unsupported {
-        model: String::from("amazon_nova/test"),
-    };
+    let model = String::from("amazon_nova/test");
+    deployment.provider = Provider::Unsupported { model };
     let answer = ChatStreamAnswer {
         body: stream::iter(upstream).boxed(),
         upstream_headers: HeaderMap::new(),
@@ -816,33 +829,21 @@ async fn bedrock_initial_failure_is_json() {
     assert!(!headers.contains_key("llm_provider-set-cookie"));
 }
 
-// _map_bedrock_exception turns a runtime 500 into LiteLLM's 503 before the first-event JSON is written.
+// _map_bedrock_exception turns a runtime 500 into LiteLLM's 503 before the first-event JSON is written; a 422 keeps its status
+#[rstest]
+#[case::runtime_500(500, "503")]
+#[case::unprocessable(422, "422")]
 #[tokio::test]
-async fn bedrock_initial_failure_maps_a_runtime_500_to_503() {
-    let events = "data: {\"error\":{\"message\":\"private-value\",\"code\":500}}\n\n";
-    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
-    let (status, _headers, text, _sent) =
-        bedrock_reply("bedrock/chat_completions/test", response).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+async fn bedrock_initial_untyped_failure(#[case] code: u16, #[case] status: &str) {
+    let sse = format!("data: {{\"error\":{{\"message\":\"private-value\",\"code\":{code}}}}}\n\n");
+    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], &sse);
+    let (observed, _, text, _) = bedrock_reply("bedrock/chat_completions/test", response).await;
+    assert_eq!(observed.as_str(), status, "{text}");
     assert!(text.contains(r#""type":null"#), "{text}");
-    assert!(text.contains(r#""code":"503""#), "{text}");
+    assert!(text.contains(&format!(r#""code":"{status}""#)), "{text}");
+    assert!(text.contains(r#""param":null"#), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
-}
-
-#[tokio::test]
-async fn bedrock_initial_422() {
-    let response = upstream_reply(
-        "200 OK",
-        &[("content-type", "text/event-stream")],
-        "data: {\"error\":{\"message\":\"private-value\",\"code\":422}}\n\n",
-    );
-    let (status, _, text, _) = bedrock_reply("bedrock/chat_completions/test", response).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(text.contains(r#""type":null"#), "{text}");
-    assert!(text.contains(r#""code":"422""#));
-    assert!(text.contains(r#""param":null"#));
-    assert!(!text.contains("private-value"));
 }
 
 // A first event the splitter held back sends nothing, so the failure behind it is still the first frame and the JSON answer.

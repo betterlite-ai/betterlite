@@ -1,3 +1,4 @@
+use super::transport::RecordingClient;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -149,6 +150,7 @@ pub(super) async fn generate(
     deployment: &ChatDeployment,
     prompt: &str,
     optional_params: &IndexMap<String, Json>,
+    client: &RecordingClient,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
     let setup = &calls.generation;
     let redactor = &calls.executor.redactor;
@@ -161,6 +163,7 @@ pub(super) async fn generate(
     let context = setup.context(&snapshot.catalog);
     let identity = CatalogIdentity { context: &context };
     let operations = RouteImageOperations {
+        client,
         calls,
         entry,
         prompt_override,

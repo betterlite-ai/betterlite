@@ -7,8 +7,8 @@ use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::source::CatalogStore;
 use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use serde_json::Value;
@@ -73,8 +73,9 @@ pub struct CompletionStreamAnswer {
 
 pub struct CompletionExecutor {
     pub client: ProxiedClient,
-    // each route reads the chat and text sets grown over every map this store has held
+    // each route reads the store's chat and text sets, grown over every map it has held
     pub model_cost: Arc<CatalogStore>,
+    // the store's sets in the shape route_for reads, copied once per snapshot
     pub catalog: CatalogDerived<CompletionCatalog>,
 }
 
@@ -105,9 +106,18 @@ impl CompletionExecutor {
         }
     }
 
+    #[must_use]
+    pub fn sets(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<CompletionCatalog> {
+        let grown = self.model_cost.model_sets(snapshot);
+        self.catalog.get(snapshot, |_, _| CompletionCatalog {
+            chat_models: grown.openai_chat.clone(),
+            text_models: grown.openai_text_completion.clone(),
+        })
+    }
+
     fn route(&self, deployment: &ChatDeployment) -> CompletionRoute {
         let snapshot = self.model_cost.load();
-        let sets = self.catalog.get(&snapshot, CompletionCatalog::grown);
+        let sets = self.sets(&snapshot);
         route_for(deployment, &sets)
     }
 
@@ -137,7 +147,7 @@ impl CompletionExecutor {
         (streamed, prepared): (bool, Option<&PreparedOptions>),
     ) -> Result<PreparedText, PreparationError> {
         let snapshot = self.model_cost.load();
-        let sets = self.catalog.get(&snapshot, CompletionCatalog::grown);
+        let sets = self.sets(&snapshot);
         let route = route_for(deployment, &sets);
         let CompletionRoute::Text { model, provider } = &route else {
             return Err(PreparationError::Request(CompletionFailure::route(&route)));

@@ -71,6 +71,7 @@ impl Started {
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
             callbacks: Arc::clone(&self.callbacks),
+            trace_receiver: self.trace_receiver.clone(),
             guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             router: Arc::clone(&self.router),

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod overrides;
 mod publication;
 mod size;
 
