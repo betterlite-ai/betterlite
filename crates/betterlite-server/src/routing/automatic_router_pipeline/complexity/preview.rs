@@ -1,9 +1,11 @@
 use super::super::{LiveStrategies, Message, Mutex, RouterRouteEmbedder};
 use super::{
-    Arc, DeploymentSpec, HookCall, Json, JsonMap, PreRoutingResponse, ServerHook, route, transcode,
+    Arc, DeploymentSpec, ErrorClass, HookCall, Json, JsonMap, PreRoutingResponse, ServerHook,
+    internal, route, transcode,
 };
 use crate::routing::strategy_registration::catalog::{CatalogError, catalog_config};
 use arc_swap::ArcSwap;
+use betterlite_openai::chat::ChatMessage;
 use betterlite_router::{
     catalog_updates::catalog::DeploymentCatalog,
     complexity_placement_gates::vision::{CatalogVision, model_declares_vision_support},
@@ -15,12 +17,25 @@ use betterlite_router::{
     },
 };
 use betterlite_server_inference::auto_router_preview::{Request, decision::DecisionError as Error};
-use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, text};
+use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, object, text};
 use rand::{make_rng, rngs::StdRng};
 use std::collections::BTreeMap;
 use tokio::sync::Semaphore;
 
 type Snapshot = Arc<Registries<RouterRouteEmbedder>>;
+
+// Stall detection reads raw function mappings, including calls with no OpenAI id.
+pub(super) fn restore_calls(rows: &mut [ChatMessage], request: &Request) -> Result<(), ErrorClass> {
+    if let Some(Json::List(original)) = request.body.get("messages") {
+        for (row, raw) in rows.iter_mut().zip(original) {
+            if let Some(calls) = object(Some(raw)).and_then(|fields| fields.get("tool_calls")) {
+                let value = transcode(calls).map_err(internal)?;
+                row.passthrough.insert("tool_calls".to_owned(), value);
+            }
+        }
+    }
+    Ok(())
+}
 
 fn construction(error: CatalogError) -> Error {
     match error {

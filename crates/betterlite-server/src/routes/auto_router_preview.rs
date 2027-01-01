@@ -1,10 +1,8 @@
 mod access;
 mod tests;
 
-use super::{
-    model_management::{available_models_for_user, error::RouteError},
-    with_request_timeout,
-};
+use super::model_management::{available_models_for_user, error::RouteError};
+use super::with_request_timeout;
 use crate::app::inference::router_completion::router_completion;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{denial_response, unauthenticated};
@@ -27,6 +25,7 @@ use betterlite_config::loader::ConfigError;
 use betterlite_error::envelope::DetailBody;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_inference::auto_router_preview::constraints::Kind;
 use betterlite_server_inference::{
     auto_router_preview::decision::{self, DecisionError as Error},
     router_preview_validation::{MAX_BYTES, authorize, error::PreviewError},
@@ -118,11 +117,13 @@ fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
 fn failure(error: Error) -> Response {
     let problem = || Detail::Error(error.to_string());
     let (status, detail) = match error {
-        Error::Field(path, kind) => return issue(&path, kind),
-        Error::Policy(_) => return issue(CONFIG_FIELD, "value_error"),
+        Error::Fields(issues) => return validation(&issues),
+        Error::Policy(_) | Error::Defaults(_) | Error::Projection(_) => {
+            return validation(&[(String::new(), Kind::Value)]);
+        }
         Error::Section(source) => return section(&source),
-        Error::Decode(source) => return issue(&source.path().to_string(), "value_error"),
-        Error::Tier(_) | Error::Defaults(_) => return issue("tier_model_configs", "value_error"),
+        Error::Decode(source) => return validation(&[(source.path().to_string(), Kind::Value)]),
+        Error::Tier(_) => return validation(&[("tier_model_configs".to_owned(), Kind::Value)]),
         Error::Invalid(PreviewError::Body(issue)) => return issue.typed(&[]).into_response(),
         Error::Invalid(source) => return reject(source.rejection()),
         Error::Central(CentralChecksError::Failure(failure)) => {
@@ -160,10 +161,9 @@ fn listing_error(source: DependencyError) -> Response {
     let DependencyError::Listing(error @ ModelListingError::TeamNotFound(team)) = &source else {
         return RouteError::Dependency(source).into_response();
     };
-    let detail = Detail::Error(format!(
-        "Team doesn't exist in db. Team={}. Create team via `/team/new` call.",
-        team.team_id
-    ));
+    let id = &team.team_id;
+    let message = format!("Team doesn't exist in db. Team={id}. Create team via `/team/new` call.");
+    let detail = Detail::Error(message);
     let status = error.status();
     reject(Rejection { status, detail })
 }
@@ -173,31 +173,37 @@ fn section(source: &ConfigError) -> Response {
     | ConfigError::InvalidFloat { path, .. }
     | ConfigError::InvalidInteger { path, .. }) = source
     else {
-        return issue(CONFIG_FIELD, "value_error");
+        return validation(&[(String::new(), Kind::Value)]);
     };
     let kind = match path.rsplit('.').next().unwrap_or_default() {
-        "model" => "missing",
+        "model" => Kind::Missing,
         "max_images"
         | "timeout_ms"
         | "stall_escalation_repeat_threshold"
         | "classifier_context_window_size"
         | "classifier_context_budget_chars"
         | "tier_distance_penalty"
-        | "cache_aware_routing_output_tokens" => "greater_than_equal",
+        | "cache_aware_routing_output_tokens" => Kind::Minimum,
         "classifier_context_per_turn_chars"
         | "stall_escalation_window"
         | "session_affinity_ttl_seconds"
         | "circuit_breaker_cooldown_seconds"
         | "timeout_seconds"
         | "cache_aware_routing_timeout_ms"
-        | "classifier_plugin_timeout_ms" => "greater_than",
-        _ => "value_error",
+        | "classifier_plugin_timeout_ms" => Kind::Positive,
+        _ => Kind::Value,
     };
-    issue(path, kind)
+    validation(&[(path.clone(), kind)])
 }
 
-fn issue(path: &str, kind: &'static str) -> Response {
-    let name = path.split_once(CONFIG_FIELD).map_or(path, |(_, tail)| tail);
+fn validation(fields: &[(String, Kind)]) -> Response {
+    let detail: Vec<_> = fields.iter().map(issue).collect();
+    let body = Json(DetailBody { detail });
+    (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
+}
+
+fn issue((path, reason): &(String, Kind)) -> ValidationIssue {
+    let name = path.rsplit(CONFIG_FIELD).next().unwrap_or_default();
     let field = |name_part: &str| LocPart::Field(name_part.to_owned());
     let mut loc = vec![field("body")];
     if name != "saved_model_id" {
@@ -209,21 +215,21 @@ fn issue(path: &str, kind: &'static str) -> Response {
         {
             break;
         }
-        if part != "keywords" || kind != "value_error" {
+        if part != "keywords" || *reason != Kind::Value {
             loc.push(part.parse().map_or_else(|_| field(part), LocPart::Index));
         }
     }
-    let msg = match kind {
-        "string_too_short" => "String should have at least 1 character",
-        "too_short" => "List should have at least 1 item after validation, not 0",
-        "missing" => "Field required",
-        "greater_than" => "Input should be greater than 0",
-        "greater_than_equal" => "Input is below the allowed minimum",
-        "less_than_equal" => "Input exceeds the allowed maximum",
-        "extra_forbidden" => "Extra inputs are not permitted",
-        _ => "Invalid classifier settings",
+    let short = "String should have at least 1 character";
+    let empty = "List should have at least 1 item after validation, not 0";
+    let (kind, msg) = match reason {
+        Kind::ShortId => ("string_too_short", short),
+        Kind::Empty => ("too_short", empty),
+        Kind::Missing => ("missing", "Field required"),
+        Kind::Positive => ("greater_than", "Input should be greater than 0"),
+        Kind::Minimum => ("greater_than_equal", "Input is below the allowed minimum"),
+        Kind::Maximum => ("less_than_equal", "Input exceeds the allowed maximum"),
+        Kind::Extra => ("extra_forbidden", "Extra inputs are not permitted"),
+        Kind::Value => ("value_error", "Invalid classifier settings"),
     };
-    let detail = [ValidationIssue { kind, loc, msg }];
-    let body = Json(DetailBody { detail });
-    (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
+    ValidationIssue { kind, loc, msg }
 }

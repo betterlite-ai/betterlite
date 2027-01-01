@@ -1,16 +1,11 @@
 mod tests;
 
 use super::{capability_forecast, two_solver_classifier};
-use betterlite_config::sections::tier_definitions::Config;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::decisions::Json;
 use betterlite_router::{
     capability_classifier::validation::{validate_prompt_policy, validate_tiers},
     strategy_registration::error::RegistrationError,
-    tier_definitions::{
-        checks::{ClassifierFallback, ClassifierKind, TierChecks},
-        model::TierSet,
-    },
+    tier_definitions::checks::{ClassifierFallback, ClassifierKind},
     two_solver_classifier::validation::{RouterInputs, validate_router},
 };
 use betterlite_server_inference::auto_router_preview::decision::DecisionError as Error;
@@ -28,8 +23,7 @@ pub(crate) fn policy(request: &mut Request) -> Result<(), Error> {
         return Ok(());
     };
     let fields = request.fields();
-    let declared: Config = transcode(&fields).map_err(Error::Tier)?;
-    let tiers = TierSet::resolve(&declared, &TierChecks::default())?;
+    let tiers = auto_router_preview::pools(&request.config)?;
     let prompt = text(fields.get("classification_prompt"));
     let examples = text(fields.get("classification_examples"));
     let classifier = &solver.classifier;

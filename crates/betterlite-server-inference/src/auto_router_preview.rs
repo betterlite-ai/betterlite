@@ -1,6 +1,9 @@
+pub mod constraints;
 pub mod decision;
 pub mod saved;
 
+use self::{constraints::Kind, decision::DecisionError as Error};
+use crate::router_preview_validation::{self, error::PreviewError};
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::{
     self, Section,
@@ -16,9 +19,6 @@ use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, tex
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-use self::decision::DecisionError as Error;
-use crate::router_preview_validation::{self, error::PreviewError};
 
 type Settings = IndexMap<String, TierParam>;
 
@@ -76,7 +76,7 @@ fn project(rows: &mut [JsonObject]) -> Result<(), BodyError> {
         if !known.contains(&role) {
             fields.insert("role".to_owned(), Json::Text("function".to_owned()));
         }
-        let keys = ["role", "content", "tool_calls", "tool_call_id"];
+        let keys = ["role", "content", "tool_call_id"];
         fields.retain(|key, _| keys.contains(&key.as_str()));
         match fields.get_mut("content") {
             None | Some(Json::Null | Json::Text(_)) => {}
@@ -97,7 +97,7 @@ pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
     let mut request: Request = router_preview_validation::parse(bytes)?;
     if request.saved_model_id.as_deref() == Some("") {
         let id = "saved_model_id".to_owned();
-        return Err(Error::Field(id, "string_too_short"));
+        return Err(Error::Fields(vec![(id, Kind::ShortId)]));
     }
     let blank = request.prompt.as_deref().map(str::trim) == Some("");
     let empty = request.messages.as_ref().is_some_and(Vec::is_empty);
@@ -120,13 +120,11 @@ pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
 }
 
 struct Document(Vec<u8>);
-
 impl EnvironmentLookup for Document {
     fn lookup(&self, name: &str) -> Option<String> {
         Some(format!("os.environ/{name}"))
     }
 }
-
 impl Document {
     fn validate(&self, config: &mut Settings) -> Result<Solver, Error> {
         self.section::<sections::classifier_context::Raw>()?;
@@ -142,12 +140,12 @@ impl Document {
         if let Some(rules) = first.and_then(|row| row.keyword_tier_rules) {
             let mut rows = Vec::new();
             for rule in rules {
-                let words = transcode(&rule.keywords).map_err(Error::Tier)?;
+                let words = transcode(&rule.keywords)?;
                 let pair = [("tier", Json::Text(rule.tier)), ("keywords", words)];
                 rows.push(BTreeMap::from(pair));
             }
             let key = "keyword_tier_rules".to_owned();
-            config.insert(key, transcode(&rows).map_err(Error::Tier)?);
+            config.insert(key, transcode(&rows)?);
         }
         self.section::<sections::complexity_scoring::Raw>()?;
         self.section::<sections::complexity_adaptive_placement::Raw>()?;
@@ -165,7 +163,6 @@ impl Document {
             v2: v2.deployments.pop().flatten(),
         })
     }
-
     fn section<S>(&self) -> Result<S::Settings, Error>
     where
         S: Section,
@@ -193,14 +190,13 @@ impl Request {
     }
 
     fn check(&mut self) -> Result<(), Error> {
-        self.config
-            .retain(|_, value| !matches!(value, TierParam::Value(Json::Null)));
-        for field in ["plugins", "classifier_plugin"] {
-            if self.config.contains_key(field) {
-                return Err(Error::Invalid(PreviewError::Plugin(field)));
-            }
+        let config = &mut self.config;
+        config.retain(|_, value| !matches!(value, TierParam::Value(Json::Null)));
+        let plugins = ["plugins", "classifier_plugin"];
+        if let Some(field) = plugins.into_iter().find(|name| config.contains_key(*name)) {
+            return Err(Error::Invalid(PreviewError::Plugin(field)));
         }
-        merge_params(&mut self.config)?;
+        merge_params(config)?;
         let row = BTreeMap::from([("litellm_params", self.parameters())]);
         let input = BTreeMap::from([("model_list", [row])]);
         let document = Document(serde_json::to_vec(&input).map_err(PreviewError::Json)?);
@@ -212,7 +208,7 @@ impl Request {
             || (kind == ClassifierType::Capability) != solver.capability.is_some()
             || (kind == ClassifierType::LlmV2) != solver.v2.is_some()
         {
-            return Err(Error::Field(String::new(), "value_error"));
+            return Err(Error::Fields(vec![(String::new(), Kind::Value)]));
         }
         self.solver =
             (solver.v2.is_some() || solver.capability.is_some()).then(|| Box::new(solver));
@@ -220,21 +216,30 @@ impl Request {
     }
 }
 
-mod constraints;
+pub fn pools(config: &Settings) -> Result<TierSet, Error> {
+    let declared: Config = transcode(config)?;
+    let mut checks = TierChecks::default();
+    if let Some(kind) = config.get("classifier_type") {
+        checks.classifier_type = transcode(kind)?;
+    }
+    let choice = config.get("fallback_tier").cloned().map(Json::from);
+    checks.fallback_tier = text(choice.as_ref()).map(str::trim);
+    Ok(TierSet::resolve(&declared, &checks)?)
+}
+
 fn merge_params(config: &mut Settings) -> Result<(), Error> {
     let Some(overrides) = config.shift_remove("tier_model_configs") else {
         return Ok(());
     };
     let mut entries: BTreeMap<String, Vec<TierModelEntry>> =
         transcode(&overrides).map_err(Error::Tier)?;
-    let declared: Config = transcode(config).map_err(Error::Tier)?;
-    // Reject duplicate names before expanding parameters, even for an otherwise valid pool.
-    let set = TierSet::resolve(&declared, &TierChecks::default())?;
-    if declared.tier_models.is_none() {
+    // Resolve duplicate names before expanding parameters.
+    let set = pools(config)?;
+    if !config.contains_key("tiers") {
         let opts = entries.values().flatten();
         let mut keys = opts.flat_map(|entry| entry.litellm_params.keys());
         if keys.any(|key| ROUTER_KEYS.contains(&key.as_str())) {
-            return Err(Error::Field(String::new(), "value_error"));
+            return Err(Error::Fields(vec![(String::new(), Kind::Value)]));
         }
     }
     let mut tiers = Settings::new();
@@ -250,7 +255,7 @@ fn merge_params(config: &mut Settings) -> Result<(), Error> {
                 litellm_params: fields.unwrap_or_else(|| entry.params.clone()),
             });
         }
-        tiers.insert(tier, transcode(&models).map_err(Error::Tier)?);
+        tiers.insert(tier, transcode(&models)?);
     }
     config.insert("tiers".to_owned(), TierParam::Object(tiers));
     Ok(())

@@ -1,7 +1,5 @@
 pub(crate) mod preview;
 
-use std::sync::PoisonError;
-
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::cache_cost_routing::{Config, Raw};
 use betterlite_logging::datadog_llm_obs::values::mapping_field;
@@ -22,6 +20,7 @@ use betterlite_router::context_placement::request::OutOfBand;
 use betterlite_router_ports::completion_ports::routing::eligibility::verdict;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
 use futures_util::FutureExt as _;
+use std::{collections::BTreeMap, sync::PoisonError};
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
 use super::messages::ClassificationError;
@@ -148,11 +147,8 @@ async fn cache_sources(
     config: Config,
 ) -> Option<CacheRoutingSources> {
     let session = &strategy.sessions;
-    if !config.enabled
-        || strategy.adaptive.is_some()
-        || session.plugins_configured.0
-        || session.uses_tier_pin()
-    {
+    let pinned = session.plugins_configured.0 || session.uses_tier_pin();
+    if !config.enabled || strategy.adaptive.is_some() || pinned {
         return None;
     }
     let service = attempt.service;
@@ -174,24 +170,17 @@ fn cache_settings(
     let Some(row) = marker else {
         return Ok(Config::default());
     };
-    let document = JsonMap::from([(
-        "model_list".to_owned(),
-        Json::List(vec![Json::Object(row.to_json())]),
-    )]);
+    let document = BTreeMap::from([("model_list", [row.to_json()])]);
     let raw: Raw = transcode(&document).map_err(internal)?;
-    let settings = raw
-        .convert(&attempt.service.state.shared.environment)
-        .map_err(internal)?;
-    let configured = settings.deployments.into_iter().next().flatten();
-    Ok(configured.unwrap_or_default())
+    let env = &attempt.service.state.shared.environment;
+    let mut settings = raw.convert(env).map_err(internal)?;
+    Ok(settings.deployments.pop().flatten().unwrap_or_default())
 }
 
 impl<'call> Attempt<'call> {
     fn take_random(&self) -> Result<&'call mut (dyn Rng + Send), ErrorClass> {
-        self.random
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        let mut slot = self.random.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.take()
             .ok_or_else(|| internal("placement draw already taken"))
     }
 
@@ -211,7 +200,10 @@ impl<'call> Attempt<'call> {
         strategy: &ComplexityStrategy,
         ports: &ComplexityPorts<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        let resolved = messages::resolve(self.service, &call).await?;
+        let mut resolved = messages::resolve(self.service, &call).await?;
+        if let Some(draft) = self.preview {
+            preview::restore_calls(&mut resolved, draft)?;
+        }
         let kwargs = &*call.request_kwargs;
         let observations = self.observations(kwargs)?;
         let body = mapping_field(kwargs, "proxy_server_request")

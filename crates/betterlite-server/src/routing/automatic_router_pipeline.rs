@@ -5,7 +5,6 @@ pub mod error;
 pub(crate) mod feedback;
 mod messages;
 pub(super) mod resources;
-
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -116,10 +115,8 @@ impl ServerHook<'_> {
         random: &mut (dyn Rng + Send),
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         let shared = &self.state.shared;
-        let live = shared
-            .strategies
-            .get()
-            .ok_or_else(|| internal("strategy registration missing"))?;
+        let missing = || internal("strategy registration missing");
+        let live = shared.strategies.get().ok_or_else(missing)?;
         let bindings = session_bindings(live)?;
         let attempt = self.attempt(live, random);
         PreRouting {
