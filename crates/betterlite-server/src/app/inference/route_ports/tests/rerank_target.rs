@@ -26,7 +26,7 @@ async fn rerank_retry_requires_query() {
     let error = target.retry(request, None).await.unwrap_err();
     assert!(error.to_string().contains("query"), "{error}");
     let empty = IndexMap::new();
-    assert!(target.cache_attempt(&empty, None, "m").await.is_none());
+    assert!(target.cache_attempt(&empty).await.is_none());
     assert!(target.cache.get().is_none());
 }
 
