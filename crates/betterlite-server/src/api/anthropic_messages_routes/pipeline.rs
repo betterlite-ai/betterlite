@@ -8,6 +8,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
 use futures_util::future::try_join;
+use opentelemetry::context::FutureExt as _;
 
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
@@ -15,6 +16,7 @@ use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
 use crate::app::agents::services::AgentServices;
+use crate::app::inference::gateway_compaction::compaction_context;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
@@ -157,7 +159,9 @@ impl MessagesPipeline {
         }
         let logging = Arc::new(Mutex::new(output.logging));
         self.success.defer_for_guardrails(&logging, streaming).await;
-        let result = run_call(&self, call.steps, caller.clone(), output.data, &logging).await;
+        let compaction = compaction_context(&request_parts);
+        let routed = run_call(&self, call.steps, caller.clone(), output.data, &logging);
+        let result = routed.with_context(compaction).await;
         let (outcome, data, answered_at) = match result {
             Ok(finished) => finished,
             Err(failure) => {

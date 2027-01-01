@@ -28,6 +28,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
+use opentelemetry::context::FutureExt as _;
 
 pub(super) async fn respond(
     state: Arc<CreateState>,
@@ -36,8 +37,10 @@ pub(super) async fn respond(
 ) -> Response {
     let interval = keepalive(&state, &prepared);
     let call_id = prepared.logging.litellm_call_id.clone();
+    let compaction = caller.compaction.clone();
     let produced = async move {
-        Ok::<ProducedResponse, SseFailure>(Box::pin(execute(&state, prepared, caller)).await)
+        let routed = execute(&state, prepared, caller).with_context(compaction);
+        Ok::<ProducedResponse, SseFailure>(Box::pin(routed).await)
     };
     let mut response =
         open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)

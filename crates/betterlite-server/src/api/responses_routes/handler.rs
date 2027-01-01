@@ -29,6 +29,7 @@ use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Ob
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
+use opentelemetry::Context;
 
 use super::attempt::Attempts;
 use crate::api::responses_read_routes::error::{denial_response, internal};
@@ -75,6 +76,8 @@ pub(super) struct CreateCaller {
     pub(super) headers: HeaderMap,
     // the polling worker runs this create, so a failed call runs no failure hook
     pub(super) polled: bool,
+    // holds the loopback compaction executor, which carries the caller's Authorization header
+    pub(super) compaction: Context,
 }
 
 pub(super) struct Planned {

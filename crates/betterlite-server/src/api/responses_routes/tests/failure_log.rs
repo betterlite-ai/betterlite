@@ -13,6 +13,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use opentelemetry::Context;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -255,6 +256,7 @@ async fn responses_failure_log_background_create_logs_once_and_runs_no_failure_h
         counter: None,
         headers: HeaderMap::new(),
         polled,
+        compaction: Context::new(),
     };
     let ProducedResponse::Plain(response) = execute(&state, prepared, caller).await else {
         panic!("expected a rejection")

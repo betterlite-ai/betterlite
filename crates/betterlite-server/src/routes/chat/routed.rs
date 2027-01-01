@@ -7,9 +7,11 @@ use std::sync::Arc;
 use axum::response::Response;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use chrono::Utc;
+use opentelemetry::context::FutureExt as _;
 
 use self::stream::routed_answer;
 use crate::app::inference::completion_target::CompletionError;
+use crate::app::inference::gateway_compaction::compaction_context;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::agents::AgentRoute;
@@ -61,7 +63,9 @@ pub(super) async fn router_chat(
         .defer_for_guardrails(&step.hooked.logging, streaming)
         .await;
     step.hooked.prepare_chat_log();
-    match Box::pin(hooked_call(&steps, &mut step.hooked, call.id)).await {
+    let compaction = compaction_context(&step.parts);
+    let routed = hooked_call(&steps, &mut step.hooked, call.id).with_context(compaction);
+    match Box::pin(routed).await {
         Ok(outcome) => Box::pin(routed_answer(outcome, call, state, prepared))
             .await
             .unwrap_or_else(|error| internal_failure(&error.to_string(), call, None)),
