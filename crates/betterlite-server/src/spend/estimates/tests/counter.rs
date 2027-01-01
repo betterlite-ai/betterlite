@@ -6,8 +6,8 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::cost::prepare::BillingTokenCounter as _;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use crate::spend::estimates::counter::TokenizerCounter;
@@ -19,9 +19,9 @@ fn counter() -> TokenizerCounter {
     let config: Config = ConfigLoader { lookup }.load(CONFIG).unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     TokenizerCounter {
-        counter: Arc::new(runtime_counter(&config, &client, &catalog).unwrap()),
+        counter: Arc::new(runtime_counter(&config, &client, &model_cost).unwrap()),
     }
 }
 

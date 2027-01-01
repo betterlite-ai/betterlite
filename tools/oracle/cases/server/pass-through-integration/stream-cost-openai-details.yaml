@@ -1,0 +1,32 @@
+name: pass-through-integration-stream-cost-openai-details
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - path: /oracle-cost
+        target: "{{upstream}}/v1/projects/oracle/locations/us-central1/publishers/anthropic/models/claude-3-5-sonnet-20240620:streamRawPredict"
+        headers: {x-oracle-route: streaming-cost}
+  litellm_settings:
+    include_cost_in_streaming_usage: true
+env: {}
+request:
+  method: POST
+  path: /oracle-cost
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    model: gpt-4o-mini
+    messages: [{role: user, content: Hello}]
+    stream: true
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-cost","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":2000,"completion_tokens":100,"total_tokens":2100,"prompt_tokens_details":{"cached_tokens":1000},"completion_tokens_details":{"reasoning_tokens":20}}}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [x-oracle-route]
+  ignore: []

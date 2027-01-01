@@ -25,12 +25,14 @@ use tokio::time::Instant;
 use super::super::ImageCalls;
 use super::super::operations::bfl::{bfl_images, configured};
 use super::super::success::now_seconds;
+use super::super::transport::RecordingClient;
 use super::handler::{OwnedEdit, duration};
 use crate::api::responses_read_routes::processor::ServerProcessor;
 
 // bfl_image_edit.image_edit: B1518's submit and poll over the route's pooled client, with the call's own key and base from its litellm_params
 pub(super) struct BflEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
 }
 
 impl ImageEditProvider for BflEdits<'_> {
@@ -134,7 +136,7 @@ impl BflEdits<'_> {
         prepared: &PreparedEdit,
     ) -> Result<BflImageResponse, EditCallError> {
         EditExecutor {
-            provider: &self.calls.executor.client,
+            provider: self.client,
             clock: &MonotonicClock {
                 origin: Instant::now(),
             },

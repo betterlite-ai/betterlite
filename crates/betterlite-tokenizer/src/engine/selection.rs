@@ -6,7 +6,8 @@ use crate::engine::hub::{HubDownloader, HubError};
 use crate::engine::huggingface::HuggingFaceEngine;
 use crate::engine::limits::{BuildJob, CountingService};
 use crate::engine::tiktoken::{Encoding, TiktokenEngine};
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::source::CatalogStore;
 use lru::LruCache;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -48,10 +49,34 @@ pub enum Kind {
     Llama3,
 }
 type CustomKey = (String, String, Option<String>);
+
+fn automatic_kind(model: &str, publishers: &ProviderModelSets) -> Option<Kind> {
+    let listed = |set| {
+        publishers
+            .sets
+            .get(&set)
+            .is_some_and(|names| names.contains(model))
+    };
+    if listed(ProviderModelSet::Cohere) && model.contains("command-r") {
+        return Some(Kind::Cohere);
+    }
+    if listed(ProviderModelSet::Anthropic) && !model.contains("claude-3") {
+        return Some(Kind::Anthropic);
+    }
+    let lowered = model.to_lowercase();
+    if lowered.contains("llama-2") || lowered.contains("replicate") {
+        return Some(Kind::Llama2);
+    }
+    if lowered.contains("llama-3") {
+        return Some(Kind::Llama3);
+    }
+    None
+}
+
 pub struct Selector {
     fetcher: Arc<TiktokenFetcher>,
     hub: Arc<HubDownloader>,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     counter: Arc<CountingService>,
     disable_hf_tokenizer_download: bool,
     kinds: Mutex<BTreeMap<Kind, Engine>>,
@@ -63,7 +88,7 @@ impl Selector {
     pub fn new(
         fetcher: Arc<TiktokenFetcher>,
         hub: Arc<HubDownloader>,
-        catalog: Arc<ModelCatalog>,
+        model_cost: Arc<CatalogStore>,
         counter: Arc<CountingService>,
         disable_hf_tokenizer_download: bool,
     ) -> Self {
@@ -71,7 +96,7 @@ impl Selector {
         Self {
             fetcher,
             hub,
-            catalog,
+            model_cost,
             counter,
             disable_hf_tokenizer_download,
             kinds: Mutex::new(BTreeMap::new()),
@@ -87,8 +112,16 @@ impl Selector {
         if let Some(tokenizer) = custom {
             return self.select_custom(tokenizer).await;
         }
+        let (_, publishers) = self.model_cost.load_with_publishers();
+        self.select_from(model, &publishers).await
+    }
+    pub(crate) async fn select_from(
+        &self,
+        model: &str,
+        publishers: &ProviderModelSets,
+    ) -> Result<(Engine, TokenizerType), SelectionError> {
         if !self.disable_hf_tokenizer_download
-            && let Some(kind) = self.kind(model)
+            && let Some(kind) = automatic_kind(model, publishers)
         {
             match self.load_kind(kind).await {
                 Ok(engine) => return Ok((engine, TokenizerType::HuggingFace)),
@@ -190,28 +223,6 @@ impl Selector {
             .download(repository, DEFAULT_REVISION, None)
             .await?;
         self.build_huggingface(bytes).await
-    }
-    fn kind(&self, model: &str) -> Option<Kind> {
-        if self.provider_is(model, "cohere") && model.contains("command-r") {
-            return Some(Kind::Cohere);
-        }
-        if self.provider_is(model, "anthropic") && !model.contains("claude-3") {
-            return Some(Kind::Anthropic);
-        }
-        let lowered = model.to_lowercase();
-        if lowered.contains("llama-2") || lowered.contains("replicate") {
-            return Some(Kind::Llama2);
-        }
-        if lowered.contains("llama-3") {
-            return Some(Kind::Llama3);
-        }
-        None
-    }
-    fn provider_is(&self, model: &str, provider: &str) -> bool {
-        self.catalog
-            .entries
-            .get(model)
-            .is_some_and(|entry| entry.fields.provider_projection().litellm_provider == provider)
     }
 }
 fn tokenizer_job(encoding: Encoding, data: Vec<u8>) -> BuildJob {

@@ -73,11 +73,8 @@ impl ChatCalls {
         executor: Arc<ChatExecutor>,
         state: &ServerState,
     ) -> Result<Self, ChatCallsError> {
-        let counter = runtime_counter(
-            config,
-            &Arc::new(executor.client.clone()),
-            &executor.model_cost.load().catalog,
-        )?;
+        let client = Arc::new(executor.client.clone());
+        let counter = runtime_counter(config, &client, &executor.model_cost)?;
         let content = &config.sections.openai_chat_content;
         let completion =
             CompletionExecutor::new(executor.client.clone(), Arc::clone(&executor.model_cost));
@@ -215,7 +212,8 @@ impl ChatCall for ChatCalls {
 
     // main.py sends a text-completion deployment's chat request through the text endpoint
     fn endpoint(&self, deployment: &ChatDeployment) -> ChatEndpoint {
-        chat_endpoint(deployment)
+        let sets = self.completion.sets(&self.completion.model_cost.load());
+        chat_endpoint(deployment, &sets.text_models)
     }
 
     // The text endpoint's answer in the shape the route asked for; no provider headers reach the client.
@@ -235,7 +233,9 @@ async fn bridged_send(
     call: &ChatCallInput<'_>,
     streamed: bool,
 ) -> Result<CompletionCallAnswer, ChatFailure> {
-    let model = text_endpoint_model(&call.deployment).ok_or(ChatFailure::Mismatched)?;
+    let sets = calls.completion.sets(&calls.completion.model_cost.load());
+    let model =
+        text_endpoint_model(&call.deployment, &sets.text_models).ok_or(ChatFailure::Mismatched)?;
     let transport =
         text_request(&call.deployment, call.request, &model).map_err(completion_failure)?;
     let prepared = PreparedText::from_chat(transport).map_err(completion_failure)?;
