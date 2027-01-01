@@ -69,6 +69,9 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         "vault-config-probe.yaml" => assert_vault_seed(result.unwrap()),
         "user-banner-corrupt-row.yaml" => assert_banner_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
+        _ if name.starts_with("mcp-gateway-parity-") || name.starts_with("mcp-llm-tools-") => {
+            assert!(result.is_ok(), "{name} should decode");
+        }
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
 }
