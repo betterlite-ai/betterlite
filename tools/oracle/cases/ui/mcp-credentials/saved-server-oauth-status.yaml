@@ -1,9 +1,11 @@
 # useUserMcpOAuthFlow and useToolsOAuthFlow on a saved server that already has a client id, so no registration runs.
-# The admin saves the server through POST /v1/mcp/server, its browser opens /authorize with the token cookie, trades the
-# code with the explicit Authorization header and stores the token with the scopes split into a list. A member sees no
-# credential of the admin's, cannot list or revoke other users' bindings, and the admin revokes the member's binding by
-# user_id and its own without a query. No body on the way shows an access or refresh token again. The first data step
-# captures the mock's address from a deployment's api_base, since step bodies get no {{upstream}} text.
+# The admin saves the server through POST /v1/mcp/server, its browser opens /authorize with the token cookie, comes back
+# through the gateway /callback with the IdP's code, trades it with the explicit Authorization header and stores the
+# returned tokens with the scopes split into a list. The scripted IdP builds its code from the query it was sent, so the
+# compared callback Location and upstream token form prove the redirect kept them. A member sees no credential of the
+# admin's and can list or revoke nothing of another user's; the per-server list is reread after each revocation, so a
+# refused or over-broad delete shows, and the admin revokes the member by user_id and itself without a query. No body
+# shows an access or refresh token again. The first data step captures the mock's address from a deployment's api_base.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L7707-L7829
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4931-L4960
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2420-L2724
@@ -23,6 +25,7 @@ config: |
 env:
   UI_USERNAME: admin
   UI_PASSWORD: dashboard-password
+  ORACLE_CASE_GROUP: ui-mcp-credentials-saved-server-oauth-status
 upstream:
   - status: 200
     headers: {content-type: application/json}
@@ -69,7 +72,7 @@ steps:
         url: https://mcp.example.test/ledger/mcp
         transport: http
         auth_type: oauth2
-        authorization_url: https://idp.example.test/authorize
+        authorization_url: "{{capture:mock:raw}}/oauth/authorize"
         token_url: "{{capture:mock:raw}}/oauth/token"
         credentials: {client_id: oracle-ledger-client, scopes: [ledger.read, ledger.write]}
         allow_all_keys: true
@@ -82,31 +85,58 @@ steps:
   # the saved server id in the path, the stored client id and the joined scopes in the query, and only the cookie
   - request:
       method: GET
-      path: "/v1/mcp/server/oauth/oracle-ledger/authorize?redirect_uri=http%3A%2F%2Fproxy.example.test%2Fui%2Fmcp%2Foauth%2Fcallback&state=oracle-user-state&response_type=code&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&client_id=oracle-ledger-client&scope=ledger.read+ledger.write"
+      path: "/v1/mcp/server/oauth/oracle-ledger/authorize?redirect_uri=http%3A%2F%2Fproxy.example.test%2Fui%2Fmcp%2Foauth%2Fcallback&state=oracle-user-state&response_type=code&code_challenge=yG0SIk5A8DW3zBoKoK86VQ7eHe9llAIP_ql4qMmAafQ&code_challenge_method=S256&client_id=oracle-ledger-client&scope=ledger.read+ledger.write"
       headers: {host: proxy.example.test}
       body: null
+    captures:
+      - {name: idp-authorize, source: {header: {name: location}}}
+      - {name: relay, source: {location_query: {name: state}}}
+      - {name: idp-client, source: {location_query: {name: client_id}}}
+      - {name: idp-response-type, source: {location_query: {name: response_type}}}
+      - {name: idp-scope, source: {location_query: {name: scope}}}
+      - {name: idp-challenge, source: {location_query: {name: code_challenge}}}
+      - {name: idp-method, source: {location_query: {name: code_challenge_method}}}
+      - {name: idp-redirect, source: {location_query: {name: redirect_uri}}}
     compare:
       headers: []
       headers_present: [location, set-cookie]
       upstream_headers: []
       ignore: []
+  # the IdP returns the browser to the gateway /callback with the relay state and the jar's state cookie; the 302 is the
+  # dashboard callback with the code and the dashboard's own state
+  - request:
+      method: GET
+      path: "/callback?code={{capture:idp-client:query}}.{{capture:idp-response-type:query}}.{{capture:idp-scope:query}}.{{capture:idp-challenge:query}}.{{capture:idp-method:query}}.{{capture:idp-redirect:query}}&state={{capture:relay:query}}"
+      headers: {host: proxy.example.test}
+      body: null
+    captures: [{name: code, source: {location_query: {name: code}}}]
+    compare:
+      headers: [location]
+      headers_present: [set-cookie]
+      upstream_headers: []
+      ignore: []
+  # exchangeMcpOAuthToken with the stored client id and no secret; the provider sees none of the dashboard's credentials
   - request:
       method: POST
       path: /v1/mcp/server/oauth/oracle-ledger/token
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
       body_kind: bytes
       body: {fixture: mcp-credentials/saved-token.form, content_type: application/x-www-form-urlencoded}
+    captures:
+      - {name: access, source: {body: {pointer: /access_token}}, secret: true}
+      - {name: refresh, source: {body: {pointer: /refresh_token}}, secret: true}
     compare:
       headers: [content-type, cache-control, pragma]
       headers_present: []
-      upstream_headers: [accept, content-type]
+      upstream_headers: [accept, authorization, content-type, cookie, x-litellm-api-key]
       ignore: []
   # storeMCPOAuthUserCredential: the exchanged tokens with the flow's scopes as a list; the answer reads back expires_at
   - request:
       method: POST
       path: /v1/mcp/server/oracle-ledger/oauth-user-credential
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin, content-type: application/json}
-      body: {access_token: oracle-upstream-access, refresh_token: oracle-upstream-refresh, expires_in: 3600, scopes: [ledger.read, ledger.write]}
+      body: {access_token: "{{capture:access:raw}}", refresh_token: "{{capture:refresh:raw}}", expires_in: 3600, scopes: [ledger.read, ledger.write]}
+    captures: [{name: stored-expiry, source: {body: {pointer: /expires_at}}}]
     compare:
       headers: [content-type]
       headers_present: []
@@ -118,6 +148,9 @@ steps:
       path: /v1/mcp/server/oracle-ledger/oauth-user-credential/status
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
       body: null
+    captures:
+      - {name: status-expiry, source: {body: {pointer: /expires_at}}}
+      - {name: status-connected, source: {body: {pointer: /connected_at}}}
     compare:
       headers: [content-type]
       headers_present: []
@@ -156,7 +189,13 @@ steps:
       path: /v1/mcp/server/oracle-ledger/user-credentials
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
       body: null
-    compare:
+    captures:
+      - {name: both-admin-expiry, source: {body: {pointer: /0/expires_at}}}
+      - {name: both-admin-connected, source: {body: {pointer: /0/connected_at}}}
+      - {name: both-admin-updated, source: {body: {pointer: /0/updated_at}}}
+      - {name: both-member-connected, source: {body: {pointer: /1/connected_at}}}
+      - {name: both-member-updated, source: {body: {pointer: /1/updated_at}}}
+    compare: &both_rows
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -173,6 +212,17 @@ steps:
       headers: {host: proxy.example.test, authorization: Bearer sk-ledger-member}
       body: null
     compare: *plain
+  # the refused revocation removed nothing: both rows remain
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-ledger/user-credentials
+      headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
+      body: null
+    captures:
+      - {name: kept-admin-expiry, source: {body: {pointer: /0/expires_at}}}
+      - {name: kept-admin-updated, source: {body: {pointer: /0/updated_at}}}
+      - {name: kept-member-updated, source: {body: {pointer: /1/updated_at}}}
+    compare: *both_rows
   # revokeMCPServerUserCredential: the admin names the member; only its success is read
   - request:
       method: DELETE
@@ -180,6 +230,24 @@ steps:
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
       body: null
     compare: *plain
+  # only the member's row is gone; the admin's own binding is untouched
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-ledger/user-credentials
+      headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
+      body: null
+    captures:
+      - {name: left-admin-expiry, source: {body: {pointer: /0/expires_at}}}
+      - {name: left-admin-connected, source: {body: {pointer: /0/connected_at}}}
+      - {name: left-admin-updated, source: {body: {pointer: /0/updated_at}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/expires_at, why: *expiry}
+        - {pointer: /0/connected_at, why: *stamp}
+        - {pointer: /0/updated_at, why: *row}
   - request:
       method: GET
       path: /v1/mcp/server/oracle-ledger/oauth-user-credential/status
@@ -196,6 +264,12 @@ steps:
   - request:
       method: GET
       path: /v1/mcp/server/oracle-ledger/oauth-user-credential/status
+      headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-ledger/user-credentials
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
       body: null
     compare: *plain

@@ -1,8 +1,9 @@
 # The Sessions tab's user_id termination. Two members each initialize a stateful gateway session with their own key,
 # fetchMCPGatewaySessions reads the report with no query, terminateMCPGatewaySessions sends only user_id, the toast's
 # terminated_sessions counts member a's one session, a member cannot terminate anyone, and the reread keeps member b's
-# session alone. Only the worker PID, the idle time and the generated session ids are ignored. The server points at an
-# unreachable host like mcp-transport-initialize-stateful, since initialize and the report never reach an upstream.
+# session alone. Only the worker PID, the idle time and the generated session ids are ignored. The server is B9943's
+# MCP fixture: the first gateway initialize probes it once for instructions (initialize, then notifications/initialized)
+# and the probe cooldown keeps the second from probing again; a spare pair stays scripted in case a peer probes twice.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4931-L4960
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1449-L1506
 name: ui-mcp-credentials-terminate-user-sessions
@@ -14,10 +15,12 @@ config: |-
     ledger:
       server_id: oracle-ledger
       transport: http
-      url: "https://test.invalid/mcp"
+      protocol_version: "2025-03-26"
+      auth_type: none
+      url: "{{upstream}}/__mcp_fixture/ledger"
       available_on_public_internet: true
       allow_all_keys: true
-env: {PROXY_BASE_URL: "https://gateway.example"}
+env: {ORACLE_CASE_GROUP: ui-mcp-credentials-terminate-user-sessions}
 database:
   seed:
     users:
@@ -29,38 +32,55 @@ database:
       - {token: sk-session-admin, user_id: session-admin, role: proxy_admin}
       - {token: sk-session-member-a, user_id: session-member-a, role: internal_user, team_id: ledger-team}
       - {token: sk-session-member-b, user_id: session-member-b, role: internal_user}
-upstream: []
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        protocolVersion: "2025-03-26"
+        capabilities: {tools: {}, prompts: {}, resources: {}}
+        serverInfo: {name: ledger-upstream, version: "1"}
+  - &initialized {status: 202, headers: {}, events: []}
+  - *initialize
+  - *initialized
 steps:
   - request:
       method: POST
-      path: /mcp
+      path: /mcp/
       headers:
         authorization: Bearer sk-session-member-a
         content-type: application/json
         accept: "application/json, text/event-stream"
+        mcp-protocol-version: "2025-03-26"
       body:
         jsonrpc: "2.0"
         id: 1
         method: initialize
-        params: {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: ledger-desktop, version: "1.0.0"}}
-    compare: &initialize
-      headers: [content-type]
+        params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: ledger-desktop, version: "1.0.0"}}
+    compare: &initialize_compare
+      headers: [content-type, www-authenticate]
       headers_present: [mcp-session-id]
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /upstream/0/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
+        - {pointer: /upstream/2/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
   - request:
       method: POST
-      path: /mcp
+      path: /mcp/
       headers:
         authorization: Bearer sk-session-member-b
         content-type: application/json
         accept: "application/json, text/event-stream"
+        mcp-protocol-version: "2025-03-26"
       body:
         jsonrpc: "2.0"
         id: 1
         method: initialize
-        params: {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: ledger-cli, version: "2.1.0"}}
-    compare: *initialize
+        params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: ledger-cli, version: "2.1.0"}}
+    compare: *initialize_compare
   # both sessions in creation order, grouped by client and by user
   - request:
       method: GET
@@ -68,7 +88,7 @@ steps:
       headers: {authorization: Bearer sk-session-admin}
       body: null
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -84,7 +104,7 @@ steps:
       headers: {authorization: Bearer sk-session-admin}
       body: null
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -98,7 +118,7 @@ steps:
       headers: {authorization: Bearer sk-session-member-b}
       body: null
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore: []
@@ -109,7 +129,7 @@ steps:
       headers: {authorization: Bearer sk-session-admin}
       body: null
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:

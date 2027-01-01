@@ -10,7 +10,7 @@ config: |
   model_list: []
   general_settings:
     master_key: sk-env-master
-env: {}
+env: {ORACLE_CASE_GROUP: ui-mcp-credentials-environment-set-clear-status}
 database:
   seed:
     users: [{user_id: env-member-a}, {user_id: env-member-b}]

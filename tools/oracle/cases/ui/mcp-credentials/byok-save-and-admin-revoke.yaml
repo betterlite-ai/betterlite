@@ -1,7 +1,8 @@
 # ByokCredentialModal posts {credential, save} straight through fetchClient, and the admin's credentials tab lists and
 # revokes per user. A save:false key is used once and never stored, two members then save theirs, the admin list shows
 # both rows typed byok without the key, a member cannot remove another member's key, the admin can with the user_id
-# query, and a member's own DELETE carries no query.
+# query, and a member's own DELETE carries no query. The list is reread after each revocation, so a refused delete
+# that removed a row, or an admin delete that removed every row, shows.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4931-L4960
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2420-L2724
 name: ui-mcp-credentials-byok-save-and-admin-revoke
@@ -9,7 +10,7 @@ config: |
   model_list: []
   general_settings:
     master_key: sk-byok-master
-env: {}
+env: {ORACLE_CASE_GROUP: ui-mcp-credentials-byok-save-and-admin-revoke}
 database:
   seed:
     users: [{user_id: byok-admin}, {user_id: byok-member-a}, {user_id: byok-member-b}]
@@ -66,7 +67,10 @@ steps:
       path: /v1/mcp/server/oracle-byok/user-credentials
       headers: {authorization: Bearer sk-byok-admin}
       body: null
-    compare:
+    captures:
+      - {name: both-a-updated, source: {body: {pointer: /0/updated_at}}}
+      - {name: both-b-updated, source: {body: {pointer: /1/updated_at}}}
+    compare: &both_rows
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -80,6 +84,16 @@ steps:
       headers: {authorization: Bearer sk-byok-member-b}
       body: null
     compare: *plain
+  # the refused revocation removed nothing: both rows remain
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-byok/user-credentials
+      headers: {authorization: Bearer sk-byok-admin}
+      body: null
+    captures:
+      - {name: kept-a-updated, source: {body: {pointer: /0/updated_at}}}
+      - {name: kept-b-updated, source: {body: {pointer: /1/updated_at}}}
+    compare: *both_rows
   # revokeMCPServerUserCredential: the admin removes member a's key, the answer only reports success
   - request:
       method: DELETE
@@ -87,6 +101,20 @@ steps:
       headers: {authorization: Bearer sk-byok-admin}
       body: null
     compare: *plain
+  # only member a's row is gone; member b's key stays
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-byok/user-credentials
+      headers: {authorization: Bearer sk-byok-admin}
+      body: null
+    captures:
+      - {name: left-b-updated, source: {body: {pointer: /0/updated_at}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/updated_at, why: *stamp}
   # member b removes its own key without a query
   - request:
       method: DELETE
