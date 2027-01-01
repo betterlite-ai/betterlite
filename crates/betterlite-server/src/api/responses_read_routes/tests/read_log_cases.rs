@@ -129,6 +129,14 @@ impl Capturing {
         })
     }
 
+    // records the state the handler hands over and passes the same state on
+    fn keep(&self, logging: Shared) -> Shared {
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        states.push(Arc::clone(&logging));
+        drop(states);
+        logging
+    }
+
     fn only(&self) -> Shared {
         let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(states.len(), 1, "one request state per read");
@@ -145,10 +153,8 @@ impl ResponsesProcessor for Capturing {
         auth: &UserAPIKeyAuth,
         logging: Shared,
     ) -> Result<ProviderOutcome, Box<Response>> {
-        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-        states.push(Arc::clone(&logging));
-        drop(states);
-        self.inner.invoke(operation, data, auth, logging).await
+        let kept = self.keep(logging);
+        self.inner.invoke(operation, data, auth, kept).await
     }
 
     async fn rejected(&self, error: PreCallError, auth: &UserAPIKeyAuth) -> Response {
@@ -162,10 +168,8 @@ impl ResponsesProcessor for Capturing {
         auth: &UserAPIKeyAuth,
         logging: Shared,
     ) -> Response {
-        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-        states.push(Arc::clone(&logging));
-        drop(states);
-        self.inner.denied(error, data, auth, logging).await
+        let kept = self.keep(logging);
+        self.inner.denied(error, data, auth, kept).await
     }
 }
 
@@ -347,11 +351,13 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     let events = logs.seen.0.lock().unwrap().clone();
     let order: Vec<&str> = events.iter().map(|event| event.kind).collect();
     assert_eq!(order, ["failure", "success"]);
-    for event in &events {
-        assert_eq!(event.call_id.as_deref(), Some("read-call"));
-        assert!(event.api_base.starts_with(&base), "{}", event.api_base);
-        assert_router_metadata(&event.metadata, "dep-a", "only-group");
-    }
+    let (failure, success) = (&events[0], &events[1]);
+    assert_eq!(failure.call_id.as_deref(), Some("read-call"));
+    assert_eq!(success.call_id.as_deref(), Some("read-call"));
+    assert!(failure.api_base.starts_with(&base), "{}", failure.api_base);
+    assert!(success.api_base.starts_with(&base), "{}", success.api_base);
+    assert_router_metadata(&failure.metadata, "dep-a", "only-group");
+    assert_router_metadata(&success.metadata, "dep-a", "only-group");
     assert!(logs.hooks.handed_failures().is_empty());
     let shared = capturing.only();
     let request_state = shared.lock().unwrap();
