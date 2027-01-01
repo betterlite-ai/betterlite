@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex as StdMutex};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::proxy::bypass::resolve_httpx;
 use betterlite_config::tls::TlsPolicy;
-use betterlite_core::api::runway::speech::response::task_limits;
 use betterlite_core::api::runway::tasks::poll::TaskTransport;
 use betterlite_core::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use betterlite_core::api::speech_call::call::SpeechCall;
@@ -34,8 +33,8 @@ use super::super::calls::{
 };
 use super::gemini::GeminiCompletions;
 use super::provider_error::{client_failure, provider_failure};
-use super::support::{Routing, call_logging};
-use super::{ProviderCall, build_client, openai};
+use super::support::{Routing, build_client, call_logging, task_client};
+use super::{ProviderCall, openai};
 use crate::server::chat_setup::custom_providers;
 use crate::state::ServerState;
 
@@ -45,7 +44,10 @@ pub(super) async fn speech<Context>(
     deployment: &ChatDeployment,
     provider: &ProviderCall<'_, Context>,
     route: &SpeechRoute<'_>,
-) -> Result<ServedSpeech, AudioFailure> {
+) -> Result<ServedSpeech, AudioFailure>
+where
+    Context: Sync,
+{
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
     let names = custom_providers(&state.config);
@@ -57,27 +59,20 @@ pub(super) async fn speech<Context>(
     let submission = Submission::resolve(state, provider.index, env, timeout)?;
     let request = request(call, &deployment.litellm_model, route, timeout.0)?;
     let selected = target.map(|_| deployment.model_id.as_str());
-    let tls = &submission.tls;
-    let limits = submission.limits;
-    let policy = &submission.policy;
-    let connect = || build_client(state, tls.clone(), limits, Arc::clone(policy));
     let clients = SpeechClients {
-        shared: &match submission.reusable(state, selected) {
-            Some(client) => client,
-            None => connect().await?,
-        },
+        shared: &submission.shared_client(state, selected).await?,
         tasks: &match versions {
             Some(_) => task_client(state, env, None).await?,
             None => state.shared.client.clone(),
         },
         shared_poll: match route.poll_base {
-            Some(base) => Some((base, task_client(state, env, Some(tls)).await?)),
+            Some(base) => Some((base, task_client(state, env, Some(&submission.tls)).await?)),
             None => None,
         },
         deployment: selected,
         httpx: submission.httpx,
         runway_versions: versions.as_deref().unwrap_or_default(),
-        fresh: || async { connect().await.ok() },
+        fresh: || async { submission.connect(state).await.ok() },
     };
     let override_slug = request.custom_llm_provider.as_deref();
     let eden = override_slug.unwrap_or_else(|| Provider::slug(deployment)) == "edenai";
@@ -181,20 +176,6 @@ fn request(
     })
 }
 
-async fn task_client(
-    state: &ServerState,
-    environment: &BTreeMap<String, String>,
-    verification: Option<&TlsPolicy>,
-) -> Result<ProxiedClient, AudioFailure> {
-    let limits =
-        task_limits(state.config.sections.routing_timeouts.global).map_err(client_failure)?;
-    let tls = verification
-        .cloned()
-        .map_or_else(|| TlsPolicy::resolve(&state.config, environment, None), Ok)
-        .map_err(client_failure)?;
-    build_client(state, tls, limits, Arc::new(resolve_httpx(environment))).await
-}
-
 struct Submission {
     tls: TlsPolicy,
     limits: TransportLimits,
@@ -239,10 +220,24 @@ impl Submission {
         })
     }
 
-    fn reusable(&self, state: &ServerState, selected: Option<&str>) -> Option<ProxiedClient> {
+    async fn connect(&self, state: &ServerState) -> Result<ProxiedClient, AudioFailure> {
+        build_client(
+            state,
+            self.tls.clone(),
+            self.limits,
+            Arc::clone(&self.policy),
+        )
+        .await
+    }
+
+    async fn shared_client(
+        &self,
+        state: &ServerState,
+        selected: Option<&str>,
+    ) -> Result<ProxiedClient, AudioFailure> {
         let shared = &state.shared.client;
         let Some(id) = selected.filter(|_| !shared.network_mock) else {
-            return Some(shared.clone());
+            return Ok(shared.clone());
         };
         if !self.httpx
             && let Some(client) = shared.deployments.get(id)
@@ -256,9 +251,9 @@ impl Submission {
                 .nth(1)
                 .is_none()
         {
-            return Some(client.clone());
+            return Ok(client.clone());
         }
-        None
+        self.connect(state).await
     }
 }
 

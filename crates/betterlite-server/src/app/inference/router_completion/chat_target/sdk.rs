@@ -12,7 +12,7 @@ use betterlite_models::resolution::{ResolutionError, ResolutionRequest, Resolved
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
+use betterlite_sdk::call_wrapper::error::{CallError, field_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
@@ -22,17 +22,14 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::{ChatTarget, Client, Leg, LoggedTarget, handoff, text};
+use super::{ChatTarget, Client, Leg, handoff, text};
 use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
-use crate::app::inference::completion_target::targets::{
-    Attempt, CallKind, DeploymentPick as _, call_target,
-};
+use crate::app::inference::completion_target::targets::{Attempt, CallKind, call_target};
 use crate::app::inference::router_completion::deadlines::{
     bounded_calls, ordinary_timeout, seconds,
 };
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
-use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
 
 struct Prepared<'call>(Option<&'call LoggingHandle>);
 
@@ -126,33 +123,6 @@ pub(super) fn apply_timeout(
         .map_err(|_error| field_error("timeout", "a non-negative duration"))?;
     deployment.timeout_seconds = value.0;
     Ok(())
-}
-
-impl LoggedTarget {
-    pub(super) async fn dispatch(
-        &self,
-        request: RequestMap,
-        log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
-        attempt: Attempt,
-    ) -> Result<CallOutcome, CallError> {
-        let (ready, arguments) = self.picker.clone().prepare(request).await?;
-        let deployment = ready.pick(&arguments)?;
-        if matches!(ready.leg, Leg::Blocking) {
-            return dispatch(&ready, arguments, log, attempt, deployment).await;
-        }
-        let hooks = SdkHooks::snapshot(&self.callbacks, &self.failure.proxy_logging)
-            .map_err(|error| plain_error(&error.to_string()))?;
-        let (logging, clock) = log.unzip();
-        let gateway = GatewayContinuation {
-            target: ready,
-            hooks,
-            deployment,
-            logging: logging.cloned(),
-            clock,
-        };
-        let modified = gateway.pre_call(&arguments).await?;
-        gateway.send(modified, attempt).await
-    }
 }
 
 fn strip_router_fields(request: &mut RequestMap, bedrock: bool) {

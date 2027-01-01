@@ -9,28 +9,26 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::identity_rows::user::ScimPlaceholder;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_management::scim_records::placeholder_merge_result::PlaceholderMergeResult;
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
+use deadpool_postgres::Pool;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
-use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
 use super::routes;
-use crate::routes::tests::router;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{ServingDatabase, empty_config, router, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
+use crate::server::shared_state::tests::DatabaseFixture as _;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 
@@ -72,10 +70,7 @@ impl Fixture {
             .await
             .unwrap();
         let address = database.options.url.expose_secret();
-        let pool = Pool::builder(Manager::new(address.parse().unwrap(), NoTls))
-            .build()
-            .unwrap();
-        let app = mounted(address, pool.clone()).await;
+        let (app, pool) = mounted(address).await;
         let fixture = Self {
             database,
             pool,
@@ -103,7 +98,7 @@ impl Fixture {
     }
 }
 
-async fn mounted(address: &str, pool: Pool) -> Router {
+async fn mounted(address: &str) -> (Router, Pool) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -111,7 +106,9 @@ async fn mounted(address: &str, pool: Pool) -> Router {
     .unwrap();
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut startup = StartupOutputs::in_memory(&executor.model_cost).unwrap();
-    startup.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
+    let database = ServingDatabase::configured(&config, None).unwrap();
+    let pool = database.stores.writer.pool.as_ref().unwrap().clone();
+    database.install(&mut startup);
     let proxy = Arc::get_mut(&mut startup.proxy_config).unwrap();
     proxy
         .litellm_settings
@@ -127,7 +124,7 @@ async fn mounted(address: &str, pool: Pool) -> Router {
         .unwrap();
     let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
     Slot::install(&state).await.unwrap();
-    routes(&state)
+    (routes(&state), pool)
 }
 
 async fn send(app: &Router, path: &str, status: StatusCode) -> Bytes {
