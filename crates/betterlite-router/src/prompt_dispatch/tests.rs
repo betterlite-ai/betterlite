@@ -459,7 +459,7 @@ impl PromptPorts for FakePorts {
         model: &str,
         messages: &[Json],
         specific_deployment: Option<&Json>,
-        request: &JsonObject,
+        request: &mut JsonObject,
     ) -> Result<DeploymentSpec, FakeFailure> {
         let mut observed = self.observed.lock().unwrap();
         observed.selected = Some((model.to_owned(), specific_deployment.cloned()));

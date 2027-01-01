@@ -6,9 +6,15 @@ use async_trait::async_trait;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::automatic_router_pipeline::error::HookError;
+use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
+use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::prompt_dispatch::ports::{
     CompilePromptCall, CompiledPrompt, PromptPorts as _,
 };
+use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
 use betterlite_sdk::router_completion::types::{
@@ -20,6 +26,7 @@ use serde_json::Number;
 
 use super::{AdapterPorts, PromptCompiler, PromptsAdapter, UnmanagedPrompts};
 use crate::completion_ports::routing::RoutingAdapter;
+use crate::completion_ports::tests::routed;
 use crate::completion_ports::tests::support::{
     Cooldowns, Target, Walks, chat_request, clients_over, completion, entry, lock, parts,
     routing_config, text, two_deployments,
@@ -149,6 +156,82 @@ async fn prompt_call_keeps_deployment() {
     assert_eq!(call.get("model"), Some(&text("openai/direct")));
 }
 
+// a router whose pre-routing hook sends every call to the provider-named group with a pinned output ceiling
+struct PinsTier;
+
+#[async_trait]
+impl PreRoutingHook for PinsTier {
+    async fn pre_route(
+        &self,
+        _call: HookCall<'_>,
+        _arm: Option<&dyn CompactionArm>,
+        _context: CallContext<'_>,
+    ) -> Result<Option<PreRoutingResponse>, HookError> {
+        Ok(Some(PreRoutingResponse {
+            model: String::from("openai/gpt-4o"),
+            messages: None,
+            routing_decision: None,
+            session_affinity_ttl_seconds: None,
+            litellm_params: Some(JsonObject::from([(
+                String::from("max_tokens"),
+                Json::Number(Number::from(64_u8)),
+            )])),
+        }))
+    }
+}
+
+impl RouteServices for PinsTier {
+    fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
+        Some(self)
+    }
+}
+
+// _prompt_management_factory lends kwargs to async_get_available_deployment, so the hook's pins reach the sent call
+#[tokio::test]
+async fn the_hooks_pins_reach_the_prompt_call() {
+    let target = Arc::new(Target::default());
+    let router = completion(
+        named_like_a_model(),
+        Arc::clone(&target),
+        Arc::new(Walks::default()),
+        Arc::new(Renamed("openai/direct")),
+    );
+    let mut prompts = prompts_over(named_like_a_model());
+    prompts.routing = Arc::new(routed(named_like_a_model(), PinsTier));
+    prompts.compiler = Arc::new(Renamed("openai/direct"));
+    let mut request = chat_request("chat");
+    request.insert(String::from("prompt_id"), text("greeting"));
+    request.insert(
+        String::from("max_completion_tokens"),
+        Json::Number(Number::from(900_u16)),
+    );
+    let scope = AttemptScope::default();
+    prompts
+        .factory(PromptCalls(&router, &scope), request)
+        .await
+        .unwrap();
+    let sent = lock(&target.seen).clone();
+    let [call] = sent.as_slice() else {
+        panic!("the compiled prompt should reach the direct target once");
+    };
+    assert_eq!(
+        call.get("max_tokens"),
+        Some(&Json::Number(Number::from(64_u8)))
+    );
+    assert_eq!(call.get("max_completion_tokens"), None);
+    let Some(Json::Object(info)) = call.get("model_info") else {
+        panic!("the compiled request must carry the selected deployment's model info");
+    };
+    assert_eq!(info.get("id"), Some(&text("dep-z")));
+    let Some(Json::Object(metadata)) = call.get("metadata") else {
+        panic!("the selection must stamp the request's metadata");
+    };
+    assert_eq!(
+        metadata.get("pre_routing_selected_model"),
+        Some(&text("openai/gpt-4o"))
+    );
+}
+
 #[tokio::test]
 async fn plain_groups_are_unmanaged() {
     let router = unmanaged(two_deployments());
@@ -215,7 +298,7 @@ async fn specific_deployment_is_a_boolean(
             "openai/gpt-4o",
             &messages,
             specific.as_ref(),
-            &JsonObject::new(),
+            &mut JsonObject::new(),
         )
         .await;
     match (picked, expected) {
