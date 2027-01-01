@@ -6,7 +6,7 @@ use crate::api::responses_ws_auth::attempt::ResponsesAttempt;
 use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::app::inference::router_routing::realtime::{request_calls, route};
-use crate::messages_call::MessagesCallError;
+use crate::app::inference::router_routing::selection::{SelectionError, websocket_failure};
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -136,14 +136,9 @@ pub(crate) async fn websocket<T: WebsocketAttempt>(
     data.insert("websocket".to_owned(), JsonValue::String(guard.key.clone()));
     let outcome = route((calls, T::NAME), state, &data, key, &logging).await;
     drop(guard);
-    outcome.map(|_| ()).map_err(|error| Failure {
-        status: Status::Integer(i64::from(error.status())),
-        message: if let MessagesCallError::NotFound(missing) = &error {
-            format!("400: {{'error': '{missing}'}}")
-        } else {
-            error.to_string()
-        },
-    })
+    outcome
+        .map(|_| ())
+        .map_err(|error| websocket_failure(SelectionError::Route(Box::new(error))))
 }
 
 pub(crate) fn provider_error(message: &str, status: Option<u16>) -> ErrorClass {

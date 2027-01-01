@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_ws_auth::{Failure, Status};
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -12,20 +14,77 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use thiserror::Error;
 
 use super::agents::AgentRoute;
 use super::calls_routing;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_calls::realtime_executors::credential_order::load_credentials;
 use crate::app::inference::router_completion::chat_target::startup_marker;
-use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
+use crate::messages_call::steps::shared_steps;
+use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::route_read_through::route_with_read_through;
 use crate::state::ServerState;
 
 const ACOMPLETION: &str = "acompletion";
+// the function name _update_kwargs_with_deployment picks its metadata key, tool merge and timeout by
+const GENERIC_FUNCTION: &str = "_ageneric_api_call_with_fallbacks";
+
+#[derive(Debug, Error)]
+pub enum SelectionError {
+    #[error(transparent)]
+    Route(Box<MessagesCallError>),
+    #[error(transparent)]
+    Router(#[from] Box<RouterError>),
+    #[error(transparent)]
+    Deployment(#[from] CallError),
+    #[error("the request does not convert: {}", class_message(.0))]
+    Convert(Box<ErrorClass>),
+}
+
+/// A single deployment lookup for callers that own their provider connection.
+pub struct DialCall<'call> {
+    pub route_type: &'static str,
+    pub model: &'call str,
+    pub data: &'call Object,
+    pub caller: Option<&'call UserAPIKeyAuth>,
+}
+
+// the pick, with the request as the router's filters left it and the row's credentials loaded
+pub struct Served {
+    pub row: Deployment,
+    pub deployment: ChatDeployment,
+    pub request: RequestMap,
+}
+
+// _responses_ws_failure_frame's status and text: an unknown model keeps its HTTPException text, a fully blocked one its 403
+pub(crate) fn websocket_failure(error: SelectionError) -> Failure {
+    let (status, message) = match error {
+        SelectionError::Route(refused) => {
+            let message = if let MessagesCallError::NotFound(missing) = refused.as_ref() {
+                format!("400: {{'error': '{missing}'}}")
+            } else {
+                refused.to_string()
+            };
+            (refused.status(), message)
+        }
+        SelectionError::Router(failed) => (
+            failed.class.metadata().status_code,
+            class_message(&failed.class),
+        ),
+        other @ (SelectionError::Deployment(_) | SelectionError::Convert(_)) => {
+            (500_u16, other.to_string())
+        }
+    };
+    Failure {
+        status: Status::Integer(i64::from(status)),
+        message,
+    }
+}
 
 // async_get_available_deployment over the request kwargs, then the row's litellm_credential_name, as _update_kwargs_with_deployment reads it
 pub(crate) async fn routed_row(
@@ -39,6 +98,50 @@ pub(crate) async fn routed_row(
     let mut row = calls.completion.parts.routing.select(&selection).await?;
     load_credentials(state, &mut row.litellm_params);
     Ok(row)
+}
+
+// route_request's steps and plan, then _ageneric_api_call_with_fallbacks' pick with the edits its filters make to the kwargs, and _update_kwargs_with_deployment: the row's tools first, then the router's default params
+pub async fn served(
+    state: &Arc<ServerState>,
+    calls: &RouterCalls,
+    call: DialCall<'_>,
+) -> Result<Served, SelectionError> {
+    let refused = |error: MessagesCallError| SelectionError::Route(Box::new(error));
+    let mock_allowed = state.config.sections.mock_testing_params.allowed;
+    let stepped = shared_steps(call.route_type, call.data, mock_allowed)
+        .map_err(|error| refused(MessagesCallError::Steps(error)))?;
+    let plan = route_plan(state, calls, call.route_type, &stepped, call.caller);
+    Box::pin(plan).await.map_err(refused)?;
+    let kwargs = overridden(state, &call, stepped);
+    let mut request: RequestMap =
+        converted(&kwargs).map_err(|class| SelectionError::Convert(Box::new(class)))?;
+    let mut messages = request.get("messages").cloned().unwrap_or(Json::Null);
+    let selection = Selection(call.model, &messages, None, &request, call.caller, None);
+    let routing = &calls.completion.parts.routing;
+    let picked = routing.select_editing(&selection).await;
+    let mut row = picked.map_err(Box::new)?.apply(&mut request, &mut messages);
+    let updated = calls
+        .deployments
+        .update(&row, &mut request, GENERIC_FUNCTION);
+    updated.map_err(Box::new)?;
+    let deployment = row_deployment(state, calls, &row, &request)?;
+    load_credentials(state, &mut row.litellm_params);
+    Ok(Served {
+        row,
+        deployment,
+        request,
+    })
+}
+
+// route_request's override branch, which comes after the api_key, api_base and user_config branches, merges the key's router settings into the kwargs; merge_overrides itself skips a request without them
+fn overridden(state: &ServerState, call: &DialCall<'_>, mut stepped: Object) -> Object {
+    let proxy_admin = call.caller.is_some_and(auth_is_proxy_admin);
+    let user_model = state.shared.cli.user_model.as_deref();
+    let input = route_input(call.route_type, &stepped, proxy_admin, user_model);
+    if !input.has_api_key_or_base.0 && !input.has_user_config.0 {
+        merge_overrides(&mut stepped);
+    }
+    stepped
 }
 
 // the router attempt's kwargs for the row, with the startup marker its clients stamp before the row's credentials load

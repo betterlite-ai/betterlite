@@ -32,6 +32,7 @@ use betterlite_router_ports::call_ports::call_types::{Owners, call_types, vector
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_router_ports::router_source::{CallSource, draw_random};
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
 use chrono::Utc;
 use std::sync::Arc;
@@ -39,24 +40,28 @@ use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::resolution::CatalogTables;
+use betterlite_sdk::router_batch_calls::RouterBatchCalls;
+use betterlite_sdk::router_call_contract::GenericCallExecutor;
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
+use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_generic::ports::GenericDeployments;
+use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
-use betterlite_sdk::{router_batch_calls::RouterBatchCalls, router_completion::RouterCompletion};
-use betterlite_sdk::{router_call_contract::GenericCallExecutor, router_generic::RouterGeneric};
-use betterlite_sdk::{router_call_types::RouterCallTypes, router_single_calls::RouterSingleCalls};
 
 use self::assistants::AssistantAdapter;
 use self::attempt_executor::{attempt_executors, cooled_walks::install_fallbacks};
 use self::audio_executors::{AudioExecutor, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
+use self::image_executors::ImageExecutor;
 use self::ports::{CallPorts, call_ports};
+use self::responses_executors::responses_executors;
 use self::upload_handoff::executors::{Uploads, upload_calls};
 use self::websocket_executors::{WebsocketHandoffs, session_calls};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
-use self::{image_executors::ImageExecutor, responses_executors::responses_executors};
 use self::{responses_read_executors::responses_read_executors, text_executors::text_executors};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
@@ -78,7 +83,9 @@ use crate::state::ServerState;
 
 type Executor = Arc<dyn GenericCallExecutor>;
 pub(crate) type CallExecutors = Vec<(String, Executor)>;
+type Deployments = Arc<dyn GenericDeployments>;
 
+// The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 #[derive(Clone)]
 pub struct RouterCalls {
     pub(crate) audio: Arc<AudioExecutor>,
@@ -95,6 +102,7 @@ pub struct RouterCalls {
     pub(crate) websockets: Arc<WebsocketHandoffs>,
     pub(crate) uploads: Arc<Uploads>,
     pub(crate) generic: Arc<RouterGeneric>,
+    pub(crate) deployments: Deployments,
     // the row resolution the router's own attempts run, for routes that dial their provider after the selection
     pub(crate) picker: Arc<ChatTarget>,
     pub(crate) call_types: Arc<RouterCallTypes>,
@@ -171,7 +179,7 @@ fn assemble(
         .map_err(RouterCallsError::Agents)?;
     let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
     let semantic = single_calls(&ports, cache)?;
-    let (single, table) = single_and_table(state, ports, &generic, listed)?;
+    let (single, table, deployments) = single_and_table(state, ports, &generic, listed)?;
     Ok(RouterCalls {
         audio,
         batch: Arc::new(batch),
@@ -184,6 +192,7 @@ fn assemble(
         uploads,
         websockets,
         generic,
+        deployments,
         picker,
         call_types: table,
         realtime_failure: Arc::clone(&attempts.exit),
@@ -248,8 +257,9 @@ fn single_and_table(
     ports: CallPorts,
     generic: &Arc<RouterGeneric>,
     executors: CallExecutors,
-) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
+) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>, Deployments), RouterCallsError> {
     let single = single_calls(&ports, executors.clone())?;
+    let deployments = Arc::clone(&ports.generic.deployments);
     let owned = Arc::clone(generic);
     let weak = Arc::downgrade(state);
     let owners = Owners {
@@ -267,7 +277,7 @@ fn single_and_table(
     types.generic = Arc::new(FileRouting {
         engine: Arc::clone(&types.generic),
     });
-    Ok((single, table))
+    Ok((single, table, deployments))
 }
 
 fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
