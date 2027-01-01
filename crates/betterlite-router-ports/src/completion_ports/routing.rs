@@ -39,7 +39,6 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
-use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::cell::Cell;
@@ -85,7 +84,7 @@ impl From<NoRouter> for GenericError {
     }
 }
 pub struct RoutingConfig {
-    pub clock: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    pub clock: Box<routing_helpers::SelectionClock>,
     pub services: Arc<dyn RouteServices>,
     pub limits: Arc<dyn TokenLimits + Send + Sync>,
     pub params: Arc<dyn ParamSupport + Send + Sync>,
