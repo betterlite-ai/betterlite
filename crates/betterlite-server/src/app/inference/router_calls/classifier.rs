@@ -1,20 +1,20 @@
 pub mod error;
 mod tests;
 
-use std::sync::Weak;
+use std::sync::{PoisonError, Weak};
 
 use async_trait::async_trait;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_router_ports::classifier_ports::ClassifierRouter;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
-use chrono::Utc;
 
 use self::error::ClassifierRouterError;
 use super::{RouterCalls, router_calls};
+use crate::app::inference::attempt_logging::own_call::OwnRoute;
 use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
@@ -46,13 +46,18 @@ impl ClassifierRouter for SlotClassifierRouter {
         let handle = logging
             .start(&request)
             .map_err(|error| refused(ClassifierRouterError::Logging(error)))?;
+        let mut held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let prepared = OwnRoute::Completion.prepare(&mut held, &request);
+        drop(held);
+        prepared.map_err(|error| refused(ClassifierRouterError::Setup(CallError::from(error))))?;
         let answer = calls
             .completion
             .acompletion(request, Some(&handle), None)
             .await?;
         if let AsyncAnswer::Response(body) = &answer {
             let result = SuccessResult::Chat((**body).clone());
-            logging.served(&handle, result, Utc::now().fixed_offset());
+            // the router calls' injected clock; the image executor holds the shared one
+            logging.served(&handle, result, calls.images.clock.now());
         }
         Ok(answer)
     }
@@ -61,9 +66,11 @@ impl ClassifierRouter for SlotClassifierRouter {
         let refused =
             |error: ClassifierRouterError| GenericError::from(plain_error(&error.to_string()));
         let (calls, logging) = self.calls().map_err(refused)?;
-        let state = logging
+        let mut state = logging
             .state(&request, RouteType::Responses)
             .map_err(|error| refused(ClassifierRouterError::Logging(error)))?;
+        let prepared = OwnRoute::Responses.prepare(&mut state, &request);
+        prepared.map_err(|error| refused(ClassifierRouterError::Setup(CallError::from(error))))?;
         let handle = OwnCallLogging::handle(state);
         let call = GenericRequest {
             call_type: "aresponses".to_owned(),
@@ -74,7 +81,7 @@ impl ClassifierRouter for SlotClassifierRouter {
         let outcome = calls.call_types.call_with(call).await?;
         if let GenericOutcome::Json(body) = &outcome {
             let result = SuccessResult::Typed(body.clone());
-            logging.served(&handle, result, Utc::now().fixed_offset());
+            logging.served(&handle, result, calls.images.clock.now());
         }
         Ok(outcome)
     }
