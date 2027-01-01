@@ -64,15 +64,8 @@ where
         logged_types: &deps.logged_event_types,
         trace_id: deps.logging_session_id,
     };
-    realtime_bridge::session(deps.bedrock_runtime, deps.bedrock_credentials, call)
-        .await
-        .map(|_outcome| ())
-        .map_err(|realtime_bridge::OperationError::Session { source }| {
-            RealtimeSessionError::Bedrock {
-                status: source.status_code(),
-                source: Box::new(source),
-            }
-        })
+    realtime_bridge::session(deps.bedrock_runtime, deps.bedrock_credentials, call).await?;
+    Ok(())
 }
 
 // The proxy's websocket behind Bedrock's client trait, so the bridge reads and closes the same socket the route answers

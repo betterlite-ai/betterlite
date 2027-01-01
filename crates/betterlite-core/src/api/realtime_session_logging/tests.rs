@@ -578,7 +578,9 @@ async fn state_back_deadline_during_drain(#[case] key: &str, #[case] expected: C
             .record_model_call_detail(key, Json::Bool(true));
         worker.stop().await
     };
-    assert!(timeout(Duration::from_millis(10), attempt).await.is_err());
+    timeout(Duration::from_millis(10), attempt)
+        .await
+        .unwrap_err();
     let details = shared.into_inner().unwrap().model_call_details;
     let cleanup = Cleanup::logged(
         details.get(SUCCESS_LOGGED_KEY).cloned(),

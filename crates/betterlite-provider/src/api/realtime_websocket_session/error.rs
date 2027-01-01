@@ -1,6 +1,8 @@
 use std::error::Error as StdError;
 
+use crate::bedrock_interactive_dispatch::realtime_bridge::OperationError;
 use betterlite_azure::realtime::error::RealtimeError as AzureRealtimeError;
+use betterlite_bedrock::realtime_transport::error::RealtimeTransportError;
 use betterlite_core::api::realtime_backend_transport::error::{ClientCloseError, DialError};
 use betterlite_core::api::realtime_contracts::error::{RealtimeContractError, WebSocketError};
 use betterlite_core::api::realtime_session_state::error::SessionStateError;
@@ -44,4 +46,16 @@ pub enum RealtimeSessionError {
     },
     #[error("the aws_session_tags parameter is not a tag list")]
     SessionTags(#[source] serde_json::Error),
+}
+
+impl<E: StdError + Send + Sync + 'static>
+    From<OperationError<RealtimeTransportError<E, WebSocketError>>> for RealtimeSessionError
+{
+    fn from(error: OperationError<RealtimeTransportError<E, WebSocketError>>) -> Self {
+        let OperationError::Session { source } = error;
+        Self::Bedrock {
+            status: source.status_code(),
+            source: Box::new(source),
+        }
+    }
 }

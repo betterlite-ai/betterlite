@@ -176,8 +176,8 @@ async fn walk_deployment_retries(
         let counts = calls.completion.counters.lock().unwrap();
         assert_eq!(counts.get("azure/gpt-4o").unwrap().total, expected);
         assert_eq!(counts.get("primary").unwrap().fail, expected);
-        assert_eq!(counts.get("openai/gpt-4o").unwrap().total, 1);
-    }
+        assert_eq!(counts.get("openai/gpt-4o").unwrap().total, 1)
+    };
     let runtime = state.token_limits.as_ref().unwrap();
     let ids = ["primary-id".to_owned()];
     assert!(
@@ -273,11 +273,9 @@ async fn walk_backend_message_limit() {
     backend.send(exact.clone()).await.unwrap();
     assert_eq!(receive(&mut client).await, exact);
     backend.send(Message::text("b".repeat(1025))).await.unwrap();
-    assert!(
-        timeout(Duration::from_secs(1), client.next())
-            .await
-            .is_err()
-    );
+    timeout(Duration::from_secs(1), client.next())
+        .await
+        .unwrap_err();
     client.close(None).await.unwrap();
     tasks.shutdown().await;
 }

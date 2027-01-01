@@ -59,8 +59,8 @@ async fn committed_failure_keeps_400() {
     {
         let mut scope = deps.bedrock_scope.lock().await;
         scope.commit();
-        scope.record_failure("lost stream".to_owned());
-    }
+        scope.record_failure("lost stream".to_owned())
+    };
     let error = run_realtime_session(connection(), &session.configs, deps)
         .await
         .unwrap_err();
