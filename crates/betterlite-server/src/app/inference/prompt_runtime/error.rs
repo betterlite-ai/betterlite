@@ -19,6 +19,8 @@ pub enum PromptRuntimeError {
     GitLab(#[from] GitLabInitializerError),
     #[error(transparent)]
     Generic(#[from] GenericPromptInitializerError),
+    #[error("the prompt's params could not be fingerprinted: {0}")]
+    Fingerprint(#[from] serde_json::Error),
     #[error(transparent)]
     Compile(#[from] PromptOrchestrationError<PromptFactoryError>),
 }

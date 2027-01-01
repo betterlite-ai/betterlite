@@ -7,6 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::prompt_hook_dispatch::gate::should_run_prompt_hooks;
+use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::catalog::CatalogInputs;
 use betterlite_models::decisions::Json;
 use betterlite_models::generic_prompt_api::request::{PromptApiRequest, PromptApiTransport as _};
@@ -15,6 +19,7 @@ use betterlite_models::prompt_contracts::{
     PromptIgnoreFlags, PromptManagementClient, PromptParams,
 };
 use betterlite_models::prompt_spec::PromptSpec;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::litellm_agent_resolver::LitellmAgentResolver;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPromptRequest;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callback_build::build_prompt_callback;
@@ -22,6 +27,7 @@ use betterlite_prompts::registry::prompt_registry_helpers::registry_key_for_prom
 use futures_util::future::join;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use indexmap::IndexMap;
+use rstest::rstest;
 use secrecy::SecretString;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -33,12 +39,12 @@ use super::transport::{GenericPromptTransport, outbound};
 use crate::app::callbacks::catalog::prompt_factory::PromptLoggerFactory;
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates as _};
+use crate::guardrails::pre_call_hook::prompt::{
+    PromptCompile, PromptTemplates as _, process_prompt_template,
+};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
-const FIRST_EDIT: &str = "2026-02-01T00:00:00Z";
-const SECOND_EDIT: &str = "2026-02-02T00:00:00Z";
 const NO_PROMPTS: &str = "model_list: []\n";
 
 fn factory_for(source: &str) -> PromptLoggerFactory {
@@ -157,11 +163,15 @@ fn runtime_for(state: &ServerState) -> PromptRuntime {
     }
 }
 
-fn spec(integration: &str, word: &str, updated_at: &str, version: i64) -> PromptSpec {
+fn spec(prompt_id: &str, integration: &str, word: &str, version: i64) -> PromptSpec {
     let source = format!(
-        r#"{{"prompt_id": "greeting", "litellm_params": {{"prompt_id": "greeting", "prompt_integration": "{integration}", "dotprompt_content": "---\nmodel: gpt-4\n---\nUser: {word} {{{{ name }}}}"}}, "updated_at": "{updated_at}", "version": {version}}}"#
+        r#"{{"prompt_id": "{prompt_id}", "litellm_params": {{"prompt_id": "greeting", "prompt_integration": "{integration}", "dotprompt_content": "---\nmodel: gpt-4\n---\nUser: {word} {{{{ name }}}}"}}, "version": {version}}}"#
     );
     serde_json::from_str(&source).unwrap()
+}
+
+fn greeting(word: &str) -> PromptSpec {
+    spec("greeting", "dotprompt", word, 1_i64)
 }
 
 async fn register(state: &ServerState, prompt: &PromptSpec) {
@@ -176,10 +186,10 @@ async fn register(state: &ServerState, prompt: &PromptSpec) {
 
 async fn render(
     runtime: &PromptRuntime,
+    logging: &mut LoggingState,
     prompt: &PromptSpec,
     name: &str,
 ) -> Result<String, ProxyHookError> {
-    let mut logging = logging_state();
     let variables: JsonObject = serde_json::from_str(&format!(r#"{{"name": "{name}"}}"#)).unwrap();
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role": "user", "content": "and you?"}]"#).unwrap();
@@ -193,7 +203,7 @@ async fn render(
     let mut request_kwargs = JsonObject::new();
     let compiled = runtime
         .compile(PromptCompile {
-            logging: &mut logging,
+            logging,
             spec: prompt,
             callback: &callback,
             prompt_id: Some("greeting"),
@@ -210,20 +220,43 @@ async fn render(
     Ok(serde_json::to_string(&compiled.messages).unwrap())
 }
 
+#[rstest]
+#[case("[anthropic_cache_control_hook, dotprompt]", ["anthropic_cache_control_hook", "dotprompt"])]
+#[case("[dotprompt, anthropic_cache_control_hook]", ["dotprompt", "anthropic_cache_control_hook"])]
+#[tokio::test]
+async fn callbacks_keep_their_configured_order(
+    #[case] callbacks: &str,
+    #[case] expected: [&str; 2],
+) {
+    let state = configured(&format!("litellm_settings:\n  callbacks: {callbacks}\n"));
+    let runtime = runtime_for(&state);
+    let managers = runtime.factory.configured(&runtime.callbacks);
+    let names: Vec<&str> = managers
+        .iter()
+        .map(|manager| manager.integration_name())
+        .collect();
+    assert_eq!(names, expected);
+    let again = runtime.factory.configured(&runtime.callbacks);
+    assert!(Arc::ptr_eq(&managers[0], &again[0]));
+}
+
 #[tokio::test]
 async fn registry_replacement_is_visible_at_once() {
     let state = configured(NO_PROMPTS);
     let runtime = runtime_for(&state);
+    let mut logging = logging_state();
     let lookup = || runtime.resolve_prompt_spec("greeting", None, Some("development"));
     assert!(lookup().is_none());
-    register(&state, &spec("dotprompt", "Hi", FIRST_EDIT, 1)).await;
+    register(&state, &greeting("Hi")).await;
     let first = lookup().unwrap();
     assert!(runtime.prompt_callback(&first).is_some());
-    let rendered = render(&runtime, &first, "Ada").await.unwrap();
+    let rendered = render(&runtime, &mut logging, &first, "Ada").await.unwrap();
     assert!(rendered.contains("Hi Ada"), "{rendered}");
-    register(&state, &spec("dotprompt", "Hello", SECOND_EDIT, 1)).await;
+    register(&state, &greeting("Hello")).await;
     let replaced = lookup().unwrap();
-    let edited = render(&runtime, &replaced, "Ada").await.unwrap();
+    let edited = render(&runtime, &mut logging, &replaced, "Ada")
+        .await
+        .unwrap();
     assert!(edited.contains("Hello Ada"), "{edited}");
     state.shared.prompts.write().await.in_memory_prompts.clear();
     assert!(lookup().is_none());
@@ -234,16 +267,14 @@ async fn registry_replacement_is_visible_at_once() {
 async fn a_compile_holds_no_registry_lock() {
     let state = configured(NO_PROMPTS);
     let runtime = runtime_for(&state);
-    let prompt = spec("dotprompt", "Hi", FIRST_EDIT, 1);
+    let prompt = greeting("Hi");
     register(&state, &prompt).await;
     let writer = state.shared.prompts.write().await;
-    assert!(
-        runtime
-            .resolve_prompt_spec("greeting", None, Some("development"))
-            .is_none()
-    );
+    let lookup = runtime.resolve_prompt_spec("greeting", None, Some("development"));
+    assert!(lookup.is_none());
     assert!(runtime.prompt_callback(&prompt).is_none());
-    let pending = render(&runtime, &prompt, "Ada");
+    let mut logging = logging_state();
+    let pending = render(&runtime, &mut logging, &prompt, "Ada");
     let rendered = timeout(Duration::from_secs(5_u64), pending)
         .await
         .unwrap()
@@ -255,56 +286,119 @@ async fn a_compile_holds_no_registry_lock() {
 #[tokio::test]
 async fn one_manager_serves_a_spec_until_it_changes() {
     let state = configured(NO_PROMPTS);
-    let managers = runtime_for(&state).managers;
-    let original = spec("dotprompt", "Hi", FIRST_EDIT, 1);
-    let first = managers.manager_for(&original).await.unwrap();
-    let again = managers.manager_for(&original).await.unwrap();
+    let runtime = runtime_for(&state);
+    let (managers, registry) = (&runtime.managers, &runtime.registry);
+    let original = greeting("Hi");
+    register(&state, &original).await;
+    let first = managers.manager_for(&original, registry).await.unwrap();
+    let again = managers.manager_for(&original, registry).await.unwrap();
     assert!(Arc::ptr_eq(&first, &again));
-    let edited = spec("dotprompt", "Hello", SECOND_EDIT, 1);
-    let rebuilt = managers.manager_for(&edited).await.unwrap();
+    let edited = greeting("Hello");
+    register(&state, &edited).await;
+    let rebuilt = managers.manager_for(&edited, registry).await.unwrap();
     assert!(!Arc::ptr_eq(&first, &rebuilt));
-    let later_version = spec("dotprompt", "Hi", FIRST_EDIT, 2);
-    let other = managers.manager_for(&later_version).await.unwrap();
+    let later = spec("greeting.v2", "dotprompt", "Hi", 2_i64);
+    register(&state, &later).await;
+    let other = managers.manager_for(&later, registry).await.unwrap();
     assert!(!Arc::ptr_eq(&rebuilt, &other));
-    let kept = managers.manager_for(&edited).await.unwrap();
+    let kept = managers.manager_for(&edited, registry).await.unwrap();
     assert!(Arc::ptr_eq(&rebuilt, &kept));
+    state.shared.prompts.write().await.in_memory_prompts.clear();
+    let unregistered = spec("greeting.v3", "dotprompt", "Hi", 3_i64);
+    managers.manager_for(&unregistered, registry).await.unwrap();
+    assert_eq!(managers.built.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn concurrent_calls_keep_their_own_state() {
     let state = configured(NO_PROMPTS);
     let runtime = runtime_for(&state);
-    let prompt = spec("dotprompt", "Hi", FIRST_EDIT, 1);
+    let prompt = greeting("Hi");
+    let (mut ada_state, mut grace_state) = (logging_state(), logging_state());
     let both = join(
-        render(&runtime, &prompt, "Ada"),
-        render(&runtime, &prompt, "Grace"),
+        render(&runtime, &mut ada_state, &prompt, "Ada"),
+        render(&runtime, &mut grace_state, &prompt, "Grace"),
     );
     let (ada, grace) = both.await;
-    let (ada_text, grace_text) = (ada.unwrap(), grace.unwrap());
-    assert!(ada_text.contains("Hi Ada"), "{ada_text}");
-    assert!(!ada_text.contains("Grace"), "{ada_text}");
-    assert!(grace_text.contains("Hi Grace"), "{grace_text}");
-    assert!(!grace_text.contains("Ada"), "{grace_text}");
+    assert!(ada.unwrap().contains("Hi Ada"));
+    assert!(grace.unwrap().contains("Hi Grace"));
+    let ada_logged = serde_json::to_string(&ada_state.messages).unwrap();
+    let grace_logged = serde_json::to_string(&grace_state.messages).unwrap();
+    assert!(ada_logged.contains("Hi Ada"), "{ada_logged}");
+    assert!(!ada_logged.contains("Grace"), "{ada_logged}");
+    assert!(grace_logged.contains("Hi Grace"), "{grace_logged}");
+    assert!(!grace_logged.contains("Ada"), "{grace_logged}");
 }
 
 #[tokio::test]
 async fn an_unknown_integration_fails_the_compile() {
     let state = configured(NO_PROMPTS);
     let runtime = runtime_for(&state);
-    let prompt = spec("langfuse", "Hi", FIRST_EDIT, 1);
-    let built = runtime.managers.manager_for(&prompt).await;
+    let prompt = spec("greeting", "langfuse", "Hi", 1_i64);
+    let built = runtime
+        .managers
+        .manager_for(&prompt, &runtime.registry)
+        .await;
     let Err(PromptRuntimeError::UnknownIntegration(name)) = built else {
         panic!("langfuse registers no prompt initializer");
     };
     assert_eq!(name, "langfuse");
-    let Err(ProxyHookError::Other(message)) = render(&runtime, &prompt, "Ada").await else {
+    let mut logging = logging_state();
+    let Err(ProxyHookError::Other(message)) = render(&runtime, &mut logging, &prompt, "Ada").await
+    else {
         panic!("an unknown integration has no manager");
     };
     assert!(message.contains("langfuse"), "{message}");
 }
 
-#[test]
-fn the_generic_fetch_keeps_its_headers_secret() {
+// the proxy consumes a registered prompt, so the SDK hook later sees no prompt key to run on
+#[tokio::test]
+async fn the_pre_call_consumes_a_registry_prompt_once() {
+    let state = configured(NO_PROMPTS);
+    let runtime = runtime_for(&state);
+    register(&state, &greeting("Hi")).await;
+    let mut data: JsonMap = serde_json::from_str(
+        r#"{"model": "gpt-4o", "messages": [{"role": "user", "content": "and you?"}], "prompt_id": "greeting", "prompt_variables": {"name": "Ada"}}"#,
+    )
+    .unwrap();
+    let mut logging = logging_state();
+    let call_type = HookCallType::Known(CallType::Acompletion);
+    process_prompt_template(&mut data, &mut logging, call_type, &runtime)
+        .await
+        .unwrap();
+    assert_eq!(data["model"], "gpt-4");
+    for consumed in ["prompt_id", "prompt_variables", "prompt_environment"] {
+        assert!(!data.contains_key(consumed), "{consumed}");
+    }
+    let rendered = serde_json::to_string(&data["messages"]).unwrap();
+    assert!(
+        rendered.contains("Hi Ada") && rendered.contains("and you?"),
+        "{rendered}"
+    );
+    let remaining: JsonObject =
+        serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+    assert!(!should_run_prompt_hooks(&remaining, None, None, None));
+}
+
+// a prompt only a configured callback knows keeps its id for the SDK hook
+#[tokio::test]
+async fn an_unregistered_prompt_keeps_its_keys() {
+    let state = configured(NO_PROMPTS);
+    let runtime = runtime_for(&state);
+    let mut data: JsonMap =
+        serde_json::from_str(r#"{"model": "gpt-4o", "messages": [], "prompt_id": "elsewhere"}"#)
+            .unwrap();
+    let mut logging = logging_state();
+    let call_type = HookCallType::Known(CallType::Acompletion);
+    process_prompt_template(&mut data, &mut logging, call_type, &runtime)
+        .await
+        .unwrap();
+    assert_eq!(data["prompt_id"], "elsewhere");
+    assert_eq!(data["model"], "gpt-4o");
+}
+
+#[tokio::test]
+async fn the_generic_fetch_keeps_its_headers_secret() {
     let request = PromptApiRequest {
         url: "https://prompts.example/beta/litellm_prompt_management".to_owned(),
         query: vec![("prompt_id".to_owned(), "greeting".to_owned())],

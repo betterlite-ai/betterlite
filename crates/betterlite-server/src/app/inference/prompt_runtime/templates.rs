@@ -48,7 +48,7 @@ impl PromptTemplates for PromptRuntime {
             request_kwargs,
         } = request;
         let compiled = async {
-            let manager = self.managers.manager_for(spec).await?;
+            let manager = self.managers.manager_for(spec, &self.registry).await?;
             let call = PromptCallRequest {
                 model,
                 messages: &messages,
