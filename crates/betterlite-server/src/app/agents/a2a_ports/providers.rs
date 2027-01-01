@@ -8,7 +8,6 @@ use betterlite_a2a::agentcore_transform::config::{
 use betterlite_a2a::completion_bridge::SystemSource;
 use betterlite_a2a::completion_bridge::dispatch::{A2AProviderDispatch, BridgeEvents};
 use betterlite_a2a::completion_bridge::params::BridgeCall;
-use betterlite_a2a::completion_bridge::wire::MessageSendParams;
 use betterlite_a2a::provider_selector::A2AProviderConfig;
 use betterlite_a2a::pydantic_ai_handler::PydanticAIHandler;
 use betterlite_a2a::pydantic_ai_provider::{ProviderCall, PydanticAIProviderConfig};
@@ -27,6 +26,7 @@ use super::error::A2aProviderError;
 use super::transports::A2aHttp;
 use delivered::Delivered;
 
+mod agentcore_params;
 mod delivered;
 mod owned;
 
@@ -63,60 +63,6 @@ fn provider_kwargs(call: &BridgeCall<'_>) -> BTreeMap<String, AgentJson> {
         );
     }
     kwargs
-}
-
-// AgentCore signs the full SDK model dump. The native A2A wire omits unset fields, and FastA2A rejects nulls.
-fn agentcore_params(source: &MessageSendParams) -> MessageSendParams {
-    let mut params = source.clone();
-    params.metadata.get_or_insert(AgentJson::Null);
-    let config = params
-        .extra
-        .entry("configuration".to_owned())
-        .or_insert(AgentJson::Null);
-    fill_configuration(config);
-    let message = &mut params.message;
-    message.metadata.get_or_insert(AgentJson::Null);
-    for field in ["contextId", "extensions", "referenceTaskIds", "taskId"] {
-        message
-            .extra
-            .entry(field.to_owned())
-            .or_insert(AgentJson::Null);
-    }
-    for part in message
-        .parts
-        .iter_mut()
-        .filter_map(AgentJson::as_object_mut)
-    {
-        part.entry("metadata").or_insert(AgentJson::Null);
-        if let Some(AgentJson::Object(file)) = part.get_mut("file") {
-            file.entry("mimeType").or_insert(AgentJson::Null);
-            file.entry("name").or_insert(AgentJson::Null);
-        }
-    }
-    params
-}
-
-fn fill_configuration(config: &mut AgentJson) {
-    let AgentJson::Object(fields) = config else {
-        return;
-    };
-    for field in [
-        "acceptedOutputModes",
-        "blocking",
-        "historyLength",
-        "pushNotificationConfig",
-    ] {
-        fields.entry(field).or_insert(AgentJson::Null);
-    }
-    let Some(AgentJson::Object(push)) = fields.get_mut("pushNotificationConfig") else {
-        return;
-    };
-    for field in ["authentication", "id", "token"] {
-        push.entry(field).or_insert(AgentJson::Null);
-    }
-    if let Some(AgentJson::Object(auth)) = push.get_mut("authentication") {
-        auth.entry("credentials").or_insert(AgentJson::Null);
-    }
 }
 
 impl A2aProviders {
@@ -184,7 +130,8 @@ impl A2aProviders {
                 ids: SystemSource,
             },
         };
-        let params = agentcore_params(call.params);
+        let params =
+            agentcore_params::for_signing(call.params).map_err(A2aProviderError::Params)?;
         let request = AgentCoreCall {
             request_id: call.request_id,
             params: &params,

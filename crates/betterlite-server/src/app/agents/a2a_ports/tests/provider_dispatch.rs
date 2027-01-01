@@ -22,7 +22,8 @@ use super::{
     CHAT_STREAM, SLOW, TOKEN_ANSWER, agentcore, completion, exchange, only, pooled, respond, texts,
 };
 
-const HELLO: &str = r#"{"message":{"kind":"message","role":"user","messageId":"m-1","parts":[{"kind":"text","text":"hello"}]}}"#;
+const HELLO: &str =
+    r#"{"message":{"role":"user","messageId":"m-1","parts":[{"kind":"text","text":"hello"}]}}"#;
 const AGENT_TASK: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"id":"task-1","status":{"state":"completed"},"history":[{"role":"agent","messageId":"answer","parts":[{"kind":"text","text":"hello back"}]}]}}"#;
 const RUN_TEXT: &str = r#"{"run_id":"run-1","status":"completed","results":"wxo says hi"}"#;
 const AGENT_EVENTS: &str = "data: {\"jsonrpc\":\"2.0\",\"id\":\"req-1\",\"result\":{\"kind\":\"task\",\"id\":\"task-1\"}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"req-1\",\"result\":{\"kind\":\"status-update\",\"taskId\":\"task-1\"}}\n\n";
@@ -193,25 +194,27 @@ async fn agentcore_signs_with_the_agent_key_and_posts_to_the_runtime(
         "pushNotificationConfig":{"url":"https://example.org/hook","id":null,"token":null,
             "authentication":{"schemes":["Bearer"],"credentials":null}}}"#
 )]
+#[case::with_credentials(
+    r#"{"pushNotificationConfig":{"url":"https://example.org/hook","token":"notify",
+        "authentication":{"schemes":["Bearer"],"credentials":"test-value"}}}"#,
+    r#"{"acceptedOutputModes":null,"blocking":null,"historyLength":null,
+        "pushNotificationConfig":{"url":"https://example.org/hook","id":null,"token":"notify",
+            "authentication":{"schemes":["Bearer"],"credentials":"test-value"}}}"#
+)]
 #[tokio::test]
 async fn agentcore_keeps_supplied_fields_and_fills_only_missing_options(
     #[case] configuration: &str,
     #[case] expected_config: &str,
 ) {
-    let message = r#"{
-        "metadata":{"a":1},
-        "message":{"role":"user","kind":"message","messageId":"m-2","taskId":"t-1",
-            "contextId":"oracle-session-0123456789abcdef0123456789",
-            "referenceTaskIds":[],"extensions":["ext"],"metadata":{"b":2},
-            "parts":[{"kind":"file","file":{"bytes":"YQ==","name":"a"}},
-                     {"kind":"file","file":{"uri":"https://example.org/doc","mimeType":"text/plain"}},
-                     {"kind":"data","data":{"key":"value"},"metadata":{"c":3}}]}
-    }"#;
-    let mut params: MessageSendParams = serde_json::from_str(message).unwrap();
-    params.extra.insert(
-        "configuration".to_owned(),
-        serde_json::from_str(configuration).unwrap(),
-    );
+    let message = r#"{"role":"user","kind":"message","messageId":"m-2","taskId":"t-1",
+        "contextId":"oracle-session-0123456789abcdef0123456789",
+        "referenceTaskIds":[],"extensions":["ext"],"metadata":{"b":2},
+        "parts":[{"kind":"file","file":{"bytes":"YQ==","name":"a"}},
+                 {"kind":"file","file":{"uri":"https://example.org/doc","mimeType":"text/plain"}},
+                 {"kind":"data","data":{"file":{"key":"value"}},"metadata":{"c":3}}]}"#;
+    let input =
+        format!(r#"{{"configuration":{configuration},"metadata":{{"a":1}},"message":{message}}}"#);
+    let params = serde_json::from_str(&input).unwrap();
     let scripted = respond(StatusCode::OK, "application/json", RPC_ANSWER);
     let (events, seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         invoke_runtime(&base, &params, false).await
@@ -220,14 +223,49 @@ async fn agentcore_keeps_supplied_fields_and_fills_only_missing_options(
     assert_eq!(kinds(&events), ["message"]);
     let posted = only(seen);
     let envelope: AgentJson = serde_json::from_slice(&posted.body).unwrap();
-    let mut expected = serde_json::to_value(params).unwrap();
-    expected["configuration"] = serde_json::from_str(expected_config).unwrap();
-    let parts = &mut expected["message"]["parts"];
-    parts[0]["metadata"] = AgentJson::Null;
-    parts[0]["file"]["mimeType"] = AgentJson::Null;
-    parts[1]["metadata"] = AgentJson::Null;
-    parts[1]["file"]["name"] = AgentJson::Null;
-    assert_eq!(envelope["params"], expected);
+    let expected_message = r#"{"role":"user","kind":"message","messageId":"m-2","taskId":"t-1",
+        "contextId":"oracle-session-0123456789abcdef0123456789",
+        "referenceTaskIds":[],"extensions":["ext"],"metadata":{"b":2},
+        "parts":[{"kind":"file","metadata":null,"file":{"bytes":"YQ==","name":"a","mimeType":null}},
+                 {"kind":"file","metadata":null,"file":{"uri":"https://example.org/doc","mimeType":"text/plain","name":null}},
+                 {"kind":"data","data":{"file":{"key":"value"}},"metadata":{"c":3}}]}"#;
+    let expected = format!(
+        r#"{{"configuration":{expected_config},"metadata":{{"a":1}},"message":{expected_message}}}"#
+    );
+    assert_eq!(
+        envelope["params"],
+        serde_json::from_str::<AgentJson>(&expected).unwrap()
+    );
+}
+
+#[rstest]
+#[case::push_auth(
+    r#"{"message":{"role":"user","messageId":"m-1","parts":[]},
+    "configuration":{"pushNotificationConfig":{"url":"https://example.org/hook",
+        "authentication":{"schemes":"Bearer"}}}}"#
+)]
+#[case::unknown_option(
+    r#"{"message":{"role":"user","messageId":"m-1","parts":[]},
+    "configuration":{"unknown":true}}"#
+)]
+#[case::missing_file_source(
+    r#"{"message":{"role":"user","messageId":"m-1",
+    "parts":[{"kind":"file","file":{"name":"a"}}]}}"#
+)]
+#[tokio::test]
+async fn agentcore_rejects_invalid_fields_before_signing(#[case] input: &str) {
+    let params = serde_json::from_str(input).unwrap();
+    let call = BridgeCall {
+        request_id: "req-1",
+        params: &params,
+        litellm_params: &BTreeMap::new(),
+        api_base: None,
+        agent_extra_headers: None,
+    };
+    let answer = providers()
+        .handle_non_streaming(A2AProviderConfig::BedrockAgentCore, &call)
+        .await;
+    assert!(matches!(answer, Err(A2aProviderError::Params(_))));
 }
 
 #[tokio::test]
