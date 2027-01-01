@@ -30,7 +30,6 @@ use crate::app::inference::completion_target::Client;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::shared_stream_ports::{PerStreamHooks, route_stream_generator};
 use crate::state::ServerState;
-use crate::state::shared::Shared;
 
 const BEARER_TOKEN_NAME: &str = "AWS_BEARER_TOKEN_BEDROCK";
 // get_async_httpx_client's timeout when neither litellm_settings.request_timeout nor REQUEST_TIMEOUT is set
@@ -58,7 +57,7 @@ pub(crate) fn route_state(
     let access = Arc::clone(&services.access);
     let logging = Arc::clone(&shared.proxy_logging);
     let proxy = Arc::new(A2aLogging { logging });
-    let (app, hop) = backend_auth(shared)?;
+    let (app, hop) = backend_auth(state)?;
     let generator = route_stream_generator(state, &runtime.counter);
     let push_urls = push_urls(state);
     let proxy_base_url = state.config.sections.proxy_base_url.proxy_base_url.clone();
@@ -96,11 +95,14 @@ fn keepalive_seconds(state: &ServerState) -> Option<f64> {
 }
 
 // B141's adapters: the Databricks app OAuth token cache is the process's one, shared by every A2A call
-fn backend_auth(shared: &Shared) -> Result<(DatabricksAppAuth, EntraHopAuth), A2aStateError> {
+fn backend_auth(
+    state: &Arc<ServerState>,
+) -> Result<(DatabricksAppAuth, EntraHopAuth), A2aStateError> {
+    let shared = &state.shared;
     let app_auth = DatabricksAppAuth::new(shared.http.clone(), shared.live_secrets.clone())
         .map_err(A2aStateError::BackendAuth)?;
     let hop_auth = EntraHopAuth {
-        secrets: shared.live_secrets.clone(),
+        server: Arc::clone(state),
     };
     Ok((app_auth, hop_auth))
 }

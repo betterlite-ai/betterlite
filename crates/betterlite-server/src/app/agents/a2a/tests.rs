@@ -372,10 +372,10 @@ async fn a_slow_send_keeps_the_agent_reply(#[case] seconds: u64) {
     assert_eq!(answer["result"]["kind"], "message");
 }
 
-fn mounted_state<P: A2aServices<Hooks = PerStreamHooks>>(
-    state: &Arc<ServerState>,
-    built: A2aRouteState<P>,
-) -> Router {
+fn mounted_state<P>(state: &Arc<ServerState>, built: A2aRouteState<P>) -> Router
+where
+    P: A2aServices<Hooks = PerStreamHooks>,
+{
     let settlements = Arc::new(Settlements::default());
     let budget = StreamBudget {
         logging: Arc::clone(&state.shared.proxy_logging),
