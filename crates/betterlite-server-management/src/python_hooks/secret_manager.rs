@@ -194,10 +194,10 @@ fn begin_call(
             .call_raw(&host, &tracker, remaining, Vec::new(), keywords)
             .await
     });
-    Ok(match pending.as_mut().now_or_never() {
-        Some(result) => Either::Left(ready(result)),
-        None => Either::Right(pending),
-    })
+    Ok(pending.as_mut().now_or_never().map_or_else(
+        || Either::Right(pending),
+        |result| Either::Left(ready(result)),
+    ))
 }
 
 pub fn load_secret_manager(
