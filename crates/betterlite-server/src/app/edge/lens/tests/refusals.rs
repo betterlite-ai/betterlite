@@ -14,7 +14,6 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::lens_repository::repository::LensRepository;
-use betterlite_lens::models::job::{Lens, Worker};
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::LENS_TABLES;
 use betterlite_server_mcp::lens_access::state::LensRoutesState;
@@ -39,7 +38,6 @@ use crate::app::edge::lens::inference;
 use crate::app::edge::lens::ports::{RandomIds, SystemClock};
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, state_for};
-use crate::state::ServerState;
 
 const SLOW_DOWN: &str =
     r#"{"error":{"message":"slow down","type":"rate_limit_error","param":"model","code":"429"}}"#;
@@ -187,22 +185,21 @@ struct Environment {
     url: Option<String>,
 }
 
-fn stored_lens() -> Lens {
+// the lens and worker rows as JSON, since the server crate does not depend on the Lens model crate
+fn stored_lens() -> String {
     let job = format!(
         r#"{{"id":"j1","status":"running","created_at":"2026-01-01T00:00:00Z","start":"2026-01-01T00:00:00Z","end":"2026-01-02T00:00:00Z","settings":{SETTINGS},"revision":1,"worker_id":"w1","lease_until":"2999-01-01T00:00:00Z"}}"#
     );
-    serde_json::from_str(&format!(
+    format!(
         r#"{{"id":"l1","scope":{{"all_teams":true}},"settings":{SETTINGS},"created_at":"2026-01-01T00:00:00Z","next_run_at":"2026-01-01T00:00:00Z","budget_month":"2026-01","jobs":[{job}]}}"#
-    ))
-    .unwrap()
+    )
 }
 
-fn stored_worker() -> Worker {
+fn stored_worker() -> String {
     let key_id = "a".repeat(64);
-    serde_json::from_str(&format!(
+    format!(
         r#"{{"id":"w1","name":"Lens worker","scope":{{"all_teams":true}},"last_seen":"1970-01-01T00:00:00Z","analysis_key_id":"{key_id}"}}"#
-    ))
-    .unwrap()
+    )
 }
 
 // the worker routes over a Postgres Lens schema, the analysis key answered by the given resolver and the chat route stubbed
@@ -223,9 +220,13 @@ async fn worker_application(
     let repository = LensRepository {
         database: PoolDatabase { pool },
     };
-    repository.create(stored_lens()).await.unwrap();
     repository
-        .save_worker(&stored_worker(), Some(WORKER_DIGEST))
+        .create(serde_json::from_str(&stored_lens()).unwrap())
+        .await
+        .unwrap();
+    let worker = serde_json::from_str(&stored_worker()).unwrap();
+    repository
+        .save_worker(&worker, Some(WORKER_DIGEST))
         .await
         .unwrap();
     let config = ConfigLoader {
