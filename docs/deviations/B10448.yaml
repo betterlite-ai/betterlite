@@ -1,0 +1,6 @@
+task: B10448
+deviations:
+  - what: Failed health probes mask compact API key headers such as X-ApiKey in raw_request_body.extra_headers.
+    why: This is a security fix. LiteLLM's credential header classifier misses this spelling and detailed health responses expose the key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1226-L1228
+kept_bugs: []

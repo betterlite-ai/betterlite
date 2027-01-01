@@ -1,6 +1,7 @@
 use axum::Router;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_redact::structured::REDACTED;
 use rstest::rstest;
 use serde_json::Number;
 
@@ -42,6 +43,18 @@ fn object<'record>(record: &'record JsonObject, key: &str) -> &'record JsonObjec
         panic!("missing {key}");
     };
     fields
+}
+
+#[tokio::test]
+async fn background_loop_masks_compact_api_keys_in_failed_embeddings() {
+    let params = "extra_headers: {X-ApiKey: header-secret, x-health-source: operator}";
+    let (record, _) = failed_probe("openai/text-embedding-3-small", "embedding", params).await;
+    let headers = object(object(&record, "raw_request_body"), "extra_headers");
+    assert_eq!(headers["X-ApiKey"], Json::Text(REDACTED.to_owned()));
+    assert_eq!(
+        headers["x-health-source"],
+        Json::Text("operator".to_owned())
+    );
 }
 
 #[tokio::test]

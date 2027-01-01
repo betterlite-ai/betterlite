@@ -48,7 +48,9 @@ enum Operation {
 }
 
 fn visible(name: &str, value: &str) -> (String, Json) {
-    let hidden = is_credential_header(&name.to_ascii_lowercase())
+    let lower = name.to_ascii_lowercase();
+    let hidden = is_credential_header(&lower)
+        || lower.contains("apikey")
         || SensitiveDataMasker::default().is_sensitive_key(name, &[]);
     let shown = if hidden { REDACTED } else { value };
     (name.to_owned(), Json::Text(shown.to_owned()))
