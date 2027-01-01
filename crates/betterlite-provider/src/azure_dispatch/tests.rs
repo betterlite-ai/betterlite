@@ -260,3 +260,16 @@ fn header_maps_over_the_chat_caps_are_refused(#[case] count: usize, #[case] widt
     };
     assert!(matches!(refused, OperationError::Parameters { .. }));
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    let model = "gpt-http-upstream";
+    let request = fixture::chat(model);
+    let target = http_dispatch::deployment("https://deployment.test");
+    let PreparedRequest::Chat(sent) = fixture::prepare("azure", target, &request).await else {
+        panic!("expected chat")
+    };
+    fixture::wire(&sent.http.headers, &sent.http.body);
+}
