@@ -57,23 +57,20 @@ pub(super) async fn write(
                 (body, reply.additional_headers)
             }),
     };
-    body.map_err(|error| write_failure(&error, redactor))
+    body.map_err(|error| Box::new(write_failure(&error, redactor)))
 }
 
-fn write_failure(
-    error: &ResponsesLifecycleWriteError,
-    redactor: &Redactor,
-) -> Box<ProviderCallFailure> {
+fn write_failure(error: &ResponsesLifecycleWriteError, redactor: &Redactor) -> ProviderCallFailure {
     let headers =
         if let LifecycleWriteError::Transport(WriteError::Provider(provider)) = &error.error {
             Some(Box::new(text_headers(&provider.headers)))
         } else {
             None
         };
-    Box::new(ProviderCallFailure {
+    ProviderCallFailure {
         class: error.error_class(redactor),
         headers,
-    })
+    }
 }
 
 fn lifecycle_operation(

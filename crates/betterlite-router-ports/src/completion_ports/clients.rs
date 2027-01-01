@@ -232,19 +232,17 @@ impl DeploymentClients for ClientsAdapter {
         let stream = request
             .get("stream")
             .or_else(|| deployment.litellm_params.get("stream"));
-        let adjusted =
-            if text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true)) {
-                let id = text(&deployment.model_info, "id").unwrap_or_default();
-                let guard = router.registry.lock();
-                let registry = guard.unwrap_or_else(PoisonError::into_inner);
-                let prices = object(&registry.model_cost, id);
-                drop(registry);
-                let effective = stream_rates(deployment, request, prices);
-                request.insert(TEXT_PRICING.to_owned(), effective);
-                GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?
-            } else {
-                None
-            };
+        if text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true)) {
+            let id = text(&deployment.model_info, "id").unwrap_or_default();
+            let guard = router.registry.lock();
+            let registry = guard.unwrap_or_else(PoisonError::into_inner);
+            let prices = object(&registry.model_cost, id);
+            drop(registry);
+            let effective = stream_rates(deployment, request, prices);
+            request.insert(TEXT_PRICING.to_owned(), effective);
+        }
+        // Both failure logging and the exception stamp read the effective model_info.
+        let adjusted = GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?;
         let active = adjusted.as_ref().unwrap_or(deployment);
         update_request(active, request, key, RequestUpdateMode::Completion);
         Ok(())
