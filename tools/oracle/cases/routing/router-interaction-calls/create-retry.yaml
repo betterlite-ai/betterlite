@@ -1,0 +1,22 @@
+# A failed attempt on the model group retries once and the answer counts it.
+kind: http_scenario
+name: router-interaction-calls-create-retry
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: gemini-group
+      model_info: {id: gemini-one}
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    retry_after: 0
+    num_retries: 1
+env: {"GEMINI_API_BASE": "{{upstream}}", "GEMINI_API_KEY": "env-gemini-key"}
+steps:
+  - name: retry-after-server-error
+    request: {"method": "POST", "path": "/v1beta/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-create-retry"}, "body": {"model": "gemini-group", "input": "hello"}}
+    upstream: [{"status": 500, "headers": {"content-type": "application/json"}, "body": {"error": {"code": 500, "message": "try again", "status": "INTERNAL"}}}, {"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "oracle-job", "status": "completed", "agent": "research", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "hello from the interaction"}]}]}}]
+    compare: {"headers": ["content-type", "x-litellm-attempted-retries"], "headers_present": [], "upstream_headers": ["x-goog-api-key", "content-type"], "ignore": []}

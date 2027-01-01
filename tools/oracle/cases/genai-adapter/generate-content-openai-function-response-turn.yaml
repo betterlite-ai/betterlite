@@ -1,0 +1,21 @@
+# A functionResponse turn becomes a tool message.
+kind: http_scenario
+name: genai-adapter-generate-content-openai-function-response-turn
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-chat
+      model_info: {id: chat-one}
+      litellm_params:
+        model: openai/oracle-model
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: generate-content-openai-function-response-turn
+    request: {"method": "POST", "path": "/v1beta/models/oracle-chat:generateContent", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-generate-content-openai-function-response-turn"}, "body": {"contents": [{"role": "user", "parts": [{"text": "Say hello."}]}, {"role": "model", "parts": [{"functionCall": {"name": "get_weather", "args": {"city": "Paris"}}}]}, {"role": "user", "parts": [{"functionResponse": {"name": "get_weather", "response": {"temp": 18}}}]}], "tools": [{"functionDeclarations": [{"name": "get_weather", "description": "Weather.", "parameters": {"type": "OBJECT", "properties": {"city": {"type": "STRING"}}}}]}]}}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-1", "object": "chat.completion", "created": 1741476542, "model": "oracle-model", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hello from chat"}}], "usage": {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7}}}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["authorization", "content-type"], "ignore": []}

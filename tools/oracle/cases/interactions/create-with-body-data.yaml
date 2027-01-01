@@ -1,0 +1,21 @@
+# Body fields beyond the agent and input reach the provider body.
+kind: http_scenario
+name: interactions-create-with-body-data
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: gemini-group
+      model_info: {id: gemini-one}
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {"GEMINI_API_BASE": "{{upstream}}", "GEMINI_API_KEY": "env-gemini-key"}
+steps:
+  - name: create-with-body-data
+    request: {"method": "POST", "path": "/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-create-with-body-data"}, "body": {"agent": "research", "input": "hello", "previous_interaction_id": "last", "store": false, "system_instruction": "Be brief.", "generation_config": {"temperature": 0}}}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "oracle-job", "status": "completed", "agent": "research", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "hello from the interaction"}]}]}}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["x-goog-api-key", "content-type"], "ignore": []}

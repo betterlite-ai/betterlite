@@ -1,0 +1,21 @@
+# A streamed text answer becomes candidate frames.
+kind: http_scenario
+name: genai-adapter-stream-generate-content-openai-text
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-chat
+      model_info: {id: chat-one}
+      litellm_params:
+        model: openai/oracle-model
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: stream-generate-content-openai-text
+    request: {"method": "POST", "path": "/v1beta/models/oracle-chat:streamGenerateContent?alt=sse", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-stream-generate-content-openai-text"}, "body": {"contents": [{"role": "user", "parts": [{"text": "Say hello."}]}]}}
+    upstream: [{"status": 200, "headers": {"content-type": "text/event-stream"}, "events": ["{\"id\": \"chatcmpl-s\", \"object\": \"chat.completion.chunk\", \"created\": 1741476542, \"model\": \"oracle-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"hel\"}, \"finish_reason\": null}]}", "{\"id\": \"chatcmpl-s\", \"object\": \"chat.completion.chunk\", \"created\": 1741476542, \"model\": \"oracle-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"lo\"}, \"finish_reason\": null}]}", "{\"id\": \"chatcmpl-s\", \"object\": \"chat.completion.chunk\", \"created\": 1741476542, \"model\": \"oracle-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}", "[DONE]"]}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["authorization", "content-type"], "ignore": []}

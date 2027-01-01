@@ -1,0 +1,21 @@
+# A get names the interaction in its path and answers the provider body.
+kind: http_scenario
+name: interactions-get-basic
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: gemini-group
+      model_info: {id: gemini-one}
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {"GEMINI_API_BASE": "{{upstream}}", "GEMINI_API_KEY": "env-gemini-key"}
+steps:
+  - name: get-basic
+    request: {"method": "GET", "path": "/v1beta/interactions/oracle-job", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-get-basic"}}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "oracle-job", "status": "completed", "agent": "research", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "hello from the interaction"}]}]}}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["x-goog-api-key", "content-type"], "ignore": []}

@@ -1,0 +1,21 @@
+# A streamed create answers interaction events, then the done marker.
+kind: http_scenario
+name: interactions-bridge-create-openai-stream
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-chat
+      model_info: {id: chat-one}
+      litellm_params:
+        model: openai/oracle-model
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: create-openai-stream
+    request: {"method": "POST", "path": "/v1beta/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-create-openai-stream"}, "body": {"model": "oracle-chat", "input": "hello", "custom_llm_provider": "openai", "stream": true}}
+    upstream: [{"status": 200, "headers": {"content-type": "text/event-stream"}, "events": ["{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_1\", \"object\": \"response\", \"created_at\": 1741476542, \"status\": \"in_progress\", \"model\": \"oracle-model\", \"output\": [], \"parallel_tool_calls\": true, \"tools\": [], \"tool_choice\": \"auto\", \"usage\": {\"input_tokens\": 3, \"output_tokens\": 4, \"total_tokens\": 7}}}", "{\"type\": \"response.output_text.delta\", \"sequence_number\": 1, \"item_id\": \"msg_1\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"hello\"}", "{\"type\": \"response.completed\", \"sequence_number\": 2, \"response\": {\"id\": \"resp_1\", \"object\": \"response\", \"created_at\": 1741476542, \"status\": \"completed\", \"model\": \"oracle-model\", \"output\": [{\"type\": \"message\", \"id\": \"msg_1\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"hello from the bridge\", \"annotations\": []}]}], \"parallel_tool_calls\": true, \"tools\": [], \"tool_choice\": \"auto\", \"usage\": {\"input_tokens\": 3, \"output_tokens\": 4, \"total_tokens\": 7}}}", "[DONE]"]}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/id", "why": "The bridged interaction id is generated per call."}]}

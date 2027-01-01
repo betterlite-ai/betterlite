@@ -1,0 +1,21 @@
+# A model the router does not know is the router's error and no request leaves.
+kind: http_scenario
+name: router-interaction-calls-create-unknown-model
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: gemini-group
+      model_info: {id: gemini-one}
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {"GEMINI_API_BASE": "{{upstream}}", "GEMINI_API_KEY": "env-gemini-key"}
+steps:
+  - name: unknown-model
+    request: {"method": "POST", "path": "/v1beta/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-unknown"}, "body": {"model": "not-a-group", "input": "hello"}}
+    upstream: []
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["x-goog-api-key", "content-type"], "ignore": []}

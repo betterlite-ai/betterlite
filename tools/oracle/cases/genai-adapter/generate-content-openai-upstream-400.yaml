@@ -1,0 +1,21 @@
+# A provider 400 answers the proxy's 400.
+kind: http_scenario
+name: genai-adapter-generate-content-openai-upstream-400
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-chat
+      model_info: {id: chat-one}
+      litellm_params:
+        model: openai/oracle-model
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: generate-content-openai-upstream-400
+    request: {"method": "POST", "path": "/v1beta/models/oracle-chat:generateContent", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-generate-content-openai-upstream-400"}, "body": {"contents": [{"role": "user", "parts": [{"text": "Say hello."}]}]}}
+    upstream: [{"status": 400, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "bad request", "type": "invalid_request_error", "param": null, "code": null}}}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["authorization", "content-type"], "ignore": []}

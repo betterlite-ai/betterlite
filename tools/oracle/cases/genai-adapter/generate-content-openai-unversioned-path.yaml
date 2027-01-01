@@ -1,0 +1,21 @@
+# The unversioned prefix adapts the same call.
+kind: http_scenario
+name: genai-adapter-generate-content-openai-unversioned-path
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: oracle-chat
+      model_info: {id: chat-one}
+      litellm_params:
+        model: openai/oracle-model
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: generate-content-openai-unversioned-path
+    request: {"method": "POST", "path": "/models/oracle-chat:generateContent", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-generate-content-openai-unversioned-path"}, "body": {"contents": [{"role": "user", "parts": [{"text": "Say hello."}]}]}}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-1", "object": "chat.completion", "created": 1741476542, "model": "oracle-model", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hello from chat"}}], "usage": {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7}}}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["authorization", "content-type"], "ignore": []}
