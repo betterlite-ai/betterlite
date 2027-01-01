@@ -13,6 +13,7 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use super::audio::Audio;
 use super::failure::{class_failure, generic_failure};
 use super::{A2A_PREFIX, RouterRouting, images, responses, routed};
+use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 
@@ -24,6 +25,14 @@ pub(super) enum RouterTarget {
         call_type: &'static str,
         call_types: Arc<RouterCallTypes>,
     },
+}
+
+impl DeploymentLookup for RouterRouting {
+    fn deployments_for(&self, model_name: &str) -> Vec<JsonValue> {
+        self.views
+            .current()
+            .map_or_else(Vec::new, |view| view.deployments_for(model_name))
+    }
 }
 
 impl RouterRouting {
