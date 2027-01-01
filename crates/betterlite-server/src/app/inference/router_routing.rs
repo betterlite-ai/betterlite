@@ -1,8 +1,11 @@
 pub mod agents;
+pub mod batch;
 pub mod completion;
 pub mod failure;
+pub(crate) mod realtime;
+pub(crate) mod responses;
 pub(crate) mod single;
-mod table;
+mod target;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -17,9 +20,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
-use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
@@ -27,7 +28,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 
 use self::failure::{class_failure, generic_failure, stream_failure};
-use self::table::TABLE_CALL_TYPES;
+use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
@@ -44,20 +45,31 @@ const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
+// the route types route_request hands the router's call type table, each under the call type router.py registers for it
+const TABLE_CALL_TYPES: [(&str, &str); 9] = [
+    ("aresponses", "aresponses"),
+    ("aget_responses", "aget_responses"),
+    ("adelete_responses", "adelete_responses"),
+    ("acancel_responses", "acancel_responses"),
+    ("alist_input_items", "alist_input_items"),
+    ("amoderation", "moderation"),
+    ("arealtime_calls", "arealtime_calls"),
+    (
+        "acreate_realtime_client_secret",
+        "acreate_realtime_client_secret",
+    ),
+    (
+        "acreate_realtime_transcription_session",
+        "acreate_realtime_transcription_session",
+    ),
+];
+
 #[must_use]
 pub fn table_call_type(route_type: &str) -> Option<&'static str> {
     TABLE_CALL_TYPES
         .into_iter()
         .find(|(route, _call_type)| *route == route_type)
         .map(|(_route, call_type)| call_type)
-}
-
-enum RouterTarget {
-    Generic(Arc<RouterGeneric>),
-    Table {
-        call_type: &'static str,
-        call_types: Arc<RouterCallTypes>,
-    },
 }
 
 struct RouterRouting {
@@ -218,34 +230,6 @@ impl MessagesRouting for RouterRouting {
     }
 }
 
-impl RouterRouting {
-    async fn dispatch(
-        &self,
-        request: RequestMap,
-        scope: &AttemptScope,
-    ) -> Result<GenericOutcome, GenericError> {
-        match &self.target {
-            RouterTarget::Generic(generic) => {
-                generic
-                    .dispatch_generic_call_type(self.route_type, request, scope)
-                    .await
-            }
-            RouterTarget::Table {
-                call_type,
-                call_types,
-            } => {
-                let call = GenericRequest {
-                    call_type: (*call_type).to_owned(),
-                    args: request,
-                    logging: scope.logging.clone(),
-                    caller: None,
-                };
-                Box::pin(call_types.call_with(call)).await
-            }
-        }
-    }
-}
-
 // What the router's callable returned, in the shape the messages steps answer
 pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
@@ -291,7 +275,7 @@ pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
 }
 
 // The router stream's chunks as raw bytes; a failed read ends the stream with its text
-fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
+pub(crate) fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
     stream::unfold(Some(reader), |state| async move {
         let mut current = state?;
         match current.next_chunk().await {

@@ -17,6 +17,7 @@ use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
+use tokio::task::JoinSet;
 
 use self::default_keys::ManagedContext;
 use super::identity::{STARTUP_INDEX, r#override, position};
@@ -147,6 +148,30 @@ impl DeploymentPick for ChatTarget {
 }
 
 impl ChatTarget {
+    async fn invoke(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        attempt: Attempt,
+    ) -> Result<CallOutcome, CallError> {
+        let (ready, arguments) = self.clone().prepare(request).await?;
+        if model_info_id(&arguments).is_some() {
+            sdk::dispatch(&ready, arguments, logging, attempt).await
+        } else {
+            sdk::direct(&ready, arguments, logging, attempt).await
+        }
+    }
+
+    async fn prepare(self, request: RequestMap) -> Result<(Self, RequestMap), CallError> {
+        let mut jobs = JoinSet::new();
+        jobs.spawn_blocking(move || default_keys::prepare(self, request));
+        let Some(Ok(ready)) = jobs.join_next().await else {
+            let error = plain_error("could not resolve chat deployment");
+            return Err(CallError::from(error));
+        };
+        ready
+    }
+
     fn pick_with(
         &self,
         request: &RequestMap,
@@ -165,21 +190,20 @@ impl ChatTarget {
         let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
         let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
-            self.startup_attempt(found, request, original, context)?
+            default_keys::startup_attempt(self, found, request, original, context)?
         } else {
             let (model, arguments) = change.unzip();
             let params = arguments.as_ref().unwrap_or(request);
             let mut row = row_of(request, wanted, model);
             // An object without an id leaves generation to ChatDeployment, even when it is empty.
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
-                row.model_info.id = Some(self.direct_key(params, &row.litellm_params)?);
+                row.model_info.id =
+                    Some(sdk::direct_key(&self.client, params, &row.litellm_params)?);
             }
-            let mut rebuilt = match context {
-                Some(resolution) => EntrySections::of_row(params, &self.rows.environment)
-                    .and_then(|sections| self.rows.resolve_sections(&row, sections, resolution)),
-                None => self.rows.resolve(&row, params),
-            }
-            .map_err(|error| row_error(&self.client, &row.model_name, error, wanted.is_some()))?;
+            let mut rebuilt =
+                default_keys::resolve_row(self, &row, params, context).map_err(|error| {
+                    row_error(&self.client, &row.model_name, error, wanted.is_some())
+                })?;
             if let Some(found) = matching {
                 r#override::apply_parameters(&mut rebuilt, found, request)?;
                 let mut pins = VertexPins::default();

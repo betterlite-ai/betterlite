@@ -71,8 +71,8 @@ pub(super) fn hook_failure(error: ProxyHookError) -> PortFailure {
             status,
             detail: AgentJson::String(detail),
         },
-        ProxyHookError::RejectedRequest { message, .. } => PortFailure::BadRequest { message },
-        ProxyHookError::Provider {
+        ProxyHookError::RejectedRequest { message, .. }
+        | ProxyHookError::Provider {
             status: BAD_REQUEST,
             message,
         } => PortFailure::BadRequest { message },

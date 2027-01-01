@@ -1,3 +1,4 @@
+use std::iter::once;
 use std::time::Instant;
 
 use axum::http::request::Parts;
@@ -197,7 +198,7 @@ async fn prepare(
         return Err(TextCompletionFailure::internal(MISMATCHED));
     };
     let fields = serde_json::from_value(extra).map_err(invalid)?;
-    let nested = [(String::from("extra_body"), fields)].into_iter().collect();
+    let nested = once((String::from("extra_body"), fields)).collect();
     let mut kept = apply_nested_drop_params(nested, &paths).map_err(|error| {
         TextCompletionFailure::new(400, Some("invalid_request_error"), error.to_string())
     })?;

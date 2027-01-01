@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use super::answer::{AnswerRequest, CalledRequest};
+use super::answer::{AnswerRequest, CalledRequest, RequestLog};
 use super::handler::{CreateState, request_tool_calls};
+use crate::app::inference::router_routing::failure::stream_failure;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::state::ServerState;
@@ -20,7 +21,6 @@ use betterlite_core::api::responses_id_security::ResponsesIdSecurity;
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 use betterlite_core::api::responses_stream_driver::source::SourceFailure;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 
@@ -32,6 +32,7 @@ mod failure;
 mod state;
 mod success;
 use self::cost::StreamCost;
+pub(super) use self::event::EventError;
 use self::event::{protect, provider_event};
 use self::failure::logged_failure;
 use self::state::stream_state;
@@ -69,13 +70,11 @@ pub(super) async fn answer(
         request: called.log.clone(),
         parking: armed.as_ref().map(|stream| Arc::clone(&stream.parking)),
     };
-    let items = events(
-        live,
-        Arc::clone(&state.server),
-        request.context.cloned(),
-        request.counter.cloned(),
-        log,
-    );
+    let server = Arc::clone(&state.server);
+    let key = &called.hooked.hooks.key;
+    let tools = request_tool_calls(&server, Some(key));
+    let cost = StreamCost::new(&server, &live.setup, request.counter.cloned(), tools);
+    let items = events(live, server, request.context.cloned(), cost, log);
     let input = GeneratorInput {
         response: StreamSource {
             items,
@@ -90,7 +89,7 @@ pub(super) async fn answer(
         request: None,
         responses_stream_errors: true,
     };
-    let emitted = generate(state, input, &called.hooked.hooks.key, armed).await;
+    let emitted = generate(state, input, key, armed).await;
     first_chunk_answer(emitted, HeaderMap::new(), None, false).await
 }
 
@@ -155,15 +154,10 @@ fn events(
     live: CreateLive,
     server: Arc<ServerState>,
     context: Option<AuthContext>,
-    counter: Option<Arc<Counter>>,
-    log: StreamLog,
+    mut cost: StreamCost,
+    mut log: StreamLog,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
     let CreateLive { setup, mut source } = live;
-    let source_key = context
-        .as_ref()
-        .and_then(|caller| caller.principal.source_key.0.as_ref());
-    let tool_calls = request_tool_calls(&server, source_key);
-    let cost = StreamCost::new(&server, &setup, counter, tool_calls);
     async_stream::stream! {
         let mut state = stream_state(&setup, server.shared.http.tracker.clone());
         let cipher = stored_cipher(server.config.general_settings.cipher.clone());
@@ -172,29 +166,36 @@ fn events(
         let mut terminal = false;
         let mut broken = None;
         while let Some(payload) = source.next_payload().await {
-            // The chat iterator assembles at EOF, before the bridge yields its first done event.
-            state.completed_response_logged |= log.parking.is_some() && log.request.log_bridged();
             let bytes = match payload {
                 Ok(bytes) => bytes,
                 // the iterator stops cleanly on a read or protocol error once a terminal event came in
                 Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
-            let (mut fields, event_terminal) = match provider_event(&bytes, &setup.custom_llm_provider) {
+            let (whole, hidden) = cost.adopt(&mut log.request, &mut state).await;
+            if whole {
+                let full = log.request.complete_backup(&bytes, hidden, &policy, context.as_ref());
+                yield full.map_err(|error| stream_failure(error.to_string()));
+                return;
+            }
+            // The chat iterator assembles at EOF, before the bridge yields its first done event.
+            state.completed_response_logged |= log.parking.is_some() && log.request.log_bridged();
+            let (mut fields, event_terminal) = match provider_event(&bytes, &cost.provider) {
                 Ok(decoded) => decoded,
                 Err(error) => { broken = Some(error.to_string()); break; }
             };
             terminal |= event_terminal;
             // The cache needs the provider's ID, before this caller's response ID policy runs.
             let completed = cost.stamp(&mut fields, &mut state).await;
-            let body = match protect(fields, &policy, context.as_ref(), &mut rewritten) {
+            let mut body = match protect(fields, &policy, context.as_ref(), &mut rewritten) {
                 Ok(body) => body,
                 Err(error) => { broken = Some(error.to_string()); break; }
             };
             if let Some(event) = completed {
                 log_terminal(&log, &mut state, event, &rewritten, &server.executor.redactor).await;
+                if let Err(error) = log.request.combine_usage(&mut body).await { broken = Some(error.to_string()); break; }
             }
-            yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
+            yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden }));
         }
         if broken.is_none() && !terminal { broken = Some(String::from("Responses stream ended before a terminal event")); }
         // _handle_failure runs on any error the iterator raises, after the terminal event too

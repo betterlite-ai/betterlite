@@ -24,7 +24,7 @@ use opentelemetry::Context;
 use super::cached::{Served, embedding_attempt, selected_input_type};
 use super::routed::{EmbeddingStep, not_found, state_for_server};
 use super::stepped::expanded;
-use super::vertex::{Selected, Settings};
+use super::vertex::{Selected, Settings, startup_settings};
 use super::wildcard::WildcardError;
 use super::{
     EmbeddingError, EmbeddingFailure, EmbeddingState, HttpError, failed_route, parse_request, serve,
@@ -122,8 +122,10 @@ impl ProviderCall<'_> {
     fn settings(&mut self) -> Result<Option<Settings>, GenericError> {
         let args = &self.request.args;
         let facts = request_facts(args);
-        let (Some(router), Some(id)) = (self.server.shared.router.get(), facts.deployment_id)
-        else {
+        let Some(router) = self.server.shared.router.get() else {
+            return Ok(startup_settings(&self.server, &self.row));
+        };
+        let Some(id) = facts.deployment_id else {
             return Ok(None);
         };
         let snapshot = router.catalog_snapshot();

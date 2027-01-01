@@ -1,22 +1,25 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::app::inference::sdk_hooks::messages::status_class;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::envelope::WireField;
-use betterlite_logging::logging_failure::FailureReport;
+use betterlite_error::error::{ErrorClass, ErrorContext, details::ApiDetails};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
-use chrono::Utc;
 
 use super::handler::CreateState;
-use crate::api::llm_api_exception::convert::Raised;
+use crate::api::llm_api_exception::convert::RouteCallError;
+use crate::api::llm_api_exception::logged_model_id;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
 };
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::app::inference::failure_logging::{FailureExit, call_exception, route_exit};
+use crate::app::inference::failure_logging::{FailureExit, route_exit};
+use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
+use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::PreCallError;
 use crate::routes::chat::call_hooks::failure::{exception_response, failure_call_id};
 use crate::state::ServerState;
@@ -38,37 +41,39 @@ pub(super) struct FailedCreate<'call> {
 }
 
 impl CreateExit {
-    // the wrapper logs the failed call on the request's state; a polling worker's task then only records it, the handler runs _handle_llm_api_exception
     pub(super) async fn call_failed(
         &self,
-        error: DispatchError,
+        error: MessagesCallError,
         failed: FailedCreate<'_>,
     ) -> Response {
-        let (status, plain) = raised_failure(error);
-        if let Some(state) = failed.logging {
-            let report = FailureReport {
-                exception: Arc::new(call_exception(&plain.message, Some(status), &[])),
-                traceback: String::new(),
-                start_time: None,
-                end_time: Some(Utc::now().fixed_offset()),
-            };
-            self.exit.log_call(state, report).await;
-        }
+        let status = error.status();
+        let failure = LlmApiFailure::from(RouteCallError {
+            route_type: CALL_TYPE,
+            error,
+        });
         if self.polled {
-            return polled_failure(status, &plain, failed.call_id);
+            if let LlmApiFailure::Other(plain) = &failure {
+                return polled_failure(status, plain, failed.call_id);
+            }
+            return failure_response(
+                &ProviderFailure::status(status, failure.to_string()),
+                Some(failed.call_id),
+            );
         }
-        let failure = LlmApiFailure::Other(Box::new(plain));
         Box::pin(self.route_step(failure, failed)).await
     }
 
     // _handle_llm_api_exception over the request data, with the request's state as the failure hook's logging object when it has one
     async fn route_step(&self, failure: LlmApiFailure, failed: FailedCreate<'_>) -> Response {
         let server = &self.server;
+        let model_id = failed.logging.and_then(|state| {
+            logged_model_id(&state.lock().unwrap_or_else(PoisonError::into_inner))
+        });
         let call = FailureCall {
             key: failed.key,
             data: failed.data.clone(),
             call_id: Some(failed.call_id),
-            model_id: None,
+            model_id: model_id.as_deref(),
             version: None,
             redactor: &server.executor.redactor,
             notices: &server.proxy_diagnostics.notices,
@@ -114,7 +119,7 @@ pub(super) async fn pre_call_failed(
 }
 
 // the status and the attributes _handle_llm_api_exception reads off what the create raised
-fn raised_failure(error: DispatchError) -> (u16, PlainFailure) {
+pub(super) fn raised_failure(error: DispatchError) -> ErrorClass {
     let (status, message, error_type, param) = if let DispatchError::Rejected {
         status,
         error_type,
@@ -132,13 +137,24 @@ fn raised_failure(error: DispatchError) -> (u16, PlainFailure) {
     } else {
         (500_u16, error.to_string(), None, None)
     };
-    let mut plain = PlainFailure::from(Raised {
-        status: Some(status),
+    // File-search model rounds have already supplied their wire type and param.
+    if error_type.is_none()
+        && param.is_none()
+        && let Some(class) = status_class(status, &message)
+    {
+        return class;
+    }
+    let context = ErrorContext {
         message,
-    });
-    plain.error_type = error_type;
-    plain.param = param;
-    (status, plain)
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: error_type,
+        body_param: param,
+        body_code: None,
+    };
+    ErrorClass::Api(Box::new(ApiDetails { context, status }))
 }
 
 // the polling worker only reads the status off this answer to record the failure
