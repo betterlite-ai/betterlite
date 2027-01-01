@@ -34,7 +34,7 @@ use tower::ServiceExt as _;
 
 use super::failure_log::recorded_state;
 use super::{
-    JSON_TYPE, RESPONSE, TEXT_DELTA, answer_for, bare_state, estimate_stream, install,
+    JSON_TYPE, RESPONSE, TEXT_DELTA, answer_for, bare_state, direct_app, estimate_stream, install,
     parse_events, routed_server, router_config, state_for,
 };
 use crate::app::inference::failure_logging::tests::CALL_ID;
@@ -179,6 +179,49 @@ async fn streamed(server: Arc<ServerState>) -> Response {
 async fn content(response: Response) -> String {
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn router_create_direct_stream_keeps_provider_headers() {
+    let frames = estimate_stream("response.completed", Some(TEXT_DELTA), RESPONSE);
+    let headers = [SSE, ("x-request-id", "direct-stream")];
+    let upstream = serve(reply("200 OK", &headers, &frames), Duration::ZERO).unwrap();
+    let request = Request::post("/v1/responses")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"model":"openai/gpt-4o","input":"hello","api_key":"sk-direct","stream":true}"#,
+        ))
+        .unwrap();
+    let response = direct_app(upstream.address).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["x-litellm-model-api-base"]
+            .to_str()
+            .unwrap(),
+        format!("http://{}/v1", upstream.address)
+    );
+    assert!(!response.headers()["x-litellm-model-id"].is_empty());
+    assert_eq!(
+        response.headers()["llm_provider-x-request-id"],
+        "direct-stream"
+    );
+    let events = parse_events(&content(response).await);
+    let [
+        Json::Object(created),
+        Json::Object(delta),
+        Json::Object(completed),
+    ] = events.as_slice()
+    else {
+        panic!("expected created, delta and completed frames, got {events:?}");
+    };
+    assert_eq!(created["type"], Json::Text("response.created".to_owned()));
+    assert_eq!(delta["delta"], Json::Text("hello".to_owned()));
+    assert_eq!(
+        completed["type"],
+        Json::Text("response.completed".to_owned())
+    );
+    assert!(upstream.finish().unwrap().head.contains("Bearer sk-direct"));
 }
 
 #[tokio::test]

@@ -961,16 +961,7 @@ async fn router_create_uses_the_specific_deployment_name_for_the_group_header() 
 #[tokio::test]
 async fn router_create_direct_uses_supplied_credentials_without_a_router() {
     let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings: {master_key: sk-test-master, allow_client_side_credentials: true}")
-    .unwrap();
-    let env = BTreeMap::from([(
-        "OPENAI_BASE_URL".to_owned(),
-        format!("http://{}/v1", upstream.address),
-    )]);
-    let app = router(state_in(&config, env), Router::new(), Router::new());
+    let app = direct_app(upstream.address);
     let body = r#"{"model":"openai/gpt-4o","input":"hello","api_key":"sk-direct"}"#;
     let request = Request::post("/v1/responses")
         .header("authorization", "Bearer sk-test-master")
@@ -983,4 +974,16 @@ async fn router_create_direct_uses_supplied_credentials_without_a_router() {
     let captured = upstream.finish().unwrap();
     assert!(captured.head.contains("Bearer sk-direct"));
     assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
+}
+
+fn direct_app(address: SocketAddr) -> Router {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings: {master_key: sk-test-master, allow_client_side_credentials: true}")
+    .unwrap();
+    let env = BTreeMap::from([("OPENAI_BASE_URL".to_owned(), format!("http://{address}/v1"))]);
+    let state = state_in(&config, env);
+    assert!(state.shared.router.get().is_none());
+    router(state, Router::new(), Router::new())
 }
