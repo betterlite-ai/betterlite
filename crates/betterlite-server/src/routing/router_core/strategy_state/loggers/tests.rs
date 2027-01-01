@@ -741,7 +741,7 @@ async fn selectors_skip_batch_polls_and_unrouted_successes(
     assert_eq!(stored, StoreRead::Missing);
     let (cost_state, _cost_caches) = built("cost-based-routing");
     let cost = CostLogger {
-        router: cost_state.cost.unwrap(),
+        router: cost_state.cost.into_inner().unwrap(),
         tracker: TaskTracker::new(),
     };
     cost.async_log_success_event(event).await.unwrap();
@@ -765,7 +765,7 @@ async fn cost_success_counts_the_minute(
 ) {
     let (state, _caches) = built("cost-based-routing");
     let logger = CostLogger {
-        router: state.cost.unwrap(),
+        router: state.cost.into_inner().unwrap(),
         tracker: TaskTracker::new(),
     };
     let event = excluded(&logged(call_type, DEPLOYMENT, 1_i64));

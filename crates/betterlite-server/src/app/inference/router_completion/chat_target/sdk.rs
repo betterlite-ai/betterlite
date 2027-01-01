@@ -1,8 +1,9 @@
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::types::LiteLlmParams;
+use betterlite_logging::logging_failure::FailureClock;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
@@ -21,12 +22,10 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::{ChatTarget, Client, Leg, text};
+use super::{ChatTarget, Client, Leg, handoff, text};
 use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
-use crate::app::inference::completion_target::targets::{
-    Attempt, CallKind, DeploymentPick as _, call_target,
-};
+use crate::app::inference::completion_target::targets::{Attempt, CallKind, call_target};
 use crate::app::inference::router_completion::deadlines::{
     bounded_calls, ordinary_timeout, seconds,
 };
@@ -126,27 +125,34 @@ pub(super) fn apply_timeout(
     Ok(())
 }
 
-pub(super) async fn dispatch(
-    picker: &ChatTarget,
-    mut request: RequestMap,
-    logging: Option<&LoggingHandle>,
-    attempt: Attempt,
-) -> Result<CallOutcome, CallError> {
-    let deployment = picker.pick(&request)?;
-    let started = Instant::now();
-    let calls = bounded_calls(picker, &deployment, &request).await?;
+fn strip_router_fields(request: &mut RequestMap, bedrock: bool) {
     request.shift_remove(STARTUP_INDEX);
-    if calls.attempt.bedrock.is_some() {
+    request.shift_remove("client_side_timeout");
+    if bedrock {
         request.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
     }
-    let usage = calls.executor.mock.usage;
+}
+
+pub(in crate::app::inference) async fn dispatch(
+    picker: &ChatTarget,
+    mut request: RequestMap,
+    log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
+    attempt: Attempt,
+    deployment: ChatDeployment,
+) -> Result<CallOutcome, CallError> {
+    let started = Instant::now();
+    let calls = bounded_calls(picker, &deployment, &request).await?;
+    strip_router_fields(&mut request, calls.attempt.bedrock.is_some());
     let bridge = picker.client.bridge();
-    let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));
-    let prepared = Prepared(logging);
+    // Client initialization is bounded separately. Each provider send gets the selected timeout.
+    let deadline = Deadline(deployment.timeout);
+    let (provider, logging) = handoff::attach(calls, &deployment, log);
+    let usage = provider.executor.mock.usage;
     let mut inner = picker
         .client
-        .target(deployment, &bridge, &deadline, calls)?;
+        .target(deployment, &bridge, &deadline, provider)?;
     inner.mock.usage = usage;
+    let prepared = Prepared(logging);
     inner.ports.logging = &prepared;
     inner.ports.model_metadata = picker;
     let fake = Runtime { start: started };

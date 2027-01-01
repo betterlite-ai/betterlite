@@ -1,3 +1,4 @@
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -9,11 +10,11 @@ use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::latency_observations::settings::Settings;
+use betterlite_router::router_core::services::KeptDispatch;
 use betterlite_router::router_observations::logged::deployment_usage;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
-use betterlite_router::routing_value_store::RoutingValueStore;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_v2_accounting::UsageV2Accounting;
@@ -36,18 +37,23 @@ mod tests;
 
 // The selectors routing_strategy_init and _init_routing_groups build: one per strategy kind, since every selector keys Router.cache by model group
 pub struct StrategyState {
+    // Completion and single-call adapters over this runtime must see the same last applied settings.
+    pub kept: Arc<Mutex<Option<KeptDispatch>>>,
+    pub caches: RouterCaches,
     // Startup and replacement selectors must write to the same minute as the router's checks.
     pub clock: Clock,
     // the server's RoutingState holds the one in-flight store, which pass-through selection reads too
-    pub least_busy: bool,
+    pub least_busy: AtomicBool,
     // Both callback lists and later selector registrations use the same per-counter write order.
     pub in_flight_writes: Arc<PendingWrites>,
     pub latency: Option<Arc<LatencyObservations>>,
+    // the latency service a runtime routing_strategy switch built when startup built none, kept after its strategy retires
     pub switched_latency: OnceCell<Arc<LatencyObservations>>,
     // LowestTPMLoggingHandler keeps its windows in Router.cache's own map values, which the rpm check's window view already reads
-    pub usage: bool,
+    pub usage: AtomicBool,
     pub usage_v2: Option<Arc<UsageV2Accounting<RoutingStateStore>>>,
-    pub cost: Option<Arc<CostRouter<WindowCounters<RoutingStateStore>>>>,
+    pub switched_usage_v2: OnceCell<UsageV2Accounting<RoutingStateStore>>,
+    pub cost: OnceCell<Arc<CostRouter<WindowCounters<RoutingStateStore>>>>,
     // _replace_routing_groups registers a group's selector in litellm.callbacks too, and the class-name dedup keeps one v2 check
     pub pre_call: Option<Arc<UsageV2PreCall>>,
     // the live lists startup registered the selector loggers in, which a routing_strategy switch rewrites
@@ -74,7 +80,9 @@ impl StrategyState {
             })
         });
         Self {
-            least_busy: kinds.contains(&RoutingStrategy::LeastBusy),
+            kept: Arc::new(Mutex::new(None)),
+            caches: caches.clone(),
+            least_busy: AtomicBool::new(kinds.contains(&RoutingStrategy::LeastBusy)),
             in_flight_writes: Arc::default(),
             latency: kinds
                 .contains(&RoutingStrategy::LatencyBasedRouting)
@@ -84,10 +92,13 @@ impl StrategyState {
                 })
                 .flatten(),
             switched_latency: OnceCell::new(),
-            usage: kinds.contains(&RoutingStrategy::UsageBasedRouting),
-            cost: kinds
-                .contains(&RoutingStrategy::CostBasedRouting)
-                .then(|| cost_router(&caches.counters, &caches.local, Arc::clone(&clock))),
+            usage: AtomicBool::new(kinds.contains(&RoutingStrategy::UsageBasedRouting)),
+            switched_usage_v2: OnceCell::new(),
+            cost: OnceCell::new_with(
+                kinds
+                    .contains(&RoutingStrategy::CostBasedRouting)
+                    .then(|| cost_router(caches, Arc::clone(&clock))),
+            ),
             clock,
             usage_v2,
             pre_call,
@@ -121,13 +132,12 @@ fn latency_observations(settings: Settings, clock: Clock) -> Option<Arc<LatencyO
 
 // LowestCostLoggingHandler's map lives in the router counters' minute windows, which every success callback writes
 fn cost_router(
-    counters: &Arc<RouterCounters<RoutingStateStore>>,
-    values: &Arc<RoutingValueStore>,
+    caches: &RouterCaches,
     clock: Clock,
 ) -> Arc<CostRouter<WindowCounters<RoutingStateStore>>> {
     let windows = WindowCounters {
-        counters: Arc::clone(counters),
-        values: Arc::clone(values),
+        counters: Arc::clone(&caches.counters),
+        values: Arc::clone(&caches.local),
     };
     Arc::new(CostRouter::new(
         windows,

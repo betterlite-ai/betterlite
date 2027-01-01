@@ -17,19 +17,21 @@ use crate::manus_files::{
 
 use super::support::{NOW, config, create_file, environment, globals, params, plain_config};
 
-fn planned(
+async fn planned(
     litellm_params: &str,
     global: Option<&str>,
     environment_pairs: &[(&str, &str)],
 ) -> TwoStepFileUploadConfig {
     let config = config(globals(None, global), environment(environment_pairs), NOW);
     let file = create_file(Some("doc.pdf"), b"hello");
-    upload_plan(&config, Some(&file.file), &params(litellm_params)).expect("the plan builds")
+    upload_plan(&config, Some(&file.file), &params(litellm_params))
+        .await
+        .expect("the plan builds")
 }
 
-#[test]
-fn the_plan_is_the_two_step_upload() {
-    let built = planned("{}", Some("global-key"), &[]);
+#[tokio::test]
+async fn the_plan_is_the_two_step_upload() {
+    let built = planned("{}", Some("global-key"), &[]).await;
     assert_eq!(built.initial_request.method, "POST");
     assert_eq!(built.initial_request.url, "https://api.manus.im/v1/files");
     assert_eq!(
@@ -62,11 +64,13 @@ fn the_plan_is_the_two_step_upload() {
     assert_eq!(built.upload_url_key, Some(String::from(UPLOAD_URL_KEY)));
 }
 
-#[test]
-fn the_filename_defaults_to_the_clock() {
+#[tokio::test]
+async fn the_filename_defaults_to_the_clock() {
     let config = config(globals(None, Some("key")), environment(&[]), 1_700_000_123);
     let file = create_file(None, b"x");
-    let built = upload_plan(&config, Some(&file.file), &params("{}")).expect("the plan builds");
+    let built = upload_plan(&config, Some(&file.file), &params("{}"))
+        .await
+        .expect("the plan builds");
     assert!(matches!(
         built.initial_request.data,
         UploadData::Provider(ProviderUploadPayload {
@@ -77,11 +81,13 @@ fn the_filename_defaults_to_the_clock() {
 }
 
 // docs/compatibility.md: an explicit empty value is used as given, not replaced by the default.
-#[test]
-fn an_empty_filename_is_used_as_given() {
+#[tokio::test]
+async fn an_empty_filename_is_used_as_given() {
     let config = config(globals(None, Some("key")), environment(&[]), NOW);
     let file = create_file(Some(""), b"x");
-    let built = upload_plan(&config, Some(&file.file), &params("{}")).expect("the plan builds");
+    let built = upload_plan(&config, Some(&file.file), &params("{}"))
+        .await
+        .expect("the plan builds");
     assert!(matches!(
         built.initial_request.data,
         UploadData::Provider(ProviderUploadPayload {
@@ -91,9 +97,10 @@ fn an_empty_filename_is_used_as_given() {
     ));
 }
 
-#[test]
-fn a_missing_file_is_refused_before_the_key() {
+#[tokio::test]
+async fn a_missing_file_is_refused_before_the_key() {
     let error = upload_plan(&plain_config(NOW), None, &params("{}"))
+        .await
         .expect_err("without a file there is no plan");
     assert!(matches!(error, ManusFilesError::FileDataRequired));
     assert_eq!(error.to_string(), FILE_DATA_REQUIRED_MESSAGE);
@@ -109,42 +116,45 @@ fn a_missing_file_is_refused_before_the_key() {
 #[case::global_key("{}", Some("global-key"), "env-key", "global-key")]
 #[case::environment_key("{}", None, "env-key", "env-key")]
 #[case::empty_params_key(r#"{"api_key":""}"#, Some("global-key"), "env-key", "global-key")]
-fn the_plan_key_follows_the_chain(
+#[tokio::test]
+async fn the_plan_key_follows_the_chain(
     #[case] litellm_params: &str,
     #[case] global: Option<&str>,
     #[case] env_key: &str,
     #[case] expected: &str,
 ) {
-    let built = planned(litellm_params, global, &[(MANUS_API_KEY_ENV, env_key)]);
+    let built = planned(litellm_params, global, &[(MANUS_API_KEY_ENV, env_key)]).await;
     assert_eq!(
         built.initial_request.headers.get(API_KEY_HEADER),
         Some(&String::from(expected))
     );
 }
 
-#[test]
-fn the_plan_without_a_key_names_the_environment_variable() {
+#[tokio::test]
+async fn the_plan_without_a_key_names_the_environment_variable() {
     let config = config(globals(None, None), environment(&[]), NOW);
     let file = create_file(Some("doc.pdf"), b"hello");
     let error = upload_plan(&config, Some(&file.file), &params("{}"))
+        .await
         .expect_err("without a key there is no plan");
     assert!(matches!(error, ManusFilesError::MissingApiKey));
     assert_eq!(error.to_string(), MISSING_API_KEY_MESSAGE);
 }
 
-#[test]
-fn the_plan_uses_the_litellm_params_api_base() {
-    let built = planned(r#"{"api_base":"http://host/v1"}"#, Some("key"), &[]);
+#[tokio::test]
+async fn the_plan_uses_the_litellm_params_api_base() {
+    let built = planned(r#"{"api_base":"http://host/v1"}"#, Some("key"), &[]).await;
     assert_eq!(built.initial_request.url, "http://host/v1/files");
 }
 
-#[test]
-fn a_null_parameter_counts_as_unset() {
+#[tokio::test]
+async fn a_null_parameter_counts_as_unset() {
     let built = planned(
         r#"{"api_key":null,"api_base":null}"#,
         Some("global-key"),
         &[],
-    );
+    )
+    .await;
     assert_eq!(built.initial_request.url, "https://api.manus.im/v1/files");
     assert_eq!(
         built.initial_request.headers.get(API_KEY_HEADER),
@@ -155,10 +165,12 @@ fn a_null_parameter_counts_as_unset() {
 #[rstest]
 #[case::api_key(r#"{"api_key":7}"#, "the api_key parameter must be text")]
 #[case::api_base(r#"{"api_base":true}"#, "the api_base parameter must be text")]
-fn a_non_text_parameter_is_refused(#[case] litellm_params: &str, #[case] message: &str) {
+#[tokio::test]
+async fn a_non_text_parameter_is_refused(#[case] litellm_params: &str, #[case] message: &str) {
     let config = config(globals(None, Some("key")), environment(&[]), NOW);
     let file = create_file(Some("doc.pdf"), b"hello");
     let error = upload_plan(&config, Some(&file.file), &params(litellm_params))
+        .await
         .expect_err("the parameter is not text");
     assert!(matches!(error, ManusFilesError::ParamNotText { .. }));
     assert_eq!(error.to_string(), message);

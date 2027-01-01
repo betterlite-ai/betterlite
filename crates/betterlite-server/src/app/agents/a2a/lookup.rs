@@ -38,6 +38,6 @@ impl AgentGate for A2aAccess {
         agent_id: &str,
         key: &UserAPIKeyAuth,
     ) -> Result<bool, AgentAccessError> {
-        is_agent_allowed(self.access.as_ref(), agent_id, Some(key)).await
+        Box::pin(is_agent_allowed(self.access.as_ref(), agent_id, Some(key))).await
     }
 }

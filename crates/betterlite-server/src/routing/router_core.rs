@@ -13,7 +13,7 @@ use betterlite_router::router_core::pipeline::{self, Resolved};
 use betterlite_router::router_core::route::{
     ClientAccess, RouteContext, RoutePolicy, RouteRequest,
 };
-use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_core::services::{RouteServices, StrategySwitch};
 use betterlite_router::router_observations::counter::CounterSink;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::routing_state_store::RoutingStateStore;
@@ -73,6 +73,8 @@ pub struct RouterServices {
     strategies: Option<Arc<StrategyState>>,
     // A completion assembled before a switch to least-busy must read the same store as the new logger.
     in_flight: Option<Arc<LeastBusy>>,
+    // the selection's kept dispatch, whose strategy switch builds a missing service into the strategy state
+    switch: Option<StrategySwitch>,
 }
 
 impl RouterServices {
@@ -97,6 +99,7 @@ impl RouterServices {
             credentials: None,
             strategies: None,
             in_flight: None,
+            switch: None,
         })
     }
 
@@ -170,6 +173,10 @@ impl RouterServices {
         in_flight: Option<Arc<LeastBusy>>,
     ) -> Self {
         self.in_flight = in_flight;
+        self.switch = Some(StrategySwitch {
+            kept: Arc::clone(&state.kept),
+            changes: Arc::<StrategyState>::clone(&state),
+        });
         self.strategies = Some(state);
         self
     }

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -12,9 +13,11 @@ use betterlite_core::vertex_embedding_dispatch::{Defaults, Pinned};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::reload::CatalogInput;
 use betterlite_openai::embedding::{
     EmbeddingError, EmbeddingResponse, EmbeddingUsage, EncodingFormat,
 };
+use betterlite_openai::request::passthrough_headers;
 use betterlite_vertex::gemini_embedding_call::error::GeminiEmbeddingCallError;
 use betterlite_vertex::gemini_embedding_call::transport::EmbeddingTransport;
 use betterlite_vertex::gemini_embedding_records::response::EmbeddingReply;
@@ -29,8 +32,8 @@ use serde_json::Number;
 
 use super::adapter::VertexEmbeddingAdapter;
 use super::{
-    VertexEmbeddingError, VertexEmbeddingInput, VertexEmbeddingPrepareError, VertexEmbeddingResult,
-    execute, prepare,
+    VertexEmbeddingError, VertexEmbeddingInput, VertexEmbeddingPrepareError,
+    VertexEmbeddingPrepared, VertexEmbeddingResult, execute, prepare as select_api,
 };
 
 mod tests;
@@ -39,7 +42,7 @@ mod tests;
 const CLIENT_BARRED: [&str; 2] = ["vertex_credentials", "vertex_ai_credentials"];
 
 pub struct VertexEmbeddingCalls<Transport> {
-    pub catalog: Arc<ModelCatalog>,
+    pub catalog: Arc<dyn CatalogInput>,
     pub cache: Arc<CredentialCache>,
     pub refresh: Arc<CredentialRefresh>,
     pub counter: Arc<dyn TextTokenCounter + Send + Sync>,
@@ -62,7 +65,9 @@ impl<Transport> VertexEmbeddingCalls<Transport> {
             message: source.to_string(),
         };
         let encoded = serde_json::to_vec(&call.request.passthrough).map_err(internal)?;
-        let kwargs: Extra = serde_json::from_slice(&encoded).map_err(internal)?;
+        let mut kwargs: Extra = serde_json::from_slice(&encoded).map_err(internal)?;
+        kwargs.shift_remove("headers");
+        kwargs.shift_remove("extra_headers");
         if let Some(name) = kwargs
             .keys()
             .find(|name| CLIENT_BARRED.contains(&name.as_str()))
@@ -101,11 +106,40 @@ impl<Transport> VertexEmbeddingCalls<Transport> {
             api_key: deployment.api_key.clone(),
             api_base: None,
             pinned: self.pinned.get(&deployment.model_id).cloned(),
-            extra_headers: BTreeMap::new(),
+            extra_headers: passthrough_headers(&call.request.passthrough, None, [None, None])
+                .map_err(|source| EmbeddingError::Body { source })?,
             timeout: Some(deployment.timeout),
             aembedding: true,
         })
     }
+}
+
+// a request prepared against the live catalog, which stays with it for the adapter that executes it
+pub(super) struct LivePrepared {
+    pub(super) request: VertexEmbeddingPrepared,
+    pub(super) catalog: Arc<ModelCatalog>,
+}
+
+// the catalog stays out of the Debug text, which shows the request alone
+impl fmt::Debug for LivePrepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LivePrepared")
+            .field("request", &self.request)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(super) fn prepare(
+    request: VertexEmbeddingInput,
+    defaults: Defaults<'_>,
+    source: &Arc<dyn CatalogInput>,
+) -> Result<LivePrepared, VertexEmbeddingPrepareError> {
+    let catalog = Arc::clone(source).current_catalog();
+    let prepared = select_api(request, defaults, &catalog)?;
+    Ok(LivePrepared {
+        request: prepared,
+        catalog,
+    })
 }
 
 #[async_trait]
@@ -121,9 +155,9 @@ where
             vertex: &self.vertex,
             embedding: &self.embedding,
         };
-        let prepared = prepare(self.input(&call)?, defaults, &self.catalog)?;
+        let live = prepare(self.input(&call)?, defaults, &self.catalog)?;
         let adapter = VertexEmbeddingAdapter {
-            catalog: &self.catalog,
+            catalog: &live.catalog,
             cache: &self.cache,
             refresh: &self.refresh,
             counter: &*self.counter,
@@ -131,7 +165,7 @@ where
             supplied: None,
         };
         let started = Instant::now();
-        let result = execute(&prepared, &adapter).await?;
+        let result = execute(&live.request, &adapter).await?;
         Ok(EmbeddingResult {
             response: EmbeddingResponse::from(result),
             upstream_headers: HeaderMap::new(),

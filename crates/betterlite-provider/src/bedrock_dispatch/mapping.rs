@@ -4,6 +4,7 @@ use super::{
     gateway::{classified, rejected},
     transform::{Environment, Inputs},
 };
+use crate::anthropic_dispatch::gateway::context::CatalogLookup;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::body::{
@@ -24,6 +25,7 @@ use betterlite_bedrock::{
     qwen_deepseek::options,
 };
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::{
     decisions::Json,
     params::{ParameterError, ParameterPolicy, classification::CHAT_STANDARD_PARAMETER_NAMES},
@@ -78,7 +80,8 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
 }
 
 #[rustfmt::skip]
-pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, ) -> Result<Completion, OperationError> {
+pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, lookup: &'env CatalogLookup<'env>, ) -> Result<Completion, OperationError> {
+    let catalogs = &lookup.sources;
     // Direct Mantle maps max_completion_tokens to max_tokens and extends the GPT list with model capabilities.
     let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
     let config = MantleChatConfig::new(None).openai;
@@ -87,11 +90,11 @@ pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env Ant
     let names = supported(input, &parent, env, catalogs).await;
     #[rustfmt::skip]
     let Requested { selected, mut existing, policy, drop_flags, extra_body } = split(input, &names)?;
-    let model = &input.call.model;
+    let (model, models) = (&input.call.model, env.metadata.resolution.catalog);
     #[rustfmt::skip]
     let mapped = match input.call.mapping_tag {
         Tag::Converse|Tag::Nova=>{
-            let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&selected,catalogs,budgets:&shared.budgets,lookup:shared,packaged:&shared.catalog};
+            let request=ConverseParamsRequest{model,drop:drop_flags,non_default_params:&selected,catalogs,budgets:&shared.budgets,lookup,packaged:&shared.catalogs.packaged_snapshot.catalog};
             map_openai_params(&request,&mut existing,env,&mut IndexMap::new()).await.map_err(|error|classified(error.status_code(),error))?;
             existing
         }
@@ -107,12 +110,12 @@ pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env Ant
             convert(options)?
         }
         Tag::AnthropicClaude | Tag::Mantle => {
-            let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&shared.catalog,lookup:shared};
+            let request=claude::MapParamsRequest{model,drop:drop_flags,budgets:&shared.budgets,default_max_tokens:shared.max_tokens,catalogs,packaged:&shared.catalogs.packaged_snapshot.catalog,lookup};
             let mut options=convert(existing)?;
             claude::map_openai_params(&request,&convert(selected)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
             convert(options)?
         }
-        Tag::Moonshot=>moonshot_options(input,shared,selected,existing)?,
+        Tag::Moonshot=>moonshot_options(input,models,selected,existing)?,
         Tag::OpenAi=>map_compatible(parent.replace_max_completion_tokens,selected,existing),
         tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::AgentCore)=>map_family(tag,model,selected,existing,drop_flags)?,
     };
@@ -260,13 +263,13 @@ pub(super) fn qwen(input: &Inputs<'_>) -> Result<IndexMap<String, Json>, Operati
 
 fn moonshot_options(
     input: &Inputs<'_>,
-    shared: &AnthropicRuntime,
+    models: &ModelCatalog,
     selected: ParamMap,
     existing: ParamMap,
 ) -> Result<ParamMap, OperationError> {
     let catalog = moonshot::Catalog {
         openai: &input.runtime.catalog,
-        models: &shared.catalog,
+        models,
     };
     let mut options = convert(existing)?;
     moonshot::Config::default().map_params(

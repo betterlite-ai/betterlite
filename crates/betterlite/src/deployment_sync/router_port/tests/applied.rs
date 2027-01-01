@@ -1,14 +1,17 @@
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
+use betterlite_router::router_runtime_settings::applied::AppliedStrategy;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use rstest::rstest;
 
 use crate::deployment_sync::ports::DeploymentRouter as _;
 
 use super::{build, deployment, json, router, target_error, update};
 
-#[test]
-fn applied_router_settings_row_lands_on_the_live_router() {
+#[tokio::test]
+async fn applied_router_settings_row_lands_on_the_live_router() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("chat", "dep-a")]));
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
     let mut runtime = RouterRuntimeSettings::default();
     update(
         &port,
@@ -28,10 +31,10 @@ fn applied_router_settings_row_lands_on_the_live_router() {
     assert_eq!(applied.allowed_fails, None);
 }
 
-#[test]
-fn applied_values_keep_the_earlier_update_when_the_next_one_names_other_keys() {
+#[tokio::test]
+async fn applied_values_keep_the_earlier_update_when_the_next_one_names_other_keys() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("chat", "dep-a")]));
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
     let mut runtime = RouterRuntimeSettings::default();
     update(&port, &mut runtime, &[("cooldown_time", "60")]).unwrap();
     update(&port, &mut runtime, &[("allowed_fails", "2")]).unwrap();
@@ -40,10 +43,10 @@ fn applied_values_keep_the_earlier_update_when_the_next_one_names_other_keys() {
     assert_eq!(applied.allowed_fails, Some(2_u32));
 }
 
-#[test]
-fn applied_values_refuse_a_fallback_chain_that_does_not_parse() {
+#[tokio::test]
+async fn applied_values_refuse_a_fallback_chain_that_does_not_parse() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("chat", "dep-a")]));
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
     let mut runtime = RouterRuntimeSettings::default();
     let (name, _message) = target_error(update(
         &port,
@@ -58,10 +61,10 @@ const GROUP: &str =
     r#"[{"group_name":"team","models":["chat"],"routing_strategy":"simple-shuffle"}]"#;
 const PRIORITY: &str = r#"[{"group_name":"first","models":["chat"],"routing_strategy":"priority","model_priorities":{"chat":1}}]"#;
 
-#[test]
-fn indexes_database_row_replaces_aliases_and_groups() {
+#[tokio::test]
+async fn indexes_database_row_replaces_aliases_and_groups() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("chat", "dep-a")]));
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
     let live = handle.get().unwrap();
     let mut runtime = RouterRuntimeSettings::default();
     update(
@@ -93,10 +96,10 @@ fn indexes_database_row_replaces_aliases_and_groups() {
     assert_eq!(cleared.aliases, current.aliases);
 }
 
-#[test]
-fn indexes_invalid_priority_keeps_groups_and_publishes_other_keys() {
+#[tokio::test]
+async fn indexes_invalid_priority_keeps_groups_and_publishes_other_keys() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("chat", "dep-a")]));
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
     let mut runtime = RouterRuntimeSettings::default();
     update(&port, &mut runtime, &[("routing_groups", GROUP)]).unwrap();
     let (name, message) = target_error(update(
@@ -121,10 +124,10 @@ fn indexes_invalid_priority_keeps_groups_and_publishes_other_keys() {
     assert_eq!(runtime.routing_groups_input, Some(json(GROUP)));
 }
 
-#[test]
-fn indexes_alias_updates_change_shadowing_and_priority_lookups() {
+#[tokio::test]
+async fn indexes_alias_updates_change_shadowing_and_priority_lookups() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("chat", "dep-a")]));
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
     let live = handle.get().unwrap();
     let mut runtime = RouterRuntimeSettings::default();
     update(&port, &mut runtime, &[("routing_groups", PRIORITY)]).unwrap();
@@ -156,4 +159,72 @@ fn indexes_alias_updates_change_shadowing_and_priority_lookups() {
     assert!(after.routing_groups.is_priority_group("first"));
     assert!(!after.routing_groups.is_priority_group("urgent"));
     assert!(after.aliases.is_empty());
+}
+
+const SHUFFLE: Option<AppliedStrategy> = Some(AppliedStrategy {
+    strategy: RoutingStrategy::SimpleShuffle,
+    args: None,
+});
+
+#[tokio::test]
+async fn strategy_switch_simple_shuffle_row_lands_in_the_applied_value() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
+    let live = handle.get().unwrap();
+    assert_eq!(live.applied_settings().strategy, None);
+    let mut runtime = RouterRuntimeSettings::default();
+    update(
+        &port,
+        &mut runtime,
+        &[
+            ("routing_strategy", r#""simple-shuffle""#),
+            ("routing_strategy_args", r#"{"ttl": 5}"#),
+        ],
+    )
+    .unwrap();
+    assert_eq!(live.applied_settings().strategy, SHUFFLE);
+}
+
+#[rstest]
+#[case::lar1("lar1", "apply_lar1")]
+#[case::least_busy("least-busy", "init_routing_strategy")]
+#[case::latency("latency-based-routing", "init_routing_strategy")]
+#[case::cost("cost-based-routing", "init_routing_strategy")]
+#[case::usage_v2("usage-based-routing-v2", "init_routing_strategy")]
+#[case::usage("usage-based-routing", "init_routing_strategy")]
+#[case::provider_budget("provider-budget-routing", "init_routing_strategy")]
+#[tokio::test]
+async fn strategy_switch_refused_row_fails_its_pair_and_keeps_the_applied_strategy(
+    #[case] strategy: &str,
+    #[case] step: &str,
+) {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
+    let live = handle.get().unwrap();
+    let mut runtime = RouterRuntimeSettings::default();
+    update(
+        &port,
+        &mut runtime,
+        &[("routing_strategy", r#""simple-shuffle""#)],
+    )
+    .unwrap();
+    let quoted = format!("\"{strategy}\"");
+    let (name, message) = target_error(update(
+        &port,
+        &mut runtime,
+        &[("routing_strategy", quoted.as_str()), ("num_retries", "4")],
+    ));
+    assert_eq!(name, step);
+    assert_eq!(
+        message,
+        format!(
+            "router_settings.routing_strategy '{strategy}' is not supported, only simple-shuffle is"
+        )
+    );
+    assert_eq!(live.applied_settings().strategy, SHUFFLE);
+    assert_eq!(live.applied_settings().num_retries, None);
+    assert_eq!(
+        runtime.values.get("routing_strategy"),
+        Some(&json(r#""simple-shuffle""#))
+    );
 }

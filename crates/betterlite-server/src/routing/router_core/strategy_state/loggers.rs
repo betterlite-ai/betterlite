@@ -6,6 +6,7 @@ pub(super) mod tests;
 pub mod usage;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::LoggerEvent;
@@ -72,6 +73,7 @@ impl SelectorLoggers {
         Self {
             least_busy: strategies
                 .least_busy
+                .load(Ordering::Relaxed)
                 .then(|| LeastBusyLogger::of_server(state))
                 .flatten(),
             latency: strategies.latency.as_ref().map(|observations| {
@@ -81,13 +83,14 @@ impl SelectorLoggers {
             }),
             usage: strategies
                 .usage
+                .load(Ordering::Relaxed)
                 .then(|| usage_logger(state, Arc::clone(&strategies.clock))),
             usage_v2: strategies.pre_call.as_ref().map(|check| {
                 Arc::new(UsageV2Logger {
                     check: Arc::clone(check),
                 })
             }),
-            cost: strategies.cost.as_ref().map(|router| {
+            cost: strategies.cost.get().map(|router| {
                 Arc::new(CostLogger {
                     router: Arc::clone(router),
                     tracker,

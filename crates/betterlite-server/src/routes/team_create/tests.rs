@@ -45,7 +45,7 @@ use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{auth_state, empty_config, state_for};
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -54,7 +54,7 @@ use super::{actor_name, new_team, respond, routes};
 
 #[test]
 fn create_route_audits_through_the_shared_pipeline() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let engine = super::engine::build(&state);
     let audit = engine
         .audit
@@ -90,7 +90,7 @@ async fn text_of(response: Response) -> String {
 
 #[tokio::test]
 async fn create_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))

@@ -1,0 +1,6 @@
+task: B077
+deviations:
+  - what: GET /public/model_hub/info keeps litellm_version as the field name but returns the running betterlite version.
+    why: Reporting LiteLLM's package version as the native server's version would be false; the compatibility pin stays separate from executable versioning.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L378-L382
+kept_bugs: []

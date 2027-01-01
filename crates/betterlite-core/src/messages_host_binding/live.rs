@@ -209,7 +209,8 @@ async fn credential(
     secrets: &LiveSecrets,
     name: &str,
 ) -> Result<Option<SecretString>, SecretLookupError> {
-    match secrets.secret(name).await? {
+    let snapshot = secrets.environment.lock().await.clone();
+    match secrets.lookup.get_secret(&snapshot, name, None).await? {
         Some(SecretValue::Text(text)) => Ok(Some(text)),
         Some(SecretValue::Bool(_)) | None => Ok(None),
     }

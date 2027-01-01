@@ -17,7 +17,9 @@ use betterlite_provider::opensandbox::helpers::{MonotonicClock, OpenSandbox};
 use betterlite_provider::opensandbox::transport::ProxiedOpenSandboxHttp;
 use betterlite_provider::sandbox_dispatch::error::SandboxLifecycleError;
 use betterlite_provider::sandbox_dispatch::lifecycle::SandboxDispatch;
-use betterlite_provider::sandbox_dispatch::registry::SandboxToolRegistry as ConfiguredTools;
+use betterlite_provider::sandbox_dispatch::registry::{
+    SandboxTool, SandboxToolRegistry as ConfiguredTools,
+};
 use betterlite_provider::sandbox_dispatch::request::{
     CreateSandbox, DeleteSandbox, RunCode, SandboxCall, SandboxContainer, SandboxContainerRef,
 };
@@ -74,15 +76,16 @@ impl SandboxConfig for NoSandboxConfig {
 
 // LiteLLM's acreate_sandbox, arun_code and adelete_sandbox, keeping each created container's tokens by its id
 pub struct DispatchRegistry {
-    dispatch: Dispatch,
-    containers: Mutex<HashMap<String, SandboxContainer>>,
+    dispatch: Arc<Dispatch>,
+    containers: Arc<Mutex<HashMap<String, SandboxContainer>>>,
+    pub(crate) deletion: Option<Mutex<Option<(SandboxToolParams, Container)>>>,
 }
 
 impl DispatchRegistry {
     #[must_use]
     pub fn new(client: &ProxiedClient, environment: &BTreeMap<String, String>) -> Self {
         Self {
-            dispatch: SandboxDispatch {
+            dispatch: Arc::new(SandboxDispatch {
                 e2b: E2bSandbox {
                     http: ProxiedSandboxHttp {
                         client: client.clone(),
@@ -98,8 +101,17 @@ impl DispatchRegistry {
                         origin: Instant::now(),
                     },
                 },
-            },
-            containers: Mutex::default(),
+            }),
+            containers: Arc::default(),
+            deletion: None,
+        }
+    }
+
+    pub(crate) fn defer_delete(&self) -> Self {
+        Self {
+            dispatch: Arc::clone(&self.dispatch),
+            containers: Arc::clone(&self.containers),
+            deletion: Some(Mutex::default()),
         }
     }
 
@@ -202,6 +214,12 @@ impl SandboxRegistry for DispatchRegistry {
         params: &SandboxToolParams,
         container: &Container,
     ) -> Result<(), Self::Error> {
+        if let Some(pending) = &self.deletion {
+            let mut slot = pending.lock().unwrap_or_else(PoisonError::into_inner);
+            slot.get_or_insert_with(|| (params.clone(), container.clone()));
+            drop(slot);
+            return Ok(());
+        }
         let created = self.created(container)?;
         let kwargs = IndexMap::new();
         let mut request = DeleteSandbox {
@@ -240,18 +258,29 @@ pub struct ToolRegistry {
     pub environment: BTreeMap<String, String>,
 }
 
-impl SandboxToolRegistry for ToolRegistry {
-    fn resolve(&self, sandbox_tool_name: &str) -> Option<ToolFields> {
+impl ToolRegistry {
+    pub async fn resolved(&self) -> ResolvedTools {
         let tools = ConfiguredTools::resolve_tool_entries(
             &self.entries,
             &self.secrets,
             &self.environment,
         )
+        .await
         .inspect_err(|error| {
             tracing::error!(%error, "CodeInterpreterInterception: the sandbox tools could not be read");
         })
-        .ok()?;
-        let tool = tools.get(sandbox_tool_name)?;
+        .unwrap_or_default();
+        ResolvedTools { tools }
+    }
+}
+
+pub struct ResolvedTools {
+    tools: BTreeMap<String, SandboxTool>,
+}
+
+impl SandboxToolRegistry for ResolvedTools {
+    fn resolve(&self, sandbox_tool_name: &str) -> Option<ToolFields> {
+        let tool = self.tools.get(sandbox_tool_name)?;
         let answer = ToolAnswer {
             sandbox_provider: &tool.provider,
             api_key: tool.api_key.as_ref().map(ExposeSecret::expose_secret),

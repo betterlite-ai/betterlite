@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
@@ -9,8 +10,7 @@ use betterlite_router::latency_observations::settings::Settings;
 use betterlite_router::router_core::services::SelectorChanges;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
-use betterlite_router::routing_value_store::RoutingValueStore;
-use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs};
+use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::selector::{Selector, SelectorId, SelectorState};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_v2_accounting::UsageV2Accounting;
@@ -40,12 +40,15 @@ pub struct LiveSelectors {
     windows: Arc<CacheWindows>,
     clock: Clock,
     counters: Arc<RouterCounters<RoutingStateStore>>,
-    local: Arc<RoutingValueStore>,
     tracker: TaskTracker,
 }
 
+// _build_strategy_selector over Router.cache: the first registered selector of a kind builds its service, and later ones share it
 impl SelectorChanges for StrategyState {
     fn changed(&self, state: &SelectorState) {
+        for selector in &state.callbacks {
+            activate(self, selector);
+        }
         let latency = state.callbacks.iter().find_map(|selector| {
             let SelectorArgs::Latency(arguments) = selector.args else {
                 return None;
@@ -56,7 +59,46 @@ impl SelectorChanges for StrategyState {
             return;
         };
         let mut active = live.lock().unwrap_or_else(PoisonError::into_inner);
-        active.switch(state, latency.as_ref());
+        active.switch(self, state, latency.as_ref());
+    }
+}
+
+fn activate(state: &StrategyState, selector: &Selector) {
+    match selector.strategy {
+        RoutingStrategy::LeastBusy => state.least_busy.store(true, Ordering::Relaxed),
+        RoutingStrategy::UsageBasedRouting => state.usage.store(true, Ordering::Relaxed),
+        RoutingStrategy::UsageBasedRoutingV2 => {
+            if let SelectorArgs::Usage(arguments) = selector.args {
+                build_usage_v2(state, arguments);
+            }
+        }
+        RoutingStrategy::CostBasedRouting => {
+            if state.cost.initialized() {
+                return;
+            }
+            let router = cost_router(&state.caches, Arc::clone(&state.clock));
+            if state.cost.set(router).is_err() {
+                tracing::debug!("another selector initialized cost routing");
+            }
+        }
+        RoutingStrategy::LatencyBasedRouting
+        | RoutingStrategy::SimpleShuffle
+        | RoutingStrategy::Lar1
+        | RoutingStrategy::ProviderBudgetRouting => {}
+    }
+}
+
+// The runtime already starts and drains these counters, including when v2 was absent at startup.
+fn build_usage_v2(state: &StrategyState, args: UsageArgs) {
+    if state.usage_v2.is_some() || state.switched_usage_v2.initialized() {
+        return;
+    }
+    let accounting = UsageV2Accounting {
+        counters: Arc::clone(&state.caches.counters),
+        ttl: Duration::from_secs(u64::try_from(args.ttl_seconds).unwrap_or_default()),
+    };
+    if state.switched_usage_v2.set(accounting).is_err() {
+        tracing::debug!("another selector initialized v2 usage routing");
     }
 }
 
@@ -99,7 +141,6 @@ impl LiveSelectors {
                 cache: Arc::clone(&state.shared.cache),
             }),
             counters: Arc::clone(&runtime.counters),
-            local: Arc::clone(&runtime.local),
             tracker: state.shared.http.tracker.clone(),
         };
         if runtime
@@ -113,7 +154,12 @@ impl LiveSelectors {
     }
 
     // One callback per kind. Keep its position while any selector sharing it remains registered.
-    fn switch(&mut self, state: &SelectorState, latency: Option<&Arc<LatencyObservations>>) {
+    fn switch(
+        &mut self,
+        strategies: &StrategyState,
+        state: &SelectorState,
+        latency: Option<&Arc<LatencyObservations>>,
+    ) {
         let Some(shared) = self.registry.upgrade() else {
             return;
         };
@@ -129,7 +175,7 @@ impl LiveSelectors {
         self.loggers.order.retain(|kind| kept.contains(kind));
         for selector in &state.callbacks {
             if kept.insert(selector.strategy) {
-                self.prepare(selector, latency);
+                self.prepare(strategies, selector, latency);
                 self.loggers.register_kind(&mut registry, selector.strategy);
                 self.loggers.order.push(selector.strategy);
             }
@@ -152,8 +198,13 @@ impl LiveSelectors {
         })
     }
 
-    // Only selectors announced by the dispatch get a logger. Reuse the runtime's stores across retirements.
-    fn prepare(&mut self, selector: &Selector, latency: Option<&Arc<LatencyObservations>>) {
+    // Only selectors announced by the dispatch get a logger. The cost logger writes the router the routes read.
+    fn prepare(
+        &mut self,
+        strategies: &StrategyState,
+        selector: &Selector,
+        latency: Option<&Arc<LatencyObservations>>,
+    ) {
         match selector.strategy {
             RoutingStrategy::LeastBusy => {
                 self.loggers.least_busy.clone_from(&self.in_flight);
@@ -171,9 +222,9 @@ impl LiveSelectors {
                 }
             }
             RoutingStrategy::CostBasedRouting => {
-                self.loggers.cost.get_or_insert_with(|| {
+                self.loggers.cost = strategies.cost.get().map(|router| {
                     Arc::new(CostLogger {
-                        router: cost_router(&self.counters, &self.local, Arc::clone(&self.clock)),
+                        router: Arc::clone(router),
                         tracker: self.tracker.clone(),
                     })
                 });

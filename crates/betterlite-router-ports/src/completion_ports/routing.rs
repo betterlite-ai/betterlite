@@ -6,6 +6,7 @@ use super::error_classes::selection_error;
 use super::errors::sdk_deployment;
 use super::fallback_support::NameTables;
 use super::routing_helpers::{self, RoutingView, routing_scope};
+use super::strategy_switch::settle;
 use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
@@ -13,7 +14,6 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
@@ -22,14 +22,12 @@ use betterlite_router::fallback_categories::contracts::ContentPolicyResponse;
 use betterlite_router::fallback_categories::gates::raises_content_policy_error;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
-use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::RouteKind;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
-use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router::strategy_dispatch::groups::RoutingScope;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
@@ -43,8 +41,8 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-pub(crate) mod eligibility;
+use std::sync::Arc;
+pub mod eligibility;
 mod pre_call;
 pub(crate) mod route_inputs;
 const SYNC_PLUGIN_REFUSAL: &str = "Router(plugins=[...]) is configured, but this call resolved to the synchronous deployment-selection path, which never runs the routing-plugin pipeline. This happens for sync Router methods (e.g. Router.completion()) and for async calls with a routing_strategy that has no async-native selector (e.g. legacy 'usage-based-routing', v1). Silently skipping configured plugins would let a policy plugin (e.g. a deny-all rule) be bypassed. Use an async Router method with a supported routing_strategy (simple-shuffle, usage-based-routing-v2, cost-based-routing, latency-based-routing, least-busy), or remove `plugins` from the Router config.";
@@ -115,24 +113,24 @@ impl RoutingAdapter {
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let request = inputs.request();
         let context = route_context(self, &request, inputs);
-        let snapshot = inputs.snapshot.as_ref();
         let aliases = indexes.alias_targets();
         let view = RoutingView {
             tag_group: (!matches!(inputs.shape.kind, RouteKind::Blocking))
                 .then(|| Cell::new(inputs.model.to_owned())),
             router,
-            snapshot,
+            snapshot: &inputs.snapshot,
             indexes,
         };
         let catalog = CatalogResolver {
-            catalog: snapshot,
+            catalog: view.snapshot,
             model_group_alias: &aliases,
             model_alias_map: &BTreeMap::new(),
             view: &view,
         };
-        let mut dispatch = StrategyDispatch::new(self.config.strategy, None)
+        let settled = inputs.shape.settled.routing;
+        let mut dispatch = StrategyDispatch::new(settled.strategy, settled.args)
             .map_err(|error| RouterError::from(error.to_string()))?;
-        let (groups, shadowing) = routing_scope(indexes, snapshot, &mut dispatch, &aliases)?;
+        let (groups, shadowing) = routing_scope(indexes, view.snapshot, &mut dispatch, &aliases)?;
         let mut strategy_route = StrategyRoute {
             dispatch: &mut dispatch,
             override_strategy: StrategyOverride::Absent,
@@ -167,12 +165,9 @@ impl RoutingAdapter {
         &self,
         router: &ProxyRouter,
         selection: &Selection<'_>,
-        affinity: Option<&Mutex<AffinityRequest>>,
-        kind: RouteKind,
+        shape: RouteShape<'_>,
     ) -> Result<Deployment, RouterError> {
-        let synchronous =
-            kind == RouteKind::Blocking || self.config.strategy == RoutingStrategy::Lar1;
-        if synchronous && !router.routing_plugins.is_empty() {
+        if shape.synchronous && !router.routing_plugins.is_empty() {
             return Err(RouterError::from(String::from(SYNC_PLUGIN_REFUSAL)));
         }
         if let Some(handle) = selection.5 {
@@ -180,27 +175,9 @@ impl RoutingAdapter {
                 .arm(selection.0, selection.3, selection.1, selection.4)
                 .await?;
         }
-        let shape = RouteShape {
-            specific_deployment: selection.2.is_some(),
-            affinity,
-            kind,
-            synchronous,
-        };
         let (inputs, dispatch, resolved) = prepared_route(self, router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
-    }
-    async fn route_facts(
-        &self,
-        snapshot: &DeploymentCatalog,
-        selection: &Selection<'_>,
-    ) -> RequestFacts {
-        let mut facts = routing_helpers::facts_for(selection, selection.3);
-        if self.config.enable_pre_call_checks && !facts.compaction_pending {
-            facts.input_token_count =
-                routing_helpers::pre_call_tokens(&self.config, snapshot, selection, &facts).await;
-        }
-        facts
     }
 }
 #[async_trait]
@@ -210,12 +187,20 @@ impl Routing for RoutingAdapter {
     }
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
-        self.pick(&router, selection, None, RouteKind::Blocking)
-            .await
+        let shape = RouteShape {
+            specific_deployment: selection.2.is_some(),
+            affinity: None,
+            kind: RouteKind::Blocking,
+            synchronous: true,
+            settled: settle(&self.config, &router)?,
+        };
+        self.pick(&router, selection, shape).await
     }
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         let router = self.source.current()?;
-        let (kind, parts) = match self.config.strategy {
+        let settled = settle(&self.config, &router)?;
+        let strategy = settled.routing.strategy;
+        let (kind, parts) = match strategy {
             RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
                 (RouteKind::Blocking, None)
             }
@@ -231,8 +216,14 @@ impl Routing for RoutingAdapter {
                 (RouteKind::Selection, lent)
             }
         };
-        let affinity = parts.as_ref().map(|held| &held.lent);
-        let deployment = self.pick(&router, selection, affinity, kind).await?;
+        let shape = RouteShape {
+            specific_deployment: selection.2.is_some(),
+            affinity: parts.as_ref().map(|held| &held.lent),
+            kind,
+            synchronous: kind == RouteKind::Blocking || strategy == RoutingStrategy::Lar1,
+            settled,
+        };
+        let deployment = self.pick(&router, selection, shape).await?;
         Ok(Picked {
             deployment,
             edits: parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?,

@@ -1,6 +1,9 @@
+mod attempt;
 mod default_keys;
+pub(super) mod handoff;
 mod own_attempt;
-mod sdk;
+mod picked_row;
+pub(in crate::app::inference) mod sdk;
 pub(crate) mod tests;
 
 use std::slice;
@@ -10,7 +13,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
-use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_logging::logging_failure::FailureClock;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
@@ -18,12 +21,11 @@ use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
-use secrecy::SecretString;
 use tokio::task::JoinSet;
 
 use self::default_keys::ManagedContext;
-use self::own_attempt::OwnAttempt;
-use super::identity::{STARTUP_INDEX, r#override, position};
+use self::picked_row::row_of;
+use super::identity::r#override;
 use super::{RouterPortError, RouterSeam, attempt_exit};
 use crate::app::inference::attempt_logging::AttemptLogging;
 // the fine-tuning executors still stamp their attempt through this path
@@ -36,6 +38,7 @@ use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 use crate::state::ServerState;
+use crate::state::sdk_callbacks::Slot;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Leg {
@@ -52,6 +55,7 @@ pub(crate) struct ChatTarget {
 
 // Embeddings reuse the deployment picker without opening a chat failure exit.
 pub(super) struct LoggedTarget {
+    pub(super) callbacks: Slot,
     pub(super) picker: ChatTarget,
     pub(super) failure: Arc<FailureExit>,
     // Logging.pre_call runs litellm.input_callback before the provider call, where least-busy counts the attempt
@@ -59,48 +63,6 @@ pub(super) struct LoggedTarget {
     // weak, since the server holds the router calls this target sits in
     pub(super) server: Weak<ServerState>,
     pub(super) now: fn() -> SystemTime,
-}
-
-impl LoggedTarget {
-    async fn attempt(
-        &self,
-        mut request: RequestMap,
-        logging: Option<&LoggingHandle>,
-        attempt: Attempt,
-    ) -> Result<CallOutcome, CallError> {
-        if model_info_id(&request).is_none() {
-            return self.picker.invoke(request, logging, attempt).await;
-        }
-        let attempts = AttemptLogging {
-            exit: Arc::clone(&self.failure),
-        };
-        let own = match logging {
-            Some(_) => None,
-            None => OwnAttempt::open(&self.server, &request, self.now),
-        };
-        let live = logging.or(own.as_ref().map(|opened| &opened.handle));
-        let stamped = match live {
-            Some(handle) => {
-                let leg = Json::Bool(matches!(self.picker.leg, Leg::Async));
-                request.insert("acompletion".to_owned(), leg);
-                let started = attempts.stamp(handle, &request, None)?;
-                self.input.log_pre_api_call(&request);
-                Some((handle, started))
-            }
-            None => None,
-        };
-        let outcome = self.picker.invoke(request, live, attempt).await;
-        if let (Some((handle, started)), Err(error)) = (stamped, &outcome) {
-            let headers = error.response_headers.as_deref();
-            attempts
-                .failed(handle, &error.class, headers, started)
-                .await;
-        }
-        if let (Some(opened), Ok(reply)) = (&own, &outcome) {
-            opened.served(reply);
-        }
-        outcome
-    }
 }
 
 // the attempt step RouterCalls wraps its generic executors in, over a failure exit built as this router's chat attempts build theirs
@@ -127,7 +89,7 @@ impl CallTarget for LoggedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Call).await
+        Box::pin(self.attempt(request, logging, Attempt::Call)).await
     }
 
     async fn call_for(
@@ -139,12 +101,11 @@ impl CallTarget for LoggedTarget {
         let Some(picker) = for_tools(&self.picker, &request, caller)? else {
             return self.call(request, logging).await;
         };
-        let failure = Arc::clone(&self.failure);
-        let input = Arc::clone(&self.input);
         Self {
+            callbacks: self.callbacks.clone(),
             picker,
-            failure,
-            input,
+            failure: Arc::clone(&self.failure),
+            input: Arc::clone(&self.input),
             server: Weak::clone(&self.server),
             now: self.now,
         }
@@ -157,7 +118,7 @@ impl CallTarget for LoggedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Retry).await
+        Box::pin(self.attempt(request, logging, Attempt::Retry)).await
     }
 }
 
@@ -179,13 +140,15 @@ impl ChatTarget {
     async fn invoke(
         &self,
         request: RequestMap,
-        logging: Option<&LoggingHandle>,
+        log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         let (ready, arguments) = self.clone().prepare(request).await?;
         if model_info_id(&arguments).is_some() {
-            sdk::dispatch(&ready, arguments, logging, attempt).await
+            let deployment = ready.pick(&arguments)?;
+            sdk::dispatch(&ready, arguments, log, attempt, deployment).await
         } else {
+            let logging = log.map(|(handle, _)| handle);
             sdk::direct(&ready, arguments, logging, attempt).await
         }
     }
@@ -207,14 +170,9 @@ impl ChatTarget {
     ) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
-        let index = if request.contains_key(STARTUP_INDEX) {
-            position(request)
-        } else {
-            wanted.and_then(|id| startup.iter().position(|row| row.model_id == id))
-        };
-        let selected = index.and_then(|slot| startup.get(slot));
-        let matching = selected.filter(|row| Some(row.model_id.as_str()) == wanted);
-        let original = matching.and_then(|_| self.rows.startup.get(index?));
+        let index = r#override::startup_index(startup, request, wanted);
+        let matching = index.and_then(|slot| startup.get(slot));
+        let original = index.and_then(|slot| self.rows.startup.get(slot));
         let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
         let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
@@ -240,50 +198,11 @@ impl ChatTarget {
             }
             rebuilt
         };
-        if wanted.is_some() {
+        if let Some(id) = wanted {
+            id.clone_into(&mut picked.model_id);
             sdk::apply_timeout(request, &mut picked)?;
         }
         Ok(picked)
-    }
-}
-
-// the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
-fn row_of(request: &RequestMap, id: Option<&str>, resolved: Option<String>) -> ModelDeployment {
-    let model = resolved.or_else(|| text(request, "model"));
-    let direct_seconds = |key: &str| {
-        if let (None, Some(Json::Number(value))) = (id, request.get(key)) {
-            value.as_f64()
-        } else {
-            None
-        }
-    };
-    let model_name = model_group(request)
-        .or_else(|| model.clone())
-        .unwrap_or_default();
-    let ssl_verify = match request.get("ssl_verify") {
-        Some(Json::Bool(flag)) => Some(*flag),
-        Some(Json::Null | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    };
-    ModelDeployment {
-        model_name,
-        litellm_params: LiteLlmParams {
-            ssl_verify,
-            model,
-            api_base: text(request, "api_base"),
-            api_key: text(request, "api_key").map(SecretString::from),
-            api_version: text(request, "api_version"),
-            timeout: direct_seconds("timeout"),
-            stream_timeout: direct_seconds("stream_timeout"),
-            max_retries: None,
-            rpm: None,
-            tpm: None,
-            weight: None,
-        },
-        model_info: ModelInfo {
-            id: id.map(str::to_owned),
-            access_groups: Vec::new(),
-        },
     }
 }
 
@@ -296,17 +215,6 @@ fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> Cal
         return client.deployment_error(model, CompletionError::Deployment(source));
     }
     CallError::from(plain_error(&message))
-}
-
-// _update_kwargs_with_deployment writes the group under metadata, or litellm_metadata for the newer call types
-fn model_group(request: &RequestMap) -> Option<String> {
-    ["metadata", "litellm_metadata"]
-        .into_iter()
-        .find_map(|key| match request.get(key) {
-            Some(Json::Object(fields)) => text(fields, "model_group"),
-            Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-            | None => None,
-        })
 }
 
 fn text(fields: &JsonObject, key: &str) -> Option<String> {

@@ -1,0 +1,16 @@
+# /public/v1/model_hub is in the no-key public set, so a request without a bearer reaches the list handler and answers an empty page while no group is published.
+name: public-hub-composition-v1-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: hub-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key, api_base: "{{upstream}}"}
+env: {}
+request: {method: GET, path: /public/v1/model_hub, headers: {}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

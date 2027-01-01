@@ -1,8 +1,11 @@
 #![cfg(test)]
 
+mod switch;
+
 use std::collections::BTreeMap;
 use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -80,11 +83,11 @@ fn state(config: &Config) -> StrategyState {
 // which selector states a config built: least-busy, latency, usage, usage v2 and cost
 fn built(state: &StrategyState) -> [bool; 5] {
     [
-        state.least_busy,
+        state.least_busy.load(Ordering::Relaxed),
         state.latency.is_some(),
-        state.usage,
+        state.usage.load(Ordering::Relaxed),
         state.usage_v2.is_some(),
-        state.cost.is_some(),
+        state.cost.initialized(),
     ]
 }
 
@@ -177,8 +180,8 @@ async fn the_router_services_read_the_runtimes_one_state() {
     assert!(ptr::eq(first.latency().unwrap(), latency));
     let usage = strategies.usage_v2.as_deref().unwrap();
     assert!(ptr::eq(second.usage_v2().unwrap(), usage));
-    let cost = strategies.cost.as_deref().unwrap();
-    assert!(ptr::eq(first.cost().unwrap(), cost));
+    let cost = strategies.cost.get().unwrap();
+    assert!(ptr::eq(first.cost().unwrap(), cost.as_ref()));
     // usage-based-routing names none of the groups, so its windows stay unread
     assert!(first.usage().is_none());
 }
@@ -208,9 +211,9 @@ async fn the_usage_strategy_reads_the_rpm_checks_windows() {
     let cache = Arc::clone(&server.shared.cache);
     let routing = server.token_limits.as_ref();
     let services = startup_services(&server, &server.config, routing, &cache).unwrap();
-    // A later switch needs this store even though the current logger counts no in-flight calls.
-    let counted = server.routing.services().least_busy().unwrap();
-    assert!(Arc::ptr_eq(&services.least_busy().unwrap(), &counted));
+    // The router reads the server's in-flight store only once a switch turns least-busy on, and no logger counts into it yet.
+    assert!(services.least_busy().is_none());
+    assert!(server.routing.services().least_busy().is_some());
     assert!(SelectorLoggers::of_server(&server).least_busy.is_none());
     let windows = services.usage().unwrap();
     let mut counts = Counts::new();

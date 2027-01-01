@@ -379,6 +379,7 @@ impl RecordingRouter {
     }
 }
 
+#[async_trait]
 impl DeploymentRouter for RecordingRouter {
     fn exists(&self) -> bool {
         !self.state.absent.load(Ordering::SeqCst)
@@ -393,7 +394,7 @@ impl DeploymentRouter for RecordingRouter {
         None
     }
 
-    fn build(&self, build: RouterBuild) {
+    async fn build(&self, build: RouterBuild) {
         self.journal.push("build");
         let _count = self.state.builds.fetch_add(1, Ordering::SeqCst);
         for deployment in &build.deployments {

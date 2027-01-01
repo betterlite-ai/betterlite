@@ -32,7 +32,7 @@ pub struct S3SettingSources<'sources> {
     pub environment: &'sources BTreeMap<String, String>,
 }
 
-pub fn resolve_s3_setting(
+pub async fn resolve_s3_setting(
     setting: S3Setting,
     sources: &S3SettingSources<'_>,
 ) -> Result<Option<SecretString>, S3AccessError> {
@@ -50,6 +50,7 @@ pub fn resolve_s3_setting(
     let selected = sources
         .secrets
         .get_secret_str(sources.environment, variable, None)
+        .await
         .map_err(S3AccessError::Secret)?;
     Ok(selected.filter(|value| !value.expose_secret().is_empty()))
 }

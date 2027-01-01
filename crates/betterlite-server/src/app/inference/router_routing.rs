@@ -1,4 +1,6 @@
 pub mod agents;
+pub(crate) mod audio;
+pub mod batch;
 pub mod completion;
 pub mod failure;
 pub(crate) mod realtime;
@@ -25,7 +27,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure, stream_failure};
+use self::failure::{class_failure, stream_failure};
 use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
 use crate::app::inference::google_sdk_call::converted;
@@ -44,7 +46,7 @@ const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
 // the route types route_request hands the router's call type table, each under the call type router.py registers for it
-const TABLE_CALL_TYPES: [(&str, &str); 9] = [
+const TABLE_CALL_TYPES: [(&str, &str); 15] = [
     ("aresponses", "aresponses"),
     ("aget_responses", "aget_responses"),
     ("adelete_responses", "adelete_responses"),
@@ -60,6 +62,12 @@ const TABLE_CALL_TYPES: [(&str, &str); 9] = [
         "acreate_realtime_transcription_session",
         "acreate_realtime_transcription_session",
     ),
+    ("avector_store_file_create", "avector_store_file_create"),
+    ("avector_store_file_list", "avector_store_file_list"),
+    ("avector_store_file_retrieve", "avector_store_file_retrieve"),
+    ("avector_store_file_content", "avector_store_file_content"),
+    ("avector_store_file_update", "avector_store_file_update"),
+    ("avector_store_file_delete", "avector_store_file_delete"),
 ];
 
 #[must_use]
@@ -213,8 +221,7 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: None,
         };
-        let outcome = self.dispatch(request, &scope).await;
-        routed(outcome.map_err(generic_failure)?)
+        self.dispatch(request, &scope).await
     }
 
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {

@@ -53,26 +53,10 @@ pub struct RouterError {
     pub no_deployment: Option<Box<NoDeploymentFacts>>,
     // the provider's headers the failed call answered with, boxed for the same limit
     pub response_headers: Option<Box<ResponseHeaders>>,
+    // the openai SDK's e.body of a provider answer, boxed for the same limit
+    pub sent_body: Option<Box<Json>>,
     // the polyfill error an attempt raised, which the fallback walk hands back as it was raised
     pub context: Option<Box<ContextManagementError>>,
-}
-
-impl RouterError {
-    #[must_use]
-    const fn bare(class: ErrorClass) -> Self {
-        Self {
-            class,
-            kind: CallErrorKind::Normal,
-            num_retries: None,
-            timeout: None,
-            routing_timeout: None,
-            failed_deployment_id: None,
-            original: None,
-            no_deployment: None,
-            response_headers: None,
-            context: None,
-        }
-    }
 }
 
 impl From<CallError> for RouterError {
@@ -81,12 +65,13 @@ impl From<CallError> for RouterError {
             class: error.class,
             kind: error.kind,
             num_retries: error.num_retries,
-            timeout: error.timeout.map(Box::new),
+            timeout: error.timeout,
             routing_timeout: None,
             failed_deployment_id: None,
             original: None,
             no_deployment: None,
             response_headers: error.response_headers,
+            sent_body: error.sent_body,
             context: None,
         }
     }
@@ -94,25 +79,25 @@ impl From<CallError> for RouterError {
 
 impl From<serde_json::Error> for RouterError {
     fn from(error: serde_json::Error) -> Self {
-        Self::bare(plain_error(&error.to_string()))
+        Self::from(plain_error(&error.to_string()))
     }
 }
 
 impl From<&str> for RouterError {
     fn from(text: &str) -> Self {
-        Self::bare(plain_error(text))
+        Self::from(plain_error(text))
     }
 }
 
 impl From<String> for RouterError {
     fn from(text: String) -> Self {
-        Self::bare(plain_error(&text))
+        Self::from(plain_error(&text))
     }
 }
 
 impl From<ErrorClass> for RouterError {
     fn from(class: ErrorClass) -> Self {
-        Self::bare(class)
+        Self::from(CallError::from(class))
     }
 }
 
@@ -145,9 +130,36 @@ pub trait SyncChunkStream: Send {
     fn provider(&self) -> Option<&str>;
 }
 
+// A retry may exclude a deployment even when the exception has no cooldown stamp.
+#[derive(Debug, Error)]
+#[error("{error}")]
+pub struct RetryFailure {
+    #[source]
+    pub error: Box<RouterError>,
+    pub retry_skip_deployment_id: Option<String>,
+}
+
+impl From<RouterError> for RetryFailure {
+    fn from(error: RouterError) -> Self {
+        Self {
+            error: Box::new(error),
+            retry_skip_deployment_id: None,
+        }
+    }
+}
+
 #[async_trait]
 pub trait AsyncAttempt: Send + Sync {
+    // The attempt owns the request scope across retries and stream takeovers.
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        self.call(request).await.map_err(RetryFailure::from)
+    }
 
     // An adapter that disables inner fallbacks needs the outer router to apply target overrides.
     fn delegate_nested_fallbacks(&self) -> bool {
@@ -157,6 +169,10 @@ pub trait AsyncAttempt: Send + Sync {
 
 #[async_trait]
 pub trait SyncAttempt: Send + Sync {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError>;
 }
 

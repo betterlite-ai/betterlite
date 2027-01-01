@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod attempts;
+mod bedrock_settings;
 mod bedrock_streams;
 mod deadlines;
 mod identities;
@@ -98,10 +99,11 @@ fn installed(address: SocketAddr) -> Arc<ServerState> {
     state
 }
 
-fn target(state: &ServerState) -> LoggedTarget {
+pub(in crate::app::inference::router_completion) fn target(state: &ServerState) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
+        callbacks: state.sdk_callbacks.clone(),
         input: Arc::new(InputHooks {
             registry: Arc::clone(&state.shared.callbacks),
             least_busy: None,

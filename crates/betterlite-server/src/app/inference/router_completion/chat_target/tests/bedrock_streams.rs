@@ -87,10 +87,10 @@ fn header<'head>(head: &'head str, name: &str) -> &'head str {
 
 // The headers the captured Authorization names, less the ones the signer computes itself.
 fn signed_headers(sent: &Request) -> Vec<(String, String)> {
-    let (_, named) = header(&sent.head, "authorization")
+    let (_, signed) = header(&sent.head, "authorization")
         .split_once("SignedHeaders=")
         .unwrap();
-    let (names, _) = named.split_once(',').unwrap();
+    let (names, _) = signed.split_once(',').unwrap();
     names
         .split(';')
         .filter(|name| !matches!(*name, "host" | "x-amz-date" | "x-amz-security-token"))
@@ -198,7 +198,7 @@ fn handoff_count(logs: &str) -> usize {
 }
 
 // Bedrock preparation can strip a leaked credential before the upstream body shows it, so the test reads each request at handoff.
-fn recording_router(
+pub(super) fn recording_router(
     state: &Arc<ServerState>,
     handed: &Arc<Mutex<Vec<ChatRequest>>>,
 ) -> RouterCompletion {

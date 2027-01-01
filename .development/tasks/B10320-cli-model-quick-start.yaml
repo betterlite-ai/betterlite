@@ -122,6 +122,7 @@ scope:
     - crates/betterlite-server/src/routing/simple_shuffle.rs
     - crates/betterlite-server/src/routing/simple_shuffle/tests.rs
     - crates/betterlite-server/src/routes/chat.rs
+    - crates/betterlite-server/src/routes/chat/routed.rs
     - crates/betterlite-server/src/routes/completions.rs
     - crates/betterlite-server/src/routes/embeddings.rs
     - docs/deviations/B10320.yaml

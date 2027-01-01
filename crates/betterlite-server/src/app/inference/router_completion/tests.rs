@@ -5,6 +5,8 @@ mod budget_selection;
 pub(crate) mod check_loggers;
 mod compaction;
 pub(crate) mod cooldown_selection;
+mod fallback_cooldown_handoff;
+mod fallback_cooldown_walk;
 mod fallback_errors;
 mod runtime_settings;
 pub(crate) mod startup;
@@ -840,7 +842,7 @@ async fn master_key_state_keeps_unidentified_tool_calls_unshared() {
     assert_replayed_call(&count_for(&state, Some(&owner), &tool_request()).await);
 }
 
-fn routing_adapter(state: &Arc<ServerState>) -> RoutingAdapter {
+pub(crate) fn routing_adapter(state: &Arc<ServerState>) -> RoutingAdapter {
     let runtime = state.token_limits.as_ref().unwrap();
     let inputs = Inputs::load(state, &proxy_seam(state).unwrap()).unwrap();
     let config = inputs.routing_config(&state.config, runtime).unwrap();

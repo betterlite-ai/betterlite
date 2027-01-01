@@ -22,7 +22,7 @@ use super::super::{AdvisorPolicy, advisor_policy};
 use super::chat::GatewayChatCompletion;
 use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
 use super::{
-    GatewayMessagesDispatch, GatewayParts, GatewaySetupError, cache, call_settings, context,
+    GatewayMessagesDispatch, GatewayParts, GatewaySetupError, call_settings, context,
     gateway_selector, host,
 };
 use crate::messages_call::outcome::MessagesDispatch;
@@ -53,7 +53,7 @@ impl AdvisorPolicy {
     }
 
     fn deployment_verify(&self, model: &str, base: &str) -> Option<bool> {
-        let host = self.parts.host.as_ref().ok()?;
+        let host = self.parts.host.as_ref().ok()?.current();
         let lookup = ProviderLookup {
             model: Some(model),
             custom_llm_provider: None,
@@ -70,7 +70,7 @@ impl AdvisorPolicy {
         let selector = &self.parts.selector;
         if selector.select(&target.provider, &target.model).is_some()
             || (!self.parts.settings.use_chat_completions_url
-                && routes_to_responses(host, model, &target).ok()?)
+                && routes_to_responses(&host, model, &target).ok()?)
         {
             return None;
         }
@@ -177,11 +177,6 @@ pub(super) fn gateway_parts(
                 context: None,
             })
             .map_err(GatewaySetupError::Chat),
-        cache: cache::GatewayCache::new(
-            config,
-            &state.shared.environment,
-            Arc::clone(&state.shared.config_sync.runtime_overrides),
-        ),
         redactor: Arc::clone(&state.redactor),
         shared: Arc::downgrade(&state.shared),
     }

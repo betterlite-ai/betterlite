@@ -8,7 +8,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::future::{Ready, ready};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::middleware::from_fn_with_state;
 use axum::{Extension, Router};
@@ -18,6 +18,7 @@ use betterlite_server_base::middleware::billable_request_metrics::record_billabl
 use betterlite_server_ops::prometheus_auth_middleware::{
     PrometheusAuthMiddleware, prometheus_auth,
 };
+use opentelemetry_sdk::trace::SdkTracerProvider;
 
 use self::layers::{billable, cors, error_map, metrics, release, server_span};
 use crate::docs_routes::{DocsRouteConfig, docs_router};
@@ -72,8 +73,24 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
 }
 
 pub fn wrap(router: Router, state: &Arc<ServerState>) -> Router {
+    let provider = match &state.callback_loggers.runtime {
+        Ok(Some(runtime)) => runtime
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+        Ok(None) | Err(_) => None,
+    };
+    wrap_with_provider(router, state, provider.as_ref())
+}
+
+fn wrap_with_provider(
+    router: Router,
+    state: &Arc<ServerState>,
+    provider: Option<&SdkTracerProvider>,
+) -> Router {
     let environment = process_environment();
-    let policy = server_span::policy(&environment);
+    let policy = server_span::policy(&state.shared.environment, provider);
     let catalog = route_directory::RouteCatalog::registered(&router, &docs_urls(&environment));
     let auth = PrometheusAuthMiddleware::new(
         &state.config.sections.auth_headers,

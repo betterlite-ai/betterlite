@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::ports::{
@@ -13,7 +14,8 @@ use betterlite_secret_managers::secret_lookup::ports::{
     OidcTokenCache,
 };
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::SecretString;
@@ -238,16 +240,21 @@ impl Source {
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the fixture has no OIDC transport".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the fixture has no OIDC transport".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -290,18 +297,23 @@ impl ManagedReader {
     }
 }
 
-impl SyncSecretReader for ManagedReader {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        let on_runtime = Handle::try_current().is_ok();
-        self.reads
-            .lock()
-            .unwrap()
-            .push((secret_name.to_owned(), on_runtime));
-        assert!(
-            !on_runtime,
-            "a managed secret read must not run on the tokio runtime"
-        );
-        (secret_name == "AWS_REGION_NAME").then(|| SecretString::from(self.region.clone()))
+impl ManagerSecretReader for ManagedReader {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            let on_runtime = Handle::try_current().is_ok();
+            self.reads
+                .lock()
+                .unwrap()
+                .push((secret_name.to_owned(), on_runtime));
+            assert!(
+                !on_runtime,
+                "a managed secret read must not run on the tokio runtime"
+            );
+            (secret_name == "AWS_REGION_NAME").then(|| SecretString::from(self.region.clone()))
+        })
     }
 }
 
@@ -309,7 +321,7 @@ pub(super) fn managed_secrets(reader: Arc<ManagedReader>) -> SecretLookup {
     managed_secrets_reader(reader)
 }
 
-pub(super) fn managed_secrets_reader(reader: Arc<dyn SyncSecretReader>) -> SecretLookup {
+pub(super) fn managed_secrets_reader(reader: Arc<dyn ManagerSecretReader>) -> SecretLookup {
     secret_lookup(Some(ManagerState {
         client: SecretManagerClient::Vault(reader),
         settings: Some(SecretManagerSettings::default()),
