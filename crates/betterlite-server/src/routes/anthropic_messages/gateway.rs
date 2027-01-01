@@ -168,7 +168,7 @@ async fn dispatch_native(
         redactor: gateway.redactor(),
     };
     let native = gateway.parts.native_request(
-        Arc::clone(&gateway.host),
+        &*gateway.host,
         log.map(|binding| Arc::clone(&binding.logging.state)),
         log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
     );

@@ -58,7 +58,7 @@ pub(super) async fn dispatch_with(
         .host
         .as_ref()
         .map_err(|error| render::plain(error.to_string()))?;
-    let native = parts.native_request(Arc::clone(hosts), logging, Arc::default());
+    let native = parts.native_request(&**hosts, logging, Arc::default());
     let request = projection::entry_request(data, parts.settings.default_max_tokens)?;
     let seams = MessagesEntrySeams {
         cache: &*native.host,

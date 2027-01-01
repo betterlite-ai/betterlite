@@ -115,9 +115,9 @@ impl GatewayParts {
         self
     }
 
-    pub(in super::super) fn native_request(
+    pub(in super::super) fn native_request<Hosts: Borrow<GatewayHosts>>(
         &self,
-        hosts: Arc<GatewayHosts>,
+        hosts: Hosts,
         logging: Option<Arc<Mutex<LoggingState>>>,
         superseded: Arc<AtomicBool>,
     ) -> NativeRequest {
@@ -128,7 +128,7 @@ impl GatewayParts {
             .and_then(|polyfill| polyfill.logging.as_ref())
             .map(|wiring| Arc::clone(&wiring.streams));
         NativeRequest {
-            host: hosts.current(),
+            host: hosts.borrow().current(),
             logging,
             shared: Weak::clone(&self.shared),
             superseded,
