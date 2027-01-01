@@ -75,10 +75,11 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         AudioFailure::Other(audio.failure(error))
     }
 
-    // get_api_base reports the call's own base, or the public host for an OpenAI row without one
+    // get_api_base, which a cache hit runs again, reports an OpenAI row's own base or the public host
     fn reported_base(&self, deployment: &ChatDeployment) -> String {
         let (_, state) = self.executor.resources();
-        let Some(server) = state else {
+        let openai = matches!(deployment.provider, Provider::OpenAi { .. });
+        let Some(server) = state.filter(|_| openai) else {
             return deployment.api_base.clone();
         };
         let (url, _) = declared(deployment, server, self.index, None);
@@ -179,10 +180,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         let (_, state) = self.executor.resources();
         let attempt = match cached::lookup(self.cache, state, deployment, &call).await {
             Lookup::Hit(mut cached_response) => {
-                // the caching handler runs update_response_metadata again on a hit
-                if matches!(deployment.provider, Provider::OpenAi { .. }) {
-                    cached_response.api_base = self.reported_base(deployment);
-                }
+                cached_response.api_base = self.reported_base(deployment);
                 return Ok(*cached_response);
             }
             Lookup::Call(attempt) => attempt,

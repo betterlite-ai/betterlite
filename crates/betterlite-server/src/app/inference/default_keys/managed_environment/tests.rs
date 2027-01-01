@@ -16,13 +16,13 @@ use super::ManagedEnvironment;
 const KEY: &str = "OPENAI_API_KEY";
 
 #[rstest]
-#[case::withheld(KEY, &["OPENAI_BASE_URL", KEY], None, &[], true)]
-#[case::hosted(KEY, &["OPENAI_ORGANIZATION"], Some("managed-key"), &[KEY], false)]
-#[case::live_map("OPENAI_BASE_URL", &[], Some("http://live.test/v1"), &[], false)]
+#[case::withheld(KEY, Some(&["OPENAI_BASE_URL", KEY]), None, &[], true)]
+#[case::hosted(KEY, Some(&["OPENAI_ORGANIZATION"]), Some("managed-key"), &[KEY], false)]
+#[case::live_map("OPENAI_BASE_URL", None, Some("http://live.test/v1"), &[], false)]
 #[tokio::test]
 async fn managed_lookup_reads_the_live_secrets(
     #[case] name: &'static str,
-    #[case] withheld: &'static [&'static str],
+    #[case] withheld: Option<&'static [&'static str]>,
     #[case] expected: Option<&str>,
     #[case] reads: &[&str],
     #[case] asked: bool,

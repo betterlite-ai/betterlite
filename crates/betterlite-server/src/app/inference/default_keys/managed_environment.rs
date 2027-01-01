@@ -11,7 +11,7 @@ use tokio::runtime::Handle;
 pub(crate) struct ManagedEnvironment {
     pub(crate) secrets: LiveSecrets,
     pub(crate) runtime: Handle,
-    pub(crate) withheld: &'static [&'static str],
+    pub(crate) withheld: Option<&'static [&'static str]>,
     pub(crate) asked: AtomicBool,
 }
 
@@ -34,7 +34,7 @@ impl EnvironmentLookup for ManagedEnvironment {
 
     // Handle::block_on panics on a runtime worker, so the resolution runs on the blocking pool
     fn secret(&self, name: &str) -> Option<SecretString> {
-        if self.withheld.contains(&name) {
+        if self.withheld.is_some_and(|names| names.contains(&name)) {
             self.asked.store(true, Ordering::Relaxed);
             return None;
         }

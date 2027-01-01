@@ -262,22 +262,26 @@ async fn live_attempt_cache_hit_reports_the_public_host() {
         .router
         .install_from_config(&state.config, true, construction);
     assert!(installed.unwrap());
-    let writes = &state.shared.cache_writes.tasks;
-    let mut hits = Vec::new();
-    for _ in 0_u8..2_u8 {
-        let request = authenticated_request(TRANSCRIPTION, AUTH);
-        let response = routes.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let headers = response.headers();
-        assert_eq!(
-            headers["x-litellm-model-api-base"],
-            "https://api.openai.com"
-        );
-        hits.push(headers.contains_key("x-litellm-cache-key"));
-        writes.close();
-        writes.wait().await;
-        writes.reopen();
-    }
-    assert_eq!(hits, [false, true]);
+    let missed = reported(&state, &routes).await;
+    let hit = reported(&state, &routes).await;
+    assert_eq!(missed, ("https://api.openai.com".to_owned(), false));
+    assert_eq!(hit, ("https://api.openai.com".to_owned(), true));
     assert_eq!(finished(mock).await.unwrap().len(), 1);
+}
+
+// one transcription's reported base and whether it came from the cache, once its cache write has landed
+async fn reported(state: &ServerState, routes: &Router) -> (String, bool) {
+    let request = authenticated_request(TRANSCRIPTION, AUTH);
+    let response = routes.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    let base = headers["x-litellm-model-api-base"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let writes = &state.shared.cache_writes.tasks;
+    writes.close();
+    writes.wait().await;
+    writes.reopen();
+    (base, headers.contains_key("x-litellm-cache-key"))
 }

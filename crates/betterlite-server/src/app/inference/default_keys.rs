@@ -31,7 +31,7 @@ type Prepared = Result<ChatDeployment, CallError>;
 type Resolved = (ChatTarget, RequestMap, bool);
 type Flags<'call> = (
     bool,
-    &'static [&'static str],
+    Option<&'static [&'static str]>,
     bool,
     Option<&'call CompletionExecutor>,
 );
@@ -64,11 +64,11 @@ pub(crate) async fn attempt_deployment(
     let audio = matches!(call, AttemptCall::Audio);
     // embedding() reads litellm.organization and then OPENAI_ORGANIZATION, never the call's own
     let (own_organization, withheld, bridged, deferred): Flags<'_> = match call {
-        AttemptCall::Completion => (true, &[], true, None),
-        AttemptCall::Embedding => (false, &[], false, None),
-        AttemptCall::Audio => (false, AUDIO_READS, false, None),
+        AttemptCall::Completion => (true, None, true, None),
+        AttemptCall::Embedding => (false, None, false, None),
+        AttemptCall::Audio => (false, Some(AUDIO_READS), false, None),
         AttemptCall::TextCompletion { execution } => {
-            (true, &[OPENAI_ORGANIZATION], false, Some(execution))
+            (true, Some(&[OPENAI_ORGANIZATION]), false, Some(execution))
         }
     };
     let mut picker = target.clone();

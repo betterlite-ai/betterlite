@@ -73,7 +73,7 @@ fn resolve_blocking(
     let environment = ManagedEnvironment {
         secrets: tables.secrets.clone(),
         runtime,
-        withheld: &[],
+        withheld: None,
         asked: AtomicBool::new(false),
     };
     let context = ResolutionContext {

@@ -267,7 +267,7 @@ async fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
     let lookup = ManagedEnvironment {
         secrets: environment_only(&[("KEY", "text")]),
         runtime: Handle::current(),
-        withheld: &["LATER"],
+        withheld: Some(&["LATER"]),
         asked: AtomicBool::new(false),
     };
     let mut jobs = JoinSet::new();
