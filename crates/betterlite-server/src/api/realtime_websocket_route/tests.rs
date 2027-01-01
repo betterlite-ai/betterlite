@@ -9,6 +9,8 @@ use crate::budget_services::tests::support::{cache, counter, seed_spend, service
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::proxy_router::handle::RouterHandle;
+use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
 use crate::server::tests::serve_once;
@@ -38,7 +40,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::yield_now;
@@ -97,6 +99,23 @@ model_list:
     .unwrap()
 }
 
+struct Installs {
+    router: Arc<RouterHandle>,
+    config: Config,
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ModelReadThrough for Installs {
+    async fn attempt_model(&self, model: &str) -> bool {
+        self.asked.lock().unwrap().push(model.to_owned());
+        let construction = RouterConstruction::default();
+        self.router
+            .install_from_config(&self.config, false, construction)
+            .unwrap()
+    }
+}
+
 struct Gateway {
     listener: TcpListener,
     app: Router,
@@ -108,18 +127,39 @@ impl Gateway {
         step: Option<Arc<dyn PreCall<UserAPIKeyAuth>>>,
         key: Option<UserAPIKeyAuth>,
     ) -> Self {
+        Self::with(step, key, false).await.0
+    }
+    // late leaves the router to the model read-through, which installs it on the first miss
+    async fn with(
+        step: Option<Arc<dyn PreCall<UserAPIKeyAuth>>>,
+        key: Option<UserAPIKeyAuth>,
+        late: bool,
+    ) -> (Self, Option<Arc<Installs>>) {
         let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = provider.local_addr().unwrap();
         let config = gateway_config(base);
-        let state = state_for(&config);
-        // startup installs the router the session selects through
-        let construction = RouterConstruction::default();
-        let installed = &state.shared.router;
-        assert!(
-            installed
-                .install_from_config(&state.config, false, construction)
-                .unwrap()
-        );
+        let mut state = state_for(&config);
+        let reader = late.then(|| {
+            Arc::new(Installs {
+                router: Arc::clone(&state.shared.router),
+                config: state.config.clone(),
+                asked: Mutex::default(),
+            })
+        });
+        if let Some(installs) = &reader {
+            let dynamic: Arc<dyn ModelReadThrough> = Arc::<Installs>::clone(installs);
+            let slot = &mut Arc::get_mut(&mut state).unwrap().model_read_through;
+            slot.read_through = Some(dynamic);
+        } else {
+            // startup installs the router the session selects through
+            let construction = RouterConstruction::default();
+            let installed = &state.shared.router;
+            assert!(
+                installed
+                    .install_from_config(&state.config, false, construction)
+                    .unwrap()
+            );
+        }
         let app = if step.is_none() && key.is_none() {
             router(Arc::clone(&state), Router::new(), Router::new())
         } else {
@@ -131,12 +171,13 @@ impl Gateway {
             with_key_auth(mounted, &state)
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        Self {
+        let gateway = Self {
             listener,
             app,
             provider,
             state,
-        }
+        };
+        (gateway, reader)
     }
     async fn connect(
         &self,
@@ -763,4 +804,16 @@ async fn upstream_internal_failure() {
     assert_eq!(closed.code, CloseCode::Error);
     assert!(!closed.reason.as_str().contains("abcdefgh"));
     assert!(gateway.provider.accept().now_or_never().is_none());
+}
+
+// route_request's model read-through installs the first router on the miss, and the retry dials its row
+#[tokio::test]
+async fn read_through_serves_the_first_miss() {
+    let (gateway, reader) = Gateway::with(None, None, true).await;
+    assert!(gateway.state.shared.router.get().is_none());
+    timeout(LIMIT, gateway.relay(URL, &[KEY], None, "model=realtime-a"))
+        .await
+        .unwrap();
+    let asked = reader.unwrap().asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|model| model == "realtime-a"), "{asked:?}");
 }
