@@ -1,0 +1,43 @@
+name: router-batch-failed-rate-limit-phrase
+config: |
+  model_list:
+    - model_name: alpha
+      litellm_params: {model: openai/oracle-model, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body:
+    model: alpha,nope
+    messages: [{role: user, content: Say hello.}]
+upstream:
+  - status: 400
+    headers: {content-type: application/json}
+    body:
+      error: {message: Rate limit reached for requests, type: requests, param: null, code: rate_limit_exceeded}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /0/message
+      why: The provider error text belongs to B015's exception mapping cases; this case checks that a 400 naming a rate limit fails as a rate-limited item.
+    - pointer: /0/detail
+      why: RateLimitError's detail is its message, which the /0/message ignore already covers.
+    - pointer: /0/response
+      why: vars() of httpx's Response object, a Python object docs/compatibility.md leaves out.
+    - pointer: /0/request
+      why: vars() of httpx's Request object, a Python object docs/compatibility.md leaves out.
+    - pointer: /0/litellm_response_headers
+      why: The mock server's date and server headers differ between the two runs.
+    - pointer: /0/litellm_debug_info
+      why: LiteLLM's debug text is a Python repr of the call, which docs/compatibility.md leaves out.
+    - pointer: /1/message
+      why: The router's no-deployment text and its fallback hint belong to the router's own cases.
+    - pointer: /1/response
+      why: vars() of httpx's Response object, a Python object docs/compatibility.md leaves out.
+    - pointer: /1/request
+      why: vars() of httpx's Request object, a Python object docs/compatibility.md leaves out.
