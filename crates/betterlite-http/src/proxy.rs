@@ -16,6 +16,7 @@ use tokio_util::task::TaskTracker;
 use crate::error::HttpError;
 use crate::proxy::limits::{ReadError, TransportLimits, check_headers, read_bounded};
 use crate::proxy::outbound::OutboundRequest;
+use crate::proxy::redirect::RedirectCookies;
 use crate::proxy::transport_error::TransportError;
 use crate::tls::{TlsError, apply_policy};
 
@@ -147,7 +148,7 @@ impl ProxiedClient {
         if let Some(rejection) = self.rejected(request.url()) {
             return Err(rejection);
         }
-        self.notify_handoff(&request);
+        handoff::notify(self, &request);
         let response = self.client.execute(request).await;
         response.map_err(HttpError::Request)
     }
@@ -202,6 +203,18 @@ impl ProxiedClient {
                 _token: token,
             },
         ))
+    }
+
+    async fn exchange(
+        &self,
+        built: Request,
+        lease: stream::Lease,
+        follow: Follow,
+        cookies: Option<RedirectCookies>,
+    ) -> Result<StreamResponse, TransportError> {
+        let response = handoff::send(self, built, follow, cookies).await?;
+        check_headers(response.headers(), self.limits.header_bytes)?;
+        Ok(StreamResponse { response, lease })
     }
 
     pub async fn send(&self, request: OutboundRequest) -> Result<StreamResponse, TransportError> {
