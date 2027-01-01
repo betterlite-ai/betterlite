@@ -10,7 +10,6 @@ use crate::alerting::bindings::tests::support::configure;
 use crate::app::callbacks;
 use crate::app::tests::started_state;
 use crate::proxy_logging::state::alerts::attach_alert_registry;
-use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
@@ -36,19 +35,6 @@ fn reached(state: &ServerState, phase: CallbackPhase) -> (usize, usize) {
     (metrics, latency)
 }
 
-// application() fills the live registry first and app::start installs the loggers after it, as the server starts
-async fn started() -> Arc<ServerState> {
-    let config = empty_config();
-    let state = started_state(&config).await;
-    assert!(
-        state
-            .shared
-            .router
-            .install(router_from_config(&config, false))
-    );
-    state
-}
-
 // update_values adds SlackAlerting to litellm.callbacks only with a digest type, and the latency method to success_callback always
 #[rstest]
 #[case::daily_reports(vec![AlertType::DailyReports], (1_usize, 1_usize), (1_usize, 0_usize))]
@@ -60,7 +46,8 @@ async fn startup_puts_the_alert_loggers_in_the_live_registry_once(
     #[case] success: (usize, usize),
     #[case] failure: (usize, usize),
 ) {
-    let state = started().await;
+    // application() fills the live registry before callbacks::start installs the loggers, as the server starts
+    let state = started_state(&empty_config()).await;
     let logging = &state.shared.proxy_logging;
     configure(logging, alert_types.clone());
     callbacks::start(&state).await.unwrap();
@@ -71,7 +58,8 @@ async fn startup_puts_the_alert_loggers_in_the_live_registry_once(
 
 #[tokio::test]
 async fn a_reload_that_turns_slack_on_adds_the_alert_loggers_to_the_live_registry() {
-    let state = started().await;
+    // application() fills the live registry before callbacks::start installs the loggers, as the server starts
+    let state = started_state(&empty_config()).await;
     callbacks::start(&state).await.unwrap();
     assert_eq!(reached(&state, CallbackPhase::Success), (0_usize, 0_usize));
     configure(&state.shared.proxy_logging, vec![AlertType::DailyReports]);
