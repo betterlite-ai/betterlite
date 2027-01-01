@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::call_ports::batch_retrieve::ModelListAdapter;
 use crate::call_ports::support::text_of;
+use crate::completion_ports::clients::take_parameter_names;
 use crate::router_source::RouterSource;
 
 pub(super) struct ModerationAdapter {
@@ -40,15 +41,15 @@ impl ModerationAdapter {
         self: &Arc<Self>,
         mut entries: Vec<(String, Executor)>,
     ) -> Result<GenericExecutors, DuplicateCallType> {
-        if self.deferred {
-            for (name, executor) in &mut entries {
-                if name == "moderation" {
-                    *executor = Arc::new(RoutedModeration {
-                        adapter: Arc::clone(self),
-                        provider: Arc::clone(executor),
-                    });
-                }
-            }
+        if self.deferred
+            && let Some((_, executor)) = entries
+                .iter_mut()
+                .find(|(name, _)| name.as_str() == "moderation")
+        {
+            *executor = Arc::new(RoutedModeration {
+                adapter: Arc::clone(self),
+                provider: Arc::clone(executor),
+            });
         }
         GenericExecutors::new(entries)
     }
@@ -147,18 +148,7 @@ impl Moderation for ModerationAdapter {
             if let Some(Json::Object(edits)) = carried.shift_remove(EDITS) {
                 picked.edits = edits;
             }
-            if let Some(Json::List(keys)) = carried.shift_remove(REMOVED) {
-                picked.removed = keys
-                    .into_iter()
-                    .filter_map(|key| {
-                        if let Json::Text(name) = key {
-                            Some(name)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-            }
+            picked.removed = take_parameter_names(&mut carried, REMOVED).unwrap_or_default();
         }
         let selected = picked.apply(request, &mut Json::Null);
         self.parts

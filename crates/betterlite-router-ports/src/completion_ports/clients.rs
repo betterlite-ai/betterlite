@@ -105,10 +105,10 @@ fn update_deployment(
     };
     context.update(&view);
 }
-// Router._forwarded_alias_marker_keys_the_deployment_sets: the marker defaults the hook forwarded only fill gaps
-fn drop_forwarded_defaults(request: &mut RequestMap, params: &JsonObject) {
-    let Some(Json::List(keys)) = request.shift_remove(FORWARDED_PARAMS_KEY) else {
-        return;
+
+pub(crate) fn take_parameter_names(request: &mut RequestMap, field: &str) -> Option<Vec<String>> {
+    let Json::List(keys) = request.shift_remove(field)? else {
+        return None;
     };
     let names = keys
         .into_iter()
@@ -120,7 +120,7 @@ fn drop_forwarded_defaults(request: &mut RequestMap, params: &JsonObject) {
             }
         })
         .collect();
-    Forwarded(names).before_deployment(request, params);
+    Some(names)
 }
 
 pub(crate) fn update_request(
@@ -131,7 +131,10 @@ pub(crate) fn update_request(
 ) {
     request.shift_remove(EXCLUDED_IDS);
     request.shift_remove(RETRY_SKIPPED);
-    drop_forwarded_defaults(request, &deployment.litellm_params);
+    // Marker defaults only fill gaps in the selected deployment's parameters.
+    if let Some(names) = take_parameter_names(request, FORWARDED_PARAMS_KEY) {
+        Forwarded(names).before_deployment(request, &deployment.litellm_params);
+    }
     let metadata = object(request, metadata_key);
     let request_tags = tags_from(metadata.get("tags"));
     let tools = list(request, "tools");

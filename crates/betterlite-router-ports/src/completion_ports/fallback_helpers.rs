@@ -166,8 +166,10 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let stamps = failure.pre_routing;
-        pending.stamps.selection = stamps.selection.or(pending.stamps.selection.take());
-        pending.stamps.model_group = stamps.model_group.or(pending.stamps.model_group.take());
+        pending.stamps.selection = stamps.selection.or_else(|| pending.stamps.selection.take());
+        pending.stamps.model_group = stamps
+            .model_group
+            .or_else(|| pending.stamps.model_group.take());
         if self.retain_facts {
             pending.error = Some(error.clone());
         }
