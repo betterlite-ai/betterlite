@@ -201,6 +201,13 @@ async fn agentcore_signs_with_the_agent_key_and_posts_to_the_runtime(
         "pushNotificationConfig":{"url":"https://example.org/hook","id":null,"token":"notify",
             "authentication":{"schemes":["Bearer"],"credentials":"test-value"}}}"#
 )]
+#[case::empty_credentials(
+    r#"{"pushNotificationConfig":{"url":"https://example.org/hook","token":"",
+        "authentication":{"schemes":[],"credentials":""}}}"#,
+    r#"{"acceptedOutputModes":null,"blocking":null,"historyLength":null,
+        "pushNotificationConfig":{"url":"https://example.org/hook","id":null,"token":"",
+            "authentication":{"schemes":[],"credentials":""}}}"#
+)]
 #[tokio::test]
 async fn agentcore_keeps_supplied_fields_and_fills_only_missing_options(
     #[case] configuration: &str,

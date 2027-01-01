@@ -1,8 +1,10 @@
 use betterlite_a2a::client::records::compat::{MessageKind, Role, TaskKind, TaskStatus};
 use betterlite_a2a::completion_bridge::wire::MessageSendParams;
 use betterlite_core::agents::json::AgentJson;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::{Deserialize, Serialize, Serializer};
+use betterlite_server_base::key_fields::values::ExposedSecret;
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+use serde_with::{As, FromIntoRef};
 
 // AgentCore signs the SDK model dump, including nulls that the native A2A wire omits.
 #[derive(Deserialize, Serialize)]
@@ -27,27 +29,17 @@ struct Configuration {
 struct PushNotification {
     authentication: Option<Authentication>,
     id: Option<String>,
-    token: Option<PushSecret>,
+    #[serde(serialize_with = "As::<Option<FromIntoRef<ExposedSecret>>>::serialize")]
+    token: Option<SecretString>,
     url: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Authentication {
-    credentials: Option<PushSecret>,
+    #[serde(serialize_with = "As::<Option<FromIntoRef<ExposedSecret>>>::serialize")]
+    credentials: Option<SecretString>,
     schemes: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct PushSecret(SecretString);
-
-impl Serialize for PushSecret {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.0.expose_secret())
-    }
 }
 
 #[derive(Deserialize, Serialize)]
