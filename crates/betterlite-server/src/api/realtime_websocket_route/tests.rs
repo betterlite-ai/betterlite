@@ -114,9 +114,9 @@ impl Gateway {
         let state = state_for(&config);
         // startup installs the router the session selects through
         let construction = RouterConstruction::default();
-        let router = &state.shared.router;
+        let installed = &state.shared.router;
         assert!(
-            router
+            installed
                 .install_from_config(&state.config, false, construction)
                 .unwrap()
         );

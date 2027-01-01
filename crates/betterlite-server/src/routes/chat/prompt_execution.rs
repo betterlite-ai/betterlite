@@ -7,10 +7,8 @@ use axum::Json;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::EnvelopeError;
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::prompt_contracts::PromptParams;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::Redactor;
@@ -22,14 +20,12 @@ use super::stepped::{StepRequest, called_chat, route_parts};
 use super::{ChatRouteState, ErrorLayer};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::router_calls::RouterCalls;
-use crate::app::inference::router_routing::calls_routing;
 use crate::app::inference::router_routing::realtime::{RequestCallsError, request_calls};
-use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
+use crate::app::inference::router_routing::selection::route_plan;
+use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput};
-use crate::route_read_through::route_with_read_through;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
@@ -103,8 +99,15 @@ impl Execution {
             .await
             .map_err(|error| ExecutionError::PreCall(Box::new(error)))?;
         let calls = request_calls(&self.server).await?;
-        let proxy_admin = auth_is_proxy_admin(&hooks.key);
-        if let Err(missing) = self.routes(&calls, &output.data, proxy_admin).await {
+        // route_request raises ProxyModelNotFoundError before any call; every other refusal is the chat route's to answer
+        let planned = route_plan(
+            &self.server,
+            Some(&calls),
+            ACOMPLETION,
+            &output.data,
+            Some(&hooks.key),
+        );
+        if let Err(MessagesCallError::NotFound(missing)) = Box::pin(planned).await {
             let body = BTreeMap::from([("detail", missing.detail)]);
             return Ok((ProxyModelNotFoundError::STATUS, Json(body)).into_response());
         }
@@ -116,56 +119,6 @@ impl Execution {
         };
         let answer = called_chat(chat, request, (hooks, failure), output, started);
         Ok(Box::pin(answer).await)
-    }
-
-    // route_request raises ProxyModelNotFoundError before any call, after the model read-through had its turn
-    async fn routes(
-        &self,
-        calls: &RouterCalls,
-        data: &Object,
-        proxy_admin: bool,
-    ) -> Result<(), ProxyModelNotFoundError> {
-        let model = data.get("model").and_then(JsonValue::as_str);
-        let reader = self.server.model_read_through.read_through.as_deref();
-        let server = Arc::clone(&self.server);
-        let planned_calls = calls.clone();
-        let body = data.clone();
-        // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
-        let attempt = move || {
-            let routed_server = Arc::clone(&server);
-            let routed_calls = planned_calls.clone();
-            let routed_body = body.clone();
-            async move { planned(&routed_server, &routed_calls, &routed_body, proxy_admin) }
-        };
-        route_with_read_through(model, reader, attempt).await
-    }
-}
-
-fn planned(
-    server: &ServerState,
-    calls: &RouterCalls,
-    data: &Object,
-    proxy_admin: bool,
-) -> Result<(), ProxyModelNotFoundError> {
-    let user_model = server.shared.cli.user_model.as_deref();
-    let input = route_input(ACOMPLETION, data, proxy_admin, user_model);
-    let routing = server
-        .shared
-        .router_views
-        .current()
-        .map(|_| calls_routing(ACOMPLETION, Arc::clone(&server.shared.router), calls));
-    match plan_messages_route(&input, routing.as_deref()) {
-        MessagesRoute::NotFound => Err(ProxyModelNotFoundError::new(
-            route_endpoint(ACOMPLETION).unwrap_or(ACOMPLETION),
-            input.model.as_deref().unwrap_or_default(),
-            true,
-        )),
-        MessagesRoute::Router { .. }
-        | MessagesRoute::Direct
-        | MessagesRoute::UserConfig
-        | MessagesRoute::Blocked
-        | MessagesRoute::A2aAgent
-        | MessagesRoute::MissingModel => Ok(()),
     }
 }
 

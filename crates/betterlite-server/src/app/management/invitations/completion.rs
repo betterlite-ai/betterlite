@@ -14,9 +14,11 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::router_core::headers;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_completion::types::Deployment;
 
 use self::reply::Shape;
 use crate::api::realtime_secret_routes::call::logging_state;
@@ -32,33 +34,46 @@ use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::sse_data_generator::types::StreamSource;
 use crate::state::ServerState;
 
+// what the call began with, which the served row's shape is read from once it answers
+struct Served<'call> {
+    calls: &'call RouterCalls,
+    catalog: &'call Arc<DeploymentCatalog>,
+    model: &'call str,
+}
+
 pub(super) struct ScheduledChat {
     pub(super) state: Arc<ServerState>,
     pub(super) registry: JSONProviderRegistry,
 }
 
 impl ScheduledChat {
-    // the reply shape of the row the router served, found by the hidden model_id its attempt stamped
-    fn served_shape(&self, calls: &RouterCalls, hidden: &JsonMap) -> Result<Shape, ErrorClass> {
-        let router = self
-            .state
-            .shared
-            .router
-            .get()
-            .ok_or_else(|| self.failure(CommonProxyErrors::NoLlmRouter.as_str()))?;
-        let catalog = router.catalog_snapshot();
+    // the reply shape of the row the router served, found by the hidden model_id its attempt stamped in the catalog the call began with, so a row removed mid-call keeps its shape
+    fn served_shape(&self, served: &Served<'_>, hidden: &JsonMap) -> Result<Shape, ErrorClass> {
         let id = hidden
             .get("model_id")
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
-        let row = catalog
-            .id_index
-            .get(id)
-            .and_then(|index| catalog.models.get(*index))
+        let current = self
+            .state
+            .shared
+            .router
+            .get()
+            .map(|router| router.catalog_snapshot());
+        let catalogs = [Some(Arc::clone(served.catalog)), current];
+        let row = catalogs
+            .iter()
+            .flatten()
+            .find_map(|catalog| catalog.models.get(*catalog.id_index.get(id)?))
             .ok_or_else(|| self.failure(&format!("the served deployment {id} left the router")))?;
-        let deployment = row_deployment(calls, &row.litellm_params, &row.model_info)
+        let deployment = Deployment {
+            model_name: row.model_name.clone(),
+            litellm_params: row.litellm_params.clone(),
+            model_info: row.model_info.clone(),
+        };
+        let request = RequestMap::from([("model".to_owned(), Json::Text(served.model.to_owned()))]);
+        let resolved = row_deployment(&self.state, served.calls, &deployment, &request)
             .map_err(|error| self.failure(&error))?;
-        Ok(self.prepare(&deployment))
+        Ok(self.prepare(&resolved))
     }
 
     fn prepare(&self, deployment: &ChatDeployment) -> Shape {
@@ -87,6 +102,13 @@ impl ScheduledChat {
         data: &JsonMap,
         stream: bool,
     ) -> Result<QueueAnswer, ErrorClass> {
+        let router = self
+            .state
+            .shared
+            .router
+            .get()
+            .ok_or_else(|| self.failure(CommonProxyErrors::NoLlmRouter.as_str()))?;
+        let catalog = router.catalog_snapshot();
         let calls = request_calls(&self.state)
             .await
             .map_err(|error| self.failure(&error))?;
@@ -117,7 +139,12 @@ impl ScheduledChat {
             .map_err(|error| self.failure(&error))?;
         match outcome {
             MessagesOutcome::Message { body, hidden } => {
-                let shape = self.served_shape(&calls, &hidden)?;
+                let served = Served {
+                    calls: &calls,
+                    catalog: &catalog,
+                    model,
+                };
+                let shape = self.served_shape(&served, &hidden)?;
                 let mut object: JsonObject = converted(body)?;
                 reply::restore_fields(&mut object, shape);
                 Ok(QueueAnswer {

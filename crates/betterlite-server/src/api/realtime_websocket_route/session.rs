@@ -3,7 +3,7 @@ use super::provider::{Provider, RelayError};
 use super::resources::Resources;
 use super::socket::Client;
 use crate::app::inference::router_routing::realtime::request_calls;
-use crate::app::inference::router_routing::selection::{routed_row, row_deployment};
+use crate::app::inference::router_routing::selection::{DialCall, served};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::route_type::RouteType;
@@ -25,7 +25,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
-use betterlite_sdk::call_setup::RequestMap;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
@@ -38,6 +37,7 @@ struct RowTransport {
     api_base: Option<String>,
     api_version: Option<String>,
     timeout: Option<f64>,
+    realtime_protocol: Option<String>,
 }
 
 pub(super) struct Session {
@@ -179,14 +179,16 @@ impl Session {
             .and_then(JsonValue::as_str)
             .unwrap_or(&self.model);
         let calls = request_calls(server).await?;
-        let request: RequestMap = serde_json::from_value(JsonValue::Object(output.data.clone()))?;
-        let caller = Some(&self.resources.key);
-        let row = routed_row(server, &calls, target, &request, caller)
-            .await
-            .map_err(Box::new)?;
-        let deployment = row_deployment(&calls, &row.litellm_params, &row.model_info)?;
-        let transport = serde_json::from_value(serde_json::to_value(&row.litellm_params)?)?;
-        let params = self.parameters(&output.data, &deployment, &transport)?;
+        let dial = DialCall {
+            route_type: "_arealtime",
+            model: target,
+            data: &output.data,
+            caller: Some(&self.resources.key),
+        };
+        let picked = Box::pin(served(server, &calls, dial)).await?;
+        let deployment = &picked.deployment;
+        let transport = serde_json::from_value(serde_json::to_value(&picked.row.litellm_params)?)?;
+        let params = self.parameters(&output.data, deployment, &transport)?;
         let mut logged = output.logging.litellm_params.clone();
         let info = JsonObject::from([("id".to_owned(), Json::Text(deployment.model_id.clone()))]);
         logged.insert("model_info".to_owned(), Json::Object(info));
@@ -220,6 +222,7 @@ impl Session {
         }
         params.api_version.clone_from(&row.api_version);
         params.timeout = params.timeout.or(row.timeout);
+        params.realtime_protocol.clone_from(&row.realtime_protocol);
         params.user_api_key_dict = Some(serde_json::from_value(serde_json::to_value(
             &self.resources.key,
         )?)?);

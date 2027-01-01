@@ -44,14 +44,13 @@ use betterlite_provider::api::realtime_websocket_session::{
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
-use betterlite_sdk::call_wrapper::error::CallError;
-use betterlite_sdk::router_completion::types::RouterError;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::inference::router_routing::realtime::RequestCallsError;
+use crate::app::inference::router_routing::selection::SelectionError;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::server::logging_start::SuccessInputsError;
@@ -74,9 +73,7 @@ pub(super) enum RelayError {
     #[error(transparent)]
     Calls(#[from] RequestCallsError),
     #[error(transparent)]
-    Selection(#[from] Box<RouterError>),
-    #[error(transparent)]
-    Deployment(#[from] CallError),
+    Selection(#[from] SelectionError),
     #[error(transparent)]
     Data(#[from] serde_json::Error),
 }

@@ -153,10 +153,10 @@ fn stepped_prepared(
         .get("model")
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
-    // Let ChatRequest reject unsupported client controls; caching belongs to the response cache step, so it is dropped as an owned kwarg
+    // Let ChatRequest reject unsupported client controls; caching belongs to the response cache step, and a null control is acompletion's default, so both drop as owned kwargs
     let controls = REFUSED_KEYS
         .into_iter()
-        .filter(|key| *key != "caching" && client.contains_key(*key));
+        .filter(|key| *key != "caching" && client.get(*key).is_some_and(|value| !value.is_null()));
     let mut fields = provider_body(&client, &hooked.data, controls);
     fields.remove("api_version");
     let encoded = serde_json::to_vec(&fields).map_err(|error| internal(&error, call))?;

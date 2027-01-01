@@ -50,6 +50,8 @@ pub(crate) enum GatewayChatError {
     Convert(#[source] CallError),
     #[error("no model_list entry serves {model}")]
     NotFound { model: String },
+    #[error("the chat call's deployment did not resolve: {0}")]
+    Deployment(#[source] CallError),
     #[error("the chat call returned an answer of the other kind")]
     Mode,
     #[error(transparent)]
@@ -87,15 +89,19 @@ impl GatewayChatCompletion {
         mode: CallMode,
     ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
         let (request, overrides) = chat_request(&arguments.fields)?;
+        // the bridge always names a model; a call without one has nothing to route
+        if request.model.is_none() {
+            return Err(GatewayChatError::NotFound {
+                model: String::new(),
+            });
+        }
         let mut routed: RequestMap = converted(&arguments.fields)
             .map_err(|class| GatewayChatError::Convert(CallError::from(class)))?;
         routed_model_info(&mut routed);
-        let mut deployment = self.target.pick(&routed).map_err(|error| {
-            tracing::warn!(%error, "the chat call's deployment did not resolve");
-            GatewayChatError::NotFound {
-                model: request.model.clone().unwrap_or_default(),
-            }
-        })?;
+        let mut deployment = self
+            .target
+            .pick(&routed)
+            .map_err(GatewayChatError::Deployment)?;
         if let Some(api_base) = overrides.api_base
             && api_base != deployment.api_base
         {

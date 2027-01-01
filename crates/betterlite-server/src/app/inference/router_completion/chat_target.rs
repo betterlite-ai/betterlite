@@ -18,15 +18,20 @@ use betterlite_logging::logging_failure::FailureClock;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::router_completion::types::Deployment;
+use serde_json::Number;
 use tokio::task::JoinSet;
 
 use self::default_keys::ManagedContext;
 use self::picked_row::row_of;
+use super::identity::catalog::{installed_rows, selection};
 use super::identity::r#override;
+use super::identity::{STARTUP_INDEX, startup_ids};
 use super::{RouterPortError, RouterSeam, attempt_exit};
 use crate::app::inference::attempt_logging::AttemptLogging;
 // the fine-tuning executors still stamp their attempt through this path
@@ -222,6 +227,19 @@ impl ChatTarget {
         }
         Ok(picked)
     }
+}
+
+// TimedClients' marker for a row the router selected: its file position, or null when no startup row is its twin
+pub(crate) fn startup_marker(
+    config: &Config,
+    router: &ProxyRouter,
+    row: &Deployment,
+    request: &RequestMap,
+) -> (String, Json) {
+    let startup = installed_rows(config, &router.catalog_snapshot(), &startup_ids(config));
+    let index = selection(&startup, router, row, request);
+    let marker = index.map_or(Json::Null, |value| Json::Number(Number::from(value)));
+    (STARTUP_INDEX.to_owned(), marker)
 }
 
 fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {
