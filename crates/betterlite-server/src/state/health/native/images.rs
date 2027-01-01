@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_edit::{ImageEditCall as Edit, ImageEditFiles};
-use betterlite_core::operation::image_generation::{ImageGenerationCall, ImageRouteFailure};
+use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -20,9 +20,9 @@ use betterlite_server_ops::health_native_backend::seams::{
 };
 use secrecy::SecretString;
 
-use crate::api::image_routes::ImageCalls;
+use crate::api::image_routes::transport::RecordingClient;
 use crate::app::inference::completion_target::Client;
-use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::state::ServerState;
 
 use super::sdk::SdkProbes;
@@ -34,7 +34,7 @@ fn image_parts(
     server: &Arc<ServerState>,
     fields: &JsonObject,
     key: Option<&SecretString>,
-) -> Result<(ChatDeployment, Arc<ImageCalls>), HealthProbeError> {
+) -> Result<(ChatDeployment, RouterCalls), HealthProbeError> {
     let chat = server.chat_calls().map_err(unclassified)?;
     let client = Client::over_calls(server, chat);
     let deployment = client
@@ -47,7 +47,7 @@ fn image_parts(
         })
         .map_err(unclassified)?;
     let calls = router_calls(server).map_err(unclassified)?;
-    Ok((deployment, Arc::clone(&calls.images.provider.calls)))
+    Ok((deployment, calls))
 }
 
 fn image_reply(
@@ -60,18 +60,15 @@ fn image_reply(
 
 #[async_trait]
 impl ImageGenerationProbeCall for SdkProbes {
-    async fn generate(&self, mut call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let Some(Json::Text(prompt)) = call.parameters.shift_remove("prompt") else {
+    async fn generate(&self, call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
+        if text(&call.parameters, "prompt").is_none() {
             return Err(unclassified(field_error("prompt", "text")));
-        };
+        }
         let (deployment, calls) =
             image_parts(&self.server()?, &call.parameters, call.api_key.as_ref())?;
-        image_reply(
-            calls
-                .generate(deployment, &prompt, &call.parameters)
-                .await
-                .map(|response| response.body),
-        )
+        let provider = &calls.images.provider;
+        let client = RecordingClient::from(provider.calls.as_ref());
+        image_reply(Box::pin(provider.send(&deployment, &call.parameters, None, client)).await)
     }
 }
 
@@ -89,6 +86,9 @@ impl ImageEditProbeCall for SdkProbes {
             mask: None,
         };
         let response = calls
+            .images
+            .provider
+            .calls
             .edit(deployment, Some(call.prompt), files, &call.parameters)
             .await;
         image_reply(response.map(|result| result.body))

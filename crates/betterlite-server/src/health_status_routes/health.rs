@@ -69,8 +69,10 @@ pub(super) async fn health_endpoint(
     let Some(Extension(context)) = identity else {
         return HealthRouteError::Unauthenticated.into_response();
     };
-    if let Some(Extension(source)) = live {
-        source.refresh(&mut state);
+    if let Some(Extension(source)) = live
+        && let Err(error) = source.refresh(&mut state)
+    {
+        return HealthRouteError::from(error).into_response();
     }
     let query = decode_health_query(raw.as_deref());
     let start_time = state.clock.now();

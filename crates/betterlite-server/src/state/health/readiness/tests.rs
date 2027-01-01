@@ -51,10 +51,11 @@ async fn readiness_reports_valkey_index(#[case] answer: &str, #[case] valid: boo
         callbacks: Arc::new(Callbacks(Arc::clone(&state.shared.callbacks))),
         response_cache: Arc::clone(&state.shared.response_cache),
         redis_configured: false,
+        usage: Arc::clone(&state.shared.cache_reinit.usage),
         router: Arc::clone(&state.shared.router),
         sso: Arc::clone(&state.auth_context_sources.sso),
     };
-    assert!(sources.redis_configured());
+    assert!(!sources.redis_configured());
     let report = sources.cache_report().await.unwrap().unwrap();
     let CacheReport::Semantic {
         cache_type,
@@ -130,6 +131,7 @@ async fn readiness_observes_router_redis_attached_after_mount() {
         callbacks: Arc::new(Callbacks(Arc::clone(&state.shared.callbacks))),
         response_cache: Arc::clone(&state.shared.response_cache),
         redis_configured: true,
+        usage: Arc::clone(&state.shared.cache_reinit.usage),
         router: Arc::clone(&state.shared.router),
         sso: Arc::clone(&state.auth_context_sources.sso),
     };
@@ -139,7 +141,12 @@ async fn readiness_observes_router_redis_attached_after_mount() {
     assert!(install_router(&state, false));
     assert!(!sources.redis_configured());
     let fixture = RedisFixture::start().await.unwrap();
+    let client = redis_cache(&fixture).await;
+    *state.shared.cache_reinit.usage.lock().unwrap() = Some(Arc::clone(&client));
+    assert!(sources.redis_configured());
+    *state.shared.cache_reinit.usage.lock().unwrap() = None;
+    assert!(!sources.redis_configured());
     let router = state.shared.router.get().unwrap();
-    assert!(router.attach_redis(redis_cache(&fixture).await));
+    assert!(router.attach_redis(client));
     assert!(sources.redis_configured());
 }

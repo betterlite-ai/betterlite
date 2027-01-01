@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::health_readiness::callback_listing::{
     CallbackEntry, CallbackNameSource, CallbackNames, callback_name,
@@ -7,12 +7,10 @@ use crate::health_readiness::db_readiness::DbReadiness;
 use crate::health_readiness::readiness_details::{
     CacheReport, ReadinessSourceError, ReadinessSources,
 };
-use crate::health_readiness::readiness_routes::ReadinessState;
 use async_trait::async_trait;
 use betterlite_auth::auth_context_sources::sso::{
     SsoConfiguration, SsoRuntime, is_provider_configured,
 };
-use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
@@ -20,11 +18,14 @@ use betterlite_prometheus::collector_factory::collector::MetricValue;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::collector_registry::metric::sample::Sample;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_redis::redis_cache::RedisCache;
 use rust_decimal::prelude::ToPrimitive as _;
 use tracing::{Level, enabled};
 
 use crate::admission_control::in_flight::InFlightRequests;
-use crate::health_readiness::readiness_routes::{self, AdmissionCounter, AdmissionCounters};
+use crate::health_readiness::readiness_routes::{
+    AdmissionCounter, AdmissionCounters, ReadinessState, readiness_routes,
+};
 use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
@@ -53,6 +54,7 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
         callbacks: Arc::clone(&callbacks),
         response_cache: Arc::clone(&shared.response_cache),
         redis_configured: shared.redis.usage.is_some(),
+        usage: Arc::clone(&shared.cache_reinit.usage),
         router: Arc::clone(&shared.router),
         sso: Arc::clone(&server.auth_context_sources.sso),
     };
@@ -130,6 +132,7 @@ struct Sources {
     callbacks: Arc<Callbacks>,
     response_cache: Arc<ResponseCacheSlot>,
     redis_configured: bool,
+    usage: Arc<Mutex<Option<Arc<RedisCache>>>>,
     router: Arc<RouterHandle>,
     sso: Arc<SsoConfiguration>,
 }
@@ -168,14 +171,11 @@ impl ReadinessSources for Sources {
                 .router
                 .get()
                 .is_some_and(|router| router.redis_cache().is_some())
-            || self.response_cache.get().is_some_and(|cache| {
-                matches!(
-                    cache.cache_type,
-                    LiteLlmCacheType::Redis
-                        | LiteLlmCacheType::RedisSemantic
-                        | LiteLlmCacheType::ValkeySemantic
-                )
-            })
+            || self
+                .usage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
     }
 
     fn sso_provider_ready(&self) -> bool {

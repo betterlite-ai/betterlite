@@ -165,18 +165,13 @@ impl LiveHealth {
     }
 
     // Pin visibility, target resolution and dependency probes to the same request snapshot.
-    pub(super) fn refresh(&self, state: &mut HealthStatusState) {
+    pub(super) fn refresh(&self, state: &mut HealthStatusState) -> Result<(), LookupFailure> {
         let Some(router) = self.router.get() else {
-            return;
+            return Ok(());
         };
         let snapshot = router.catalog_snapshot();
         let indexes = router.indexes_snapshot();
         state.cycle.models = Arc::clone(&router.lookup.model_cost.load().catalog);
-        let mut rows = snapshot.models.clone();
-        for row in &mut rows {
-            self.identify(row);
-        }
-        state.deployments = Some(Arc::new(rows));
         let catalog = CycleCatalog {
             handle: Arc::new(CatalogHandle::new(snapshot)),
             aliases: Arc::new(indexes.aliases.clone()),
@@ -184,10 +179,17 @@ impl LiveHealth {
             inferred_provider: Arc::new(move |model: &str| (router.inferred)(model)),
         };
         state.cycle.catalog = Some(catalog.clone());
-        state.router = Some(Arc::new(Snapshot {
+        let view = Snapshot {
             catalog,
             access: AccessGroups::default(),
-        }));
+        };
+        let mut rows = view.get_model_list(None, None)?;
+        for row in &mut rows {
+            self.identify(row);
+        }
+        state.deployments = Some(Arc::new(rows));
+        state.router = Some(Arc::new(view));
+        Ok(())
     }
 }
 

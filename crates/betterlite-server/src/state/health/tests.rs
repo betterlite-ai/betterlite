@@ -514,20 +514,24 @@ async fn readiness_reports_stalls_from_the_serving_key_reader() {
     fixture.close().await;
 }
 
+#[rstest]
+#[case::concrete("deployed")]
+#[case::alias("nick")]
+#[case::routing_group("pool")]
 #[tokio::test]
-async fn background_health_uses_the_slot_cache_and_the_current_catalog() {
+async fn background_health_uses_the_slot_cache_and_the_current_catalog(#[case] name: &str) {
     use crate::health_cycle::endpoints::HealthCheckResult;
     use betterlite_models::decisions::Json;
     use betterlite_models::model_registration::JsonObject;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings:\n  master_key: sk-health-master\n  background_health_checks: true\nmodel_list:\n  - model_name: deployed\n    litellm_params:\n      model: openai/gpt-4o-mini\n    model_info:\n      id: latest-id\n")
+    .load("general_settings:\n  master_key: sk-health-master\n  background_health_checks: true\nmodel_list:\n  - model_name: deployed\n    litellm_params:\n      model: openai/gpt-4o-mini\n    model_info:\n      id: latest-id\nrouter_settings:\n  model_group_alias: {nick: deployed}\n  routing_groups:\n    - group_name: pool\n      models: [deployed]\n      routing_strategy: simple-shuffle\n")
     .unwrap();
     let state = state_for(&config);
     let application = router(Arc::clone(&state), axum::Router::new(), axum::Router::new());
     assert!(install_router(&state, false));
-    let path = "/health?model=deployed";
+    let path = &format!("/health?model={name}");
     let empty = services::get_health(application.clone(), path).await;
     assert_eq!(empty.status(), StatusCode::SERVICE_UNAVAILABLE);
     let mut result = HealthCheckResult::default();

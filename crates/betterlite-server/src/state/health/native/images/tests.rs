@@ -45,4 +45,12 @@ async fn generation_sends_the_health_prompt_to_the_provider() {
     let request = upstream.finish().unwrap();
     assert_eq!(request.line, "POST /v1/images/generations HTTP/1.1");
     assert!(request.body.contains("health prompt"));
+    assert!(
+        request
+            .head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fixture-key")
+    );
+    assert!(!request.body.contains("fixture-key"));
+    assert!(!request.body.contains("api_base"));
 }
