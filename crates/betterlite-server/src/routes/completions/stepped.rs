@@ -15,18 +15,16 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::completion_chat_bridge::openai as openai_text;
 use betterlite_openai::completion_chat_bridge::overrides;
-use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
+use betterlite_openai::completion_chat_bridge::reasoning::Capabilities;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
-use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
-use betterlite_provider::operation::{ChatOperation, OperationError, OperationRequest};
+use betterlite_provider::operation::ChatOperation;
 use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Adapter as _;
 use betterlite_provider::provider::Provider;
-use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
@@ -36,8 +34,9 @@ use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::provider_fields::provider_body;
 use crate::server::chat_setup::provider_call::{chat_error, posted_error};
-use crate::utility_routes::metadata::MetadataState;
 
+use self::header_order::encode_fields;
+use self::openai_operation::openai_operation;
 use super::bridge::{MISMATCHED, chat_bridge};
 use super::cached::cached_call;
 use super::error::{chat_call_failure, chat_reply, internal_failure, render, request_failure};
@@ -115,7 +114,7 @@ async fn routed_completion(
     let drop_params = deployment.global_drop_params || call_drop;
     // Intake controls travel with the request but are outside the text endpoint's parameter list.
     let intake = ["ttl", "drop_params"].map(|key| fields.remove_entry(key));
-    let encoded = match header_order::encode_fields(request.body, fields) {
+    let encoded = match encode_fields(request.body, fields) {
         Ok(encoded) => encoded,
         Err(error) => return internal_failure(&error.to_string(), &call_id, include),
     };
@@ -230,9 +229,10 @@ async fn prepare(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, TextCompletionFailure> {
     let failure = |error| chat_call_failure(chat_error(error), calls, &call.deployment);
+    let input = call_input(calls, call)?;
     let mut chat = Box::new(ChatOperation {
         model: deployment.model.clone(),
-        request: merged_request(&call.deployment, &call_input(calls, call)?),
+        request: merged_request(&call.deployment, &input),
         control: ControlOptions::default(),
     });
     if let Provider::Azure(adapter) = provider {
@@ -265,38 +265,6 @@ async fn prepare(
     Ok(prepared)
 }
 
-async fn openai_operation(
-    calls: &CompletionCalls,
-    call: &TextCompletionCallInput<'_>,
-    mode: &ChatCallMode,
-    mut chat: Box<ChatOperation>,
-    paths: &[String],
-) -> Result<OperationRequest, OperationError> {
-    let request = &mut chat.request;
-    let text = request.text_headers.take();
-    let live = calls.execution.model_cost.load();
-    let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
-    let flags = Capabilities::live(&live, &calls.catalog_keys);
-    let config = Reasoning::for_model(&chat.model, flags, Some(&sets));
-    let metadata = MetadataState::build(&calls.state.config, &live, None);
-    let params = ChatParams {
-        resolution: &metadata.resolution(),
-        cost_map: &metadata.cost_map,
-    };
-    openai_text::prepare(request, &call.deployment, &config, paths, |hint| {
-        params.supported_with_catalog(&chat.model, Some("openai"), hint, &config.catalog)
-    })
-    .await
-    .map_err(|source| OperationError::Parameters { source })?;
-    request.text_headers = text;
-    if call.request.stream.is_none() {
-        let marker = TEXT_COMPLETION_STREAM_ABSENT.to_owned();
-        request.passthrough.insert(marker, JsonValue::Bool(true));
-    }
-    Ok(match mode {
-        ChatCallMode::Buffered => OperationRequest::Chat(chat),
-        ChatCallMode::Streamed => OperationRequest::Stream(chat),
-    })
-}
 mod header_order;
+mod openai_operation;
 mod tests;
