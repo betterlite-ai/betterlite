@@ -513,3 +513,38 @@ async fn a_full_realtime_queue_rejects_the_second_work() {
     let shutdown = worker.stop().await;
     assert_eq!(shutdown.completed, 1);
 }
+
+#[tokio::test]
+async fn state_back_after_dispatch() {
+    let harness = harness();
+    let (entrance, release) = harness.recorder.hold_success();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(harness.object.dispatch_success_handlers(&messages()));
+    entrance.await.unwrap();
+    assert!(harness.object.take_state().is_none());
+    harness
+        .object
+        .record_model_call_detail("pending", Json::Bool(true));
+    release.send(()).unwrap();
+    tasks.join_next().await.unwrap().unwrap();
+    let returned = harness.object.take_state().unwrap();
+    assert_eq!(
+        returned.model_call_details.get("pending"),
+        Some(&Json::Bool(true))
+    );
+    assert!(harness.object.take_state().is_none());
+}
+
+#[tokio::test]
+async fn state_back_drains_writes() {
+    let object = harness().object;
+    let state = take_state(&object).unwrap();
+    object.record_model_call_detail("late", Json::Bool(false));
+    object.record_model_call_detail("late", Json::Bool(true));
+    object.inner.slot.lock().unwrap().state = Some(state);
+    let returned = object.take_state().unwrap();
+    assert_eq!(
+        returned.model_call_details.get("late"),
+        Some(&Json::Bool(true))
+    );
+}

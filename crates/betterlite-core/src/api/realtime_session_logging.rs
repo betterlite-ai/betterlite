@@ -87,6 +87,18 @@ impl RealtimeLoggingObject {
         }
     }
 
+    #[must_use]
+    pub fn take_state(&self) -> Option<LoggingState> {
+        let mut held = self
+            .inner
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut logging = held.state.take()?.logging;
+        held.apply_writes(&mut logging);
+        Some(logging)
+    }
+
     // proxy_server.py reads both logged keys after the session, before the queued work may have run.
     #[must_use]
     pub fn detail(&self, key: &str) -> Option<Json> {
