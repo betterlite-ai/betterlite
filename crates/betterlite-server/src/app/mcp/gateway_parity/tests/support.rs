@@ -26,7 +26,6 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{RoleServer, ServerHandler};
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -56,23 +55,13 @@ struct Envelope {
     method: Option<String>,
 }
 
-// the upstream peer: it records every request and holds each tools/call until the test releases it
+// the upstream peer, which records every request it receives
+#[derive(Default)]
 pub(super) struct Upstream {
     pub(super) seen: Mutex<Vec<Seen>>,
-    pub(super) entered: Notify,
-    pub(super) release: Semaphore,
 }
 
 impl Upstream {
-    pub(super) fn open(held: bool) -> Arc<Self> {
-        let permits = if held { 0 } else { Semaphore::MAX_PERMITS };
-        Arc::new(Self {
-            seen: Mutex::new(Vec::new()),
-            entered: Notify::new(),
-            release: Semaphore::new(permits),
-        })
-    }
-
     pub(super) fn bodies(&self, method: &str) -> Vec<String> {
         let seen = self.seen.lock().unwrap();
         seen.iter()
@@ -82,8 +71,8 @@ impl Upstream {
     }
 }
 
-#[derive(Clone)]
-struct Catalog(Arc<Upstream>);
+#[derive(Clone, Copy)]
+struct Catalog;
 
 impl ServerHandler for Catalog {
     fn get_info(&self) -> ServerConfig {
@@ -106,8 +95,6 @@ impl ServerHandler for Catalog {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        self.0.entered.notify_one();
-        let _permit = self.0.release.acquire().await.unwrap();
         let text = request
             .arguments
             .as_ref()
@@ -148,9 +135,8 @@ pub(super) async fn serve_upstream(
 ) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let peer = Arc::clone(upstream);
     let service: StreamableHttpService<Catalog, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok(Catalog(Arc::clone(&peer))),
+        || Ok(Catalog),
         Arc::default(),
         StreamableHttpServerConfig::default(),
     );
@@ -215,11 +201,7 @@ impl Booted {
     pub(super) async fn warmed(&self) {
         let registry = &self.state.shared.mcp_registry;
         timeout(PATIENCE, async {
-            loop {
-                let owner = registry.owners.read().unwrap().mapping.get("echo").cloned();
-                if owner.as_deref() == Some("alpha") {
-                    break;
-                }
+            while !registry.owners.read().unwrap().mapping.contains_key("echo") {
                 yield_now().await;
             }
         })
@@ -263,23 +245,6 @@ pub(super) async fn send(app: &Router, request: Request<Body>) -> Reply {
         }
     };
     timeout(PATIENCE, exchange).await.unwrap()
-}
-
-// initialize and notifications/initialized, so later POSTs ride one stateful session
-pub(super) async fn open_session(app: &Router) -> String {
-    let opened = send(app, mcp_post("/mcp/").body(Body::from(INITIALIZE)).unwrap()).await;
-    assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
-    let session = opened.headers["mcp-session-id"]
-        .to_str()
-        .unwrap()
-        .to_owned();
-    let initialized = mcp_post("/mcp/")
-        .header("mcp-session-id", &session)
-        .body(Body::from(INITIALIZED))
-        .unwrap();
-    let ready = send(app, initialized).await;
-    assert_eq!(ready.status, StatusCode::ACCEPTED, "{}", ready.body);
-    session
 }
 
 // reads the event stream until its text holds the needle, keeping everything read so far
