@@ -12,6 +12,7 @@ use super::{CallExecutors, RouterCallsError, chat_target};
 use crate::api::responses_routes::attempt::{self, Answer};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterSeam;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
@@ -48,7 +49,10 @@ impl GenericCallExecutor for Create {
             .upgrade()
             .ok_or_else(|| plain_error("Responses server stopped"))?;
         let args = &request.args;
-        let deployment = self.target.pick(args).map_err(|error| error.class)?;
+        let picked = attempt_deployment(&self.target, args.clone(), AttemptCall::Responses).await;
+        let deployment = picked
+            .and_then(|(ready, arguments)| ready.pick(&arguments))
+            .map_err(|error| error.class)?;
         let model = deployment.litellm_model.clone();
         let (answer, mut hidden) = Box::pin(attempt::create(server, deployment, &request)).await?;
         let end = (self.clock)().fixed_offset();

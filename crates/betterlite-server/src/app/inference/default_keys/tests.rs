@@ -448,7 +448,11 @@ async fn default_key_bridge_sees_managed_base(
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
-async fn pick(state: &ServerState, mut request: RequestMap) -> ChatDeployment {
+async fn pick(
+    state: &ServerState,
+    mut request: RequestMap,
+    call: AttemptCall<'_>,
+) -> ChatDeployment {
     let calls = state.chat_calls().unwrap();
     let picker = ChatTarget {
         client: Arc::new(Client::over_calls(state, calls)),
@@ -462,9 +466,7 @@ async fn pick(state: &ServerState, mut request: RequestMap) -> ChatDeployment {
     };
     let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
     request.insert("model_info".to_owned(), info);
-    let (ready, arguments) = attempt_deployment(&picker, request, AttemptCall::Completion)
-        .await
-        .unwrap();
+    let (ready, arguments) = attempt_deployment(&picker, request, call).await.unwrap();
     ready.pick(&arguments).unwrap()
 }
 
@@ -476,7 +478,8 @@ async fn default_key_xai_override_uses_merged_oauth(#[case] given: bool) {
     let params = format!("model: openai/gpt-4o, use_xai_oauth: {}", !given);
     let state = server(&params, &[]);
     let fields = format!(r#""custom_llm_provider":"xai","use_xai_oauth":{given},"#);
-    let picked = pick(&state, attempt("openai/gpt-4o", &fields)).await;
+    let request = attempt("openai/gpt-4o", &fields);
+    let picked = pick(&state, request, AttemptCall::Completion).await;
     assert_eq!(Provider::slug(&picked), "xai");
     assert!(picked.api_key.is_none());
     assert_eq!(picked.use_xai_oauth, given);
@@ -501,7 +504,8 @@ async fn default_key_picked_provider_and_redaction(
         ("GROQ_API_KEY", "managed-key"),
     ];
     let reader = install(&state, Some(reads), &answers);
-    let picked = pick(&state, chat_params(&state.config, 0).unwrap()).await;
+    let request = chat_params(&state.config, 0).unwrap();
+    let picked = pick(&state, request, AttemptCall::Completion).await;
     assert_eq!(Provider::slug(&picked), slug);
     Provider::from_deployment(&picked, &state.azure_runtime.composition).unwrap();
     let key = picked.api_key.as_ref().unwrap();
@@ -512,4 +516,30 @@ async fn default_key_picked_provider_and_redaction(
     assert!(!debug.contains("password"));
     assert!(!debug.contains("query-token"));
     assert!(!debug.contains("managed-key"));
+}
+
+const ORGANIZATION: &str = "OPENAI_ORGANIZATION";
+
+#[rstest]
+#[case::responses(AttemptCall::Responses, None, &["OPENAI_API_KEY"])]
+#[case::chat_chain(AttemptCall::Completion, Some("managed-org"), &["OPENAI_API_KEY", ORGANIZATION])]
+#[tokio::test]
+async fn default_key_responses_withholds_the_organization(
+    #[case] call: AttemptCall<'static>,
+    #[case] organization: Option<&str>,
+    #[case] reads: &[&str],
+) {
+    let state = server("model: openai/gpt-4o", &[]);
+    let answers = [
+        ("OPENAI_API_KEY", "managed-key"),
+        (ORGANIZATION, "managed-org"),
+    ];
+    let reader = install(&state, Some(&["OPENAI_API_KEY", ORGANIZATION]), &answers);
+    let picked = pick(&state, attempt("openai/gpt-4o", ""), call).await;
+    let key = picked.api_key.as_ref().unwrap();
+    assert_eq!(key.expose_secret(), "managed-key");
+    assert_eq!(picked.organization.as_deref(), organization);
+    let mut recorded = reader.reads.lock().unwrap().clone();
+    recorded.sort_unstable();
+    assert_eq!(recorded, reads);
 }
