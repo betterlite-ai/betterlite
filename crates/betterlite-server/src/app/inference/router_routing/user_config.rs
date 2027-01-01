@@ -19,7 +19,7 @@ use super::audio::Audio;
 use super::completion::completion_outcome;
 use super::failure::{class_failure, generic_failure, router_failure};
 use super::single::user_call::user_single;
-use super::{RouterRouting, RouterTarget, table_call_type};
+use super::{RouterRouting, RouterTarget};
 use crate::api::image_routes::provider::GENERATE;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
@@ -131,20 +131,17 @@ impl UserConfigRouter {
 
     // the Router method each route type calls, on the user router's own calls
     fn target(&self, route_type: &str, calls: &RouterCalls) -> RouterTarget {
-        let single = Arc::clone(&calls.single);
         match route_type {
-            GENERATE => RouterTarget::Generation(single, Arc::clone(&calls.completion.settings)),
-            SPEECH | TRANSCRIPTION => {
-                let caller = self.caller.clone();
-                RouterTarget::Audio(Audio { single, caller })
-            }
-            _ => table_call_type(route_type).map_or_else(
-                || RouterTarget::Generic(Arc::clone(&calls.generic)),
-                |call_type| RouterTarget::Table {
-                    call_type,
-                    call_types: Arc::clone(&calls.call_types),
-                },
+            GENERATE => RouterTarget::Generation(
+                Arc::clone(&calls.single),
+                Arc::clone(&calls.completion.settings),
             ),
+            SPEECH | TRANSCRIPTION => RouterTarget::Audio(Audio {
+                single: Arc::clone(&calls.single),
+                caller: self.caller.clone(),
+            }),
+            _ => RouterTarget::table(route_type, calls)
+                .unwrap_or_else(|| RouterTarget::Generic(Arc::clone(&calls.generic))),
         }
     }
 

@@ -12,7 +12,8 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
 use super::audio::Audio;
 use super::failure::{class_failure, generic_failure};
-use super::{A2A_PREFIX, RouterRouting, images, responses, routed};
+use super::{A2A_PREFIX, RouterRouting, images, responses, routed, table_call_type};
+use crate::app::inference::router_calls::RouterCalls;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 
@@ -24,6 +25,16 @@ pub(super) enum RouterTarget {
         call_type: &'static str,
         call_types: Arc<RouterCallTypes>,
     },
+}
+
+impl RouterTarget {
+    pub(super) fn table(route_type: &str, calls: &RouterCalls) -> Option<Self> {
+        let call_type = table_call_type(route_type)?;
+        Some(Self::Table {
+            call_type,
+            call_types: Arc::clone(&calls.call_types),
+        })
+    }
 }
 
 impl RouterRouting {
