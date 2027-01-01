@@ -69,6 +69,7 @@ async fn own_log_a_direct_rerank_logs_once_with_the_call_id() {
 // the same rerank twice with the local cache on: the miss logs once with its input, model, timing and deployment, the hit logs on its own id at no cost
 #[rstest]
 #[case::direct(false, "cohere/rerank-english-v3.0", "cohere", None)]
+#[case::unprefixed(false, "rerank-english-v3.0", "cohere", None)]
 #[case::routed(true, "hosted_vllm/test-rerank", "hosted_vllm", Some("rank-one"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
@@ -86,8 +87,14 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
             r#"{"model":"rank","query":"q","documents":["a","b"]}"#.to_owned(),
         )
     } else {
+        // a bare model names its provider in the body, and the hit logs the provider get_llm_provider reads from it
+        let named = if model.contains('/') {
+            ""
+        } else {
+            r#","custom_llm_provider":"cohere""#
+        };
         let direct = format!(
-            r#"{{"model":"cohere/rerank-english-v3.0","query":"q","documents":["a","b"],"api_key":"sk-test","api_base":"{base}"}}"#
+            r#"{{"model":"{model}","query":"q","documents":["a","b"],"api_key":"sk-test","api_base":"{base}"{named}}}"#
         );
         (server("model_list: []\n"), direct)
     };
@@ -132,4 +139,23 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
     // the cache read stands in for the provider call, so the hit's overhead is its window less that read
     assert!(hit.overhead);
     assert!(logged.failures().is_empty());
+}
+
+// get_api_base reads the call's own deepinfra/ model, so the base DEEPINFRA_API_BASE names is stamped with no api_base in the call
+#[tokio::test]
+async fn own_log_a_deepinfra_rerank_stamps_the_base_its_environment_names() {
+    let reply_body = r#"{"request_id":"rerank-fixture","scores":[0.75,0.25],"input_tokens":3}"#;
+    let upstream = serve(reply("200 OK", &HEADERS, reply_body), Duration::ZERO).unwrap();
+    let served_base = format!("http://{}", upstream.address);
+    let source = format!(
+        "environment_variables:\n  DEEPINFRA_API_BASE: {served_base}\n  DEEPINFRA_API_KEY: sk-test\nmodel_list: []\n"
+    );
+    let state = server(&source);
+    let app = routes(&state, None).layer(Extension(master_caller()));
+    let body = r#"{"model":"deepinfra/rerank-model","query":"q","documents":["a","b"]}"#;
+    let exchange = exchanged(app, request(PATH, body, Some(CALL_ID)), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let stamped = exchange.headers.get("x-litellm-model-api-base");
+    let api_base = stamped.map(|value| value.to_str().unwrap());
+    assert_eq!(api_base, Some(served_base.as_str()));
 }

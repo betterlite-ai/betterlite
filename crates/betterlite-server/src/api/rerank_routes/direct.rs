@@ -28,7 +28,6 @@ use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
 use tokio::sync::OnceCell;
 
-use self::served::looked_up;
 use crate::api::rerank_routes::cached::store_rerank;
 use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
@@ -68,6 +67,13 @@ impl DirectRerank {
         let config = &state.config;
         let provider = &config.sections.embedding_provider_settings;
         let environment = environment(state);
+        // get_llm_provider reads the provider's base from the environment, the config's variables included
+        let api_base = RuntimeApiBase {
+            tables: CatalogTables {
+                environment: environment.clone(),
+                ..CatalogTables::new(Arc::clone(&state.shared.model_cost))
+            },
+        };
         Self {
             server: Arc::clone(state),
             settings: RerankSettings {
@@ -90,9 +96,7 @@ impl DirectRerank {
             clock: Arc::new(Runtime {
                 start: Instant::now(),
             }),
-            api_base: RuntimeApiBase {
-                tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
-            },
+            api_base,
         }
     }
 }
@@ -131,10 +135,12 @@ impl DirectRerank {
         // the kwargs @client sees: query, documents and the other named arguments beside the rest
         let (model, mut request) = router_request(args.clone());
         request.insert("model".to_owned(), Json::Text(model.clone()));
-        let (call, opened_state) = self.opened(&model, &request).await?;
+        let (mut call, opened_state) = self.opened(&model, &request).await?;
         let lent = OwnCallLogging::handle(opened_state);
         if let Some(lookup) = cache.as_deref_mut()
-            && let Some(mut response) = looked_up(lookup, handed.unwrap_or(&lent)).await
+            && let Some(mut response) = self
+                .looked_up(lookup, handed.unwrap_or(&lent), &mut call)
+                .await
         {
             self.served(call, lent, &mut response, handed).await?;
             return Ok(response);

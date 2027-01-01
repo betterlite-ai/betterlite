@@ -6,7 +6,7 @@ use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_models::resolution::{ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_setup::RequestMap;
@@ -79,14 +79,12 @@ pub(crate) fn hit_response(
     Some(response)
 }
 
-// set_hidden_params: get_llm_provider strips the provider first, so get_api_base reads the bare model
-pub(crate) fn stamp_deployment(
-    response: &mut RerankResponse,
+// get_llm_provider over the call's model, provider and api_base: the caching handler's hit reads this identity
+pub(crate) fn resolved(
     lookup: &RuntimeApiBase,
     model: &str,
     request: &RequestMap,
-) {
-    let hidden = &mut response.hidden_params;
+) -> Option<ResolvedModel> {
     let provider = ResolutionRequest {
         model,
         custom_llm_provider: request.get("custom_llm_provider").and_then(as_text),
@@ -94,11 +92,18 @@ pub(crate) fn stamp_deployment(
         api_key: None,
     };
     let snapshot = lookup.tables.model_cost.load();
-    let bare = resolve(&provider, &lookup.tables.context(&snapshot));
-    if let Some(api_base) = bare
-        .ok()
-        .and_then(|found| lookup.api_base(&found.model, request))
-    {
+    resolve(&provider, &lookup.tables.context(&snapshot)).ok()
+}
+
+// set_hidden_params: get_api_base over the model the answer came from, the call's own on a provider answer
+pub(crate) fn stamp_deployment(
+    response: &mut RerankResponse,
+    lookup: &RuntimeApiBase,
+    model: &str,
+    request: &RequestMap,
+) {
+    let hidden = &mut response.hidden_params;
+    if let Some(api_base) = lookup.api_base(model, request) {
         hidden.insert("api_base".to_owned(), Json::Text(api_base));
     }
     if let Some(Json::Object(info)) = request.get("model_info")
