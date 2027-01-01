@@ -33,6 +33,7 @@ async fn the_hooks_pins_reach_the_moderation_call() {
     // record_pre_routing_selection stamps only a metadata bucket the caller sent
     let mut request = RequestMap::from([
         (String::from("model"), text("chat")),
+        (String::from("input"), text("is this allowed?")),
         (String::from("metadata"), Json::Object(JsonObject::new())),
         (
             String::from("max_completion_tokens"),
@@ -46,6 +47,8 @@ async fn the_hooks_pins_reach_the_moderation_call() {
         Some(&Json::Number(Number::from(64_u8)))
     );
     assert_eq!(request.get("max_completion_tokens"), None);
+    assert_eq!(request.get("max_output_tokens"), None);
+    assert_eq!(request.get("input"), Some(&text("is this allowed?")));
     let Some(Json::Object(metadata)) = request.get("metadata") else {
         panic!("the selection must stamp the request's metadata");
     };

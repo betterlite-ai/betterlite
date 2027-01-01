@@ -114,7 +114,10 @@ impl Moderation for ModerationAdapter {
     }
     // _pass_through_moderation_endpoint_factory lends kwargs to async_get_available_deployment, so the hook's writes reach the call
     async fn select(&self, model: &str, request: &RequestMap) -> Result<Deployment, GenericError> {
-        let selection = Selection(model, &Json::Null, None, request, None, None);
+        // the factory hands async_get_available_deployment no input, so the moderation text never makes a responses call
+        let mut lent = request.clone();
+        lent.shift_remove("input");
+        let selection = Selection(model, &Json::Null, None, &lent, None, None);
         let picked = self
             .parts
             .routing
