@@ -1,5 +1,6 @@
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object};
 use betterlite_openai::request::{EmbeddingRow, passthrough_headers};
@@ -10,6 +11,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::azure_dispatch::{
     call_environment::PrepareWithSecrets as _, embedding::prepare_with_deployment,
 };
+use crate::compatible_embedding_call::credentials;
 use crate::operation::embedding::{EXCLUDED, Supported, checked_request};
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::body::authorization_value;
@@ -19,7 +21,7 @@ use crate::prepared::body::headers::{deployment_source_headers, insert_headers, 
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::{Adapter as _, Provider};
-use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared};
+use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared, embedding::filter_extras};
 
 use super::call::Composition;
 use super::error::OpenAiProviderError;
@@ -182,6 +184,13 @@ impl Transport {
         if let Provider::Azure(adapter) = provider {
             return prepare_with_deployment(adapter, operation, deployment, self).await;
         }
+        // Gateway rows use an empty base for absence, so the OpenAI URL is always intentional here.
+        if let Provider::Compatible(adapter) = provider
+            && adapter.provider == ProviderId::OpenaiLike
+        {
+            credentials::stage(deployment).await?;
+            return provider.prepare(operation, deployment, catalog);
+        }
         let prepared = provider
             .prepare_with_secrets(operation, deployment, catalog)
             .await?;
@@ -235,9 +244,12 @@ pub fn checked_input(
     if Supported::should_check(slug, &deployment.model, bypasses_adapter) {
         return checked_request(&request, slug, deployment);
     }
+    if request.passthrough.is_empty() || SelfHosted::from_slug(slug).is_none() {
+        return Ok(request);
+    }
+    filter_extras(&mut request, slug)?;
     // Validate only free-text formats here because the self-hosted adapter checks typed parameters.
-    if request.passthrough.contains_key("encoding_format") && SelfHosted::from_slug(slug).is_some()
-    {
+    if request.passthrough.contains_key("encoding_format") {
         let mut format = request.clone();
         format.dimensions = None;
         format.user = None;

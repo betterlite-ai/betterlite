@@ -1,16 +1,22 @@
 use std::collections::BTreeMap;
 
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::names::OPENAI_EMBEDDING_PARAMS;
+use betterlite_context::non_default_params::pre_process::{
+    PreProcessRequest, base_pre_process_params,
+};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json as DecisionsJson;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::compatible_embedding::Mode;
-use betterlite_openai::embedding::EmbeddingInput;
+use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest as GatewayRequest};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use crate::compatible_embedding_call::{SharedEmbedding, send_shared};
 use crate::operation::OperationError;
+use crate::prepared::body::convert;
 use crate::prepared::{Upstream, deployment::Deployment};
 
 use super::call::{EmbeddingCall, EmbeddingProvider, EmbeddingRequest, OllamaRequest};
@@ -25,6 +31,25 @@ const XINFERENCE_DEFAULT_API_BASE: &str = "http://127.0.0.1:9997/v1";
 const XINFERENCE_DEFAULT_KEY: &str = "stub-xinference-key";
 
 type Request = Result<EmbeddingRequest, DispatchError>;
+
+// The adapter copies its extras into the named arguments, where provider filtering no longer applies.
+pub(crate) fn filter_extras(
+    request: &mut GatewayRequest,
+    slug: &str,
+) -> Result<(), OperationError> {
+    let options = PreProcessRequest {
+        passed_params: &Params::new(),
+        special_params: &convert(&request.passthrough)?,
+        custom_llm_provider: slug,
+        additional_drop_params: &[],
+        provider_config: None,
+    };
+    let filtered = base_pre_process_params(&options, OPENAI_EMBEDDING_PARAMS, &["input"]);
+    request
+        .passthrough
+        .retain(|name, _| filtered.passed_params.contains_key(name));
+    Ok(())
+}
 
 // main.py's embedding arms: five resolve base and key, llamafile/lm_studio go through B1440; the skip keeps the exhaustive no-op arm within clippy's 40-line limit
 #[rustfmt::skip]
