@@ -1,4 +1,7 @@
+use super::{McpState, McpUpstream, ServerState};
 use crate::app::mcp::upstream::listing::Listing;
+use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
+use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::faults::list_outcomes::ListCarrier;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
@@ -8,11 +11,13 @@ use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_server_mcp::mcp::tool_listing::{ListingRequest, error::ListingError};
+use betterlite_server_mcp::mcp::upstream_discovery::{Discovery, Lists, client::LiveClients};
 use betterlite_server_ops::server_registries::mcp::{
     McpRegistry,
     ports::{BoxedToolLister, ListedTools},
 };
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
+use tokio_util::task::LocalPoolHandle;
 
 struct Lister(Weak<Listing>);
 impl BoxedToolLister for Lister {
@@ -86,4 +91,33 @@ pub(super) fn start_discovery(registry: &McpRegistry) {
         warned_capturing: &parts.warned_capturing,
     }
     .initialize_tool_owners();
+}
+
+pub(super) fn shared_discovery(
+    mcp: &McpState,
+    state: &ServerState,
+    upstream: &McpUpstream,
+) -> Option<Arc<Discovery<LiveClients>>> {
+    // The REST mount and model calls must share one local worker and discovery cache.
+    let mut slot = mcp.discovery.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(active) = slot.as_ref() {
+        return Some(Arc::clone(active));
+    }
+    let lists = Lists::new(&state.config.sections.mcp_discovery, Arc::new(TokioClock)).ok()?;
+    let registry = &mcp.core.registry;
+    let clients = LiveClients {
+        upstream: Arc::clone(&upstream.clients),
+        runtime: Arc::clone(&upstream.runtime),
+        tasks: registry.parts.tasks.clone(),
+        shutdown: mcp.core.health_sources.cancel.clone(),
+        resources: ResourceSettings {
+            listing_timeout: upstream.listing.timeout,
+        },
+        local: LocalPoolHandle::new(1),
+    };
+    Some(Arc::clone(slot.insert(Arc::new(Discovery {
+        clients,
+        lists,
+        prefixes: registry.prefixes.clone(),
+    }))))
 }

@@ -11,6 +11,7 @@ use streaming::render::render_stream;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
@@ -24,6 +25,7 @@ use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::completion_call::error::CompletionCallError;
 use betterlite_tokenizer::count::Counter;
@@ -47,7 +49,7 @@ use self::cached::store_answer;
 use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
 use self::failed_call::call_failed;
 use self::failure::{dispatch_failure, not_found_failure};
-use self::intake::{bare_prepared, routed_deployment};
+use self::intake::{bare_prepared, startup_row};
 use self::stepped::{StepRequest, stepped_chat};
 
 pub(crate) fn chat_routes_with_call_id(
@@ -195,7 +197,7 @@ async fn chat_completion(
     };
     let prepared = bare_prepared(&caller, request, &body);
     let model = path_model.or_else(|| prepared.request.model.clone());
-    let (deployment, slot) = match routed_deployment(&state, model.as_deref(), &caller).await {
+    let (deployment, slot) = match startup_row(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(error) => return not_found_failure(&call, &error),
     };
@@ -219,6 +221,7 @@ pub(crate) struct Stepped {
     pub(crate) server: Arc<ServerState>,
     pub(crate) parts: Parts,
     pub(crate) client_model: Option<String>,
+    pub(crate) routed: Option<(HeaderMap, JsonMap)>,
     // the response cache attempt a miss carries to the store once the answer is in
     pub(crate) cache: Option<Box<CacheAttempt>>,
 }
@@ -247,7 +250,7 @@ async fn execute_chat(
         first_message_has_content: prepared.has_content,
         calls: match planned.map_err(plan_failure) {
             Ok(calls) => calls,
-            Err(error) => return Box::pin(call_failed(error, &prepared, call, deployment)).await,
+            Err(error) => return call_failed(error, &prepared, call, deployment),
         },
         logging: stepped.map(|step| Arc::clone(&step.hooked.logging)),
     });
@@ -272,7 +275,7 @@ async fn execute_chat(
             call,
             Some(deployment),
         ),
-        Err(failure) => Box::pin(call_failed(failure, &prepared, call, deployment)).await,
+        Err(failure) => call_failed(failure, &prepared, call, deployment),
     }
 }
 
@@ -281,5 +284,6 @@ mod cached;
 mod failed_call;
 mod failure;
 mod intake;
+mod routed;
 mod stepped;
 mod tests;

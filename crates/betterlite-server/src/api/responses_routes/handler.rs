@@ -66,15 +66,6 @@ pub(super) struct CreateCaller {
     pub(super) polled: bool,
 }
 
-impl CreateCaller {
-    fn mcp_caller(&self, source_key: Option<&UserAPIKeyAuth>) -> Option<Caller> {
-        source_key.map(|auth| Caller {
-            auth: Arc::new(auth.clone()),
-            address: self.address.clone(),
-        })
-    }
-}
-
 pub(super) struct Planned {
     pub(super) create: ResponsesCreateCall,
     pub(super) provider: Provider,
@@ -179,7 +170,10 @@ fn plan<'state>(
     let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let provider = Provider {
-        caller: caller.mcp_caller(source_key),
+        caller: source_key.map(|auth| Caller {
+            auth: Arc::new(auth.clone()),
+            address: caller.address.clone(),
+        }),
         auth: hooks.key.clone(),
         server: Arc::clone(server),
         deployment: deployment.clone(),
