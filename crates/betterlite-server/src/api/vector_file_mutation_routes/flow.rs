@@ -134,7 +134,7 @@ async fn run_processor(
         }
         Err(failure) => {
             processing
-                .handle_exception(failure, data, request.caller.auth)
+                .handle_exception(failure, data, request.caller.auth, settings)
                 .await
         }
     }

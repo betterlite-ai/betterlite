@@ -20,11 +20,11 @@ use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
 
 use self::direct::VectorFileDirect;
-use super::calls::{FileRoute, VectorFileCalls};
+use super::calls::FileRoute;
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::api::vector_file_routes::processing::{
-    VectorFileCall, VectorFileProcessing, VectorFileReply,
+    ProcessorSettings, VectorFileCall, VectorFileProcessing, VectorFileReply,
 };
 use crate::app::inference::json_tail::{PipelineError, TailCall, finish_json};
 use crate::app::inference::pre_call::pre_call_step;
@@ -33,11 +33,12 @@ use crate::app::inference::router_routing::calls_routing;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
+use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
+use crate::route_read_through::{ModelReadThrough, route_with_read_through};
 use crate::state::ServerState;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CALL_ID: &str = "litellm_call_id";
 const NO_STREAM: u16 = 500;
 
@@ -45,10 +46,22 @@ const NO_STREAM: u16 = 500;
 pub struct VectorFileProcessor {
     state: Arc<ServerState>,
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    calls: Arc<VectorFileCalls>,
     router_calls: Arc<RouterCalls>,
+    read_through: Option<Arc<dyn ModelReadThrough>>,
     mock: MockTestingParams,
     user_model: Option<String>,
+}
+
+// the six route types the file routes pass; anything else never reaches the pre-call
+fn file_call(route_type: RouteType) -> Result<&'static str, LlmApiFailure> {
+    let name = <&'static str>::from(route_type);
+    match name.parse::<FileRoute>() {
+        Ok(_route) => Ok(name),
+        Err(_error) => Err(LlmApiFailure::from(Raised {
+            status: None,
+            message: format!("{name} is not a vector store file call"),
+        })),
+    }
 }
 
 impl VectorFileProcessor {
@@ -59,8 +72,8 @@ impl VectorFileProcessor {
         Self {
             state: Arc::clone(state),
             pre_call: pre_call_step(state),
-            calls: Arc::new(VectorFileCalls::new(state)),
             router_calls: Arc::new(calls.clone()),
+            read_through: state.model_read_through.read_through.clone(),
             mock: sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
         }
@@ -71,8 +84,7 @@ impl VectorFileProcessor {
         call: &VectorFileCall<'_>,
         held: &mut JsonMap,
     ) -> Result<VectorFileReply, LlmApiFailure> {
-        let route_type = <&'static str>::from(call.route_type);
-        let steps = self.steps(route_type)?;
+        let route_type = file_call(call.route_type)?;
         let input = PreCallInput {
             data: take(held),
             request: call.request,
@@ -95,7 +107,7 @@ impl VectorFileProcessor {
         };
         let call_id = logging.litellm_call_id.clone();
         let lent = Arc::new(Mutex::new(logging));
-        let outcome = Box::pin(self.call_steps(&steps, call, held, &lent)).await?;
+        let outcome = Box::pin(self.call_steps(route_type, call, held, &lent)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         Box::pin(self.replied(call, held, &call_id, outcome)).await
@@ -133,14 +145,8 @@ impl VectorFileProcessor {
         })
     }
 
-    // route_request for this call; built per call, since MessagesDispatch takes only the data and the route rides in the dispatch
-    fn steps(&self, route_type: &'static str) -> Result<MessagesCallSteps, LlmApiFailure> {
-        let route = route_type.parse::<FileRoute>().map_err(|_error| {
-            LlmApiFailure::from(Raised {
-                status: None,
-                message: format!("{route_type} is not a vector store file call"),
-            })
-        })?;
+    // route_request's single attempt; built per attempt, since LiteLLM reads proxy_server.llm_router again for the read-through retry
+    fn steps(&self, route_type: &'static str) -> MessagesCallSteps {
         let shared = &self.state.shared;
         // LiteLLM's llm_router is None until a router is installed
         let routing = shared
@@ -150,28 +156,33 @@ impl VectorFileProcessor {
             .then(|| calls_routing(route_type, Arc::clone(&shared.router), &self.router_calls));
         let parts = MessagesCallParts {
             dispatch: Arc::new(VectorFileDirect {
-                route,
-                calls: Arc::clone(&self.calls),
+                route_type,
+                call_types: Arc::clone(&self.router_calls.call_types),
             }),
             routing,
             read_through: None,
             mock: self.mock,
             user_model: self.user_model.clone(),
         };
-        Ok(MessagesCallSteps::new(route_type, parts))
+        MessagesCallSteps::new(route_type, parts)
     }
 
     // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
     async fn call_steps(
         &self,
-        steps: &MessagesCallSteps,
+        route_type: &'static str,
         call: &VectorFileCall<'_>,
         held: &mut JsonMap,
         logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
-        let route_type = <&'static str>::from(call.route_type);
-        let routed = steps
-            .call(held.clone(), auth_is_proxy_admin(call.key), Some(logging))
+        let source = held.clone();
+        let admin = auth_is_proxy_admin(call.key);
+        let model = source.get("model").and_then(JsonValue::as_str);
+        let attempt = async || {
+            let steps = self.steps(route_type);
+            steps.call(source.clone(), admin, Some(logging)).await
+        };
+        let routed = route_with_read_through(model, self.read_through.as_deref(), attempt)
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = route_type
             .parse::<CallType>()
@@ -211,6 +222,7 @@ impl VectorFileProcessing for VectorFileProcessor {
         failure: LlmApiFailure,
         data: &JsonObject,
         key: &UserAPIKeyAuth,
+        settings: &ProcessorSettings,
     ) -> Response {
         let state = &self.state;
         let held = match serde_json::to_value(data).and_then(serde_json::from_value::<JsonMap>) {
@@ -230,7 +242,7 @@ impl VectorFileProcessing for VectorFileProcessor {
             data: held,
             call_id: call_id.as_deref(),
             model_id: None,
-            version: Some(VERSION),
+            version: settings.version.as_deref(),
             redactor: &state.executor.redactor,
             notices: &state.proxy_diagnostics.notices,
             timing: sections.detailed_timing,

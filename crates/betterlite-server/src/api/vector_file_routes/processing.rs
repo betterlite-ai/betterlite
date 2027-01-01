@@ -42,10 +42,12 @@ pub struct VectorFileReply {
 pub trait VectorFileProcessing: Send + Sync {
     async fn process(&self, call: VectorFileCall<'_>) -> Result<VectorFileReply, LlmApiFailure>;
 
+    // the route hands the same settings to both calls, so a failure carries the version a success would
     async fn handle_exception(
         &self,
         failure: LlmApiFailure,
         data: &JsonObject,
         key: &UserAPIKeyAuth,
+        settings: &ProcessorSettings,
     ) -> Response;
 }

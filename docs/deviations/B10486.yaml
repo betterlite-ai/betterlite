@@ -9,4 +9,7 @@ deviations:
   - what: A create or update body with stream true answers the file object as JSON, where LiteLLM takes its streaming branch for a record that is not a stream, the generator's `async for` over it raises, and the 200 event stream carries only the error frame.
     why: The streaming branch over a pydantic record is a bug no setup relies on; the six file calls have no stream form.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2665-L2667
+  - what: general_settings.cancel_on_disconnect is not read. A client that disconnects mid-call neither cancels the provider call nor gets the 499 failure-hook answer; the server drops the handler future, so the provider call is cancelled with it and no failure hook runs.
+    why: No route ports LiteLLM's disconnect monitor yet; the gather runs as if the setting were off.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2631-L2637
 kept_bugs: []

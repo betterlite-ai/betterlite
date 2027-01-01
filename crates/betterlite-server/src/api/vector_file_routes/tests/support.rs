@@ -380,6 +380,7 @@ impl VectorFileProcessing for Processor {
         failure: LlmApiFailure,
         _data: &JsonObject,
         _key: &UserAPIKeyAuth,
+        _settings: &ProcessorSettings,
     ) -> Response {
         let LlmApiFailure::Proxy(mut exception) = failure else {
             return internal_error();

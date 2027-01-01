@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -26,24 +28,30 @@ use super::VectorFileProcessor;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_file_mutation_routes::routes as mutation_routes;
 use crate::api::vector_file_mutation_routes::state::VectorFileMutationRoutesState;
-use crate::api::vector_file_routes::processing::{VectorFileCall, VectorFileProcessing};
+use crate::api::vector_file_routes::processing::{
+    ProcessorSettings, VectorFileCall, VectorFileProcessing,
+};
 use crate::api::vector_file_routes::routes as read_routes;
 use crate::api::vector_file_routes::state::VectorFileRoutesState;
 use crate::api::vector_file_routes::tests::support::{
-    Catalog, Grants, NoCache, NoRows, Reply, Tables, World, context, header, json, object, settings,
+    Catalog, Grants, NoCache, NoRows, Reply, Tables, World, context, header, json, locked, object,
+    settings,
 };
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::messages_call::CallFailure;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::pre_call::route_type::RouteType;
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
 use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
+use crate::route_read_through::ModelReadThrough;
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::ItemStream;
+use crate::state::ServerState;
 
 const OK: &str = r#"{"id":"file_7","object":"vector_store.file"}"#;
 const MISSING: &str = r#"{"error":{"message":"file missing","type":"invalid_request_error","param":"file_id","code":"no_file"}}"#;
@@ -58,6 +66,29 @@ struct Harness {
     processor: Arc<VectorFileProcessor>,
     hooks: Arc<RecordingProxyHooks>,
     statuses: Arc<RecordingStatusWriter>,
+    refreshed: Arc<InstallingReadThrough>,
+}
+
+// what a test changes from the plain routed setup: general_settings lines, the router, the read-through and a CLI model
+struct Setup<'text> {
+    general: &'text str,
+    routed: bool,
+    read_through: bool,
+    user_model: Option<&'text str>,
+}
+
+// the registry refresh a replica runs on a model it does not know: here it installs the config's router
+struct InstallingReadThrough {
+    state: Arc<ServerState>,
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ModelReadThrough for InstallingReadThrough {
+    async fn attempt_model(&self, model: &str) -> bool {
+        locked(&self.asked).push(model.to_owned());
+        install_router(&self.state, false)
+    }
 }
 
 fn upstream(status: &str, body: &str) -> Serving {
@@ -65,7 +96,7 @@ fn upstream(status: &str, body: &str) -> Serving {
 }
 
 // vs-group's deployment sits on one mock and litellm_settings.api_base on the other, so each request shows which client ran
-fn config_source(deployed: SocketAddr, direct: SocketAddr) -> String {
+fn config_source(deployed: SocketAddr, direct: SocketAddr, general: &str) -> String {
     format!(
         "model_list:
   - model_name: vs-group
@@ -78,17 +109,54 @@ litellm_settings:
   api_base: http://{direct}
 router_settings:
   num_retries: 0
-"
+{general}"
     )
 }
 
 fn configured(deployed: SocketAddr, direct: SocketAddr, routed: bool) -> Harness {
-    let source = config_source(deployed, direct);
+    let setup = Setup {
+        general: "",
+        routed,
+        read_through: false,
+        user_model: None,
+    };
+    set_up(deployed, direct, &setup)
+}
+
+fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harness {
+    let source = config_source(deployed, direct, setup.general);
     let environment = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-direct".to_owned())]);
     let state = state_from(&source, &environment);
-    if routed {
+    if setup.routed {
         assert!(install_router(&state, false));
     }
+    let (hooks, statuses) = recorders(&state);
+    let calls = router_calls(&state).unwrap();
+    let mut processor = VectorFileProcessor::new(&state, &calls);
+    let refreshed = Arc::new(InstallingReadThrough {
+        state: Arc::clone(&state),
+        asked: Mutex::new(Vec::new()),
+    });
+    if setup.read_through {
+        processor.read_through = Some(Arc::<InstallingReadThrough>::clone(&refreshed));
+    }
+    if let Some(model) = setup.user_model {
+        processor.user_model = Some(model.to_owned());
+    }
+    let processor = Arc::new(processor);
+    let (files, mutations) = route_states(Arc::<VectorFileProcessor>::clone(&processor));
+    Harness {
+        files,
+        mutations,
+        processor,
+        hooks,
+        statuses,
+        refreshed,
+    }
+}
+
+// B8399's recording hooks and status writer, installed on the state's ProxyLogging
+fn recorders(state: &ServerState) -> (Arc<RecordingProxyHooks>, Arc<RecordingStatusWriter>) {
     let hooks = Arc::new(RecordingProxyHooks::default());
     install_hooks_service(
         &state.shared.proxy_logging,
@@ -99,16 +167,7 @@ fn configured(deployed: SocketAddr, direct: SocketAddr, routed: bool) -> Harness
         &state.shared.proxy_logging,
         Arc::<RecordingStatusWriter>::clone(&statuses),
     );
-    let calls = router_calls(&state).unwrap();
-    let processor = Arc::new(VectorFileProcessor::new(&state, &calls));
-    let (files, mutations) = route_states(Arc::<VectorFileProcessor>::clone(&processor));
-    Harness {
-        files,
-        mutations,
-        processor,
-        hooks,
-        statuses,
-    }
+    (hooks, statuses)
 }
 
 // the route modules' own store and grant fakes, over the processing value under test
@@ -157,7 +216,10 @@ async fn send(harness: &Harness, method: &str, uri: &str, payload: &str) -> Repl
     } else {
         mutation_routes(Arc::clone(&harness.mutations))
     };
-    let response = router.oneshot(request).await.unwrap();
+    read_reply(router.oneshot(request).await.unwrap()).await
+}
+
+async fn read_reply(response: Response) -> Reply {
     let status = response.status();
     let headers = response.headers().clone();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -175,6 +237,20 @@ fn assert_sent(sent: &Sent, line: &str, key: &str) {
         head.contains(&format!("authorization: bearer {key}")),
         "{head}"
     );
+}
+
+// a provider failure with its own type and param, as the call steps hand one to the exception handler
+fn conflict() -> LlmApiFailure {
+    LlmApiFailure::from(CallFailure {
+        status: Some(409),
+        message: "file busy".to_owned(),
+        error_type: Some("file_conflict_error".to_owned()),
+        param: Some("file_id".to_owned()),
+        headers: BTreeMap::new(),
+        timeout: None,
+        cooldown: None,
+        provider_headers: None,
+    })
 }
 
 fn error_field(reply: &Reply, pointer: &str) -> Option<String> {
@@ -254,6 +330,15 @@ async fn file_calls_reach_their_openai_paths(
     let answered = send(&harness, method, uri, payload).await;
     assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
     assert_eq!(header(&answered, "x-litellm-call-id"), CALL_ID);
+    // is_unbilled_non_inference_call prices the six file calls at 0.0, and update_response_metadata times the SDK call
+    assert_eq!(header(&answered, "x-litellm-response-cost"), "0.0");
+    assert!(
+        answered
+            .headers
+            .contains_key("x-litellm-response-duration-ms"),
+        "{:?}",
+        answered.headers
+    );
     assert_sent(&direct.finish().unwrap(), target, "sk-direct");
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }
@@ -290,7 +375,15 @@ async fn retrieve_with_an_empty_model_goes_to_the_sdk_without_a_router_pick() {
 #[tokio::test]
 async fn upstream_not_found_keeps_the_provider_error_and_the_call_id() {
     let deployed = upstream("200 OK", OK);
-    let direct = upstream("404 Not Found", MISSING);
+    let provider_headers = [
+        ("content-type", "application/json"),
+        ("x-request-id", "req-file-9"),
+    ];
+    let direct = serve(
+        reply("404 Not Found", &provider_headers, MISSING),
+        Duration::ZERO,
+    )
+    .unwrap();
     let harness = configured(deployed.address, direct.address, true);
     let answered = send(&harness, "GET", RETRIEVE_PATH, "").await;
     assert_eq!(
@@ -308,10 +401,9 @@ async fn upstream_not_found_keeps_the_provider_error_and_the_call_id() {
         Some("invalid_request_error")
     );
     assert_eq!(header(&answered, "x-litellm-call-id"), CALL_ID);
-    assert_eq!(
-        header(&answered, "x-litellm-version"),
-        env!("CARGO_PKG_VERSION")
-    );
+    // the route's own version, the one its success answer carries too
+    assert_eq!(header(&answered, "x-litellm-version"), "1.105.1");
+    assert_eq!(header(&answered, "llm_provider-x-request-id"), "req-file-9");
     direct.finish().unwrap();
     assert_eq!(harness.hooks.calls().failures, 1);
     assert!(harness.statuses.statuses().is_empty());
@@ -417,6 +509,113 @@ async fn a_stream_outcome_fails_with_a_500() {
     assert_eq!(plain.status, Some(500));
     assert_eq!(plain.message, "vector store file calls do not stream");
     assert_eq!(harness.hooks.calls().successes, 0);
+}
+
+#[rstest]
+#[case::versioned(Some("1.105.1"))]
+#[case::unversioned(None)]
+#[tokio::test]
+async fn a_handled_call_failure_keeps_its_type_param_code_and_the_route_version(
+    #[case] version: Option<&str>,
+) {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let harness = configured(deployed.address, direct.address, true);
+    let caller = context("{}");
+    let key = caller.principal.source_key.0.as_ref().unwrap();
+    let data = object(r#"{"litellm_call_id":"call-7"}"#);
+    let route_settings = ProcessorSettings {
+        version: version.map(str::to_owned),
+        ..settings()
+    };
+    let response = harness
+        .processor
+        .handle_exception(conflict(), &data, key, &route_settings)
+        .await;
+    let answered = read_reply(response).await;
+    assert_eq!(answered.status, StatusCode::CONFLICT, "{:?}", answered.body);
+    let fields = ["/error/type", "/error/param", "/error/code"]
+        .map(|pointer| error_field(&answered, pointer));
+    let expected = ["file_conflict_error", "file_id", "409"].map(|text| Some(text.to_owned()));
+    assert_eq!(fields, expected);
+    assert_eq!(header(&answered, "x-litellm-call-id"), CALL_ID);
+    let sent_version = answered
+        .headers
+        .get("x-litellm-version")
+        .and_then(|value| value.to_str().ok());
+    assert_eq!(sent_version, version);
+}
+
+// route_request retries a not-found against proxy_server.llm_router after the registry refresh installed it
+#[tokio::test]
+async fn a_registry_refresh_installs_the_first_router_and_the_retry_reaches_the_deployment() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let setup = Setup {
+        general: "",
+        routed: false,
+        read_through: true,
+        user_model: None,
+    };
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
+    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
+    assert_eq!(answered.body, json(OK));
+    assert_eq!(
+        *locked(&harness.refreshed.asked),
+        vec!["vs-group".to_owned()]
+    );
+    assert_sent(
+        &deployed.finish().unwrap(),
+        "POST /vector_stores/vs_a/files",
+        "sk-deployment",
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+}
+
+// route_request's user_model branch: without a router a CLI model sends the call to the SDK function
+#[tokio::test]
+async fn a_cli_model_without_a_router_reaches_the_sdk() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let setup = Setup {
+        general: "",
+        routed: false,
+        read_through: false,
+        user_model: Some("openai/text-embedding-3-small"),
+    };
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let answered = send(&harness, "POST", CREATE_PATH, r#"{"file_id":"file_7"}"#).await;
+    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
+    assert_sent(
+        &direct.finish().unwrap(),
+        "POST /vector_stores/vs_a/files",
+        "sk-direct",
+    );
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
+}
+
+// resolve_inference_model puts general_settings.completion_model on a model-less call, so the router serves the read
+#[tokio::test]
+async fn a_model_less_read_takes_the_completion_model_to_the_deployment() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let setup = Setup {
+        general: "general_settings:\n  completion_model: vs-group\n",
+        routed: true,
+        read_through: false,
+        user_model: None,
+    };
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let answered = send(&harness, "GET", RETRIEVE_PATH, "").await;
+    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
+    assert_sent(
+        &deployed.finish().unwrap(),
+        "GET /vector_stores/vs_a/files/file_7",
+        "sk-deployment",
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

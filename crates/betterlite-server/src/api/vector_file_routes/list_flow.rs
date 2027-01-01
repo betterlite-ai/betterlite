@@ -83,7 +83,7 @@ where
         Err(failure) => {
             state
                 .processing
-                .handle_exception(failure, &data, caller.auth)
+                .handle_exception(failure, &data, caller.auth, &state.settings)
                 .await
         }
     }
