@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use axum::http::{Method, StatusCode};
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_models::key_digest::hashing::hash_token;
-use tokio::net::TcpListener;
+use betterlite_test_ports::refused_port::RefusedPort;
 use tracing::Level;
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::MakeWriter;
@@ -97,10 +97,8 @@ async fn the_mounted_email_probe_sends_the_branded_key_email() {
 // the SMTP port refuses the connection, the route still answers success and no log line carries the caller's key
 #[tokio::test]
 async fn an_unreachable_smtp_server_keeps_the_success_answer_and_the_key_out_of_logs() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
-    let served = email_server(port).await;
+    let refused = RefusedPort::bind().unwrap();
+    let served = email_server(refused.address.port()).await;
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(Level::TRACE)

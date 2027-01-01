@@ -14,8 +14,10 @@ const SERVER: &str = "general_settings:\n  master_key: sk-parity-master\n  alert
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct SpendTracked {
-    spend: f64,
-    max_budget: Option<f64>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
+    spend: Decimal,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option")]
+    max_budget: Option<Decimal>,
     token: String,
     customer_id: String,
     user_id: Option<String>,
@@ -63,7 +65,7 @@ async fn the_customer_spend_alert_posts_the_structured_event_to_webhook_url() {
     assert_eq!(
         body,
         SpendTracked {
-            spend: 0.25_f64,
+            spend: Decimal::new(25_i64, 2_u32),
             max_budget: None,
             token: "hashed-token-1".to_owned(),
             customer_id: "customer-1".to_owned(),

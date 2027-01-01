@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use betterlite_config::sections::alert_settings::types::AlertType;
+use futures_util::future::join_all;
 use tokio::time::{sleep, timeout};
 
 use super::served::{Served, queued_alert, send, served};
@@ -30,24 +31,17 @@ fn chat_config(provider: &Webhook) -> String {
     )
 }
 
-async fn latency_metric(served: &Served) -> Option<f64> {
+// the success loggers run after the response, so the metric is read once the dispatch wrote it
+async fn settled_latency(served: &Served) -> f64 {
     let cache = DailyMetricsCache {
         cache: served.state.shared.proxy_logging.internal_usage_cache(),
         event: LoggedEvent::Success,
     };
     let keys = metric_keys(&[DEPLOYMENT_ID.to_owned()]);
-    cache
-        .get(&keys.latency[0])
-        .await
-        .as_ref()
-        .and_then(metric_number)
-}
-
-// the success loggers run after the response, so the metric is read once the dispatch wrote it
-async fn settled_latency(served: &Served) -> f64 {
     timeout(METRICS_WAIT, async {
         loop {
-            if let Some(latency) = latency_metric(served).await {
+            let stored = cache.get(&keys.latency[0]).await;
+            if let Some(latency) = stored.as_ref().and_then(metric_number) {
                 break latency;
             }
             sleep(Duration::from_millis(10_u64)).await;
@@ -97,15 +91,10 @@ async fn the_fifth_provider_500_queues_the_outage_alert() {
         &outage,
         &url,
     );
-    for _ in 0_u8..5_u8 {
-        let answer = send(&served, Method::POST, CHAT_PATH, HELLO).await;
-        assert_eq!(
-            answer.status,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{}",
-            answer.text
-        );
-    }
+    let answers =
+        join_all((0_u8..5_u8).map(|_attempt| send(&served, Method::POST, CHAT_PATH, HELLO))).await;
+    let statuses: Vec<StatusCode> = answers.iter().map(|answer| answer.status).collect();
+    assert_eq!(statuses, [StatusCode::INTERNAL_SERVER_ERROR; 5_usize]);
     queued_alert(&served, AlertType::OutageAlerts).await;
     let delivery = served
         .state
