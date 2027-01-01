@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +17,9 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
-use super::ManagedEnvironment;
+use super::{ManagedEnvironment, Reads, read_default};
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
@@ -239,16 +240,36 @@ async fn default_key_settings_precede_the_manager(
     assert!(reader.reads.lock().unwrap().is_empty());
 }
 
-#[test]
-fn default_key_lookup_discards_empty_and_boolean_secrets() {
+#[tokio::test]
+async fn default_key_lookup_discards_empty_and_boolean_secrets() {
     let environment = strings(&[("EMPTY", ""), ("FLAG", "false"), ("KEY", "text")]);
+    let secrets = SecretLookup::environment_only();
+    assert!(
+        read_default(&secrets, &environment, "EMPTY")
+            .await
+            .is_none()
+    );
+    assert!(read_default(&secrets, &environment, "FLAG").await.is_none());
+    let key = read_default(&secrets, &environment, "KEY").await.unwrap();
+    assert_eq!(key.expose_secret(), "text");
+}
+
+#[test]
+fn default_key_pass_answers_its_reads_and_records_the_misses() {
+    let reads = Reads::from([
+        ("KEY".to_owned(), Some(SecretString::from("text"))),
+        ("UNSET".to_owned(), None),
+    ]);
     let lookup = ManagedEnvironment {
-        secrets: Arc::new(SecretLookup::environment_only()),
-        environment: &environment,
+        reads: &reads,
+        missed: Cell::default(),
     };
-    assert!(lookup.lookup("EMPTY").is_none());
-    assert!(lookup.lookup("FLAG").is_none());
     assert_eq!(lookup.lookup("KEY").as_deref(), Some("text"));
+    assert!(lookup.lookup("UNSET").is_none());
+    assert!(lookup.lookup("OTHER").is_none());
+    assert!(lookup.secret("LATER").is_none());
+    let missed = BTreeSet::from(["LATER".to_owned(), "OTHER".to_owned()]);
+    assert_eq!(lookup.missed.take(), missed);
 }
 
 const ROUTED: &str = r#""model_info":{"id":"startup"},"#;
@@ -410,7 +431,7 @@ async fn pick(state: &ServerState, mut request: RequestMap) -> ChatDeployment {
     };
     let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
     request.insert("model_info".to_owned(), info);
-    let (ready, arguments) = picker.prepare(request).await.unwrap();
+    let (ready, arguments) = picker.prepare(&request).await.unwrap();
     ready.pick(&arguments).unwrap()
 }
 
