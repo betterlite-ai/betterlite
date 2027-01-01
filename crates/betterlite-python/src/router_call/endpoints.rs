@@ -1,10 +1,8 @@
 pub(super) mod destination;
-mod error;
 pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::error::Error;
 use self::provider::text_stream::{caller_error, chat_handoff, prepare_chat};
 use self::provider::{relay::Relay, text_options, text_reply};
 use self::request::{Call, Request, Routed};
@@ -21,7 +19,9 @@ use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::{BatchCall, RouterBatchCalls};
+use betterlite_sdk::router_batch_retrieve::BatchRetrieveError as Retrieve;
 use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -37,6 +37,41 @@ use betterlite_sdk::router_single_calls::{
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use std::sync::Arc;
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error(transparent)]
+    Convert(#[from] ConvertError),
+    #[error(transparent)]
+    Call(#[from] GenericError),
+    #[error(transparent)]
+    Retrieve(Box<Retrieve>),
+}
+impl From<Error> for PyErr {
+    #[cfg_attr(test, mutants::skip)]
+    fn from(error: Error) -> Self {
+        error.into_exception(false)
+    }
+}
+impl Error {
+    #[cfg_attr(test, mutants::skip)]
+    fn into_exception(self, direct_sdk: bool) -> PyErr {
+        let payload = match self {
+            Self::Convert(conversion) => return PyErr::from(conversion),
+            Self::Call(call) => NativeErrorPayload::from_endpoint_error(&call, direct_sdk),
+            Self::Retrieve(retrieve) => match *retrieve {
+                Retrieve::Attempt(call) => {
+                    NativeErrorPayload::from_endpoint_error(&call, direct_sdk)
+                }
+                Retrieve::Models(models) => NativeErrorPayload::from_router_error(&models.0),
+                Retrieve::Healthy(healthy) => NativeErrorPayload::from_router_error(&healthy.0),
+                other @ (Retrieve::Empty | Retrieve::NoBatch | Retrieve::MissingModel(_)) => {
+                    NativeErrorPayload::plain("Exception", other.to_string())
+                }
+            },
+        };
+        native(payload)
+    }
+}
 pub(super) struct Services {
     pub(super) parts: RouterGenericParts,
     pub(super) source: Arc<dyn RouterSource>,
@@ -213,7 +248,8 @@ impl Endpoints {
             Routed::Batch(kind, model) => batch.batch_call(kind, &model, args).await?,
             Routed::Vector(model) => batch.avector_store_create(model.as_deref(), args).await?,
             Routed::Retrieve(model) => {
-                GenericOutcome::Json(batch.aretrieve_batch(model.as_deref(), args).await?)
+                let found = batch.aretrieve_batch(model.as_deref(), args).await;
+                GenericOutcome::Json(found.map_err(|error| Error::Retrieve(Box::new(error)))?)
             }
             Routed::List(model) => GenericOutcome::Json(batch.alist_batches(&model, &args).await?),
             Routed::Factory(kind) => self.factory.call(kind.as_str(), args).await?,
