@@ -15,7 +15,9 @@ use super::{
 use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::router_calls::image_executors::image_executors;
 use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
-use crate::app::inference::router_calls::{attempt_logging, call_ports, single_calls};
+use crate::app::inference::router_calls::{
+    attempt_logging, cache_executor, call_ports, single_calls,
+};
 use crate::app::inference::router_completion::proxy_seam;
 use crate::app::inference::router_routing::images::image_routing;
 use crate::messages_call::MessagesCallError;
@@ -114,7 +116,8 @@ async fn edit_requires_a_live_upload() {
     );
     let seam = proxy_seam(&state).unwrap();
     let attempts = attempt_logging(&state, &seam).unwrap();
-    let (_, entries) = image_executors(&state, &seam, &attempts).unwrap();
+    let (_, picker) = cache_executor(&state, &seam);
+    let (_, entries) = image_executors(&state, &seam, &attempts, picker).unwrap();
     let names: Vec<_> = entries.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["aimage_generation", "aimage_edit"]);
     let calls = router_calls(&state).unwrap();
@@ -225,7 +228,8 @@ fn observed_generation(
     let mut calls = router_calls(state).unwrap();
     let ports = call_ports(state, &seam, &calls.completion).unwrap();
     let attempts = attempt_logging(state, &seam).unwrap();
-    let (_, entries) = image_executors(state, &seam, &attempts).unwrap();
+    let (_, picker) = cache_executor(state, &seam);
+    let (_, entries) = image_executors(state, &seam, &attempts, picker).unwrap();
     let (name, inner) = entries
         .into_iter()
         .find(|(name, _)| name == GENERATE)

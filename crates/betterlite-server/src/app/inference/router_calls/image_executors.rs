@@ -23,7 +23,7 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
 use super::upload_handoff::UploadHandoff;
-use super::{CallExecutors, RouterCallsError, chat_target};
+use super::{CallExecutors, RouterCallsError};
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::edit::Uploads;
 use crate::api::image_routes::operations::GenerationSetup;
@@ -42,7 +42,7 @@ use crate::state::ServerState;
 pub(crate) struct ImageExecutor {
     pub(crate) uploads: UploadHandoff<Uploads>,
     pub(crate) attempts: Arc<AttemptLogging>,
-    pub(crate) picker: ChatTarget,
+    picker: Arc<ChatTarget>,
     pub(crate) metadata: AttemptMetadata,
     pub(crate) clock: Arc<dyn WrapperClock>,
     pub(crate) provider: ImageProvider,
@@ -52,6 +52,7 @@ pub(super) fn image_executors(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     attempts: &Arc<AttemptLogging>,
+    picker: Arc<ChatTarget>,
 ) -> Result<(Arc<ImageExecutor>, CallExecutors), RouterCallsError> {
     let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
     let clock: Arc<dyn WrapperClock> = Arc::new(Runtime {
@@ -60,7 +61,7 @@ pub(super) fn image_executors(
     let images = Arc::new(ImageExecutor {
         uploads: UploadHandoff::default(),
         attempts: Arc::clone(attempts),
-        picker: chat_target(state, seam),
+        picker,
         metadata: router_metadata(state)?,
         clock: Arc::clone(&clock),
         provider: provider(state, seam),
