@@ -1,9 +1,14 @@
-mod credentials;
 use super::attempt::RealtimeAttempt;
 use super::settings::settings;
+use aws_credential_types::provider::error::CredentialsError;
 use betterlite_bedrock::agentcore_stream::UuidV4;
+use betterlite_bedrock::aws_settings::sources::Credentials;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_bedrock::credentials::error::CredentialError;
+use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::realtime_transport::runtime::SdkRuntime;
 use betterlite_config::api::realtime_connect::RealtimeConnectionSettings;
+use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError, Verification};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_connect::dispatch::arealtime;
@@ -19,8 +24,10 @@ use betterlite_core::api::realtime_websocket_dialer::WebSocketDialer;
 use betterlite_env::{EnvError, flag};
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::aws_duplex::AwsDuplexClient;
+use betterlite_http::aws_sources::SourceError;
 use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::ports::SuccessCost;
 use betterlite_logging::payload::emit::{EmitSettings, PRINT_PAYLOAD_ENV, StdoutEmitter};
 use betterlite_logging::payload::lifecycle::{LoggingLifecycle, LoggingLifecycleConfig};
 use betterlite_logging::worker::{LoggingWorker, WorkerError, WorkerSettings};
@@ -39,7 +46,7 @@ use betterlite_provider::api::realtime_websocket_session::{
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
-use credentials::Chain;
+
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
@@ -92,7 +99,7 @@ impl Provider {
             schema: sections.vertex_schema_shaping.clone(),
             defer_setup: config.litellm_settings.gemini_live_defer_setup,
         });
-        let (lifecycle, redactor) = logging(server)?;
+        let (lifecycle, redactor) = logging(server, None)?;
         let dispatch = ProviderRealtimeDispatch {
             configs: Arc::new(configs),
             tokens: Arc::new(vertex_credential_cache(server)),
@@ -103,6 +110,7 @@ impl Provider {
         let disable_redaction = environment.get(DISABLE).is_some_and(|raw| {
             raw.len() == "true".len() && raw.trim() == raw && flag(DISABLE, raw) == Ok(Some(true))
         });
+        let names = config.model_list.iter().map(|row| row.model_name.clone());
         Ok(Self {
             dispatch,
             settings: settings(server)?,
@@ -110,11 +118,7 @@ impl Provider {
             redactor,
             disable_redaction,
             verification: TlsPolicy::resolve(config, environment, None)?.verification,
-            known: config
-                .model_list
-                .iter()
-                .map(|entry| entry.model_name.clone())
-                .collect(),
+            known: names.collect(),
         })
     }
 
@@ -135,11 +139,9 @@ impl Provider {
             Ok(worker) => Arc::new(worker),
             Err(error) => return Some((state, Err(RelayError::Worker(error)))),
         };
-        let (logging, ports) = self.log_ports(server, state, &worker);
-        let _settlement = Settlement {
-            logging: &logging,
-            shared,
-        };
+        let (object, ports) = self.log_ports(server, state, &worker);
+        let logging = &object;
+        let _settlement = Settlement { logging, shared };
         let context = Relay {
             server,
             provider: self,
@@ -148,12 +150,8 @@ impl Provider {
             runtime: SdkRuntime::new(AwsDuplexClient::from_proxied(&server.shared.http)),
         };
         let deps = context.deps(attempt, ports);
-        let outcome = Box::pin(run_realtime_session(
-            connection,
-            self.dispatch.configs.as_ref(),
-            deps,
-        ))
-        .await;
+        let configs = self.dispatch.configs.as_ref();
+        let outcome = Box::pin(run_realtime_session(connection, configs, deps)).await;
         let _report = worker.stop().await;
         Some((logging.take_state()?, outcome.map_err(RelayError::Session)))
     }
@@ -211,13 +209,11 @@ impl Provider {
 
 pub(crate) fn logging(
     server: &ServerState,
+    cost: Option<Arc<dyn SuccessCost>>,
 ) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>), SuccessInputsError> {
     let ports = failure_runtime(server)?;
-    let print = server
-        .shared
-        .environment
-        .get(PRINT_PAYLOAD_ENV)
-        .map(String::as_str);
+    let environment = &server.shared.environment;
+    let print = environment.get(PRINT_PAYLOAD_ENV).map(String::as_str);
     let lifecycle = LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: ports.registry,
         payload: ports.payloads,
@@ -235,7 +231,7 @@ pub(crate) fn logging(
         emitter: Arc::new(StdoutEmitter {
             settings: EmitSettings::from_env(print),
         }),
-        cost: None,
+        cost,
     });
     Ok((Arc::new(lifecycle), ports.redactor))
 }
@@ -274,6 +270,28 @@ impl Relay<'_> {
             bedrock_credentials: &self.credentials,
             ids: Box::new(UuidV4),
             logging,
+        }
+    }
+}
+
+struct Chain<'call>(&'call AwsCredentialChain);
+
+impl RealtimeCredentials for Chain<'_> {
+    async fn resolve(
+        &self,
+        settings: &AwsSettings,
+        region: &str,
+    ) -> Result<Option<Credentials>, CredentialError> {
+        match self.0.resolve_with_region(settings, Some(region)).await {
+            Ok(credentials) => Ok(Some(credentials)),
+            Err(
+                CredentialError::MissingCredentials
+                | CredentialError::Source(
+                    SourceError::MissingProvider
+                    | SourceError::Provider(CredentialsError::CredentialsNotLoaded(_)),
+                ),
+            ) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 }

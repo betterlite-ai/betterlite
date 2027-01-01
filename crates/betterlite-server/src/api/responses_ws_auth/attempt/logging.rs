@@ -1,14 +1,20 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::app::inference::router_calls::websocket_executors::WebsocketAttempt as _;
+use crate::cost_service::success_cost::ProxySuccessCost;
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use betterlite_core::api::realtime_session_logging::PreCallSettings;
 use betterlite_core::api::responses_ws_native::logging::{WsCallUpdate, WsNativeLogging};
-use betterlite_core::cost::realtime::{
-    RealtimeBilling,
-    pricing::{RealtimeCostRequest, stream_cost},
-};
+use betterlite_core::cost::completion::usage::logging_usage;
+use betterlite_core::cost::realtime::RealtimeBilling;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_logging::dynamic_callbacks::DynamicCallbackLists;
 use betterlite_logging::fields::usage::Usage as LoggedUsage;
+use betterlite_logging::logging_pre_post::error::PrePostError;
+use betterlite_logging::logging_pre_post::hooks::{InputCallback, InputEventSink, PreCallEvent};
+use betterlite_logging::registry::phases::CallbackPhase;
+use betterlite_logging::registry::sink::CallbackEvent;
+use tokio::task::JoinHandle;
 // ast-grep-ignore: no-long-names - B3632's public partial usage function
 use betterlite_logging::logging_failure::partial_usage::record_partial_usage_for_failure as record_partial;
 use betterlite_logging::logging_failure::{
@@ -42,12 +48,19 @@ enum Terminal {
     Failure(FailureReport, bool),
 }
 
+#[derive(Default)]
+struct Pending {
+    transcript: Option<SuccessResult>,
+    usage: Option<LoggedUsage>,
+    task: Option<JoinHandle<()>>,
+}
+
 pub(crate) struct Native<'call> {
-    server: &'call ServerState,
-    slot: &'call StreamLoggingObject,
+    server: &'call Arc<ServerState>,
+    slot: &'call Arc<StreamLoggingObject>,
     plan: &'call Plan,
     lifecycle: Arc<LoggingLifecycle>,
-    terminal: Mutex<Option<Terminal>>,
+    pending: Mutex<Pending>,
 }
 
 impl<'call> Native<'call> {
@@ -56,14 +69,16 @@ impl<'call> Native<'call> {
         plan: &'call Plan,
         args: &RequestMap,
     ) -> Result<Self, ErrorClass> {
+        let server = &attempt.server;
+        let cost = ProxySuccessCost::from_state(server);
         let (lifecycle, _) =
-            logging(&attempt.server).map_err(|error| plain_error(&error.to_string()))?;
+            logging(server, cost).map_err(|error| plain_error(&error.to_string()))?;
         let native = Self {
-            server: &attempt.server,
+            server,
             slot: &attempt.call.logging,
             plan,
             lifecycle,
-            terminal: Mutex::default(),
+            pending: Mutex::default(),
         };
         native
             .update_from_kwargs(WsCallUpdate {
@@ -78,21 +93,14 @@ impl<'call> Native<'call> {
     }
 
     pub(crate) fn connecting(&self) {
-        let headers = self
-            .plan
-            .headers
-            .iter()
-            .filter_map(|(name, value)| {
-                Some((
-                    name.to_string(),
-                    Json::Text(value.to_str().ok()?.to_owned()),
-                ))
-            })
-            .collect();
-        let body = RequestMap::from([(
-            "mode".to_owned(),
-            Json::Text("responses_websocket".to_owned()),
-        )]);
+        let mut headers = RequestMap::new();
+        for (name, value) in &self.plan.headers {
+            if let Ok(raw) = value.to_str() {
+                headers.insert(name.to_string(), Json::Text(raw.to_owned()));
+            }
+        }
+        let mode = Json::Text("responses_websocket".to_owned());
+        let body = RequestMap::from([("mode".to_owned(), mode)]);
         self.record(PreCall {
             input: Json::Null,
             model: None,
@@ -115,7 +123,7 @@ impl<'call> Native<'call> {
             decision: settings.decision,
             redactor: &self.server.executor.redactor,
             log: &TracingSink,
-            input_callbacks: &[],
+            input_callbacks: &[InputCallback::InputEvent(self)],
             sentry: None,
             logger_fn: None,
             now: Utc::now().fixed_offset(),
@@ -127,43 +135,85 @@ impl<'call> Native<'call> {
         });
     }
 
-    // Finish terminal callbacks before returning the logging state to the router.
+    fn submit(&self, event: Terminal) {
+        let server = Arc::clone(self.server);
+        let object = Arc::clone(self.slot);
+        let lifecycle = Arc::clone(&self.lifecycle);
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let partial = pending.transcript.take().zip(pending.usage.take());
+        pending.task = Some(self.server.shared.http.tracker.spawn(async move {
+            let slot = &object.slot;
+            let Some(mut item) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+                return;
+            };
+            let state = &mut item.logging;
+            let context = &mut item.correlation;
+            if let Some((transcript, usage)) = partial {
+                let cost = partial_cost(&server, state, &transcript).await;
+                record_partial(state, &usage, cost);
+            }
+            match event {
+                Terminal::Success(request) => {
+                    lifecycle.success(state, context, &request).await;
+                }
+                Terminal::Failure(report, prefer_async) => {
+                    let dynamic = DynamicCallbackLists::from(&state.dynamic_callbacks);
+                    let callbacks = FailureCallbacks {
+                        registry: &server.shared.callbacks,
+                        dynamic: Some(&dynamic),
+                    };
+                    let mut call = FailureCall {
+                        state,
+                        record: &mut FailureRecord::default(),
+                        context,
+                    };
+                    lifecycle
+                        .failure(&mut call, &report, &callbacks, prefer_async)
+                        .await;
+                }
+            }
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(item);
+        }));
+    }
+
     pub(crate) async fn finish(self) {
-        let Some(event) = self
-            .terminal
+        let pending = self
+            .pending
             .into_inner()
-            .unwrap_or_else(PoisonError::into_inner)
-        else {
-            return;
-        };
-        let slot = &self.slot.slot;
-        let Some(mut item) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
-            return;
-        };
-        let state = &mut item.logging;
-        match event {
-            Terminal::Success(request) => {
-                self.lifecycle
-                    .success(state, &mut item.correlation, &request)
-                    .await;
-            }
-            Terminal::Failure(report, prefer_async) => {
-                let dynamic = DynamicCallbackLists::from(&state.dynamic_callbacks);
-                let callbacks = FailureCallbacks {
-                    registry: &self.server.shared.callbacks,
-                    dynamic: Some(&dynamic),
-                };
-                let mut call = FailureCall {
-                    state,
-                    record: &mut FailureRecord::default(),
-                    context: &mut item.correlation,
-                };
-                self.lifecycle
-                    .failure(&mut call, &report, &callbacks, prefer_async)
-                    .await;
-            }
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(task) = pending.task
+            && let Err(error) = task.await
+        {
+            tracing::warn!(%error, "Responses websocket dispatch failed");
         }
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(item);
+    }
+}
+
+async fn partial_cost(
+    server: &ServerState,
+    state: &mut LoggingState,
+    result: &SuccessResult,
+) -> Decimal {
+    let Some(port) = ProxySuccessCost::from_state(server) else {
+        return Decimal::ZERO;
+    };
+    port.response_cost(state, result).await.unwrap_or_default()
+}
+
+impl InputEventSink for Native<'_> {
+    fn log_input_event(&self, event: &PreCallEvent<'_>) -> Result<(), PrePostError> {
+        let hooks = InputHooks::of_server(self.server);
+        if let Json::Object(fields) = event.details
+            && let Some(Json::Object(params)) = fields.get("litellm_params")
+        {
+            hooks.log_pre_api_call(params);
+        }
+        let live = hooks.registry.read();
+        let registry = live.unwrap_or_else(PoisonError::into_inner);
+        registry.deliver(&CallbackEvent {
+            phase: CallbackPhase::Input,
+        });
+        Ok(())
     }
 }
 
@@ -171,6 +221,8 @@ impl WsNativeLogging for Native<'_> {
     fn update_from_kwargs(&self, update: WsCallUpdate<'_>) -> Result<(), LoggingStateError> {
         let mut outcome = Ok(());
         self.slot.edit(&mut |state| {
+            ResponsesAttempt::NAME.clone_into(&mut state.call_type);
+            state.stream = Some(false);
             state.custom_llm_provider = update.custom_llm_provider.map(str::to_owned);
             let call = CallUpdate {
                 model: Some(update.model.to_owned()),
@@ -208,38 +260,20 @@ impl WsNativeLogging for Native<'_> {
             standard_logging_object: None,
             guardrail_snapshot: None,
         };
-        *self.terminal.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(Terminal::Success(Box::new(request)));
+        self.submit(Terminal::Success(Box::new(request)));
     }
 
+    // Pricing needs the async calculator and the deployment context held by the dispatch task.
     fn response_cost(&self, billing: &RealtimeBilling) -> Option<Decimal> {
-        let service = self.server.cost_service.service.as_ref().ok()?;
-        let request = RealtimeCostRequest {
-            results: &billing.results,
-            combined_usage: &billing.usage,
-            custom_llm_provider: self.plan.provider,
-            litellm_model_name: &self.plan.name,
-            data_residency: None,
-            custom_pricing_model: None,
-            base_pricing_model: None,
-            moment: Utc::now(),
-        };
-        stream_cost::<LoggingState>(&request, &service.lookup, &service.database, None).ok()
+        let events = Json::List(billing.results.iter().cloned().map(Json::Object).collect());
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.transcript = Some(SuccessResult::Other(events));
+        None
     }
 
-    fn record_partial_usage(&self, usage: &Usage, response_cost: Decimal) {
-        let partial = LoggedUsage {
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            total_tokens: usage.total_tokens,
-            prompt_tokens_details: None,
-            completion_tokens_details: None,
-            server_tool_use: None,
-            cost: None,
-            extras: RequestMap::new(),
-        };
-        self.slot
-            .edit(&mut |state| record_partial(state, &partial, response_cost));
+    fn record_partial_usage(&self, usage: &Usage, _response_cost: Decimal) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.usage = logging_usage(usage).ok();
     }
 
     fn dispatch_failure(&self, exception: ErrorClass, traceback: String, prefer_async: bool) {
@@ -254,7 +288,6 @@ impl WsNativeLogging for Native<'_> {
             start_time: None,
             end_time: None,
         };
-        *self.terminal.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(Terminal::Failure(report, prefer_async));
+        self.submit(Terminal::Failure(report, prefer_async));
     }
 }

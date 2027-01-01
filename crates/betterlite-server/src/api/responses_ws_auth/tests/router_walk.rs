@@ -10,16 +10,24 @@ use axum::Router;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::response_id_codecs::response::decode_response_id;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
+use betterlite_logging::registry::sink::{CallbackEvent, CallbackSink};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use http::Request;
+use indexmap::IndexMap;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use serde_json::Number;
+use std::str::FromStr as _;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
+use tokio::sync::mpsc::{Receiver, channel};
 use tokio::task::JoinSet;
+use tokio::task::yield_now;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{accept_async, accept_hdr_async};
@@ -55,6 +63,7 @@ struct Session {
     client: Client,
     upstream: TcpListener,
     stream: TcpStream,
+    input: Receiver<CallbackEvent>,
 }
 
 fn session_state(
@@ -114,6 +123,16 @@ async fn open_with(
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = upstream.local_addr().unwrap();
     let state = session_state(address, params, retries, env);
+    let (sender, input) = channel(10);
+    let identity = CallbackIdentity {
+        class_name: "input-observer".to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let _registered = state.shared.callbacks.write().unwrap().register(
+        identity,
+        CallbackSink::Channel(sender),
+        CallbackList::Input,
+    );
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let mut client = connect("/v1/responses?model=primary", app, tasks, "beta").await;
     client.send(Message::text(FIRST)).await.unwrap();
@@ -123,6 +142,7 @@ async fn open_with(
         client,
         upstream,
         stream,
+        input,
     }
 }
 
@@ -222,6 +242,7 @@ async fn walk_refusal_not_retried() {
         client,
         upstream,
         mut stream,
+        ..
     } = open(&mut tasks, OPENAI, Some(2)).await;
     stream
         .write_all(b"HTTP/1.1 429 Error\r\nContent-Length: 0\r\n\r\n")
@@ -241,6 +262,7 @@ async fn walk_dial_failure() {
         mut client,
         upstream,
         stream,
+        ..
     } = open(&mut tasks, OPENAI, Some(2)).await;
     drop(stream);
     let Message::Close(Some(close)) = receive(&mut client).await else {
@@ -399,6 +421,7 @@ fn frames(input: &[&str]) -> Arc<OneTurn> {
 }
 
 const COMPLETED: &str = r#"{"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30}}}"#;
+const DETAILS: &str = r#"{"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30,"input_tokens_details":{"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":2},"audio_seconds":7}}}"#;
 const FAILED: &str = r#"{"type":"response.failed","response":{"error":{"type":"invalid_request_error","message":"bad input"}}}"#;
 
 #[rstest]
@@ -413,20 +436,33 @@ async fn walk_native_logging(#[case] fail: bool, #[case] event: &str) {
         mut client,
         ..
     } = open(&mut tasks, OPENAI, Some(0)).await;
-    let calls = state.shared.router_calls.get().unwrap();
-    let attempt = {
-        let sessions = calls.websockets.responses.files.lock().unwrap();
-        Arc::clone(sessions.values().next().unwrap())
-    };
+    let attempt = active(&state);
     assert_pre_call(&attempt);
     let mut backend = accept_async(stream).await.unwrap();
     let _frame = receive(&mut backend).await;
-    backend.send(Message::text(COMPLETED)).await.unwrap();
+    backend
+        .send(Message::text(if fail { DETAILS } else { COMPLETED }))
+        .await
+        .unwrap();
     let _done = receive(&mut client).await;
     if fail {
         backend.send(Message::text(FAILED)).await.unwrap();
         let _failure = receive(&mut client).await;
     }
+    backend.close(None).await.unwrap();
+    let expected = Json::Text(event.to_owned());
+    timeout(LIMIT, async {
+        while attempt
+            .call
+            .logging
+            .read(&mut |log| log.model_call_details.get("log_event_type") == Some(&expected))
+            != Some(true)
+        {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     client.close(None).await.unwrap();
     completed(&state, "openai/gpt-4o", 1).await;
     tasks.shutdown().await;
@@ -449,12 +485,77 @@ fn assert_logged(details: &JsonObject, event: &str, fail: bool) {
             usage.get("total_tokens"),
             Some(&Json::Number(Number::from(30_i64)))
         );
-        assert!(details.contains_key("response_cost"));
+        assert_count(usage, "audio_seconds", 7);
+        for (key, counter, expected) in [
+            ("prompt_tokens_details", "cached_tokens", 4),
+            ("completion_tokens_details", "reasoning_tokens", 2),
+        ] {
+            let Some(Json::Object(tokens)) = usage.get(key) else {
+                panic!("missing {key}")
+            };
+            assert_count(tokens, counter, expected);
+        }
         assert_eq!(
             details.get("has_logged_async_failure"),
             Some(&Json::Bool(true))
         );
+    } else {
+        assert_price(details, Decimal::new(15, 5));
     }
+}
+
+fn assert_count(fields: &JsonObject, key: &str, count: i64) {
+    assert_eq!(fields.get(key), Some(&Json::Number(Number::from(count))));
+}
+
+fn assert_price(details: &JsonObject, expected: Decimal) {
+    let Some(Json::Number(cost)) = details.get("response_cost") else {
+        panic!("missing response cost")
+    };
+    assert_eq!(Decimal::from_str(&cost.to_string()).unwrap(), expected);
+}
+
+fn active(state: &ServerState) -> Arc<ResponsesAttempt> {
+    let calls = state.shared.router_calls.get().unwrap();
+    let sessions = calls.websockets.responses.files.lock().unwrap();
+    Arc::clone(sessions.values().next().unwrap())
+}
+
+#[tokio::test]
+async fn walk_tiered_partial_cost() {
+    let mut tasks = JoinSet::new();
+    let params = OPENAI.replace("gpt-4o", "gpt-5");
+    let Session {
+        state,
+        stream,
+        mut client,
+        mut input,
+        ..
+    } = open(&mut tasks, &params, Some(0)).await;
+    let attempt = active(&state);
+    assert_eq!(input.try_recv().unwrap().phase, CallbackPhase::Input);
+    let mut backend = accept_async(stream).await.unwrap();
+    for tier in ["flex", "priority"] {
+        let _frame = receive(&mut backend).await;
+        assert_eq!(input.try_recv().unwrap().phase, CallbackPhase::Input);
+        let turn = COMPLETED.replace(
+            r#""usage":"#,
+            &format!(r#""service_tier":"{tier}","usage":"#),
+        );
+        backend.send(Message::text(turn)).await.unwrap();
+        let _reply = receive(&mut client).await;
+        client.send(Message::text(FIRST)).await.unwrap();
+    }
+    let _third = receive(&mut backend).await;
+    assert_eq!(input.try_recv().unwrap().phase, CallbackPhase::Input);
+    backend.send(Message::text(FAILED)).await.unwrap();
+    let _error = receive(&mut client).await;
+    client.close(None).await.unwrap();
+    completed(&state, "openai/gpt-5", 1).await;
+    tasks.shutdown().await;
+    let logged = attempt.call.state.lock().unwrap();
+    // GPT-5 charges $0.0000625 for the flex turn and $0.00025 for priority.
+    assert_price(&logged.model_call_details, Decimal::new(3125, 7));
 }
 
 #[tokio::test]

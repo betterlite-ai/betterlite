@@ -8,8 +8,8 @@ use betterlite_core::api::realtime_connect::{
     RealtimeConnectCall, RealtimeConnectError, RealtimeConnectParams,
 };
 use betterlite_core::api::realtime_contracts::error::RealtimeContractError;
+use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::{ApiDetails, ResponseDetails};
-use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
@@ -85,26 +85,18 @@ fn classify(error: &RelayError, gone: &OnceLock<ErrorClass>) -> ErrorClass {
     if let RelayError::Connect(RealtimeConnectError::Resolution(_)) = error {
         return ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(message, None, "")));
     }
+    let class = plain_error(&message);
     if let RelayError::Session(RealtimeSessionError::Bedrock {
         status: Some(status),
         ..
     }) = error
+        && let ErrorClass::Unclassified(context) = class
     {
         return ErrorClass::Api(Box::new(ApiDetails {
             status: *status,
-            context: ErrorContext {
-                message,
-                model: None,
-                provider: None,
-                max_retries: None,
-                num_retries: None,
-                body_type: None,
-                body_param: None,
-                body_code: None,
-            },
+            context: *context,
         }));
     }
-    let class = plain_error(&message);
     if matches!(
         error,
         RelayError::Session(
@@ -141,51 +133,19 @@ fn parameters(
     Ok(params)
 }
 
-const FIELDS: [&str; 39] = [
-    "api_key",
-    "vertex_project",
-    "vertex_location",
-    "user",
-    "guardrails",
-    "metadata",
-    "litellm_metadata",
-    "api_base",
-    "api_version",
-    "timeout",
-    "headers",
-    "extra_headers",
-    "realtime_protocol",
-    "generic_realtime_protocol",
-    "generic_api_base",
-    "generic_api_version",
-    "azure_ad_token",
-    "tenant_id",
-    "client_id",
-    "client_secret",
-    "azure_username",
-    "azure_password",
-    "azure_scope",
-    "vertex_ai_project",
-    "vertex_ai_location",
-    "vertex_ai_credentials",
-    "vertex_credentials",
-    "aws_region_name",
-    "aws_access_key_id",
-    "aws_secret_access_key",
-    "aws_session_token",
-    "aws_role_name",
-    "aws_session_name",
-    "aws_profile_name",
-    "aws_web_identity_token",
-    "aws_sts_endpoint",
-    "aws_bedrock_runtime_endpoint",
-    "aws_external_id",
-    "aws_session_tags",
-];
+const FIELDS: &str = "\
+    api_key vertex_project vertex_location user guardrails metadata litellm_metadata api_base \
+    api_version timeout headers extra_headers realtime_protocol generic_realtime_protocol \
+    generic_api_base generic_api_version azure_ad_token tenant_id client_id client_secret \
+    azure_username azure_password azure_scope vertex_ai_project vertex_ai_location \
+    vertex_ai_credentials vertex_credentials aws_region_name aws_access_key_id \
+    aws_secret_access_key aws_session_token aws_role_name aws_session_name aws_profile_name \
+    aws_web_identity_token aws_sts_endpoint aws_bedrock_runtime_endpoint aws_external_id \
+    aws_session_tags";
 
 pub(super) fn connection_options(args: &RequestMap) -> Result<RealtimeConnectParams, ErrorClass> {
     let options: RequestMap = FIELDS
-        .into_iter()
+        .split_ascii_whitespace()
         .filter_map(|field| Some((field.to_owned(), args.get(field)?.clone())))
         .collect();
     converted(options)
