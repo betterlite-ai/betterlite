@@ -557,6 +557,30 @@ fn async_rerank_attributes_errors() {
     assert_eq!(entry.begins(), 0);
 }
 
+// exception_type's timeout phrases never see a BadRequestError that get_llm_provider already raised
+#[test]
+fn a_refused_lookup_stays_a_bad_request_for_a_timeout_phrase() {
+    let identity = FakeIdentity::missing();
+    let entry = FakeEntry::new(Mode::Immediate);
+    let redactor = redactor();
+    let mut logging = logging_state("rerank-context");
+    let mut args = call_args();
+    args.model = String::from("unknown-provider/Request timed out");
+    let error =
+        run(&identity, &entry, &redactor, args, &mut logging).expect_err("a refused lookup raises");
+    let ErrorClass::BadRequest(details) = error.class else {
+        panic!("a refused lookup is a bad request");
+    };
+    assert_eq!(details.status.0, 400);
+    assert_eq!(details.provider.as_deref(), Some(""));
+    assert_eq!(
+        details.model.as_deref(),
+        Some("unknown-provider/Request timed out")
+    );
+    assert!(error.message.starts_with("LLM Provider NOT provided"));
+    assert_eq!(entry.begins(), 0);
+}
+
 #[test]
 fn a_lookup_that_never_ran_is_a_server_fault_not_a_bad_request() {
     let identity = FakeIdentity::unstarted();

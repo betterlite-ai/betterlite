@@ -728,6 +728,28 @@ fn a_provider_lookup_that_never_ran_raises_a_server_fault() {
     assert!(missing.message.starts_with("LLM Provider NOT provided."));
 }
 
+// exception_type's timeout phrases never see a BadRequestError that get_llm_provider already raised
+#[test]
+fn a_refused_provider_lookup_stays_a_bad_request_for_a_timeout_phrase() {
+    let ops = FakeOps::default();
+    let mut call = rerank_call("cohere");
+    call.model = String::from("unknown-provider/Request timed out");
+    call.custom_llm_provider = None;
+    let error = run_one(&FakeIdentity::missing(), &ops, &defaults(), &[], call)
+        .expect_err("a refused lookup raises");
+    let ErrorClass::BadRequest(details) = error.class else {
+        panic!("a refused lookup is a bad request");
+    };
+    assert_eq!(details.status.0, 400);
+    assert_eq!(details.provider.as_deref(), Some(""));
+    assert_eq!(
+        details.model.as_deref(),
+        Some("unknown-provider/Request timed out")
+    );
+    assert!(error.message.starts_with("LLM Provider NOT provided."));
+    assert!(ops.sends().is_empty());
+}
+
 #[test]
 fn an_empty_environment_snapshot_falls_through() {
     let ops = FakeOps::default();

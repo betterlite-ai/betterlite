@@ -1,8 +1,9 @@
 use super::call::{GenericParams, RerankCall};
-use super::dispatch::{Headers, Params, RerankOperations, SendRequest};
+use super::dispatch::{Headers, Params, RerankOperations, SendRequest, provider_failure};
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{
@@ -34,6 +35,33 @@ pub enum IdentityError {
     },
     #[error("the provider lookup never started")]
     Unstarted,
+}
+// get_llm_provider's BadRequestError(llm_provider="") is already a LiteLLM exception, so exception_type returns it before any phrase check
+#[must_use]
+pub fn lookup_failure(
+    redactor: &Redactor,
+    error: &IdentityError,
+    model: &str,
+    provider: &str,
+) -> RerankException {
+    let text = error.to_string();
+    let class = match error {
+        IdentityError::Rejected(_) => {
+            ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(
+                redactor.redact_string(&text),
+                Some(model.to_owned()),
+                "",
+            )))
+        }
+        IdentityError::Interrupted { .. } | IdentityError::Unstarted => {
+            let failure = provider_failure(500, &text, model, provider, "InternalServerError");
+            dispatch(&DispatchInput::Raw(Box::new(failure)), redactor)
+        }
+    };
+    RerankException {
+        class,
+        message: redactor.redact_string(&text),
+    }
 }
 pub trait RerankIdentity {
     fn resolve(

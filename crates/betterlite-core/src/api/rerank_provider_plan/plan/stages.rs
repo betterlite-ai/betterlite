@@ -1,12 +1,10 @@
 use super::super::branches::{BranchInput, Credentials, select_credentials};
 use super::super::call::{GenericParams, RerankCall, TimeoutArg};
-use super::super::dispatch::{
-    Headers, OptionsRequest, Params, RerankOperations, provider_failure, value_failure,
-};
+use super::super::dispatch::{Headers, OptionsRequest, Params, RerankOperations, value_failure};
 use super::super::selection::{SelectedConfig, selected_config};
 use super::{
-    IdentityError, RerankException, RerankIdentity, call_headers, present_version_params, raise,
-    rerank_litellm_params,
+    DIAGNOSTIC_PREFIX, RerankException, RerankIdentity, call_headers, lookup_failure,
+    present_version_params, raise, rerank_litellm_params,
 };
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_error::dispatch::RawException;
@@ -61,10 +59,9 @@ where
         .resolve(&resolution_request)
         .await
         .map_err(|error| {
-            raise(
-                redactor,
-                identity_failure(&error, &call.model, &provider_hint),
-            )
+            let failure = lookup_failure(redactor, &error, &call.model, &provider_hint);
+            tracing::error!("{}{}", DIAGNOSTIC_PREFIX, failure.message);
+            failure
         })?;
     let provider = resolved.provider.slug().to_owned();
     let generic_params = params_from_kwargs(&kwargs);
@@ -76,16 +73,6 @@ where
         resolved,
         provider,
     })
-}
-// get_llm_provider raises BadRequestError with llm_provider "", and exception_type passes it through; a dead lookup job is a server fault
-fn identity_failure(error: &IdentityError, model: &str, provider_hint: &str) -> RawException {
-    let text = error.to_string();
-    match error {
-        IdentityError::Rejected(_) => provider_failure(400, &text, model, "", "BadRequestError"),
-        IdentityError::Interrupted { .. } | IdentityError::Unstarted => {
-            provider_failure(500, &text, model, provider_hint, "InternalServerError")
-        }
-    }
 }
 pub(super) fn map_options<Operations>(
     settings: &RerankSettings,
