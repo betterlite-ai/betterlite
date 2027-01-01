@@ -1,28 +1,26 @@
 use std::sync::{Arc, PoisonError};
 
+use crate::api::anthropic_messages_routes::errors::blocked::decision_json;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::pre_call_hook::PreCallHook;
+use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::step_port::{PreCall as Step, PreCallInput, PreCallOutput};
+use crate::pre_call_step::step::HookLog;
+use crate::proxy_logging::ports::PreCall;
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_models::prompt_spec::PromptSpec;
-use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
-use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
-use tokio::sync::RwLock;
-
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
-use crate::proxy_logging::ports::PreCall;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::prompt_contracts::PromptManagementClient;
+use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 use opentelemetry::{Context, context::FutureExt as _};
-
-use crate::pre_call_step::step::HookLog;
+use tokio::sync::RwLock;
 
 type Registry = Arc<RwLock<InMemoryPromptRegistry>>;
 
@@ -57,22 +55,18 @@ pub(super) struct Selected {
     pub(super) callback: Option<PromptManagementClient>,
 }
 
-async fn context_for(data: Option<&JsonMap>) -> Result<Context, ProxyHookError> {
+async fn context_for(data: Option<&JsonMap>) -> Context {
     let context = Context::current();
     let Some(registry) = context.get::<Registry>() else {
-        return Ok(context);
+        return context;
     };
     let Some(fields) = data else {
-        return Ok(context);
+        return context;
     };
     let Some(id) = fields.get("prompt_id").and_then(JsonValue::as_str) else {
-        return Ok(context);
+        return context;
     };
-    let raw = fields
-        .get("prompt_version")
-        .map(transcode)
-        .transpose()
-        .map_err(|_error| ProxyHookError::Other("invalid prompt_version".to_owned()))?;
+    let raw = fields.get("prompt_version").map(decision_json);
     let environment = fields.get("prompt_environment").and_then(JsonValue::as_str);
     let live = registry.read().await;
     let spec = live.resolve_prompt_spec(id, parse_prompt_version(raw.as_ref()), environment);
@@ -80,7 +74,7 @@ async fn context_for(data: Option<&JsonMap>) -> Result<Context, ProxyHookError> 
         .as_ref()
         .and_then(|resolved| live.get_prompt_callback_for_prompt(resolved));
     drop(live);
-    Ok(context.with_value(Selected { spec, callback }))
+    context.with_value(Selected { spec, callback })
 }
 
 struct PreCallLog {
@@ -112,7 +106,7 @@ pub(crate) async fn run(
     mode: PreCallMode,
 ) -> Result<Option<JsonMap>, ProxyHookError> {
     let mut log = PreCallLog::take();
-    let context = context_for(call.data.as_ref()).await?;
+    let context = context_for(call.data.as_ref()).await;
     let request = PreCallRequest {
         call_type: call.call_type,
         mode,

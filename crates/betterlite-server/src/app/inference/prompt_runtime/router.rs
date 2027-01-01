@@ -14,7 +14,7 @@ use betterlite_sdk::router_container::stack::logging_state;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
 use super::error::PromptRuntimeError;
-use super::{Hook, PromptRuntime};
+use super::{Hook, PromptRuntime, merged_options};
 
 // A router can cancel an attempt mid-fetch. Return the original state even on that path.
 pub(super) struct Loan<'call> {
@@ -87,16 +87,10 @@ impl PromptCompiler for PromptRuntime {
             injected_for_every_deployment: call.injected_for_every_deployment,
         };
         let compiled = self
-            .dispatch(&mut log.state, Hook::Router(request))
+            .dispatch(&mut log.state, Hook::Blocking(request))
             .await
             .map_err(|_error| RouterError::from("the router prompt could not be compiled"))?;
-        let mut optional_params = compiled.non_default_params;
-        // The router merges optional params over its borrowed request, including the cache injection marker.
-        optional_params.extend(
-            kwargs
-                .into_iter()
-                .filter(|(name, value)| call.request.get(name) != Some(value)),
-        );
+        let optional_params = merged_options(compiled.non_default_params, kwargs, call.request);
         Ok(CompiledPrompt {
             model: compiled.model,
             messages: compiled.messages,

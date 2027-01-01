@@ -4,17 +4,30 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::prompt_hook_dispatch::gate::should_run_prompt_hooks;
+use betterlite_core::api::responses_create_call::deps::AsyncPromptPort;
+use betterlite_core::api::responses_parameters::prompt_merge::{
+    input_to_chat_messages, merge_prompt_management_input,
+};
+use betterlite_core::api::responses_provider_selection::prompting::{
+    HookRequest, MergeAnswer, MergeRequest, PromptManager,
+};
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
+use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::generic_prompt_api::request::{PromptApiRequest, PromptApiTransport as _};
 use betterlite_models::model_registration::JsonObject;
@@ -23,20 +36,29 @@ use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callback_build::build_prompt_callback;
 use betterlite_prompts::registry::prompt_registry_helpers::registry_key_for_prompt;
+use betterlite_sdk::completion_request::ports::{PromptManagement as _, PromptRequest};
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
+use chrono::Utc;
+use futures_util::FutureExt as _;
 use futures_util::future::join;
 use http::Request;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use indexmap::IndexMap;
+use opentelemetry::context::FutureExt as _;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::PromptRuntime;
 use super::error::PromptRuntimeError;
 use super::pre_call::prompt_step;
+use super::responses::Responses;
+use super::sdk::prompt_context;
 use super::transport::{GenericPromptTransport, outbound};
 use crate::app;
 use crate::app::inference::chat_stream::tests::logging_state;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::tests::started_state;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::prompt::{
@@ -56,15 +78,19 @@ async fn first_request(state: &Arc<ServerState>) -> JsonMap {
         .body(())
         .unwrap()
         .into_parts();
-    let output = prompt_step(state).pre_call(PreCallInput {
-        data: serde_json::from_str(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#).unwrap(),
-        request: &request,
-        key: &caller,
-        route_type: RouteType::Completion,
-        version: None,
-        model: None,
-        skip_guardrails: false,
-    }).await.unwrap();
+    let data = serde_json::from_str(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#).unwrap();
+    let output = prompt_step(state)
+        .pre_call(PreCallInput {
+            data,
+            request: &request,
+            key: &caller,
+            route_type: RouteType::Completion,
+            version: None,
+            model: None,
+            skip_guardrails: false,
+        })
+        .await
+        .unwrap();
     let messages = serde_json::to_string(&output.logging.messages).unwrap();
     assert!(messages.contains("Hi Ada"), "{messages}");
     output.data
@@ -83,7 +109,6 @@ async fn startup_installs_registry_before_the_first_request() {
     assert_eq!(runtime.configured()[0].integration_name(), "dotprompt");
     register(&state, &greeting("Hi")).await;
     // A management write in flight must delay lookup, never bypass it.
-    use futures_util::FutureExt as _;
     let writer = state.shared.prompts.write().await;
     let mut pending = Box::pin(first_request(&state));
     assert!(pending.as_mut().now_or_never().is_none());
@@ -311,9 +336,13 @@ async fn one_manager_serves_a_spec_until_it_changes() {
     let (managers, registry) = (&runtime.managers, &runtime.registry);
     let original = greeting("Hi");
     register(&state, &original).await;
-    let first = managers.manager_for(&original, registry).await.unwrap();
-    let again = managers.manager_for(&original, registry).await.unwrap();
-    assert!(Arc::ptr_eq(&first, &again));
+    let (left, right) = join(
+        managers.manager_for(&original, registry),
+        managers.manager_for(&original, registry),
+    )
+    .await;
+    let first = left.unwrap();
+    assert!(Arc::ptr_eq(&first, &right.unwrap()));
     let edited = greeting("Hello");
     register(&state, &edited).await;
     let rebuilt = managers.manager_for(&edited, registry).await.unwrap();
@@ -396,6 +425,9 @@ async fn the_pre_call_consumes_a_registry_prompt_once() {
         rendered.contains("Hi Ada") && rendered.contains("and you?"),
         "{rendered}"
     );
+    let once = data.clone();
+    runtime.prepare_chat(&mut logging, &mut data).await.unwrap();
+    assert_eq!(data, once);
     let remaining: JsonObject =
         serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
     assert!(!should_run_prompt_hooks(&remaining, None, None, None));
@@ -459,7 +491,6 @@ async fn no_controls_leave_the_request_alone() {
 
 #[tokio::test]
 async fn agent_compilation_returns_the_logging_handle() {
-    use crate::app::inference::own_call_logging::OwnCallLogging;
     use betterlite_router::prompt_dispatch::ports::CompilePromptCall;
     use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
     let state = configured(NO_PROMPTS);
@@ -494,12 +525,50 @@ async fn agent_compilation_returns_the_logging_handle() {
     );
 }
 
+async fn response_merge(
+    state: &ServerState,
+    log: &mut LoggingState,
+    request: &MergeRequest<'_>,
+) -> MergeAnswer {
+    let env = PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &state.redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: Utc::now().fixed_offset(),
+    };
+    let mut context = LogContext {
+        state: log,
+        env: &env,
+    };
+    let responses = Responses::for_call(state, &mut context);
+    let gate = HookRequest {
+        prompt_id: request.prompt_id,
+        non_default_params: request.non_default_params,
+    };
+    assert!(AsyncPromptPort::runs_prompt_hooks(&responses, &gate));
+    assert!(!PromptManager::runs_prompt_hooks(&responses, &gate));
+    let prompt = responses.async_merge_prompt(request).await.unwrap();
+    assert!(PromptManager::runs_prompt_hooks(&responses, &gate));
+    assert_eq!(
+        responses
+            .get_chat_completion_prompt(request)
+            .unwrap()
+            .messages,
+        prompt.messages
+    );
+    prompt
+}
+
 #[tokio::test]
 async fn responses_keep_client_sources_and_logging() {
-    use betterlite_core::api::responses_parameters::prompt_merge::{
-        input_to_chat_messages, merge_prompt_management_input,
-    };
-    use betterlite_core::api::responses_provider_selection::prompting::MergeRequest;
     let directory = tempfile::tempdir().unwrap();
     let state = configured(&format!(
         "litellm_settings:\n  global_prompt_directory: '{}'\n",
@@ -530,56 +599,15 @@ async fn responses_keep_client_sources_and_logging() {
         prompt_version: None,
         request_kwargs: &fields,
     };
-    let runtime = PromptRuntime::for_server(&state);
-    use super::responses::Responses;
-    use betterlite_core::api::responses_create_call::deps::AsyncPromptPort;
-    use betterlite_core::api::responses_provider_selection::prompting::{
-        HookRequest, PromptManager,
-    };
-    use betterlite_logging::logging_pre_post::context::LogContext;
-    use betterlite_logging::logging_pre_post::env::{
-        DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-    };
-    use betterlite_logging::logging_privacy::request::Decision;
-    use chrono::Utc;
-    let env = PrePostEnv {
-        debug: DebugSettings::default(),
-        globals: GlobalFlags::default(),
-        decision: Decision {
-            content: false,
-            key_info: false,
-        },
-        redactor: &runtime.redactor,
-        log: &TracingSink,
-        input_callbacks: &[],
-        sentry: None,
-        logger_fn: None,
-        now: Utc::now().fixed_offset(),
-    };
-    let mut context = LogContext {
-        state: &mut log,
-        env: &env,
-    };
-    let responses = Responses::for_call(&state, &mut context);
-    let gate = HookRequest {
-        prompt_id: request.prompt_id,
-        non_default_params: &fields,
-    };
-    assert!(AsyncPromptPort::runs_prompt_hooks(&responses, &gate));
-    assert!(!PromptManager::runs_prompt_hooks(&responses, &gate));
-    let prompt = responses.async_merge_prompt(&request).await.unwrap();
-    assert!(PromptManager::runs_prompt_hooks(&responses, &gate));
-    assert_eq!(
-        responses
-            .get_chat_completion_prompt(&request)
-            .unwrap()
-            .messages,
-        prompt.messages
-    );
+    let prompt = response_merge(&state, &mut log, &request).await;
     assert_eq!(prompt.model, "gpt-4");
     assert_eq!(prompt.messages[1].source, Some(0));
     let merged = merge_prompt_management_input(&input, &prompt.messages).unwrap();
-    assert_eq!(merged.input,serde_json::from_str(r#"[{"role":"system","content":"Greet Lin"},{"type":"item_reference","id":"msg_42"},{"role":"user","content":"Hi"}]"#).unwrap());
+    let expected: JsonValue = serde_json::from_str(
+        r#"[{"role":"system","content":"Greet Lin"},{"type":"item_reference","id":"msg_42"},{"role":"user","content":"Hi"}]"#,
+    )
+    .unwrap();
+    assert_eq!(merged.input, expected);
     assert_eq!(log.messages.unwrap().len(), 2);
 }
 
@@ -588,12 +616,6 @@ async fn responses_keep_client_sources_and_logging() {
 #[case::blocking(false)]
 #[tokio::test]
 async fn sdk_port_borrows_the_active_log(#[case] asynchronous: bool) {
-    use super::sdk::prompt_context;
-    use crate::app::inference::own_call_logging::OwnCallLogging;
-    use betterlite_sdk::completion_request::ports::{PromptManagement as _, PromptRequest};
-    use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
-    use opentelemetry::context::FutureExt as _;
-    use std::time::Instant;
     let state = configured(NO_PROMPTS);
     let handle = OwnCallLogging::handle(logging_state());
     let runtime = Runtime {
@@ -633,34 +655,38 @@ async fn sdk_port_borrows_the_active_log(#[case] asynchronous: bool) {
     assert!(!runtime.should_run(Some("builder"), &JsonObject::new(), None));
 }
 
+async fn serve_prompt(listener: &TcpListener, state: &ServerState) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    let (mut connection, _) = listener.accept().await.unwrap();
+    let mut reader = BufReader::new((&mut connection).take(4096));
+    let mut received = String::new();
+    while !received.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut received).await.unwrap(), 0);
+    }
+    let request = received.to_ascii_lowercase();
+    assert!(request.starts_with("get /beta/litellm_prompt_management?"));
+    assert!(request.contains("authorization: bearer repository"));
+    assert!(request.contains("team=docs"));
+    let registry = state.shared.prompts.try_write().unwrap();
+    assert_eq!(registry.in_memory_prompts.len(), 1);
+    drop(registry);
+    let body = r#"{"prompt_template":[{"role":"system","content":"Hello {name}"}],"prompt_template_model":"gpt-4","prompt_template_optional_params":{"temperature":0.2}}"#;
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    connection.write_all(reply.as_bytes()).await.unwrap();
+}
+
 #[tokio::test]
 async fn remote_fetch_releases_registry_and_reuses_the_cached_template() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let state = configured(NO_PROMPTS);
     let runtime = PromptRuntime::for_server(&state);
     let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"greeting","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
     register(&state, &prompt).await;
-    let serve = async {
-        let (mut connection, _) = listener.accept().await.unwrap();
-        let mut bytes = [0_u8; 4096];
-        let count = connection.read(&mut bytes).await.unwrap();
-        let request = std::str::from_utf8(&bytes[..count]).unwrap().to_lowercase();
-        assert!(request.starts_with("get /beta/litellm_prompt_management?"));
-        assert!(request.contains("authorization: bearer repository"));
-        assert!(request.contains("team=docs"));
-        let registry = state.shared.prompts.try_write().unwrap();
-        assert_eq!(registry.in_memory_prompts.len(), 1);
-        drop(registry);
-        let body = r#"{"prompt_template":[{"role":"system","content":"Hello {name}"}],"prompt_template_model":"gpt-4","prompt_template_optional_params":{"temperature":0.2}}"#;
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        connection.write_all(reply.as_bytes()).await.unwrap();
-    };
+    let serve = serve_prompt(&listener, &state);
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#).unwrap();
     let mut log = logging_state();
     let call_type = HookCallType::Known(CallType::Acompletion);

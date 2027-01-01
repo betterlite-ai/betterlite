@@ -19,6 +19,7 @@ use betterlite_core::api::prompt_hook_dispatch::hook_call::{
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::orchestration::prompt_orchestration::{
     ChatCompletionPrompt, PromptOrchestrationError,
 };
@@ -44,7 +45,7 @@ pub struct PromptRuntime {
 }
 
 enum Hook<'call> {
-    Router(PromptCallRequest<'call, PromptFactoryError>),
+    Blocking(PromptCallRequest<'call, PromptFactoryError>),
     Async(AsyncPromptCallRequest<'call, PromptFactoryError>),
 }
 
@@ -98,12 +99,28 @@ impl PromptRuntime {
         );
         match request {
             Hook::Async(call) => async_completion_prompt(&mut dispatch, call).await,
-            Hook::Router(call) => get_chat_completion_prompt(&mut dispatch, call).await,
+            Hook::Blocking(call) => get_chat_completion_prompt(&mut dispatch, call).await,
         }
     }
 }
 
+// Carry cache breakpoint markers written to request_kwargs without overwriting template options with the original request.
+fn merged_options(
+    mut params: JsonObject,
+    updated: JsonObject,
+    original: &JsonObject,
+) -> JsonObject {
+    params.extend(
+        updated
+            .into_iter()
+            .filter(|(key, value)| original.get(key) != Some(value)),
+    );
+    params
+}
+
 pub fn install_prompt_runtime(state: &Arc<ServerState>) {
-    let runtime = Arc::clone(PromptRuntime::for_server(state));
-    set_prompt_templates(&state.shared.proxy_logging, runtime);
+    set_prompt_templates(
+        &state.shared.proxy_logging,
+        Arc::<PromptRuntime>::clone(PromptRuntime::for_server(state)),
+    );
 }

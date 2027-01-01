@@ -15,7 +15,7 @@ use betterlite_sdk::completion_request::ports::{
 use opentelemetry::Context;
 
 use super::error::PromptRuntimeError;
-use super::{Hook, PromptRuntime};
+use super::{Hook, PromptRuntime, merged_options};
 use crate::state::ServerState;
 
 enum Form<'call> {
@@ -123,14 +123,13 @@ impl SdkPrompts {
         };
         let hook = match form {
             Form::Async(tools) => Hook::Async(AsyncPromptCallRequest { call, tools }),
-            Form::Blocking => Hook::Router(call),
+            Form::Blocking => Hook::Blocking(call),
         };
         let prompt = self.runtime.dispatch(&mut logging.state, hook).await?;
-        let mut non_default_params = prompt.non_default_params;
-        non_default_params.extend(
-            kwargs
-                .into_iter()
-                .filter(|(key, value)| request.non_default_params.get(key) != Some(value)),
+        let non_default_params = merged_options(
+            prompt.non_default_params,
+            kwargs,
+            &request.non_default_params,
         );
         Ok(PromptOutcome {
             model: prompt.model,

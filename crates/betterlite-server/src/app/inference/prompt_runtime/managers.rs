@@ -15,7 +15,7 @@ use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_prompts::registry::prompt_registry_helpers::registry_key_for_prompt;
 use sha2::digest::Output;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::RwLock;
+use tokio::sync::{OnceCell, RwLock};
 
 use super::error::PromptRuntimeError;
 use super::transport::GenericPromptTransport;
@@ -24,11 +24,13 @@ use crate::app::callbacks::catalog::prompt_factory::gitlab_transport::SharedGitL
 use crate::app::callbacks::catalog::prompt_factory::widened::Widened;
 
 type SpecKey = (String, Option<i64>);
+type ManagerSlot = Arc<OnceCell<FactoryManager>>;
+type CachedManagers = BTreeMap<SpecKey, (Output<Sha256>, ManagerSlot)>;
 
 // LiteLLM keeps one live manager per registered prompt; a create, update, patch or poll that changes its params gets a new one
 pub struct SpecManagers {
     pub http: ProxiedClient,
-    pub built: Mutex<BTreeMap<SpecKey, (Output<Sha256>, FactoryManager)>>,
+    pub built: Mutex<CachedManagers>,
 }
 
 impl SpecManagers {
@@ -40,38 +42,38 @@ impl SpecManagers {
         let key = (registry_key_for_prompt(spec), spec.version);
         // the params carry the api key, so only their digest is kept
         let stamp = Sha256::digest(serde_json::to_vec(&spec.litellm_params)?);
-        if let Some(manager) = self.current(&key, &stamp) {
-            return Ok(manager);
-        }
-        // a deleted prompt's manager, and the credentials it holds, leave on the next miss
-        if let Ok(live) = registry.try_read() {
-            self.forget_removed(&live);
-        }
-        // the GitLab build fetches, so the map lock is never held across it
-        let manager = self.build(spec).await?;
+        let slot = self.slot(key, stamp, registry);
+        let manager = slot.get_or_try_init(|| self.build(spec)).await?;
+        Ok(Arc::clone(manager))
+    }
+
+    fn slot(
+        &self,
+        key: SpecKey,
+        stamp: Output<Sha256>,
+        registry: &RwLock<InMemoryPromptRegistry>,
+    ) -> ManagerSlot {
         let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((known, raced)) = built.get(&key)
+        if let Some((known, slot)) = built.get(&key)
             && *known == stamp
         {
-            return Ok(Arc::clone(raced));
+            return Arc::clone(slot);
         }
-        built.insert(key, (stamp, Arc::clone(&manager)));
-        Ok(manager)
+        // Retire removed credentials on a miss. Never block a management write or hold either lock during initialization.
+        if let Ok(live) = registry.try_read() {
+            Self::forget_removed(&mut built, &live);
+        }
+        let slot = Arc::new(OnceCell::new());
+        built.insert(key, (stamp, Arc::clone(&slot)));
+        slot
     }
 
-    fn current(&self, key: &SpecKey, stamp: &Output<Sha256>) -> Option<FactoryManager> {
-        let built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
-        let (known, manager) = built.get(key)?;
-        (known == stamp).then(|| Arc::clone(manager))
-    }
-
-    fn forget_removed(&self, registry: &InMemoryPromptRegistry) {
+    fn forget_removed(built: &mut CachedManagers, registry: &InMemoryPromptRegistry) {
         let live: BTreeSet<SpecKey> = registry
             .in_memory_prompts
             .values()
             .map(|spec| (registry_key_for_prompt(spec), spec.version))
             .collect();
-        let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
         built.retain(|key, _| live.contains(key));
     }
 

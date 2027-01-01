@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use super::error::PromptRuntimeError;
 use super::{Hook, PromptRuntime};
+use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 
 #[derive(Deserialize)]
 struct Inputs {
@@ -31,7 +32,7 @@ impl PromptRuntime {
         logging: &mut LoggingState,
         data: &mut JsonMap,
     ) -> Result<(), PromptRuntimeError> {
-        let kwargs: JsonObject = transcode(data)?;
+        let kwargs = decision_object(data);
         let tools: Option<Vec<JsonObject>> = transcode(&data.get("tools"))?;
         let id = data.get("prompt_id").and_then(JsonValue::as_str);
         let stores = self.vector_stores.store_snapshot();

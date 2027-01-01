@@ -13,13 +13,13 @@ use crate::app::callbacks::catalog::prompt_factory::error::PromptFactoryError;
 pub enum PromptRuntimeError {
     #[error("no prompt initializer is registered for the integration {0}")]
     UnknownIntegration(String),
-    #[error(transparent)]
+    #[error("could not initialize the dotprompt prompt manager")]
     Dotprompt(#[from] DotpromptInitializerError),
-    #[error(transparent)]
+    #[error("could not initialize the Bitbucket prompt manager")]
     BitBucket(#[from] BitBucketInitializerError),
-    #[error(transparent)]
+    #[error("could not initialize the GitLab prompt manager")]
     GitLab(#[from] GitLabInitializerError),
-    #[error(transparent)]
+    #[error("could not initialize the generic prompt manager")]
     Generic(#[from] GenericPromptInitializerError),
     #[error("the prompt's params could not be fingerprinted: {0}")]
     Fingerprint(#[from] serde_json::Error),

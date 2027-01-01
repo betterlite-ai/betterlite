@@ -6,11 +6,15 @@ use betterlite_core::api::prompt_hook_dispatch::gate::should_run_prompt_hooks;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::{
     AsyncPromptCallRequest, PromptCallRequest,
 };
+use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::PromptSource;
+use betterlite_core::api::responses_create::error::CreateError;
+use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{
-    AsyncPromptPort, CreateReturn, SyncHandoff,
+    AsyncCreateDeps, AsyncPromptPort, CreateReturn, SyncHandoff,
 };
+use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use betterlite_core::api::responses_json::{decision_json, json_value};
 use betterlite_core::api::responses_parameters::prompt_merge::{ClientMessage, ReturnedMessage};
 use betterlite_core::api::responses_provider_selection::ParameterMap;
@@ -18,27 +22,22 @@ use betterlite_core::api::responses_provider_selection::prompting::{
     HookRequest, MergeAnswer, MergeRequest, PromptManager, PromptManagerError,
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
-
-use super::error::PromptRuntimeError;
-use super::{Hook, PromptRuntime};
-use crate::state::ServerState;
-use betterlite_core::api::responses_create::bridge::Created;
-use betterlite_core::api::responses_create::error::CreateError;
-use betterlite_core::api::responses_create_call::aresponses;
-use betterlite_core::api::responses_create_call::deps::AsyncCreateDeps;
-use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_sdk::router_container::stack::logging_state;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
+use super::error::PromptRuntimeError;
+use super::{Hook, PromptRuntime, merged_options};
+use crate::state::ServerState;
+
 fn fields(input: &ParameterMap) -> JsonObject {
-    let entries = input.iter();
-    entries
+    input
+        .iter()
         .map(|(key, value)| (key.clone(), decision_json(value)))
         .collect()
 }
@@ -99,12 +98,7 @@ impl PromptRuntime {
         };
         let hook = Hook::Async(AsyncPromptCallRequest { call, tools: None });
         let answer = self.dispatch(logging, hook).await?;
-        let mut options = answer.non_default_params;
-        options.extend(
-            kwargs
-                .into_iter()
-                .filter(|(key, value)| params.get(key) != Some(value)),
-        );
+        let options = merged_options(answer.non_default_params, kwargs, &params);
         Ok(MergeAnswer {
             model: answer.model,
             messages: returned(request.messages, &answer.messages),
@@ -188,7 +182,7 @@ impl SyncHandoff<()> for Handoff<'_, '_, '_, '_> {
     fn handoff<'call>(
         &'call self,
         call: &'call ResponsesCreateCall,
-        context: (),
+        _context: (),
         _log: &'call mut LogContext<'_, '_>,
     ) -> CreateReturn<'call, ()>
     where
@@ -201,7 +195,7 @@ impl SyncHandoff<()> for Handoff<'_, '_, '_, '_> {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         match log {
-            Some(original) => self.execution.handoff(call, context, original),
+            Some(original) => self.execution.handoff(call, (), original),
             None => CreateReturn::Completed(None),
         }
     }
