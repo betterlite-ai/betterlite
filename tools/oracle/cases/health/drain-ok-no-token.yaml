@@ -7,11 +7,11 @@ env: {}
 request:
   method: GET
   path: /health/drain
-  headers:
+  headers: {}
   body: null
 upstream: []
 compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore:
+  ignore: []

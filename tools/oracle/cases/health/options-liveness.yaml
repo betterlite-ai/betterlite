@@ -5,11 +5,11 @@ env: {}
 request:
   method: OPTIONS
   path: /health/liveness
-  headers:
+  headers: {}
   body: null
 upstream: []
 compare:
-  headers: []
+  headers: [allow, access-control-allow-methods, access-control-allow-headers]
   headers_present: []
   upstream_headers: []
-  ignore:
+  ignore: []

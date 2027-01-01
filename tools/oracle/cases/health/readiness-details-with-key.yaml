@@ -8,7 +8,7 @@ request:
   method: GET
   path: /health/readiness/details
   headers:
-  Authorization: Bearer sk-health-master
+    Authorization: Bearer sk-health-master
   body: null
 upstream: []
 compare:

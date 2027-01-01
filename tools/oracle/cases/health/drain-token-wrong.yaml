@@ -16,4 +16,4 @@ compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore:
+  ignore: []

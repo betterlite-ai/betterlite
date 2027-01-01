@@ -19,6 +19,39 @@ use crate::routes::tests::{
 };
 
 #[rstest]
+#[case::unconfigured(&[], true)]
+#[case::google(&[("GOOGLE_CLIENT_ID", "health-client"), ("GOOGLE_CLIENT_SECRET", "health-secret")], false)]
+#[tokio::test]
+async fn readiness_reports_password_login_warning(
+    #[case] environment: &[(&str, &str)],
+    #[case] warning: bool,
+) {
+    let config = ConfigLoader {
+        lookup: environment
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+            .collect::<BTreeMap<_, _>>(),
+    }
+    .load("general_settings:\n  master_key: sk-health-master\n  disable_password_login_when_sso_enabled: true\n")
+    .unwrap();
+    let state = state_for(&config);
+    let app = router(state, axum::Router::new(), axum::Router::new());
+    let response = app
+        .oneshot(
+            Request::get("/health/readiness/details")
+                .header("authorization", "Bearer sk-health-master")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 8192_usize).await.unwrap();
+    let field = format!("\"show_env_credential_login_warning\":{warning}");
+    assert!(std::str::from_utf8(&body).unwrap().contains(&field));
+}
+
+#[rstest]
 #[case::probe_timeout(-1.0_f64, 0.1_f64, "timeout -1")]
 #[case::lock_timeout(2.0_f64, -2.0_f64, "timeout -2")]
 #[tokio::test]

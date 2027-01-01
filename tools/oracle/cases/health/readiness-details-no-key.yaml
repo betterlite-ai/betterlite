@@ -1,11 +1,13 @@
 name: health-readiness-details-no-key
 config: |
   model_list: []
+  general_settings:
+    master_key: sk-health-master
 env: {}
 request:
   method: GET
   path: /health/readiness/details
-  headers:
+  headers: {}
   body: null
 upstream: []
 compare:
@@ -13,5 +15,5 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
-    - pointer: /litellm_version
-      why: betterlite reports its own version
+    - pointer: /error/message
+      why: betterlite writes its own authentication message

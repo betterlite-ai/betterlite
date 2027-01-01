@@ -1,11 +1,13 @@
 name: health-backlog-no-key
 config: |
   model_list: []
+  general_settings:
+    master_key: sk-health-master
 env: {}
 request:
   method: GET
   path: /health/backlog
-  headers:
+  headers: {}
   body: null
 upstream: []
 compare:
@@ -13,3 +15,5 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
+    - pointer: /error/message
+      why: betterlite writes its own authentication message

@@ -8,11 +8,11 @@ request:
   method: GET
   path: /health/backlog
   headers:
-  Authorization: Bearer sk-health-master
+    Authorization: Bearer sk-health-master
   body: null
 upstream: []
 compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore:
+  ignore: []

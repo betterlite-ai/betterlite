@@ -7,7 +7,7 @@ env: {}
 request:
   method: GET
   path: /health/readiness
-  headers:
+  headers: {}
   body: null
 upstream: []
 compare:

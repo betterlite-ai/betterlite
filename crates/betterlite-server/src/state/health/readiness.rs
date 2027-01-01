@@ -1,23 +1,33 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::health_readiness::callback_listing::{CallbackNameSource, CallbackNames};
+use crate::health_readiness::callback_listing::{
+    CallbackEntry, CallbackNameSource, CallbackNames, callback_name,
+};
 use crate::health_readiness::db_readiness::{DatabaseProbe, DbReadiness, StallTracker};
 use crate::health_readiness::readiness_details::{
     CacheReport, ReadinessSourceError, ReadinessSources,
 };
 use crate::health_readiness::readiness_routes::{ReadinessPorts, ReadinessState};
-use crate::health_readiness::shutdown_state::InFlightCounter;
 use async_trait::async_trait;
+use betterlite_auth::auth_context_sources::sso::{
+    SsoConfiguration, SsoRuntime, is_provider_configured,
+};
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::database_faults::reconnect::DbReconnect as _;
 use betterlite_db::database_faults::{DbError, ErrorType};
+use betterlite_db::database_refresh::native::{DatabaseFailureRef, NativePoolError};
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::{PostgresDatabase, count_live_proxy_workers};
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_prompts::arguments::json::Json;
 
 use crate::admission_control::AdmissionControl;
+use crate::admission_control::in_flight::InFlightRequests;
 use crate::health_readiness::readiness_routes;
+use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::shared::Shared;
 
 pub(super) fn routes(config: &Config, shared: &Shared) -> axum::Router {
@@ -31,21 +41,20 @@ pub(super) fn routes(config: &Config, shared: &Shared) -> axum::Router {
         readiness_config.db_lookup_stall_window_seconds,
         readiness_config.disable_no_redis_warning,
     ));
-    let callbacks = Arc::new(Callbacks {
-        names: config.sections.callback_settings.success_callback.clone(),
-    });
+    let callbacks = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
+    let sso = SsoConfiguration::from(&config.sections.auth_context_sources);
     let sources: Arc<dyn ReadinessSources> = Arc::new(Sources {
-        callbacks: config.sections.callback_settings.success_callback.clone(),
+        callbacks: Arc::clone(&callbacks),
         response_cache: Arc::clone(&shared.response_cache),
         redis_configured: shared.redis.usage.is_some(),
+        sso,
     });
     let admission = Arc::new(AdmissionControl::from_settings(
         &config.sections.admission_control,
         Arc::clone(&shared.prometheus_registry),
     ));
-    let in_flight: Arc<dyn InFlightCounter> = Arc::clone(&shared.in_flight);
     let ports = ReadinessPorts {
-        in_flight,
+        in_flight: Arc::<InFlightRequests>::clone(&shared.in_flight),
         admission,
         db,
         sources,
@@ -87,14 +96,15 @@ impl DatabaseProbe for Database {
         let Some(store) = &self.store else {
             return Err(db_error(ErrorType::NoDbConnection, "No DB Connected"));
         };
-        let client = store
-            .session()
-            .await
-            .map_err(|error| db_error(ErrorType::Connect, &error.to_string()))?;
-        client
-            .simple_query("SELECT 1")
-            .await
-            .map_err(|error| db_error(ErrorType::Other, &error.to_string()))?;
+        let client = store.session().await.map_err(|error| {
+            let transport = DatabaseFailureRef::Session(&error).is_transport_error();
+            db_error(transport_error(transport), &error.to_string())
+        })?;
+        client.simple_query("SELECT 1").await.map_err(|source| {
+            let message = source.to_string();
+            let transport = NativePoolError::Query { source }.is_connection_failure();
+            db_error(transport_error(transport), &message)
+        })?;
         Ok(())
     }
 
@@ -121,6 +131,14 @@ impl DatabaseProbe for Database {
     }
 }
 
+const fn transport_error(transport: bool) -> ErrorType {
+    if transport {
+        ErrorType::Connect
+    } else {
+        ErrorType::Other
+    }
+}
+
 fn db_error(error_type: ErrorType, message: &str) -> DbError {
     DbError {
         error_type,
@@ -140,35 +158,62 @@ impl StallTracker for NoStall {
     }
 }
 
-struct Callbacks {
-    names: Vec<String>,
-}
+struct Callbacks(Arc<RwLock<CallbackRegistry>>);
 
 impl CallbackNameSource for Callbacks {
     fn callback_names(&self) -> CallbackNames {
-        let mut names = CallbackNames::default();
-        names.success = self.names.clone();
-        names
+        let registry = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let names = |list| {
+            registry
+                .list_identities(list)
+                .iter()
+                .cloned()
+                .map(CallbackEntry::Registered)
+                .map(|entry| callback_name(&entry))
+                .collect()
+        };
+        CallbackNames {
+            callbacks: names(CallbackList::Callbacks),
+            input: names(CallbackList::Input),
+            failure: names(CallbackList::Failure),
+            success: names(CallbackList::Success),
+            async_success: Vec::new(),
+            async_failure: Vec::new(),
+            async_input: Vec::new(),
+        }
     }
 }
 
 struct Sources {
-    callbacks: Vec<String>,
-    response_cache: Arc<crate::shared_ports::cache::ResponseCacheSlot>,
+    callbacks: Arc<Callbacks>,
+    response_cache: Arc<ResponseCacheSlot>,
     redis_configured: bool,
+    sso: SsoConfiguration,
 }
 
 #[async_trait]
 impl ReadinessSources for Sources {
     fn success_callback_names(&self) -> Vec<String> {
-        self.callbacks.clone()
+        self.callbacks.callback_names().success
     }
 
     async fn cache_report(&self) -> Result<Option<CacheReport>, ReadinessSourceError> {
-        Ok(self
-            .response_cache
-            .get()
-            .map(|cache| CacheReport::Plain(cache_type(&cache.cache_type).to_owned())))
+        let Some((cache, semantic)) = self.response_cache.snapshot() else {
+            return Ok(None);
+        };
+        let cache_type = cache_type(&cache.cache_type).to_owned();
+        if let Some(backend) = semantic
+            && let Some(info) = backend.index_info().await
+        {
+            let index_info = info.unwrap_or_else(|error| {
+                Json::Text(format!("index does not exist - error: {error}"))
+            });
+            return Ok(Some(CacheReport::Semantic {
+                cache_type,
+                index_info,
+            }));
+        }
+        Ok(Some(CacheReport::Plain(cache_type)))
     }
 
     fn redis_configured(&self) -> bool {
@@ -176,7 +221,12 @@ impl ReadinessSources for Sources {
     }
 
     fn sso_provider_ready(&self) -> bool {
-        false
+        is_provider_configured(
+            &self.sso,
+            SsoRuntime {
+                saml_available: cfg!(feature = "saml"),
+            },
+        )
     }
 
     fn log_level(&self) -> String {

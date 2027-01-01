@@ -1,6 +1,8 @@
 name: health-wiring-readiness-local-cache
 config: |
   model_list: []
+  general_settings:
+    allow_public_health_readiness_details: true
   litellm_settings:
     cache: true
     cache_params:
