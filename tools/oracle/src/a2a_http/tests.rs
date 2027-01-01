@@ -84,10 +84,15 @@ fn send_cases() -> Vec<Case> {
 fn assert_bridge_history(case: &Case, response: &Response) {
     let task = &response.body[0]["result"];
     let entry = &task["history"][0];
-    assert_eq!(
-        entry["parts"],
-        case.request.body["params"]["message"]["parts"]
-    );
+    let input = &case.request.body["params"]["message"]["parts"];
+    let parts = entry["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(input[0].get("metadata").is_none());
+    assert_eq!(parts[0]["kind"], "text");
+    assert_eq!(parts[0]["text"], "Count to two.");
+    assert!(parts[0].get("metadata").unwrap().is_null());
+    assert_eq!(parts[1]["metadata"]["language"], "en");
+    assert_eq!(parts[1], input[1]);
     assert_eq!(entry["taskId"], task["id"]);
     assert_eq!(entry["contextId"], task["contextId"]);
     // The proxy stamps both updates at emission, so the two boots cannot compare their wall clocks.
