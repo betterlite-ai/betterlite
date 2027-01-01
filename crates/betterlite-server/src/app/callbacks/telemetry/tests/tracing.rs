@@ -56,6 +56,7 @@ use tower::ServiceExt as _;
 use crate::app;
 use crate::app::callbacks::telemetry;
 use crate::app::callbacks::tenant_destinations::tests::support::{RecordingSinks, lock};
+use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 use crate::state::ServerState;
@@ -833,6 +834,23 @@ async fn phase_and_stream_context() {
     }));
 }
 
+async fn capture_boundary() -> (Boot, Arc<dyn ProxyCallback>) {
+    let boot = launch(
+        MODEL,
+        "127.0.0.1:1",
+        "langfuse_otel",
+        "SPAN_AND_EVENT",
+        Enabled,
+    )
+    .await;
+    let boundary = callbacks::callbacks(&boot.state.shared.proxy_logging)
+        .await
+        .into_iter()
+        .find(|hook| hook.class_name() == "OpenTelemetryV2")
+        .unwrap();
+    (boot, boundary)
+}
+
 #[rstest]
 #[case::unrelated(CallType::Aembedding, true, false)]
 #[case::unrecorded(CallType::Acompletion, false, false)]
@@ -843,25 +861,13 @@ async fn capture_only_on_inference(
     #[case] recording: bool,
     #[case] expected: bool,
 ) {
-    let boot = launch(
-        MODEL,
-        "127.0.0.1:1",
-        "langfuse_otel",
-        "SPAN_AND_EVENT",
-        Enabled,
-    )
-    .await;
+    let (_boot, hook) = capture_boundary().await;
     let active = Arc::new(RequestState::default());
     let context = if recording {
         Context::current_with_span(global::tracer("test").start("active"))
     } else {
         Context::new()
     };
-    let callbacks = callbacks::callbacks(&boot.state.shared.proxy_logging).await;
-    let hook = callbacks
-        .iter()
-        .find(|hook| hook.class_name() == "OpenTelemetryV2")
-        .unwrap();
     assert!(hook.overrides().request.moderation);
     assert!(!hook.is_base_logger());
     assert!(!hook.enforces_request_content());
@@ -947,14 +953,7 @@ async fn authenticated_routes(#[case] path: &str, #[case] key: &str, #[case] ide
 #[tokio::test]
 async fn cancel_after_boundary() {
     use tokio::sync::OnceCell;
-    let boot = launch(
-        MODEL,
-        "127.0.0.1:1",
-        "langfuse_otel",
-        "SPAN_AND_EVENT",
-        Enabled,
-    )
-    .await;
+    let (boot, boundary) = capture_boundary().await;
     let runtime = runtime(&boot.state);
     let content = {
         let loggers = lock(&runtime.loggers);
@@ -967,13 +966,8 @@ async fn cancel_after_boundary() {
         .extension(Arc::clone(&boot.state))
         .body(Body::empty())
         .unwrap();
-    let context = Context::current_with_span(global::tracer("test").start("server"));
+    let parent = Context::current_with_span(global::tracer("test").start("server"));
     let retained = OnceCell::new();
-    let hooks = callbacks::callbacks(&boot.state.shared.proxy_logging).await;
-    let boundary = hooks
-        .iter()
-        .find(|hook| hook.class_name() == "OpenTelemetryV2")
-        .unwrap();
     let owners = content.strong_count();
     let serving = mount(request, |_| async {
         let active = RequestState::current().unwrap();
@@ -991,7 +985,7 @@ async fn cancel_after_boundary() {
         retained.set(Arc::downgrade(&active)).unwrap();
         pending::<Response>().await
     })
-    .with_context(context);
+    .with_context(parent);
     assert!(serving.now_or_never().is_none());
     assert!(retained.get().unwrap().upgrade().is_none());
     assert_eq!(content.strong_count(), owners);

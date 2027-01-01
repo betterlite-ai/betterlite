@@ -1,0 +1,24 @@
+task: B10433
+deviations:
+  - what: >-
+      Responses creation rejects a destination override in user_config with HTTP 400 and the name
+      of the offending parameter before building the router.
+    why: >-
+      Responses can load live provider credentials from the proxy. The existing destination check
+      keeps those credentials from reaching a host selected by the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L44-L48
+  - what: >-
+      An image edit, audio transcription or skill creation whose user_config arrives as a text form field answers
+      B10467's 400 with param user_config and calls no upstream; LiteLLM's _route_user_config_request calls
+      router_config.items() on the string and answers a 500 from the AttributeError.
+    why: >-
+      The value is the client's input, so a malformed one is a 4xx, and no working setup relies on the 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L40-L45
+  - what: >-
+      OCR and Skills reject caller-selected destinations in user_config with HTTP 400 when
+      a deployment could fall back to proxy credentials. The pinned OCR route accepts an optional
+      key alongside the destination. Skills passes both to the Anthropic credential resolver in
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/skills/transformation.py#L41-L51
+    why: This is a security fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/ocr/dispatch.py#L15-L33
+kept_bugs: []

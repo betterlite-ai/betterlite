@@ -406,6 +406,21 @@ impl BlockedOidc {
         }
     }
 
+    async fn wait_for_release(&self) {
+        loop {
+            let received = self
+                .release
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .try_recv()
+                .is_ok();
+            if received {
+                break;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     pub(crate) fn released_while_waiting(&self) -> bool {
         self.released.load(Ordering::SeqCst)
     }
@@ -423,21 +438,7 @@ impl OidcHttp for BlockedOidc {
                 let _signalled = sender.send(());
             }
             // the read waits without holding the worker, so the test's own task runs and releases it
-            let waiting = timeout(OIDC_WAIT, async {
-                loop {
-                    let received = self
-                        .release
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .try_recv()
-                        .is_ok();
-                    if received {
-                        break;
-                    }
-                    sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await;
+            let waiting = timeout(OIDC_WAIT, self.wait_for_release()).await;
             self.released.store(waiting.is_ok(), Ordering::SeqCst);
             Err(OidcHttpError::Request {
                 message: "the test released the OIDC read".to_owned(),

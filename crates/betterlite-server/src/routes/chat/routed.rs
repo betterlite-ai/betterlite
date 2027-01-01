@@ -20,6 +20,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::app::inference::router_routing::completion::CompletionCall;
 use crate::app::inference::router_routing::single::direct_timeout;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::custom_headers::input::CustomHeadersError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -111,6 +112,7 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>
         read_through: server.model_read_through.read_through.clone(),
         mock: server.config.sections.mock_testing_params,
         user_model: server.shared.cli.user_model.clone(),
+        user_config: user_config_router(server, Some(Arc::new(key.clone()))),
     };
     Ok(MessagesCallSteps::new(ACOMPLETION, parts))
 }

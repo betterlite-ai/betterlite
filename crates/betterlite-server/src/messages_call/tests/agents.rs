@@ -5,6 +5,7 @@ use std::sync::Arc;
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use rstest::rstest;
 
+use super::user_config::FakeUserConfig;
 use super::{
     FakeDispatch, FakeRouting, Flag, dispatch_port, empty_routing, input, object, routing_port,
     routing_with_groups, text,
@@ -25,6 +26,7 @@ fn routed_steps(
             read_through: None,
             mock: MockTestingParams { allowed: false },
             user_model: None,
+            user_config: Arc::new(FakeUserConfig::default()),
         },
     )
 }

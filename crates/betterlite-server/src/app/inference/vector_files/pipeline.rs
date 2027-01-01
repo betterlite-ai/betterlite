@@ -9,7 +9,6 @@ use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::model::{
     InferenceModelKind, ModelDefaults, resolve_inference_model,
@@ -21,8 +20,8 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
+use futures_util::{FutureExt as _, TryFutureExt as _};
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
 
@@ -39,6 +38,7 @@ use crate::app::inference::json_tail::{LoggedTail, PipelineError, TailCall, fini
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::calls_routing;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -56,11 +56,8 @@ pub struct VectorFileProcessor {
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     router_calls: Arc<RouterCalls>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
-    mock: MockTestingParams,
-    user_model: Option<String>,
     // completion_model or the --model flag is set, so the pre-call step wrote the request's model over the caller's
     model_defaulted: bool,
-    cli_base: Option<String>,
 }
 
 impl VectorFileProcessor {
@@ -73,8 +70,6 @@ impl VectorFileProcessor {
             pre_call: pre_call_step(state),
             router_calls: Arc::new(calls.clone()),
             read_through: state.model_read_through.read_through.clone(),
-            mock: sections.mock_testing_params,
-            user_model: shared.cli.user_model.clone(),
             model_defaulted: resolve_inference_model(
                 None,
                 &ModelDefaults::from(&sections.moderation_model),
@@ -83,7 +78,6 @@ impl VectorFileProcessor {
                 InferenceModelKind::Completion,
             )
             .is_some(),
-            cli_base: shared.cli.cli_overrides.api_base.clone(),
         }
     }
 
@@ -104,7 +98,7 @@ impl VectorFileProcessor {
             skip_guardrails: false,
         };
         // common_processing_pre_call_logic; from here self.data is the step's output, also when the step refuses
-        let logging = match Box::pin(self.pre_call.pre_call(input)).await {
+        let logging = match self.pre_call.pre_call(input).await {
             Ok(PreCallOutput { data, logging }) => {
                 *held = data;
                 logging
@@ -167,23 +161,28 @@ impl VectorFileProcessor {
     }
 
     // route_request's single attempt; built per attempt, since LiteLLM reads proxy_server.llm_router again for the read-through retry
-    fn steps(&self, route_type: &'static str) -> MessagesCallSteps {
-        let shared = &self.state.shared;
+    fn steps(
+        state: &Arc<ServerState>,
+        calls: &RouterCalls,
+        route_type: &'static str,
+        key: Arc<UserAPIKeyAuth>,
+    ) -> MessagesCallSteps {
+        let shared = &state.shared;
         // LiteLLM's llm_router is None until a router is installed
         let routing = shared
             .router_views
             .current()
-            .is_some()
-            .then(|| calls_routing(route_type, Arc::clone(&shared.router), &self.router_calls));
+            .map(|_| calls_routing(route_type, Arc::clone(&shared.router), calls));
         let parts = MessagesCallParts {
             dispatch: Arc::new(VectorFileDirect {
                 route_type,
-                call_types: Arc::clone(&self.router_calls.call_types),
+                call_types: Arc::clone(&calls.call_types),
             }),
             routing,
             read_through: None,
-            mock: self.mock,
-            user_model: self.user_model.clone(),
+            mock: state.config.sections.mock_testing_params,
+            user_model: shared.cli.user_model.clone(),
+            user_config: user_config_router(state, Some(key)),
         };
         MessagesCallSteps::new(route_type, parts)
     }
@@ -191,7 +190,7 @@ impl VectorFileProcessor {
     // the operator's values the pre-call step copies into the data, which the destination check lets through: the --api_base flag and a model the step defaulted or aliased
     fn trusted(&self, model: Option<&str>, rewritten: bool) -> Context {
         let mut context = Context::current();
-        if let Some(base) = &self.cli_base {
+        if let Some(base) = &self.state.shared.cli.cli_overrides.api_base {
             context = context.with_value(TrustedApiBase(base.clone()));
         }
         if let Some(effective) = model.filter(|_| self.model_defaulted || rewritten) {
@@ -211,19 +210,24 @@ impl VectorFileProcessor {
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let source = held.clone();
         let admin = auth_is_proxy_admin(call.key);
+        let key = Arc::new(call.key.clone());
+        let state = Arc::clone(&self.state);
+        let router_calls = Arc::clone(&self.router_calls);
+        let log = Arc::clone(logging);
         let model = held
             .get("model")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
         // the AsyncFn bound cannot prove Send for a captured reference, so each attempt's future owns its reads
         let attempt = move || {
-            let steps = self.steps(route_type);
+            let steps = Self::steps(&state, &router_calls, route_type, Arc::clone(&key));
             let data = source.clone();
-            let shared = Arc::clone(logging);
+            let shared = Arc::clone(&log);
             async move { steps.call(data, admin, Some(&shared)).await }
         };
         let reader = self.read_through.as_deref();
         let routed = route_with_read_through(model.as_deref(), reader, attempt)
+            .boxed()
             .with_context(self.trusted(model.as_deref(), rewritten))
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = route_type
@@ -232,7 +236,7 @@ impl VectorFileProcessor {
         let proxy_logging = &self.state.shared.proxy_logging;
         let during =
             during_call_hook(proxy_logging, held, call.key, call_type).map_err(LlmApiFailure::from);
-        let ((), outcome) = try_join(Box::pin(during), Box::pin(routed)).await?;
+        let ((), outcome) = try_join(Box::pin(during), routed).await?;
         Ok(outcome)
     }
 }

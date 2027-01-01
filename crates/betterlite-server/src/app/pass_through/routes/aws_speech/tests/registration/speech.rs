@@ -829,7 +829,7 @@ async fn the_signer_signs_a_transcribe_post_for_the_region() {
         ),
     ];
     let body = r#"{"TranscriptionJobName":"oracle-job"}"#;
-    let signed = signer
+    let request = signer
         .sign_json_post(REGION, TARGET_URL, body, &headers)
         .await
         .unwrap();
@@ -847,9 +847,9 @@ async fn the_signer_signs_a_transcribe_post_for_the_region() {
         *fixed.regions.lock().unwrap(),
         vec![Some(REGION.to_owned())]
     );
-    assert_eq!(signed.url, expected.url);
-    assert_eq!(signed.headers, expected.headers);
-    assert_eq!(signed.body, body.as_bytes());
+    assert_eq!(request.url, expected.url);
+    assert_eq!(request.headers, expected.headers);
+    assert_eq!(request.body, body.as_bytes());
 }
 
 // LiteLLM's json.dumps escapes é, so its character count is its byte count; the UTF-8 body declares its bytes
@@ -857,7 +857,7 @@ async fn the_signer_signs_a_transcribe_post_for_the_region() {
 async fn a_non_ascii_body_declares_its_byte_length() {
     let (signer, _fixed) = signer();
     let body = r#"{"Tags":[{"Key":"team","Value":"café"}]}"#;
-    let signed = signer
+    let request = signer
         .sign_json_post(REGION, TARGET_URL, body, &[])
         .await
         .unwrap();
@@ -878,22 +878,22 @@ async fn a_non_ascii_body_declares_its_byte_length() {
         "Content-Length".to_owned(),
         body.len().to_string(),
     );
-    assert_eq!(signed.headers, expected);
-    assert_eq!(signed.body, body.as_bytes());
+    assert_eq!(request.headers, expected);
+    assert_eq!(request.body, body.as_bytes());
 }
 
 #[tokio::test]
 async fn the_signer_signs_an_s3_get_for_the_region() {
     let (signer, fixed) = signer();
-    let signed = signer.sign_s3_get(REGION, MEDIA_URL).await.unwrap();
+    let request = signer.sign_s3_get(REGION, MEDIA_URL).await.unwrap();
     assert_eq!(
         *fixed.regions.lock().unwrap(),
         vec![Some(REGION.to_owned())]
     );
-    assert_eq!(signed.method, "GET");
-    assert_eq!(signed.url, MEDIA_URL);
-    assert!(signed.body.is_empty());
-    let authorization = signed
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.url, MEDIA_URL);
+    assert!(request.body.is_empty());
+    let authorization = request
         .headers
         .iter()
         .find(|(name, _value)| name.eq_ignore_ascii_case("authorization"))

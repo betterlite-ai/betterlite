@@ -19,6 +19,7 @@ use futures_util::FutureExt as _;
 use tokio::task::JoinError;
 
 use super::failure::{class_failure, generic_failure};
+use super::user_config::user_config_router;
 use super::{AgentRoute, calls_routing, routed};
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
@@ -89,8 +90,8 @@ impl MessagesDispatch for Direct {
 fn steps(
     calls: &RouterCalls,
     route_type: &'static str,
-    state: &ServerState,
-    key: &UserAPIKeyAuth,
+    state: &Arc<ServerState>,
+    caller: &Arc<UserAPIKeyAuth>,
 ) -> Result<MessagesCallSteps, MessagesCallError> {
     let executor = calls
         .call_types
@@ -104,7 +105,7 @@ fn steps(
     let routing = if matches!(route_type, "_arealtime" | "_aresponses_websocket") {
         AgentRoute {
             services: state.jwt_team_authorization.agents.clone(),
-            key: Some(key.clone()),
+            key: Some(UserAPIKeyAuth::clone(caller)),
             bridge: Arc::clone(&dispatch),
         }
         .routing(&state.shared, route_type, Arc::clone(&calls.generic), None)
@@ -121,6 +122,7 @@ fn steps(
         read_through: None,
         mock: state.config.sections.mock_testing_params,
         user_model: state.shared.cli.user_model.clone(),
+        user_config: user_config_router(state, Some(Arc::clone(caller))),
     };
     Ok(MessagesCallSteps::new(route_type, parts))
 }
@@ -167,12 +169,12 @@ pub(crate) async fn route(
     let request = data.clone();
     let proxy_admin = auth_is_proxy_admin(auth);
     let shared_log = Arc::clone(logging);
-    let key = auth.clone();
+    let caller = Arc::new(auth.clone());
     // Read-through can install the first router, so rebuild the steps on the retry.
     let retry = move || {
         let body = request.clone();
         let attempt_log = Arc::clone(&shared_log);
-        let steps = steps(&calls, route_type, &server, &key);
+        let steps = steps(&calls, route_type, &server, &caller);
         async move { steps?.call(body, proxy_admin, Some(&attempt_log)).await }
     };
     route_with_read_through(model, reader, retry).boxed().await

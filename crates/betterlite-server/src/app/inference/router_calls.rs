@@ -23,6 +23,7 @@ pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
 pub(crate) mod text_executors;
+mod unwrapped;
 pub(crate) mod upload_handoff;
 mod vector;
 pub(crate) mod websocket_executors;
@@ -39,28 +40,24 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
-use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
+use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_generic::ports::GenericDeployments;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
-use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
-use betterlite_sdk::router_video::executor::video_executors;
 
 use self::assistants::AssistantAdapter;
 use self::attempt_executor::{attempt_executors, cooled_walks::install_fallbacks};
 use self::audio_executors::{AudioExecutor, clients::for_single_calls};
-use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
+use self::decisions::ServerDecisions;
 use self::image_executors::ImageExecutor;
 use self::ports::{CallPorts, call_ports};
 use self::responses_executors::responses_executors;
 use self::upload_handoff::executors::{Uploads, upload_calls};
 use self::websocket_executors::{WebsocketHandoffs, session_calls};
-use self::{batch_calls::batch_calls, containers::container_sdk};
+use self::{batch_calls::batch_calls, unwrapped::unwrapped_executors};
 use self::{error::RouterCallsError, executors::passthrough};
 use self::{responses_read_executors::responses_read_executors, text_executors::text_executors};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
@@ -68,6 +65,7 @@ use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
+use crate::app::inference::google_interactions::{SharedCalls, executors::interaction_executors};
 use crate::app::inference::google_sdk_call::{GoogleSdkCall, executors::genai_executors};
 use crate::app::inference::route_ports::rerank_executor;
 // the /v1/messages gateway builds the same picker its calls' router attempts use, and chat_target stays private to inference
@@ -98,6 +96,7 @@ pub struct RouterCalls {
     pub(crate) decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
     pub(crate) genai: Arc<GoogleSdkCall>,
+    pub(crate) interactions: SharedCalls,
     pub(crate) images: Arc<ImageExecutor>,
     pub(crate) websockets: Arc<WebsocketHandoffs>,
     pub(crate) uploads: Arc<Uploads>,
@@ -156,19 +155,16 @@ fn assemble(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     assembled: AssembledCompletion,
-    executors: CallExecutors,
+    mut executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
     let mut ports = call_ports(state, seam, &assembled.completion)?;
     install_fallbacks(&mut ports, seam);
-    let containers = container_sdk(state);
-    let mut unwrapped = container_executors(&containers);
-    unwrapped.extend(video_executors(video_client(state)?.entries()));
-    let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    unwrapped.extend(decisions_executors(&decisions));
+    let (containers, decisions, mut unwrapped) = unwrapped_executors(state)?;
     // A media attempt resolves the same startup rows and TLS overrides as the embedding cache.
     let (embedding, picker) = cache_executor(state, seam);
     let attempts = attempt_logging(state, seam)?;
+    let interactions = interaction_executors(state, &mut executors, &attempts.exit)?;
     let (audio, images, uploads) =
         upload_calls(state, seam, &attempts, Arc::clone(&picker), &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
@@ -188,6 +184,7 @@ fn assemble(
         agents: Arc::new(agents),
         decisions,
         genai,
+        interactions,
         images,
         uploads,
         websockets,
@@ -278,26 +275,6 @@ fn single_and_table(
         engine: Arc::clone(&types.generic),
     });
     Ok((single, table, deployments))
-}
-
-fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
-    let sections = &state.config.sections;
-    let shared = &state.shared;
-    let mut catalog = CatalogTables::new(Arc::clone(&shared.model_cost));
-    catalog.environment.clone_from(&shared.environment);
-    let pool = Pool::new(&state.config, &shared.environment, &shared.client, None)
-        .map_err(RouterCallsError::Videos)?;
-    Ok(VideoClient {
-        pool,
-        clock: Box::new(SessionClock::start()),
-        ids: Box::new(SessionIds),
-        catalog,
-        redactor: Arc::clone(&state.redactor),
-        timeout_seconds: sections.routing_timeouts.global.seconds,
-        python_router: false,
-        drop_params: sections.drop_params.policy.global_drop_params,
-        settings: sections.resource_sdk_settings.clone(),
-    })
 }
 
 pub(super) fn call_source(executor: &Arc<ChatExecutor>) -> CallSource {

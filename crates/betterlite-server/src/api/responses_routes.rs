@@ -14,6 +14,6 @@ mod mcp_calls;
 mod poll_cache;
 pub(crate) mod polling;
 pub(crate) mod processing;
-mod provider;
+pub(crate) mod provider;
 pub(crate) mod stream;
 mod tests;
