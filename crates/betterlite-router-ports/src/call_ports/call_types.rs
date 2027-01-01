@@ -13,6 +13,7 @@ use super::support::text_of;
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::api::response_id_codecs::container::decode_container_id;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
@@ -92,6 +93,23 @@ struct ModerationAdapter {
     parts: Arc<RouterCompletionParts>,
 }
 
+// authorize_member_auto_router_inference reads the actor off the kwargs' metadata bucket, the only copy of the caller a moderation call lends
+fn metadata_actor(request: &RequestMap) -> Option<UserAPIKeyAuth> {
+    let bucket = if request.contains_key("litellm_metadata") {
+        "litellm_metadata"
+    } else {
+        "metadata"
+    };
+    let Some(Json::Object(fields)) = request.get(bucket) else {
+        return None;
+    };
+    let Some(actor @ Json::Object(_)) = fields.get("user_api_key_auth") else {
+        return None;
+    };
+    let text = serde_json::to_string(actor).ok()?;
+    UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(&text).ok()?)).ok()
+}
+
 // the caller lends select the request it later hands update, so the pick's model_info carries the hook's writes in between
 const REQUEST_WRITES: &str = "_pre_routing_request_writes";
 const EDITS: &str = "edits";
@@ -117,7 +135,8 @@ impl Moderation for ModerationAdapter {
         // the factory hands async_get_available_deployment no input, so the moderation text never makes a responses call
         let mut lent = request.clone();
         lent.shift_remove("input");
-        let selection = Selection(model, &Json::Null, None, &lent, None, None);
+        let actor = metadata_actor(request);
+        let selection = Selection(model, &Json::Null, None, &lent, actor.as_ref(), None);
         let picked = self
             .parts
             .routing
