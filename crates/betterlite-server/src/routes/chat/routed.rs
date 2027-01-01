@@ -20,6 +20,7 @@ use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSte
 use crate::server::error::ChatCallsError;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
+use super::blocked::Asked;
 use super::call_hooks::{CallFailure, Hooked};
 use super::failed_call::{hook_failed, routed_failure};
 use super::failure::internal_failure;
@@ -65,7 +66,8 @@ pub(super) async fn router_chat(
             .await
             .unwrap_or_else(|error| internal_failure(&error.to_string(), call, None)),
         Err(CallFailure::Hook(error)) => {
-            Box::pin(hook_failed(error, step, &prepared.request, call, None)).await
+            let asked = Asked::from(&prepared.request);
+            Box::pin(hook_failed(error, step, asked, call, None)).await
         }
         Err(CallFailure::Call(error)) => Box::pin(routed_failure(error, step, call)).await,
     }

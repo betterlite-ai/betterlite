@@ -79,10 +79,26 @@ struct ChunkDelta<'block> {
     role: Option<&'static str>,
 }
 
+// what a guardrail's chat answer reads off the request: the model it asked for and whether it streams
+#[derive(Clone, Copy)]
+pub(super) struct Asked<'request> {
+    pub(super) model: Option<&'request str>,
+    pub(super) stream: bool,
+}
+
+impl<'request> From<&'request ChatRequest> for Asked<'request> {
+    fn from(request: &'request ChatRequest) -> Self {
+        Self {
+            model: request.model.as_deref(),
+            stream: request.stream,
+        }
+    }
+}
+
 // chat_completion's ModifyResponseException and RejectedRequestError branches answer the block as a chat completion; any other hook error goes through _handle_llm_api_exception
 pub(super) fn hook_answer(
     error: ProxyHookError,
-    request: &ChatRequest,
+    request: Asked<'_>,
     call: &CallContext<'_>,
 ) -> Response {
     let block = match guardrail_block(error) {
@@ -95,7 +111,7 @@ pub(super) fn hook_answer(
     let (id, created) = stamp();
     if request.stream {
         // the RejectedRequestError stream names the model the request asked for
-        let model = block.model.as_deref().or(request.model.as_deref());
+        let model = block.model.as_deref().or(request.model);
         return streamed(
             &block,
             model.unwrap_or_default(),

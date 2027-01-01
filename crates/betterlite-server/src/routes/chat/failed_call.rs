@@ -5,7 +5,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 
 use crate::api::llm_api_exception::convert::RouteCallError;
@@ -18,7 +17,7 @@ use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
 
-use super::blocked::hook_answer;
+use super::blocked::{Asked, hook_answer};
 use super::call_hooks::CallFailure;
 use super::call_hooks::failure::{exception_response, failure_call_id};
 use super::failure::dispatch_failure;
@@ -35,7 +34,7 @@ pub(super) fn call_failed(
     deployment: &ChatDeployment,
 ) -> Response {
     match failure {
-        CallFailure::Hook(error) => hook_answer(error, &prepared.request, call),
+        CallFailure::Hook(error) => hook_answer(error, Asked::from(&prepared.request), call),
         CallFailure::Call(error) => dispatch_failure(error, call, Some(deployment)),
     }
 }
@@ -79,7 +78,7 @@ pub(super) async fn routed_failure(
 pub(super) async fn hook_failed(
     error: ProxyHookError,
     step: &Stepped,
-    request: &ChatRequest,
+    request: Asked<'_>,
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> Response {
@@ -130,7 +129,7 @@ pub(super) async fn pre_call_failed(
 }
 
 // _handle_llm_api_exception over the hooked request data, with the request's own state as the failure hook's logging object
-async fn route_step(
+pub(super) async fn route_step(
     failure: LlmApiFailure,
     step: &Stepped,
     call: &CallContext<'_>,
@@ -165,7 +164,7 @@ async fn route_step(
 }
 
 // the route raises what the handler answered: openai_exception_handler answers a ProxyException, FastAPI's handler an HTTPException
-fn rendered(answer: LlmApiAnswer, call_id: &str, include_call_id: bool) -> Response {
+pub(super) fn rendered(answer: LlmApiAnswer, call_id: &str, include_call_id: bool) -> Response {
     match answer {
         LlmApiAnswer::Proxy(exception) => {
             exception_response(&exception, Some(call_id), include_call_id)
