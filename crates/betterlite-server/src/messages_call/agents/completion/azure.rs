@@ -13,8 +13,8 @@ use betterlite_azure::credentials::source::{
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
 use betterlite_foundry::chat::sources::NoSources;
 
-type Token<'a> = Arc<dyn CallableTokenProvider + 'a>;
-type Source<'a> = Result<Token<'a>, SourceFailure>;
+type Token<'source> = Arc<dyn CallableTokenProvider + 'source>;
+type Source<'source> = Result<Token<'source>, SourceFailure>;
 
 impl SecretResolver for Authorized {
     fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
@@ -81,7 +81,7 @@ impl CredentialSources for Authorized {
     fn sdk_refresh(&self, scope: &str) -> Source<'_> {
         NoSources.sdk_refresh(scope)
     }
-    fn default_credential<'a>(&'a self, scope: &'a str) -> Option<Token<'a>> {
+    fn default_credential<'source>(&'source self, scope: &'source str) -> Option<Token<'source>> {
         NoSources.default_credential(scope)
     }
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {

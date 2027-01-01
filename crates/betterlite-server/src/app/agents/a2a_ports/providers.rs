@@ -20,6 +20,7 @@ use betterlite_a2a::watsonx_run::transport::MAX_RESPONSE_BYTES;
 use betterlite_core::agents::json::AgentJson;
 
 use super::agentcore::A2aAgentCore;
+use super::bridge_wire;
 use super::clock::A2aClock;
 use super::completion::A2aCompletion;
 use super::error::A2aProviderError;
@@ -119,21 +120,25 @@ impl A2aProviders {
     }
 
     // BedrockAgentCoreA2AConfig is built per call, and the bridge always hands it litellm_params
-    fn agentcore_request<'call>(&self, call: &'call BridgeCall<'_>) -> AgentCoreRequest<'call> {
+    async fn agentcore_request<O>(&self, call: &BridgeCall<'_>) -> Result<O, A2aProviderError>
+    where
+        O: Delivered,
+    {
         let config = BedrockAgentCoreConfig {
             handler: AgentCoreHandler {
                 runtime: self.agentcore.clone(),
                 ids: SystemSource,
             },
         };
+        let params = bridge_wire::for_signing(call.params).map_err(A2aProviderError::Params)?;
         let request = AgentCoreCall {
             request_id: call.request_id,
-            params: call.params,
+            params: &params,
             api_base: call.api_base,
             litellm_params: Some(call.litellm_params),
             agent_extra_headers: call.agent_extra_headers,
         };
-        (config, request)
+        O::agentcore((config, request)).await
     }
 
     async fn deliver<O>(
@@ -146,7 +151,7 @@ impl A2aProviders {
     {
         match config {
             A2AProviderConfig::PydanticAI => O::pydantic(self.pydantic::<O::Pydantic>(call).await?),
-            A2AProviderConfig::BedrockAgentCore => O::agentcore(self.agentcore_request(call)).await,
+            A2AProviderConfig::BedrockAgentCore => self.agentcore_request(call).await,
             A2AProviderConfig::LangFlow => O::langflow(&self.completion, call).await,
             A2AProviderConfig::WatsonxOrchestrate => {
                 O::watsonx(self.watsonx(call, O::REPLY).await?)

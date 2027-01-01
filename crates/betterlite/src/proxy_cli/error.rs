@@ -7,6 +7,7 @@ use tokio::task::JoinError;
 
 use crate::diagnostic_commands::DiagnosticError;
 use crate::lifespan::error::LifespanError;
+use crate::listener_flags::ListenerFlagsError;
 use crate::startup_input::StartupInputError;
 
 use super::deps::CliIo;
@@ -17,7 +18,9 @@ use crate::terminal_styling::{color, supports_color};
 const SETUP_FAILED: &str = "LiteLLM Proxy: Database setup failed after multiple retries. The proxy cannot start safely. Please check your database connection and migration status.";
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RunError {
+pub enum RunError {
+    #[error(transparent)]
+    Listener(#[from] ListenerFlagsError),
     #[error("{message}")]
     Usage { message: String },
     #[error("{message}")]
@@ -90,7 +93,8 @@ impl RunError {
                     1
                 }
             }
-            Self::Click { .. }
+            Self::Listener(_)
+            | Self::Click { .. }
             | Self::Failure { .. }
             | Self::Io(_)
             | Self::SetupTask(_)
@@ -108,7 +112,7 @@ impl RunError {
             Self::Usage { message } | Self::Click { message } => {
                 writeln!(stderr, "Error: {message}")
             }
-            Self::Failure { message } => writeln!(stderr, "{message}"),
+            Self::Failure { .. } | Self::Listener(_) => writeln!(stderr, "{self}"),
             Self::Io(_)
             | Self::SetupTask(_)
             | Self::Json(_)

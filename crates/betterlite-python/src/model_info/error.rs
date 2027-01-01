@@ -4,6 +4,7 @@ use betterlite_http::error::HttpError;
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::error::ModelsError;
 use betterlite_models::model_metadata_resolution::error::{ADD_MODEL_URL, ModelMetadataError};
+use betterlite_models::model_metadata_resolution::finalize::error::FinalizeError;
 use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
 use pyo3::PyErr;
 use pyo3::create_exception;
@@ -25,6 +26,8 @@ pub(crate) enum ModelInfoError {
     Catalog(#[from] CatalogError),
     #[error("fallback generalizations: {0}")]
     Generalizations(#[from] ModelsError),
+    #[error(transparent)]
+    Finalize(#[from] FinalizeError),
     #[error("the proxy environment could not be read: {source}")]
     Proxy {
         #[source]
@@ -60,6 +63,7 @@ impl From<ModelInfoError> for PyErr {
             | ModelInfoError::Map(_)
             | ModelInfoError::Catalog(_)
             | ModelInfoError::Generalizations(_)
+            | ModelInfoError::Finalize(_)
             | ModelInfoError::Proxy { .. }
             | ModelInfoError::Client { .. }
             | ModelInfoError::Settings { .. }

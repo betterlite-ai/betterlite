@@ -1,0 +1,14 @@
+# With no DOCS_TITLE and no public_model_groups_links the info route answers the default title, a null enterprise description and empty links, without a key.
+name: public-hub-composition-info-defaults
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: GET, path: /public/model_hub/info, headers: {}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /litellm_version, why: betterlite reports its own version under LiteLLM's field name (docs/deviations/B077.yaml)}
