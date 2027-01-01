@@ -71,6 +71,39 @@ fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
 }
 
 #[tokio::test]
+async fn passthrough_keeps_the_unavailable_tiers_edits_and_removals() {
+    let rows = vec![entry("chat", "dep-marker", "openai/gpt-4o")];
+    let router = Arc::new(ProxyRouter::build(parts(rows)).unwrap());
+    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
+    let mut ports = services(Arc::clone(&router), &source);
+    let hook = tier_hook(Some(r#"{"timeout":17,"max_tokens":64}"#), None);
+    Arc::get_mut(&mut ports.completion.parts).unwrap().routing =
+        Arc::new(routed(router, Hooked(hook)));
+    let generic = RouterGeneric::new(ports, Vec::new()).unwrap();
+    let request = GenericRequest {
+        call_type: String::from("aresponses"),
+        args: from_str(r#"{"model":"chat","input":"hello","timeout":1,"max_completion_tokens":800,"litellm_metadata":{},"passthrough_on_no_deployment":true}"#).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let result = generic
+        .generic_call_with_fallbacks(Arc::new(Fake), None, request)
+        .await
+        .unwrap();
+    let GenericOutcome::Json(Json::Object(sent)) = result else {
+        panic!("expected the passthrough provider arguments");
+    };
+    assert_eq!(sent["model"], text("chat"));
+    assert_eq!(sent["timeout"], from_str::<Json>("17").unwrap());
+    assert_eq!(sent["max_output_tokens"], from_str::<Json>("64").unwrap());
+    assert!(!sent.contains_key("max_completion_tokens"));
+    let Json::Object(metadata) = &sent["litellm_metadata"] else {
+        panic!("missing routing metadata");
+    };
+    assert_eq!(metadata["pre_routing_selected_model"], text("tier"));
+}
+
+#[tokio::test]
 async fn responses_deployment_timeout_overrides_the_forwarded_marker_timeout() {
     let adapter = hooked_responses(&tier_hook(None, None));
     let request = GenericRequest {

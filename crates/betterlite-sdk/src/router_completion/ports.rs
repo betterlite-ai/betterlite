@@ -29,7 +29,19 @@ pub trait Routing: Send + Sync {
     }
     // Router._acompletion's pick, whose failure carries the model a pre-routing hook stamped before the route failed
     async fn select_for_retry(&self, selection: &Selection<'_>) -> Result<Picked, RetryFailure> {
-        Ok(self.select_editing(selection).await?)
+        self.select_with_input(selection, selection.3.get("input"))
+            .await
+            .map_err(|failure| failure.retry)
+    }
+    // The explicit input argument can be absent even when kwargs contains input (moderation).
+    async fn select_with_input(
+        &self,
+        selection: &Selection<'_>,
+        _input: Option<&Json>,
+    ) -> Result<Picked, SelectionFailure> {
+        self.select_editing(selection)
+            .await
+            .map_err(SelectionFailure::from)
     }
     fn model_names_contains(&self, model: &str) -> bool;
     fn has_model_id(&self, model: &str) -> bool;
@@ -41,6 +53,21 @@ pub trait Routing: Send + Sync {
         request: &RequestMap,
     ) -> Result<(), RouterError>;
     fn blocks(&self, model: &str, response: &Json, request: &RequestMap) -> bool;
+}
+
+// Only passthrough continues with kwargs after a failed pick. Keep those arguments out of the logged retry error.
+pub struct SelectionFailure {
+    pub retry: RetryFailure,
+    pub rewritten: Option<Box<RequestMap>>,
+}
+
+impl From<RouterError> for SelectionFailure {
+    fn from(error: RouterError) -> Self {
+        Self {
+            retry: RetryFailure::from(error),
+            rewritten: None,
+        }
+    }
 }
 
 // B017's _set_deployment_num_retries_on_exception and _set_failed_deployment_id_on_exception.

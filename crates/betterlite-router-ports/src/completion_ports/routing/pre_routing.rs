@@ -22,7 +22,7 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::tag_routing::request::tags_from_request_kwargs;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ports::CallCompaction;
+use betterlite_sdk::router_completion::ports::{CallCompaction, SelectionFailure};
 use betterlite_sdk::router_completion::types::{
     Deployment, Picked, RetryFailure, RouterError, Selection,
 };
@@ -143,7 +143,8 @@ impl SelectionRoute for AdapterRoute<'_> {
 pub(super) async fn selected(
     adapter: &RoutingAdapter,
     selection: &Selection<'_>,
-) -> Result<Picked, RetryFailure> {
+    input: Option<&Json>,
+) -> Result<Picked, SelectionFailure> {
     let router = adapter.source.current().map_err(RouterError::from)?;
     let settled = settle(&adapter.config, &router)?;
     let kind = match settled.routing.strategy {
@@ -163,7 +164,7 @@ pub(super) async fn selected(
                 selection,
                 settled,
             };
-            return hooked(&route).await;
+            return hooked(&route, input).await;
         }
     };
     let shape = RouteShape {
@@ -183,7 +184,10 @@ pub(super) async fn selected(
 }
 
 // Router.async_get_available_deployment for the five strategies with an async selector: the hook, then the route
-async fn hooked(route: &AdapterRoute<'_>) -> Result<Picked, RetryFailure> {
+async fn hooked(
+    route: &AdapterRoute<'_>,
+    input: Option<&Json>,
+) -> Result<Picked, SelectionFailure> {
     let selection = route.selection;
     let hook = route.adapter.config.services.pre_routing();
     if hook.is_none() {
@@ -197,10 +201,7 @@ async fn hooked(route: &AdapterRoute<'_>) -> Result<Picked, RetryFailure> {
     let call = SelectionCall {
         model: selection.0,
         messages: messages.as_deref(),
-        input: selection
-            .3
-            .get("input")
-            .filter(|value| !matches!(value, Json::Null)),
+        input: input.filter(|value| !matches!(value, Json::Null)),
         specific_deployment: selection.2.is_some(),
         request: &request,
     };
@@ -239,15 +240,18 @@ fn request_writes(
     selection: &Selection<'_>,
     after: RequestMap,
     routed: Result<(Deployment, RequestMap), SelectError<RouterError>>,
-) -> Result<Picked, RetryFailure> {
+) -> Result<Picked, SelectionFailure> {
     let (deployment, affinity_edits) = match routed {
         Ok(found) => found,
         // LiteLLM's attempt shares the metadata dict the hook stamped, so a failed route still hands the walk the pick
         Err(error) => {
-            return Err(RetryFailure {
-                error: Box::new(hook_failure(error, selection.0)),
-                retry_skip_deployment_id: None,
-                pre_routing: hook_stamps(&after),
+            return Err(SelectionFailure {
+                retry: RetryFailure {
+                    error: Box::new(hook_failure(error, selection.0)),
+                    retry_skip_deployment_id: None,
+                    pre_routing: hook_stamps(&after),
+                },
+                rewritten: Some(Box::new(after)),
             });
         }
     };

@@ -58,16 +58,21 @@ pub(super) async fn generic_attempt(
         Some(plain.compaction.as_ref()),
     );
     let routing = &parts.completion.parts.routing;
-    let deployment = match routing.select_for_retry(&selection).await {
+    let deployment = match routing
+        .select_with_input(&selection, request.get("input"))
+        .await
+    {
         Ok(picked) => picked.apply(&mut request, &mut messages),
         Err(failure) if passthrough => {
-            return passthrough_call(plain, &group, request, failure).await;
+            let args = failure.rewritten.map_or(request, |written| *written);
+            return passthrough_call(plain, &group, args, failure.retry).await;
         }
         Err(failure) => {
-            let error = fail_selection(parts, &group, GenericError::from(failure.error.class));
+            let error =
+                fail_selection(parts, &group, GenericError::from(failure.retry.error.class));
             return Err(AttemptFailure {
                 error,
-                stamps: failure.pre_routing,
+                stamps: failure.retry.pre_routing,
             });
         }
     };

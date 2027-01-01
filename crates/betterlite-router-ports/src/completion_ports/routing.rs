@@ -34,10 +34,8 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use betterlite_sdk::router_completion::ports::Routing;
-use betterlite_sdk::router_completion::types::{
-    Deployment, Picked, RetryFailure, RouterError, Selection,
-};
+use betterlite_sdk::router_completion::ports::{Routing, SelectionFailure};
+use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::cell::Cell;
@@ -202,8 +200,12 @@ impl Routing for RoutingAdapter {
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         Ok(self.select_for_retry(selection).await?)
     }
-    async fn select_for_retry(&self, selection: &Selection<'_>) -> Result<Picked, RetryFailure> {
-        pre_routing::selected(self, selection).await
+    async fn select_with_input(
+        &self,
+        selection: &Selection<'_>,
+        input: Option<&Json>,
+    ) -> Result<Picked, SelectionFailure> {
+        pre_routing::selected(self, selection, input).await
     }
     fn model_names_contains(&self, model: &str) -> bool {
         self.source
