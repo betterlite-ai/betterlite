@@ -24,6 +24,7 @@ use crate::state::ServerState;
 const KEY: &str = "OPENAI_API_KEY";
 const BASE_URL: &str = "OPENAI_BASE_URL";
 const API_BASE: &str = "OPENAI_API_BASE";
+const PRISM: &str = "PRISM_API_KEY";
 
 // the Responses application over one routed row, with the recording reader as the Vault manager in Shared.secrets
 struct Served {
@@ -86,7 +87,7 @@ async fn create(routed: &Served) {
 #[case::manager_only("openai/gpt-4o", KEY, &[])]
 #[case::over_the_startup_map("openai/gpt-4o", KEY, &[(KEY, "startup-key")])]
 #[case::hosted_vllm("hosted_vllm/test-responses", "HOSTED_VLLM_API_KEY", &[])]
-#[case::json_provider("prism/gpt-4o", "PRISM_API_KEY", &[])]
+#[case::json_provider("prism/gpt-4o", PRISM, &[])]
 #[tokio::test]
 async fn live_keys_manager_key_reaches_each_request(
     #[case] model: &str,
@@ -138,5 +139,23 @@ async fn live_keys_manager_base_sets_the_destination() {
     assert_eq!(authorization(&sent.head), Some("Bearer manager-key"));
     // the shared OpenAI chain reads the base first; docs/deviations/B10510.yaml
     assert_eq!(*routed.reader.reads.lock().unwrap(), [BASE_URL, KEY]);
+    drain_tasks(&routed.state).await;
+}
+
+#[tokio::test]
+async fn live_keys_missing_json_provider_key_keeps_the_startup_value() {
+    let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: prism/gpt-4o, api_base: 'http://{}/v1'",
+        upstream.address
+    );
+    let startup = [(PRISM, "startup-key")];
+    let routed = served(&params, &startup, &[PRISM]);
+    create(&routed).await;
+    let sent = upstream.finish().unwrap();
+    // the Responses provider resolution reads the startup map; docs/deviations/B10510.yaml
+    assert_eq!(authorization(&sent.head), Some("Bearer startup-key"));
+    let reads = routed.reader.reads.lock().unwrap().clone();
+    assert!(reads.iter().any(|read| read == PRISM), "{reads:?}");
     drain_tasks(&routed.state).await;
 }
