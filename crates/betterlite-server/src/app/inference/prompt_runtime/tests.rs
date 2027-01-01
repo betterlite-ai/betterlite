@@ -59,6 +59,9 @@ use super::transport::{GenericPromptTransport, outbound};
 use crate::app;
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::app::inference::tests::booted_proxy::{
+    ANSWER, CONFIG, HELLO, answering, boot, chat, key, provider_calls, stop,
+};
 use crate::app::tests::started_state;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::prompt::{
@@ -394,7 +397,10 @@ async fn an_unknown_integration_fails_the_compile() {
     };
     assert_eq!(name, "langfuse");
     let mut logging = logging_state();
-    let Err(ProxyHookError::Other(message)) = render(runtime, &mut logging, &prompt, "Ada").await
+    let Err(ProxyHookError::Provider {
+        status: 500,
+        message,
+    }) = render(runtime, &mut logging, &prompt, "Ada").await
     else {
         panic!("an unknown integration has no manager");
     };
@@ -458,6 +464,31 @@ async fn an_unregistered_prompt_keeps_its_keys() {
         .unwrap();
     assert_eq!(data["prompt_id"], "elsewhere");
     assert_eq!(data["model"], "gpt-4o");
+}
+
+#[tokio::test]
+async fn callback_failure_frees_the_only_parallel_slot() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("greeting.prompt"),
+        "---\ninput:\n  schema:\n    age: integer\n---\nSystem: Age {{age}}",
+    )
+    .unwrap();
+    let source = format!(
+        "{CONFIG}litellm_settings:\n  callbacks: [dotprompt]\n  global_prompt_directory: '{}'\n",
+        directory.path().display()
+    );
+    let user = key(r#"{"max_parallel_requests":1}"#);
+    let proxy = boot(&source, &[], user, answering(ANSWER)).await;
+    let invalid = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Hi"}],"prompt_id":"greeting","prompt_variables":{"age":"sensitive-value"}}"#;
+    let failed = chat(&proxy, invalid).await;
+    assert_eq!(failed.status.as_u16(), 400);
+    assert!(!failed.text.contains("sensitive-value"));
+    assert_eq!(provider_calls(&proxy), 0);
+    let next = chat(&proxy, HELLO).await;
+    assert_eq!(next.status.as_u16(), 200, "{}", next.text);
+    assert_eq!(provider_calls(&proxy), 1);
+    stop(&proxy).await;
 }
 
 #[tokio::test]
@@ -533,6 +564,39 @@ async fn agent_compilation_returns_the_logging_handle() {
         log.model_call_details["prompt_integration"],
         Json::Text("litellm_agent".to_owned())
     );
+}
+
+#[tokio::test]
+async fn router_failure_keeps_the_cause_and_redacts_the_prompt() {
+    use betterlite_router::prompt_dispatch::ports::CompilePromptCall;
+    use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
+    use std::error::Error as _;
+    let state = configured(NO_PROMPTS);
+    add_callback(&state, "dotprompt");
+    let runtime = PromptRuntime::for_server(&state);
+    let params = JsonObject::new();
+    let id = Json::Text("private-prompt".to_owned());
+    let request = CompilePromptCall {
+        model: "openai/gpt-4",
+        messages: &[],
+        non_default_params: &params,
+        prompt_id: Some(&id),
+        prompt_variables: None,
+        prompt_label: None,
+        request: &params,
+        injected_for_every_deployment: true,
+    };
+    let Err(failure) = PromptCompiler::compile(runtime.as_ref(), request, None).await else {
+        panic!("no directory was configured");
+    };
+    let cause = failure
+        .source()
+        .unwrap()
+        .downcast_ref::<PromptRuntimeError>()
+        .unwrap();
+    assert!(matches!(cause, PromptRuntimeError::Compile(_)));
+    assert_eq!(cause.status(), 400);
+    assert!(!failure.to_string().contains("private-prompt"));
 }
 
 async fn response_merge(

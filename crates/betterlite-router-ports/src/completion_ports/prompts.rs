@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -18,11 +18,20 @@ use betterlite_sdk::router_completion::ports::{DeploymentClients, PromptManageme
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, Picked, PromptCalls, RouterError, Selection,
 };
+use thiserror::Error;
 
 use super::error_classes::context;
 use super::errors::{deployment_spec, request_model, sdk_deployment};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
+
+#[derive(Debug, Error)]
+#[error("{}", class_message(.class))]
+pub struct PromptFailure {
+    pub class: ErrorClass,
+    #[source]
+    pub source: Box<dyn std::error::Error + Send + Sync>,
+}
 
 // The logging object's compile step: what the prompt factory asks the logging object for.
 #[async_trait]
@@ -31,7 +40,7 @@ pub trait PromptCompiler: Send + Sync {
         &self,
         call: CompilePromptCall<'_>,
         _logging: Option<&LoggingHandle>,
-    ) -> Result<CompiledPrompt, RouterError>;
+    ) -> Result<CompiledPrompt, PromptFailure>;
 }
 
 // get_chat_completion_prompt when no prompt management logger claims the call: the inputs come back as they went in.
@@ -43,7 +52,7 @@ impl PromptCompiler for UnmanagedPrompts {
         &self,
         call: CompilePromptCall<'_>,
         _logging: Option<&LoggingHandle>,
-    ) -> Result<CompiledPrompt, RouterError> {
+    ) -> Result<CompiledPrompt, PromptFailure> {
         Ok(CompiledPrompt {
             model: call.model.to_owned(),
             messages: call.messages.to_vec(),
@@ -140,6 +149,7 @@ impl PromptPorts for AdapterPorts<'_> {
             .compiler
             .compile(call, self.calls.1.logging.as_ref())
             .await
+            .map_err(|error| RouterError::from(error.class))
     }
 
     fn has_deployments(&self, model: &str) -> bool {

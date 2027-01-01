@@ -48,7 +48,7 @@ pub(in crate::app::inference) fn prompt_context(
 fn failed(error: PromptRuntimeError) -> PromptManagementError {
     let message = error.to_string();
     PromptManagementError {
-        status_code: 400,
+        status_code: error.status(),
         message,
     }
 }

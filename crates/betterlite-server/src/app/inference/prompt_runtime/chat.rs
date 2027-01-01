@@ -1,3 +1,6 @@
+use crate::app::inference::router_completion::router_completion;
+use crate::pre_call::step_port::PreCallOutput;
+use crate::state::ServerState;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::prompt_hook_dispatch::gate::should_run_prompt_hooks;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::{
@@ -11,6 +14,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
 use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 use serde::Deserialize;
+use std::sync::Arc;
 
 use super::error::PromptRuntimeError;
 use super::{Hook, PromptRuntime};
@@ -90,4 +94,26 @@ fn apply(
         data.remove(key);
     }
     Ok(())
+}
+
+// RouterCompletion owns the synchronous prompt hook for a managed group, including the direct continuation.
+pub(crate) async fn prepare_prompts(
+    server: &Arc<ServerState>,
+    output: &mut PreCallOutput,
+) -> Result<(), PromptRuntimeError> {
+    let Some(model) = output.data.get("model").and_then(JsonValue::as_str) else {
+        return Ok(());
+    };
+    if let Ok(router) = router_completion(server)
+        && router
+            .completion
+            .parts
+            .prompts
+            .is_prompt_management_model(model)
+    {
+        return Ok(());
+    }
+    PromptRuntime::for_server(server)
+        .prepare_chat(&mut output.logging, &mut output.data)
+        .await
 }

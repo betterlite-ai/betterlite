@@ -2,14 +2,15 @@ use std::mem;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
+use crate::app::inference::sdk_hooks::messages::status_class;
 use async_trait::async_trait;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::PromptCallRequest;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_router::prompt_dispatch::ports::{CompilePromptCall, CompiledPrompt};
-use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
+use betterlite_router_ports::completion_ports::prompts::{PromptCompiler, PromptFailure};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_sdk::router_container::stack::logging_state;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
@@ -58,16 +59,23 @@ fn text(value: Option<&Json>) -> Option<&str> {
     }
 }
 
+fn failure(error: PromptRuntimeError) -> PromptFailure {
+    let message = error.to_string();
+    let class = status_class(error.status(), &message).unwrap_or_else(|| plain_error(&message));
+    PromptFailure {
+        class,
+        source: Box::new(error),
+    }
+}
+
 #[async_trait]
 impl PromptCompiler for PromptRuntime {
     async fn compile(
         &self,
         call: CompilePromptCall<'_>,
         logging: Option<&LoggingHandle>,
-    ) -> Result<CompiledPrompt, RouterError> {
-        let mut log = self
-            .borrow_log(logging)
-            .map_err(|error| RouterError::from(error.to_string()))?;
+    ) -> Result<CompiledPrompt, PromptFailure> {
+        let mut log = self.borrow_log(logging).map_err(failure)?;
         let mut kwargs = call.request.clone();
         let request = PromptCallRequest {
             model: call.model,
@@ -89,7 +97,7 @@ impl PromptCompiler for PromptRuntime {
         let compiled = self
             .dispatch(&mut log.state, Hook::Blocking(request))
             .await
-            .map_err(|_error| RouterError::from("the router prompt could not be compiled"))?;
+            .map_err(failure)?;
         let optional_params = merged_options(compiled.non_default_params, kwargs, call.request);
         Ok(CompiledPrompt {
             model: compiled.model,

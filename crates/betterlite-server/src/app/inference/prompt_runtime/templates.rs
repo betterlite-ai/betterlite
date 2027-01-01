@@ -75,9 +75,10 @@ impl PromptTemplates for PromptRuntime {
             let prompt = self.dispatch(logging, Hook::Async(hook)).await?;
             Ok::<ChatCompletionPrompt, PromptRuntimeError>(prompt)
         };
-        compiled
-            .await
-            .map_err(|error| ProxyHookError::Other(error.to_string()))
+        compiled.await.map_err(|error| ProxyHookError::Provider {
+            status: error.status(),
+            message: error.to_string(),
+        })
     }
 }
 

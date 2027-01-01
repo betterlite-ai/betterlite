@@ -15,13 +15,14 @@ use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
+use crate::api::llm_api_exception::convert::Raised;
+use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::api::request_intake::{IntakeCaller, replay};
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
-use crate::app::inference::prompt_runtime::PromptRuntime;
+use crate::app::inference::prompt_runtime::chat::prepare_prompts;
 use crate::app::inference::prompt_runtime::error::PromptRuntimeError;
 use crate::app::inference::prompt_runtime::pre_call::prompt_step;
-use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::request_body_safety::scan_object;
 use crate::pre_call::route_type::RouteType;
@@ -33,7 +34,7 @@ use super::cached::{Cached, cached_chat};
 use super::call_hooks::error::HookSetupError;
 use super::call_hooks::failure::{exception, exception_response};
 use super::call_hooks::{Hooked, RouteHooks};
-use super::failed_call::pre_call_failed;
+use super::failed_call::{pre_call_failed, rendered};
 use super::failure::internal_failure;
 use super::intake::intake_failure;
 use super::provider_fields::{REFUSED_KEYS, provider_body};
@@ -86,14 +87,7 @@ pub(super) async fn called_chat(
     mut output: PreCallOutput,
     started: Instant,
 ) -> Response {
-    if let Err(error) = prepare_prompts(&request.server, &mut output).await {
-        let call_id = &output.logging.litellm_call_id;
-        return exception_response(
-            &exception(error.to_string(), 400),
-            Some(call_id),
-            state.include_call_id,
-        );
-    }
+    let prompt = prepare_prompts(&request.server, &mut output).await;
     let (call_id, attached) = hooks.attach(output);
     let mut stepped_call = CallContext {
         id: &call_id,
@@ -106,6 +100,9 @@ pub(super) async fn called_chat(
         failure: &failure,
         call: &stepped_call,
     };
+    if let Err(error) = prompt {
+        return Box::pin(prompt_failed(error, batch, attached)).await;
+    }
     let hooked = match Box::pin(batch_chat(batch, attached)).await {
         Batched::Answered(response) => return *response,
         Batched::Passed(kept) => *kept,
@@ -116,26 +113,30 @@ pub(super) async fn called_chat(
     }
 }
 
-// RouterCompletion owns the synchronous prompt hook for a managed group, including the direct continuation.
-async fn prepare_prompts(
-    server: &Arc<ServerState>,
-    output: &mut PreCallOutput,
-) -> Result<(), PromptRuntimeError> {
-    let Some(model) = output.data.get("model").and_then(JsonValue::as_str) else {
-        return Ok(());
+async fn prompt_failed(error: PromptRuntimeError, step: BatchStep<'_>, hooked: Hooked) -> Response {
+    let server = &step.request.server;
+    let call = FailureCall {
+        key: &hooked.hooks.key,
+        data: hooked.data,
+        call_id: Some(step.call.id),
+        model_id: None,
+        version: None,
+        redactor: &step.call.errors.redactor,
+        notices: &server.proxy_diagnostics.notices,
+        timing: server.config.sections.detailed_timing,
+        logging: Some(step.failure.logging(&hooked.logging)),
     };
-    if let Ok(router) = router_completion(server)
-        && router
-            .completion
-            .parts
-            .prompts
-            .is_prompt_management_model(model)
-    {
-        return Ok(());
-    }
-    PromptRuntime::for_server(server)
-        .prepare_chat(&mut output.logging, &mut output.data)
-        .await
+    let failure = LlmApiFailure::from(Raised {
+        status: Some(error.status()),
+        message: error.to_string(),
+    });
+    let answer = Box::pin(handle_llm_api_exception(
+        failure,
+        call,
+        &server.shared.proxy_logging,
+    ))
+    .await;
+    rendered(answer, step.call.id, step.call.include_in_body)
 }
 
 // B8801's pre-call step over the request's data; a rejection is the answer

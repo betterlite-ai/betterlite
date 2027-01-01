@@ -272,9 +272,11 @@ impl PromptManager for ScriptedManager {
         match &self.behavior {
             HookBehavior::Answer(answer) => Ok(answer.clone()),
             HookBehavior::Skip => Err(PromptManagerError {
+                source: None,
                 message: String::from("the hook must not run"),
             }),
             HookBehavior::Fail => Err(PromptManagerError {
+                source: None,
                 message: String::from("boom"),
             }),
         }

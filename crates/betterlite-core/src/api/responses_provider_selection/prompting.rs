@@ -22,6 +22,8 @@ pub struct AsyncOutcomeError(pub String);
 #[derive(Debug, Error)]
 #[error("{message}")]
 pub struct PromptManagerError {
+    #[source]
+    pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
     pub message: String,
 }
 pub struct HookRequest<'request> {

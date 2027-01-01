@@ -898,6 +898,7 @@ impl PromptManager for PromptMark {
         _request: &MergeRequest<'_>,
     ) -> Result<MergeAnswer, PromptManagerError> {
         Err(PromptManagerError {
+            source: None,
             message: String::from("the test prompt manager does not merge"),
         })
     }

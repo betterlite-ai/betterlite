@@ -13,14 +13,12 @@ use betterlite_router::prompt_dispatch::ports::{
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
-use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AttemptScope, PromptCalls, RouterError,
-};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, PromptCalls};
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::{AdapterPorts, PromptCompiler, PromptsAdapter, UnmanagedPrompts};
+use super::{AdapterPorts, PromptCompiler, PromptFailure, PromptsAdapter, UnmanagedPrompts};
 use crate::completion_ports::routing::RoutingAdapter;
 use crate::completion_ports::tests::routed;
 use crate::completion_ports::tests::support::{
@@ -39,7 +37,7 @@ impl PromptCompiler for Renamed {
         &self,
         call: CompilePromptCall<'_>,
         _logging: Option<&LoggingHandle>,
-    ) -> Result<CompiledPrompt, RouterError> {
+    ) -> Result<CompiledPrompt, PromptFailure> {
         Ok(CompiledPrompt {
             model: self.0.to_owned(),
             messages: call.messages.to_vec(),

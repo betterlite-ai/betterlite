@@ -1,4 +1,4 @@
-mod chat;
+pub(crate) mod chat;
 pub mod error;
 pub mod managers;
 pub(crate) mod pre_call;

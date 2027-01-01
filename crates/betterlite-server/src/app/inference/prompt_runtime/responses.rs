@@ -139,12 +139,14 @@ impl AsyncPromptPort for Responses<'_, '_, '_> {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or_else(|| PromptManagerError {
+                source: None,
                 message: "the Responses log is in use".to_owned(),
             })?;
         let result = self.runtime.merge_response(request, log.state).await;
         *self.log.lock().unwrap_or_else(PoisonError::into_inner) = Some(log);
         let answer = result.map_err(|error| PromptManagerError {
             message: error.to_string(),
+            source: Some(Box::new(error)),
         })?;
         let _stored = self.merged.set(answer.clone());
         Ok(answer)
@@ -166,6 +168,7 @@ impl PromptManager for Responses<'_, '_, '_> {
             .get()
             .cloned()
             .ok_or_else(|| PromptManagerError {
+                source: None,
                 message: "the Responses prompt was not prepared".to_owned(),
             })
     }
