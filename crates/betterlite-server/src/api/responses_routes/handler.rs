@@ -235,14 +235,14 @@ pub(crate) fn deployment_hidden(hidden: &mut JsonObject, deployment: &ChatDeploy
         hidden.insert("model_id".to_owned(), id);
     }
     let base = match hidden.get("api_base") {
-        Some(Json::Text(carried)) => carried.clone(),
+        Some(Json::Text(carried)) => carried,
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => deployment.api_base.clone(),
+        | None => &deployment.api_base,
     };
     // a regional deployment resolves its base at call time, so it has none to stamp
     if !base.is_empty() {
         // an answer's own base, or an Anthropic or aiohttp deployment's configured one, can carry credentials
-        let masked = Json::Text(mask_api_base(&base));
+        let masked = Json::Text(mask_api_base(base));
         hidden.insert("api_base".to_owned(), masked);
     }
 }
