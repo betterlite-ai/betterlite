@@ -4,7 +4,7 @@ config: |
   general_settings:
     master_key: oracle-master
     store_model_in_db: true
-# The Model Info JSON keeps both deployments inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's serving reload is not wired.
+# The Model Info JSON field restricts these deployments to staging.
 env:
   STORE_MODEL_IN_DB: "true"
   LITELLM_ENVIRONMENT: production

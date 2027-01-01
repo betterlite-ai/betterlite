@@ -9,7 +9,7 @@ config: |
     - model_name: forms-existing
       litellm_params: {model: openai/forms-existing-upstream, api_base: "{{upstream}}", api_key: oracle-key}
       model_info: {id: forms-existing-id}
-# The Model Info JSON keeps the new deployment inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's serving reload is not wired.
+# The Model Info JSON field restricts these deployments to staging.
 env:
   STORE_MODEL_IN_DB: "true"
   LITELLM_ENVIRONMENT: production

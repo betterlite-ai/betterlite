@@ -12,7 +12,7 @@ config: |
       litellm_params: {model: openai/forms-complex-upstream, api_base: "{{upstream}}", api_key: oracle-key}
     - model_name: forms-embed
       litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}", api_key: oracle-key}
-# Both router rows stay inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's /model/new serving reload is not wired.
+# Keep the legacy semantic fixture offline so creating it never starts an embedding request.
 env:
   STORE_MODEL_IN_DB: "true"
   LITELLM_ENVIRONMENT: production
@@ -44,7 +44,7 @@ steps:
           complexity_router_default_model: forms-simple
           auto_router_routing_compression: none
           auto_router_model_compression: none
-        model_info: {access_groups: [forms-routers], supported_environments: [staging]}
+        model_info: {access_groups: [forms-routers]}
     captures: [{name: router, source: {body: {pointer: /model_id}}}]
     compare: &row
       headers: [content-type]
@@ -107,7 +107,6 @@ steps:
           id: "{{capture:router:raw}}"
           db_model: true
           access_groups: [forms-routers, forms-premium]
-          supported_environments: [staging]
     compare: *row
   - request: {method: GET, path: *readback, headers: *session, body: null}
     compare:

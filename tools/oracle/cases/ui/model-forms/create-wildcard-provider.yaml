@@ -4,10 +4,8 @@ config: |
   general_settings:
     master_key: oracle-master
     store_model_in_db: true
-# The Model Info JSON keeps the deployment inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's serving reload is not wired.
 env:
   STORE_MODEL_IN_DB: "true"
-  LITELLM_ENVIRONMENT: production
 upstream: []
 database:
   seed:
@@ -19,7 +17,7 @@ request:
   body:
     model_name: openai/*
     litellm_params: {model: openai/*, custom_llm_provider: openai, api_key: sk-forms-provider}
-    model_info: {mode: chat, supported_environments: [staging]}
+    model_info: {mode: chat}
 compare:
   headers: [content-type]
   headers_present: []
