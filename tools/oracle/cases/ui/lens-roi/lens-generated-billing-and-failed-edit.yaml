@@ -73,6 +73,8 @@ steps:
         - {pointer: /id, why: *uuid}
         - {pointer: /analysis_key_id, why: *minted}
   - request: {method: GET, path: /lens, headers: *session, body: null}
+    captures:
+      - {name: billed-hash, source: {body: {pointer: /workers/0/analysis_key_id}}, secret: true}
     compare: &listed
       headers: [content-type]
       headers_present: []
@@ -80,6 +82,18 @@ steps:
       ignore:
         - {pointer: /workers/0/id, why: *uuid}
         - {pointer: /workers/0/analysis_key_id, why: *minted}
+  # the reloaded worker bills the generated key: Lens analysis with its model and limit, not the seeded Lens billing
+  - request: {method: GET, path: "/key/info?key={{capture:billed-hash:query}}", headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: *minted}
+        - {pointer: /info/key_name, why: *minted}
+        - {pointer: /info/created_at, why: *clock}
+        - {pointer: /info/updated_at, why: *clock}
+        - {pointer: /info/budget_reset_at, why: *clock}
   - request: {method: DELETE, path: "/lens/workers/{{capture:worker-id:query}}", headers: *session, body: null}
     compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   # the revoked row still names the generated hash, but a revoked worker no longer holds it

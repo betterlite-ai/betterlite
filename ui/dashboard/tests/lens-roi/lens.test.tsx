@@ -1,6 +1,6 @@
 import { LensSetup } from "@/app/(dashboard)/lens/_components/LensSetup";
 import { LensView } from "@/app/(dashboard)/lens/_components/LensView";
-import type { Settings } from "@/app/(dashboard)/lens/_components/lensData";
+import type { LensList, Settings } from "@/app/(dashboard)/lens/_components/lensData";
 import { LENS_WORKER_BUILD, WorkerSetup, workerSetupCommand } from "@/app/(dashboard)/lens/_components/WorkerSetup";
 import { apiClient } from "@/components/networking";
 import userEvent from "@testing-library/user-event";
@@ -57,6 +57,11 @@ const registered = {
   },
 };
 
+type LensWorker = LensList["workers"][number];
+const REVOKED = "Register a new worker instead of updating revoked access";
+const SEEDED_HASH = "b".repeat(64);
+const seededWorker: LensWorker = { ...registered.worker, analysis_key_id: SEEDED_HASH };
+
 const failure = (detail: string, status: number) => jsonReply({ detail }, status);
 
 const workerProxy = (register: () => Response, lens: () => Response) => (request: SentRequest) => {
@@ -68,12 +73,32 @@ const workerProxy = (register: () => Response, lens: () => Response) => (request
 };
 
 // AnalysisAccessFields' model and monthly limit, then the dialog's primary action
-const requestInstallCommand = async (user: ReturnType<typeof userEvent.setup>) => {
+const requestInstallCommand = async (user: ReturnType<typeof userEvent.setup>, action = "Get install command") => {
   await user.click(screen.getByRole("combobox", { name: "Analysis model" }));
   await user.click(await screen.findByRole("option", { name: "ui-review" }, SLOW));
   await user.clear(screen.getByLabelText("Monthly limit (USD)"));
   await user.type(screen.getByLabelText("Monthly limit (USD)"), "10");
-  await user.click(screen.getByRole("button", { name: "Get install command" }));
+  await user.click(screen.getByRole("button", { name: action }));
+};
+
+// Settings on a live worker, switched to generating a key, whose billing save the proxy refuses
+const failBillingEdit = async (user: ReturnType<typeof userEvent.setup>, confirmed: LensWorker[]) => {
+  const answer = workerProxy(
+    () => jsonReply(registered),
+    () => jsonReply({ lenses: [], workers: confirmed, tracing_enabled: false }),
+  );
+  const sent = stubProxy((request) => (request.method === "PUT" ? failure(REVOKED, 409) : answer(request)));
+  const changed = vi.fn();
+  const view = renderWithProviders(
+    <WorkerSetup accessToken={SESSION} workers={[seededWorker]} onClose={vi.fn()} onChanged={changed} />,
+  );
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(screen.getByRole("switch", { name: "Use an existing virtual key" }));
+  await requestInstallCommand(user, "Save analysis access");
+  // onChanged runs only once the confirming read and any cleanup have finished
+  await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  expect(screen.getByRole("alert")).toHaveTextContent(REVOKED);
+  return { sent, view };
 };
 
 beforeEach(() => {
@@ -167,6 +192,40 @@ it("lensFailedRegistrationDoesNotDeleteUnknownKey", async () => {
   expect(sent.map((request) => `${request.method} ${request.path}`)).toContain("GET /lens");
   expect(sent.filter((request) => request.path === "/key/delete")).toEqual([]);
   expect(screen.queryByRole("button", { name: "Copy Docker command" })).not.toBeInTheDocument();
+});
+
+it("lensFailedBillingEditDeletesOnlyUnreferencedKey", async () => {
+  const user = userEvent.setup();
+  const edited = [
+    { method: "POST", path: "/key/generate", auth: AUTH, body: analysisKeyBody },
+    {
+      method: "PUT",
+      path: `/lens/workers/${seededWorker.id}/billing-key`,
+      auth: AUTH,
+      body: { analysis_key_id: FIRST_HASH },
+    },
+  ];
+  const cleanup = { method: "POST", path: "/key/delete", auth: AUTH, body: { keys: [FIRST_HASH] } };
+
+  // the confirming read still shows the seeded billing key, so the new key is deleted after it
+  const unchanged = await failBillingEdit(user, [seededWorker]);
+  expect(writes(unchanged.sent)).toEqual([...edited, cleanup]);
+  const order = unchanged.sent.map((request) => `${request.method} ${request.path}`);
+  expect(order.indexOf("GET /lens")).toBeGreaterThan(order.indexOf(`PUT ${edited[1].path}`));
+  expect(order.indexOf("GET /lens")).toBeLessThan(order.indexOf("POST /key/delete"));
+  unchanged.view.unmount();
+  restoreProxy();
+
+  // a revoked worker naming the new hash does not keep it alive
+  const revoked = await failBillingEdit(user, [{ ...seededWorker, analysis_key_id: FIRST_HASH, revoked: true }]);
+  expect(writes(revoked.sent)).toEqual([...edited, cleanup]);
+  revoked.view.unmount();
+  restoreProxy();
+
+  // a live worker already billing the new hash means the save landed, so the key stays
+  const inUse = await failBillingEdit(user, [{ ...seededWorker, analysis_key_id: FIRST_HASH }]);
+  expect(writes(inUse.sent)).toEqual(edited);
+  expect(inUse.sent.map((request) => `${request.method} ${request.path}`)).toContain("GET /lens");
 });
 
 it("lensUnavailableActivity", async () => {
