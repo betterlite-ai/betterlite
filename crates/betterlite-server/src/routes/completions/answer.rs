@@ -190,13 +190,8 @@ pub(super) async fn stamp_metadata(
     stamped: Stamped<'_>,
 ) -> Result<(), serde_json::Error> {
     let step = stamped.step;
-    Box::pin(deployment_cost(
-        server,
-        logged,
-        stamped.deployment,
-        &step.data,
-    ))
-    .await;
+    let pricing = deployment_cost(server, logged, stamped.deployment, &step.data);
+    Box::pin(pricing).await;
     let Some(metadata) = text_metadata(server) else {
         return Ok(());
     };

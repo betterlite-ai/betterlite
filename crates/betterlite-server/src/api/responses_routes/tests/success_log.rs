@@ -75,7 +75,8 @@ pub(super) fn assembling_state(config: &Config, stored_base: Option<&str>) -> Ar
     ))
 }
 
-fn serving(upstream_reply: (&str, &str, &str)) -> (Serving, Arc<ServerState>) {
+// userinfo, when given, rides on the row's stored base
+fn serving(upstream_reply: (&str, &str, &str), userinfo: &str) -> (Serving, Arc<ServerState>) {
     let (upstream_status, content_type, upstream_body) = upstream_reply;
     let upstream = serve(
         reply(
@@ -86,7 +87,7 @@ fn serving(upstream_reply: (&str, &str, &str)) -> (Serving, Arc<ServerState>) {
         Duration::ZERO,
     )
     .unwrap();
-    let base = format!("http://user:secret1234@{}/v1", upstream.address);
+    let base = format!("http://{userinfo}{}/v1", upstream.address);
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: sk-provider}}\n    model_info: {{id: logged-deployment}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n"
     )).unwrap();
@@ -115,11 +116,12 @@ async fn recorded_exchange<Recorder>(
     upstream_reply: (&str, &str, &str),
     request: &str,
     seen: &Arc<Recorder>,
+    userinfo: &str,
 ) -> (StatusCode, HeaderMap, String)
 where
     Recorder: CallbackLogger + 'static,
 {
-    let (upstream, state) = serving(upstream_reply);
+    let (upstream, state) = serving(upstream_reply, userinfo);
     record_successes(&state, seen);
     let response = post(&state, request).await;
     let answered = response.status();
@@ -136,7 +138,7 @@ async fn logged_exchange(
     request: &str,
 ) -> (StatusCode, String, Vec<Logged>) {
     let seen = Arc::new(SeenSuccesses::default());
-    let (answered, _headers, body) = recorded_exchange(upstream_reply, request, &seen).await;
+    let (answered, _headers, body) = recorded_exchange(upstream_reply, request, &seen, "").await;
     (answered, body, seen.logged())
 }
 
@@ -260,7 +262,7 @@ fn terminal_server() -> (Serving, Arc<ServerState>) {
     let events = format!(
         "data: {{\"type\":\"response.completed\",\"sequence_number\":0,\"response\":{RESPONSE}}}\n\n"
     );
-    serving(("200 OK", "text/event-stream", &events))
+    serving(("200 OK", "text/event-stream", &events), "")
 }
 
 #[rstest]
@@ -328,7 +330,7 @@ async fn responses_deferred_log_disconnect_after_terminal() {
 
 #[tokio::test]
 async fn responses_deferred_log_bridged_chat() {
-    let (upstream, state) = serving(("200 OK", "text/event-stream", CHAT_STREAM));
+    let (upstream, state) = serving(("200 OK", "text/event-stream", CHAT_STREAM), "");
     let (runtime, seen) = recording_stream(&state, true);
     let response = post(&state, CHAT_BODY).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -349,7 +351,7 @@ async fn responses_deferred_log_bridged_chat() {
 
 #[tokio::test]
 async fn responses_deferred_log_disconnect_after_text() {
-    let (upstream, state) = serving(("200 OK", "text/event-stream", CHAT_STREAM));
+    let (upstream, state) = serving(("200 OK", "text/event-stream", CHAT_STREAM), "");
     let (runtime, seen) = recording_stream(&state, true);
     let response = post(&state, CHAT_BODY).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -405,6 +407,7 @@ async fn responses_typed_log_full_create_carries_the_deployment_and_the_answered
         ("200 OK", "application/json", RESPONSE),
         r#"{"model":"gpt-4o","input":"hello"}"#,
         &seen,
+        "user:secret1234@",
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -438,8 +441,6 @@ async fn responses_typed_log_full_create_carries_the_deployment_and_the_answered
     );
     let deployment = Json::Text(DEPLOYMENT_ID.to_owned());
     assert_eq!(merged.get("model_id"), Some(&deployment));
-    assert_eq!(
-        merged.get("api_base"),
-        Some(&Json::Text(api_base.to_owned()))
-    );
+    let logged_base = Json::Text(api_base.to_owned());
+    assert_eq!(merged.get("api_base"), Some(&logged_base));
 }

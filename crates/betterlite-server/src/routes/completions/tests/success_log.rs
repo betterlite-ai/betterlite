@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,6 +30,8 @@ use crate::routes::chat::call_hooks::tests::{
     Exchanged, drain_tasks, exchanged, hooked_app, posted,
 };
 use crate::routes::completions::hidden::deployment_hidden;
+use crate::routes::tests::executor_and_shared;
+use crate::state::ServerState;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const CHAT_MODEL: &str = "openai/gpt-4";
@@ -350,8 +351,13 @@ async fn completions_typed_log_chat_answer_carries_its_provider_headers() {
 // set_hidden_params logs get_api_base over the deployment's params, masked, and always the router's deployment id
 #[tokio::test]
 async fn completions_typed_log_resolves_and_masks_the_deployment_base() {
-    let unused = SocketAddr::from(([127_u8, 0, 0, 1], 9_u16));
-    let (_app, state, _test) = hooked_app(TEXT_MODEL, unused, DEPLOYMENT).await;
+    let source = "model_list:\n  - model_name: routed\n    litellm_params:\n      model: openai/gpt-3.5-turbo-instruct\n      api_key: sk-test\n    model_info:\n      id: text-deployment\n";
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load(source).unwrap();
+    let (executor, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
     // a deployment the router doesn't list keeps the base the transport resolved, as an Anthropic or aiohttp row writes it
     let mut configured = deployment();
     configured.api_base = String::from("https://user:secret1234@upstream.test/v1?key=secret5678");
@@ -367,11 +373,6 @@ async fn completions_typed_log_resolves_and_masks_the_deployment_base() {
     deployment_hidden(&mut hidden, &configured, &state);
     assert_eq!(hidden.get("api_base"), Some(&Json::Null));
     // an OpenAI deployment that names no base logs get_api_base's default, not the transport's /v1 one
-    let source = "model_list:\n  - model_name: routed\n    litellm_params:\n      model: openai/gpt-3.5-turbo-instruct\n      api_key: sk-test\n    model_info:\n      id: text-deployment\n";
-    let loader = ConfigLoader {
-        lookup: BTreeMap::new(),
-    };
-    let config = loader.load(source).unwrap();
     let router = &state.shared.router;
     assert!(
         router
@@ -401,8 +402,7 @@ async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
     writes.reopen();
     let second = app.oneshot(posted("/v1/completions", ASKED)).await.unwrap();
     assert_eq!(second.status(), StatusCode::OK);
-    let header = second.headers()["x-litellm-cache-key"].to_str().unwrap();
-    let key = header.to_owned();
+    let key = String::from(second.headers()["x-litellm-cache-key"].to_str().unwrap());
     drain_tasks(&state).await;
     let logs = seen.0.lock().unwrap();
     assert_eq!(logs.len(), 2_usize, "{logs:?}");
@@ -427,9 +427,5 @@ async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
     assert_eq!(hit.cache_key.as_deref(), Some(key.as_str()));
     assert_eq!(merged.get("cache_key"), Some(&Json::Text(key)));
     // update_response_metadata runs before the success handler marks the call a hit, so it prices the cached answer
-    let Some(Json::Number(stamped)) = merged.get("response_cost") else {
-        panic!("the hit's hidden params should carry the stamped cost: {merged:?}");
-    };
-    let priced = Decimal::new(85, 7);
-    assert_eq!(parse_decimal_lexeme(&stamped.to_string()).unwrap(), priced);
+    assert_eq!(decimal(merged.get("response_cost")), Decimal::new(85, 7));
 }

@@ -30,9 +30,10 @@ pub(super) fn bridged_hidden(
     let provider = Json::Text(Provider::slug(deployment).to_owned());
     hidden.insert(CUSTOM_LLM_PROVIDER.to_owned(), provider);
     let rows = &server.executor.deployments;
-    let slot = rows
-        .iter()
-        .position(|row| row.model_id == deployment.model_id);
+    // a reservation shares its public row's generated id, so the group tells them apart
+    let slot = rows.iter().position(|row| {
+        row.model_id == deployment.model_id && row.model_group == deployment.model_group
+    });
     let aws = &server.config.sections.bedrock_settings.deployments;
     let region = slot.and_then(|index| aws.get(index)?.region_name.clone());
     hidden.insert(
@@ -88,10 +89,9 @@ pub(super) async fn deployment_cost(
     data: &JsonMap,
 ) {
     let rows = &server.executor.deployments;
-    let Some(slot) = rows
-        .iter()
-        .position(|row| row.model_id == deployment.model_id)
-    else {
+    let Some(slot) = rows.iter().position(|row| {
+        row.model_id == deployment.model_id && row.model_group == deployment.model_group
+    }) else {
         return;
     };
     let Ok(params) = transcode::<_, JsonObject>(data) else {
