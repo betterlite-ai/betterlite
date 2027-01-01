@@ -87,14 +87,7 @@ impl MessagesPipeline {
                     .map(str::to_owned)
             });
         let request_value = JsonValue::Object(data.clone());
-        let (routing, mut steps) = self.call_steps();
-        let tokenizer = parts.extensions.get::<Arc<Counter>>().cloned();
-        steps.agents = Some(AgentRoute {
-            server: Arc::clone(&self.server),
-            counter: tokenizer.map(|counter| TokenizerCounter { counter }),
-            services: Arc::clone(&self.agents),
-            caller: Arc::new(key.auth.clone()),
-        });
+        let (routing, steps) = self.call_steps(&parts, &key);
         let keepalive = self.settings.keepalive.as_ref();
         let interval = routing
             .as_deref()
@@ -224,7 +217,11 @@ impl MessagesPipeline {
     }
 
     // route_request reads llm_router on every call, so a router installed after startup reaches the next request
-    fn call_steps(&self) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
+    fn call_steps(
+        &self,
+        request: &Parts,
+        key: &MessagesKey,
+    ) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
         let installed = self
             .router_slot
             .as_ref()
@@ -241,7 +238,15 @@ impl MessagesPipeline {
             mock: self.calls.mock,
             user_model: self.calls.user_model.clone(),
         };
-        (routing, MessagesCallSteps::new(ROUTE_TYPE, parts))
+        let mut steps = MessagesCallSteps::new(ROUTE_TYPE, parts);
+        let tokenizer = request.extensions.get::<Arc<Counter>>().cloned();
+        steps.agents = Some(AgentRoute {
+            server: Arc::clone(&self.server),
+            counter: tokenizer.map(|counter| TokenizerCounter { counter }),
+            services: Arc::clone(&self.agents),
+            caller: Arc::new(key.auth.clone()),
+        });
+        (routing, steps)
     }
 }
 

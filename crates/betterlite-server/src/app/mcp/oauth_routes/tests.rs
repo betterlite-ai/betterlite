@@ -11,7 +11,6 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
-use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_http_fixture::{
     reply::reply as http_reply,
     request::Request as RecordedRequest,
@@ -31,9 +30,9 @@ use tower::ServiceExt as _;
 
 use crate::app::mcp::mount_public;
 use crate::app::mcp::state::McpState;
-use crate::routes::tests::{empty_config, router, state_for, state_over};
+use crate::routes::tests::{CatalogDatabase, empty_config, router, state_for};
 use crate::server::listener::RequestScheme;
-use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
+use crate::shared_ports::tests::support::refused_port;
 use crate::state::ServerState;
 
 pub(super) fn configured() -> Config {
@@ -553,9 +552,8 @@ async fn introspection_checks_key_first() {
 
 #[tokio::test]
 async fn unknown_virtual_key_is_denied() {
-    let db = AgentDatabase::start().await;
-    let stores = RoutedStores::writer_only(Arc::new(db.store()));
-    let state = state_over(&configured(), Some(stores));
+    let db = CatalogDatabase::open(2).await;
+    let state = db.state(&configured());
     let routes = mount_public(Router::new(), &state);
     let mut request = post("/introspect", "token=opaque");
     request

@@ -1,6 +1,7 @@
 use super::attempt::{Attempts, events::combine};
 use super::blocked::hook_answer;
 use super::chat::BridgedReply;
+use super::handler::{protect_hidden, redact_messages};
 use super::stream::cache::StreamWrite;
 use super::{handler::CreateState, stream};
 use crate::api::anthropic_messages_routes::restamp;
@@ -118,7 +119,7 @@ impl RequestLog {
         }
     }
 
-    // the wrapper's exit logs the call's own reply, or a bridged call's chat answer, before the route restamps or encrypts it
+    // the wrapper's exit logs the call's own ResponsesAPIResponse, or a bridged call's chat answer, before the route restamps or encrypts it
     fn full_reply(
         &self,
         response: &ResponsesApiResponse,
@@ -129,13 +130,17 @@ impl RequestLog {
             return Ok(chat);
         }
         let mut logged: JsonObject = transcode(response)?;
-        // SuccessExit reads cache_hit from the logged copy only. The client body stays unchanged.
-        if let Some(JsonValue::Bool(hit)) = hidden.get("cache_hit") {
-            let verdict = JsonObject::from([("cache_hit".to_owned(), LogValue::Bool(*hit))]);
-            logged.insert("_hidden_params".to_owned(), LogValue::Object(verdict));
-        }
+        let mut params: JsonObject = transcode(hidden)?;
+        let redact = params.contains_key("original_response")
+            && redact_messages(
+                &self.state.lock().unwrap_or_else(PoisonError::into_inner),
+                &self.exit,
+            );
+        protect_hidden(&mut params, redact);
+        // only the logged copy carries the hidden params; the client body stays unchanged
+        logged.insert("_hidden_params".to_owned(), LogValue::Object(params));
         Ok(FullReply {
-            result: SuccessResult::Other(LogValue::Object(logged)),
+            result: SuccessResult::Typed(LogValue::Object(logged)),
             answered_at,
         })
     }
