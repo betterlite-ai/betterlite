@@ -8,7 +8,7 @@ use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_router::responses_stream_fallback::continuation::continuation_input;
 use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter as Fallbacks;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
-use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
+use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, GenericFallbacks};
 use betterlite_sdk::{call_setup::RequestMap, call_wrapper::error::plain_error};
 use betterlite_sdk::{router_call_contract::GenericOutcome, router_call_types::ports::Answer};
 use bytes::Bytes;
@@ -27,12 +27,18 @@ struct Hop(Arc<dyn GenericAttempt>, Arc<Attempts>);
 #[async_trait]
 impl GenericAttempt for Hop {
     async fn call(&self, request: RequestMap) -> Answer {
+        self.call_for_retry(request)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    async fn call_for_retry(&self, request: RequestMap) -> Result<GenericOutcome, AttemptFailure> {
         // Keep the hop overrides and target history before the executor merges in a deployment.
         if let Some((_, run, _)) = &mut self.1.state.lock().await.walk {
             run.request.extend(request.clone());
         }
         let group = request.get("model").cloned();
-        let mut reply = self.0.call(request).await?;
+        let mut reply = self.0.call_for_retry(request).await?;
         if let GenericOutcome::Stream(reader) = reply {
             let params = Json::Object(reader.hidden_params());
             self.1.state.lock().await.reader = Some(reader);

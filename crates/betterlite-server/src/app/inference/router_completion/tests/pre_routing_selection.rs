@@ -95,12 +95,12 @@ async fn tiered(upstream: &str, settings: &str) -> Arc<ServerState> {
     state
 }
 
-// the booted proxy's chat routes over the tiered router, with the strategy registration its lifespan starts
-async fn booted(upstream: &str) -> (Router, Arc<ServerState>) {
+// the booted proxy's routes over the tiered router, with the strategy registration its lifespan starts
+async fn booted(upstream: &str, settings: &str) -> (Router, Arc<ServerState>) {
     let loaded = ConfigLoader {
         lookup: environment(),
     }
-    .load(&config(upstream, ""))
+    .load(&config(upstream, settings))
     .unwrap();
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     let shared = shared_from_process(&loaded, &executor, Arc::new(PythonHooks::new(None))).unwrap();
@@ -164,7 +164,7 @@ fn answers(replies: &[(&str, &str)]) -> Vec<Vec<u8>> {
 #[tokio::test]
 async fn pre_routing_sends_the_call_to_the_tier_with_its_pinned_params() {
     let upstream = serve_each(answers(&[("200 OK", ANSWER_JSON)])).unwrap();
-    let (app, _state) = booted(&upstream.address.to_string()).await;
+    let (app, _state) = booted(&upstream.address.to_string(), "").await;
     let body =
         r#"{"model":"smart","messages":[{"role":"user","content":"hello"}],"max_tokens":500}"#;
     let response = app
@@ -190,6 +190,41 @@ async fn pre_routing_sends_the_call_to_the_tier_with_its_pinned_params() {
     assert_eq!(
         provider.get("max_tokens"),
         Some(&Json::Number(Number::from(64_u32)))
+    );
+}
+
+#[tokio::test]
+async fn pre_routing_responses_uses_the_failed_tiers_fallback() {
+    let reply_body = r#"{"id":"resp_b","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4.1","output":[],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
+    let upstream = serve_each(answers(&[
+        ("500 Internal Server Error", FAILED),
+        ("200 OK", reply_body),
+    ]))
+    .unwrap();
+    // Only the tier has a fallback, so the HTTP attempt must pass its selection back to the walk.
+    let settings = "  num_retries: 0\n  fallbacks: [{fast: [backup]}]\n";
+    let (app, _state) = booted(&upstream.address.to_string(), settings).await;
+    let body = r#"{"model":"smart","input":"hello","max_output_tokens":128}"#;
+    let response = app.oneshot(posted("/v1/responses", body)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    let calls = upstream.finish().unwrap();
+    let [tier, backup] = calls.as_slice() else {
+        panic!("expected the tier followed by its backup");
+    };
+    assert_eq!(tier.line, "POST /v1/responses HTTP/1.1");
+    assert_eq!(backup.line, tier.line);
+    let first = json_request(&tier.body);
+    let second = json_request(&backup.body);
+    assert_eq!(first["model"], Json::Text(String::from("gpt-4o-mini")));
+    assert_eq!(
+        first["max_output_tokens"],
+        Json::Number(Number::from(64_u32))
+    );
+    assert_eq!(second["model"], Json::Text(String::from("gpt-4.1")));
+    assert_eq!(
+        second["max_output_tokens"],
+        Json::Number(Number::from(128_u32))
     );
 }
 
