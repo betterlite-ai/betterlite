@@ -1,14 +1,14 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use percent_encoding::percent_decode_str;
+use percent_encoding::percent_decode;
 use serde_json::Value;
 use url::form_urlencoded;
 
 use super::multipart::{
     captured_parts, first_part_difference, mask_generated_filenames, masked_boundary,
 };
-use crate::case::Compare;
+use crate::case::{Compare, Request};
 use betterlite_oracle_runner::compare::Difference;
 use betterlite_oracle_runner::compare::value::remove_pointer;
 use betterlite_oracle_runner::mock::ProviderRequest;
@@ -225,13 +225,19 @@ fn form_fields(request: &ProviderRequest) -> Option<Vec<FormField<'_>>> {
     if !media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
         return None;
     }
-    let body = request.body.as_str()?;
-    // The form parser's UTF-8 replacement could make distinct credentials compare equal.
-    percent_decode_str(body).decode_utf8().ok()?;
-    let mut fields: Vec<_> = form_urlencoded::parse(body.as_bytes()).collect();
-    // Servers can use the first value of a repeated name, so keep those values in order.
-    fields.sort_by(|left, right| left.0.cmp(&right.0));
-    Some(fields)
+    Request::decode_form_fields(request.body.as_str()?.as_bytes())
+}
+
+impl Request {
+    #[must_use]
+    pub fn decode_form_fields(body: &[u8]) -> Option<Vec<FormField<'_>>> {
+        // The form parser's UTF-8 replacement could make distinct credentials compare equal.
+        percent_decode(body).decode_utf8().ok()?;
+        let mut fields: Vec<_> = form_urlencoded::parse(body).collect();
+        // Servers can use the first value of a repeated name, so keep those values in order.
+        fields.sort_by(|left, right| left.0.cmp(&right.0));
+        Some(fields)
+    }
 }
 
 // capture_request keeps raw bodies as bytes and a body it cannot parse as a JSON string

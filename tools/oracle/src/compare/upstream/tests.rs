@@ -1,11 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 use rstest::rstest;
 use serde_json::{Map, Value};
 
-use crate::case::Compare;
+use crate::case::{Compare, Request};
 use crate::compare::compare;
 use crate::http::Response;
 use betterlite_oracle_runner::case::{BodyKind, Ignore, RequestBody};
@@ -20,6 +22,20 @@ const NO_CAPTURED_SELECTOR: &str =
     "compare.ignore names no captured provider request, part or header";
 const REPEATED_SELECTOR: &str = "compare.ignore repeats a selector";
 const FORM_TYPE: &str = "application/x-www-form-urlencoded";
+const EXCHANGE_FIELDS: [(&str, &str); 6] = [
+    ("audience", "api://oracle-upstream"),
+    ("client_id", "obo-client"),
+    ("client_secret", "obo-secret"),
+    (
+        "grant_type",
+        "urn:ietf:params:oauth:grant-type:token-exchange",
+    ),
+    ("subject_token", "subject-token-1"),
+    (
+        "subject_token_type",
+        "urn:ietf:params:oauth:token-type:access_token",
+    ),
+];
 
 fn value(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -445,6 +461,37 @@ fn token_post(body: &str) -> ProviderRequest {
     let mut capture = request(Value::String(body.to_owned()));
     capture.path = "/token".to_owned();
     with_header(capture, "content-type", FORM_TYPE)
+}
+
+#[rstest]
+fn replays_the_upstream_form_corpus(#[files("fuzz/corpus/upstream_form/*")] path: PathBuf) {
+    let bytes = fs::read(&path).unwrap();
+    let decoded = Request::decode_form_fields(&bytes);
+    let fields = decoded.as_ref().map(|pairs| {
+        pairs
+            .iter()
+            .map(|(name, value)| (name.as_ref(), value.as_ref()))
+            .collect::<Vec<(&str, &str)>>()
+    });
+    match path.file_name().unwrap().to_str().unwrap() {
+        "repeated-fields" => assert_eq!(
+            fields,
+            Some(vec![
+                ("client_id", "client"),
+                ("scope", "write"),
+                ("scope", "read"),
+                ("scope", "read"),
+                ("scope", ""),
+            ])
+        ),
+        "escaped-delimiters" => assert_eq!(
+            fields,
+            Some(vec![("a&b", "x=y&z"), ("subject_token", "a+b c")])
+        ),
+        "token-exchange" => assert_eq!(fields.unwrap(), EXCHANGE_FIELDS),
+        "invalid-utf8" | "invalid-escaped-utf8" => assert_eq!(fields, None),
+        _ => assert!(fields.is_none_or(|pairs| pairs.is_sorted_by_key(|pair| pair.0))),
+    }
 }
 
 #[test]
