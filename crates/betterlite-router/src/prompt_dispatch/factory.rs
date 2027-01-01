@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::prompt_dispatch::identity::{PromptIdentityError, resolve_prompt_identity};
 use crate::prompt_dispatch::merge::{FinalPromptRequest, PromptCall, merge_prompt_request};
-use crate::prompt_dispatch::ports::{CompilePromptCall, PromptPorts};
+use crate::prompt_dispatch::ports::{CompilePromptCall, PromptPorts, PromptSelection};
 
 #[derive(Debug, Error)]
 pub enum PromptFactoryError<PortError> {
@@ -29,8 +29,13 @@ where
     Ports: PromptPorts + ?Sized,
 {
     let specific_deployment = request.shift_remove("specific_deployment");
+    let selection = PromptSelection {
+        model,
+        messages,
+        specific_deployment: specific_deployment.as_ref(),
+    };
     let deployment = ports
-        .select_editing(model, messages, specific_deployment.as_ref(), &mut request)
+        .select_editing(selection, &mut request)
         .await
         .map_err(PromptFactoryError::Port)?;
     ports.update_with_deployment(&mut request, &deployment);

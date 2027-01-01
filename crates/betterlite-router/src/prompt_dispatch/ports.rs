@@ -6,6 +6,12 @@ use betterlite_models::model_registration::JsonObject;
 
 use crate::deployment_identity::spec::DeploymentSpec;
 
+pub struct PromptSelection<'request> {
+    pub model: &'request str,
+    pub messages: &'request [Json],
+    pub specific_deployment: Option<&'request Json>,
+}
+
 // The arguments of the logging object's get_chat_completion_prompt for one deployment.
 pub struct CompilePromptCall<'request> {
     pub model: &'request str,
@@ -42,12 +48,10 @@ pub trait PromptPorts: Send + Sync {
     // A selector with a pre-routing hook also stamps and pins the factory's own request.
     async fn select_editing(
         &self,
-        model: &str,
-        messages: &[Json],
-        specific_deployment: Option<&Json>,
+        call: PromptSelection<'_>,
         request: &mut JsonObject,
     ) -> Result<DeploymentSpec, Self::Error> {
-        self.select_deployment(model, messages, specific_deployment, request)
+        self.select_deployment(call.model, call.messages, call.specific_deployment, request)
             .await
     }
 

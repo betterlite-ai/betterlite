@@ -8,7 +8,7 @@ use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::prompt_dispatch::ports::{
-    CompilePromptCall, CompiledPrompt, PromptPorts as _,
+    CompilePromptCall, CompiledPrompt, PromptPorts as _, PromptSelection,
 };
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
@@ -245,6 +245,7 @@ fn prompts_over(router: Arc<ProxyRouter>) -> PromptsAdapter {
 async fn specific_deployment_is_a_boolean(
     #[case] specific: Option<Json>,
     #[case] expected: Option<&str>,
+    #[values(false, true)] editing: bool,
 ) {
     let router = named_like_a_model();
     let adapter = prompts_over(Arc::clone(&router));
@@ -255,15 +256,21 @@ async fn specific_deployment_is_a_boolean(
         router,
         calls: PromptCalls(&gateway, &scope),
     };
-    let messages = vec![text("hi")];
-    let picked = ports
-        .select_deployment(
-            "openai/gpt-4o",
-            &messages,
-            specific.as_ref(),
-            &JsonObject::new(),
-        )
-        .await;
+    let messages = [text("hi")];
+    let model = "openai/gpt-4o";
+    let mut request = JsonObject::new();
+    let picked = if editing {
+        let call = PromptSelection {
+            model,
+            messages: &messages,
+            specific_deployment: specific.as_ref(),
+        };
+        ports.select_editing(call, &mut request).await
+    } else {
+        ports
+            .select_deployment(model, &messages, specific.as_ref(), &request)
+            .await
+    };
     match (picked, expected) {
         (Ok(deployment), Some(id)) => assert_eq!(deployment.id(), Some(id)),
         (Err(error), None) => {

@@ -8,7 +8,9 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::prompt_dispatch::factory::{PromptFactoryError, prompt_factory};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
-use betterlite_router::prompt_dispatch::ports::{CompilePromptCall, CompiledPrompt, PromptPorts};
+use betterlite_router::prompt_dispatch::ports::{
+    CompilePromptCall, CompiledPrompt, PromptPorts, PromptSelection,
+};
 use betterlite_router::prompt_dispatch::predicate::is_prompt_model;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{DeploymentClients, PromptManagement, Routing};
@@ -58,14 +60,13 @@ struct AdapterPorts<'call> {
 impl AdapterPorts<'_> {
     async fn pick(
         &self,
-        model: &str,
-        messages: &[Json],
-        specific_deployment: Option<&Json>,
+        call: PromptSelection<'_>,
         request: &JsonObject,
     ) -> Result<Picked, RouterError> {
-        let messages_value = Json::List(messages.to_vec());
+        let model = call.model;
+        let messages = Json::List(call.messages.to_vec());
         // specific_deployment is bool | None: True pins the deployment the model names
-        let specific = match specific_deployment {
+        let specific = match call.specific_deployment {
             None | Some(Json::Null | Json::Bool(false)) => None,
             Some(Json::Bool(true)) => Some(model),
             Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
@@ -76,7 +77,7 @@ impl AdapterPorts<'_> {
             }
         };
         let caller = self.calls.1.caller.as_deref();
-        let selection = Selection(model, &messages_value, specific, request, caller, None);
+        let selection = Selection(model, &messages, specific, request, caller, None);
         self.adapter.routing.select_editing(&selection).await
     }
 }
@@ -93,22 +94,21 @@ impl PromptPorts for AdapterPorts<'_> {
         specific_deployment: Option<&Json>,
         request: &JsonObject,
     ) -> Result<DeploymentSpec, Self::Error> {
-        let picked = self
-            .pick(model, messages, specific_deployment, request)
-            .await?;
+        let call = PromptSelection {
+            model,
+            messages,
+            specific_deployment,
+        };
+        let picked = self.pick(call, request).await?;
         deployment_spec(&picked.deployment)
     }
 
     async fn select_editing(
         &self,
-        model: &str,
-        messages: &[Json],
-        specific_deployment: Option<&Json>,
+        call: PromptSelection<'_>,
         request: &mut JsonObject,
     ) -> Result<DeploymentSpec, Self::Error> {
-        let picked = self
-            .pick(model, messages, specific_deployment, request)
-            .await?;
+        let picked = self.pick(call, request).await?;
         // the hook's messages stay a local of async_get_available_deployment, so only the request keeps its writes
         deployment_spec(&picked.apply(request, &mut Json::Null))
     }
