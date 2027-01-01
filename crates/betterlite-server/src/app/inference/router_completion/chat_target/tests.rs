@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::{startup_ids, startup_row};
-use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -101,10 +100,6 @@ fn target(state: &ServerState) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
-        input: Arc::new(InputHooks {
-            registry: Arc::clone(&state.shared.callbacks),
-            least_busy: None,
-        }),
         failure: Arc::new(exit),
         picker: ChatTarget {
             client: Arc::new(Client::over_calls(state, seam.calls)),

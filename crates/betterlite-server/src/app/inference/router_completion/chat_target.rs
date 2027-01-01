@@ -27,7 +27,6 @@ pub(in crate::app::inference) use crate::app::inference::attempt_logging::record
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
-use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
@@ -50,8 +49,6 @@ pub(crate) struct ChatTarget {
 pub(super) struct LoggedTarget {
     pub(super) picker: ChatTarget,
     pub(super) failure: Arc<FailureExit>,
-    // Logging.pre_call runs litellm.input_callback before the provider call, where least-busy counts the attempt
-    pub(super) input: Arc<InputHooks>,
 }
 
 impl LoggedTarget {
@@ -75,7 +72,6 @@ impl LoggedTarget {
             }
             None => None,
         };
-        self.input.log_pre_api_call(&request);
         let outcome = self.picker.invoke(request, logging, attempt).await;
         if let (Some((handle, started)), Err(error)) = (stamped, &outcome) {
             let headers = error.response_headers.as_deref();
@@ -124,14 +120,7 @@ impl CallTarget for LoggedTarget {
             return self.call(request, logging).await;
         };
         let failure = Arc::clone(&self.failure);
-        let input = Arc::clone(&self.input);
-        Self {
-            picker,
-            failure,
-            input,
-        }
-        .call(request, logging)
-        .await
+        Self { picker, failure }.call(request, logging).await
     }
 
     async fn retry(
