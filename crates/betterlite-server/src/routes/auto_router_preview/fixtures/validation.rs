@@ -45,3 +45,18 @@ pub(super) const GAP: Case = (
     "less_than_equal",
     r#""llm_v2_config","max_quality_gap""#,
 );
+pub(super) const TIER: Case = (
+    r#"{"keyword_tier_rules":[{"keywords":["hello"]}]}"#,
+    "missing",
+    r#""keyword_tier_rules",0,"tier""#,
+);
+pub(super) const STEP: Case = (
+    r#"{"classifier_type":"capability","classifier_llm_config":{"model":"judge"},"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"REASONING","base_threshold":0.5,"threshold_step":-0.1}}"#,
+    "greater_than_equal",
+    r#""capability_classifier_config","threshold_step""#,
+);
+pub(super) const TOKENS: Case = (
+    r#"{"classifier_type":"llm_v2","classifier_llm_config":{"model":"judge"},"llm_v2_config":{"max_quality_gap":0.5,"max_output_tokens":0}}"#,
+    "greater_than_equal",
+    r#""llm_v2_config","max_output_tokens""#,
+);

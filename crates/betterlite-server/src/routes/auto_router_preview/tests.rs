@@ -86,120 +86,12 @@ async fn auto_router_preview_boundaries() {
     assert_eq!(object(none.get("detail")).unwrap()["error"], expected);
 }
 
-mod cancellation {
-    use super::accounting::interrupted;
-    #[tokio::test]
-    async fn auto_router_preview_boundaries() {
-        let (settled, later, bytes) = Box::pin(interrupted()).await;
-        assert!(bytes < 1_048_576);
-        assert!(!later);
-        assert!(settled.key_list_transactions.is_empty());
-        assert!(settled.team_list_transactions.is_empty());
-    }
-}
+mod cancellation;
 
 #[path = "fixtures/validation.rs"]
 mod bad;
-mod validation {
-    use super::bad;
-    use super::{Json, empty_config, rstest, send, state_for};
-    #[rstest]
-    #[case::ttl(bad::TTL)]
-    #[case::minimum(bad::LOW)]
-    #[case::maximum(bad::HIGH)]
-    #[case::cooldown(bad::COOLDOWN)]
-    #[case::keyword(bad::KEYWORD)]
-    #[case::empty(bad::EMPTY)]
-    #[case::buffer(bad::BUFFER)]
-    #[case::required(bad::REQUIRED)]
-    #[case::gap(bad::GAP)]
-    #[tokio::test]
-    async fn auto_router_preview_boundaries(#[case] input: bad::Case) {
-        let (config, kind, path) = input;
-        let state = state_for(&empty_config());
-        let user = r#"{"user_role":"internal_user"}"#;
-        let (status, body) = send(&state, user, config).await;
-        assert_eq!(status, 422);
-        let Json::List(issues) = &body["detail"] else {
-            panic!("expected validation issues")
-        };
-        let issue = super::object(issues.first()).unwrap();
-        let loc = format!(r#"["body","complexity_router_config",{path}]"#);
-        assert_eq!(issue["loc"], serde_json::from_str::<Json>(&loc).unwrap());
-        assert_eq!(issue["type"], Json::Text(kind.to_owned()));
-        let saved = format!(r#"{config},"saved_model_id":"missing""#);
-        assert_eq!(send(&state, user, &saved).await, (status, body));
-    }
-}
+mod validation;
 
-mod billing {
-    use super::{
-        Json,
-        accounting::{CLASSIFY, EMBED, KEY, Scenario, member},
-        object, rstest,
-    };
-    use betterlite_http_fixture::error::FixtureError;
-    use rust_decimal::Decimal;
-    #[rstest]
-    #[case::classifier(CLASSIFY, 110, 1)]
-    #[case::query(EMBED, 100, 3)]
-    #[tokio::test]
-    async fn auto_router_preview_behaviors(
-        #[case] mode: &str,
-        #[case] micros: i64,
-        #[case] calls: usize,
-    ) {
-        let result = Box::pin(member(mode, Scenario::Allowed)).await;
-        assert_eq!(result.status, 200, "{:?}", result.body);
-        assert_eq!(result.body["routed_model"], Json::Text("large".to_owned()));
-        let requests = result.traffic.unwrap();
-        assert_eq!(requests.len(), calls);
-        if mode == EMBED {
-            assert!(requests.last().unwrap().body.contains("what is 2+2"));
-        }
-        let cost = Decimal::new(micros, 6);
-        let keys = result.spend.key_list_transactions;
-        assert_eq!(keys.len(), 1);
-        assert!(!keys.contains_key("unrelated"));
-        assert_eq!(keys[KEY].0, cost);
-        assert_eq!(result.spend.team_list_transactions["t"].0, cost);
-    }
-    #[tokio::test]
-    async fn auto_router_preview_boundaries() {
-        let denied = Box::pin(member(CLASSIFY, Scenario::Exhausted)).await;
-        assert_eq!(denied.status, 422, "{:?}", denied.body);
-        assert_eq!(
-            object(denied.body.get("error")).unwrap()["type"],
-            Json::Text("budget_exceeded".to_owned())
-        );
-        assert!(matches!(denied.traffic, Err(FixtureError::NoRequest)));
-        assert!(denied.spend.key_list_transactions.is_empty());
-    }
-    mod fallback {
-        use super::{EMBED, Json, Scenario, member};
-        #[tokio::test]
-        async fn auto_router_preview_behaviors() {
-            let result = Box::pin(member(EMBED, Scenario::QueryFailure)).await;
-            assert_eq!(result.status, 200);
-            assert_eq!(result.body["routed_model"], Json::Text("small".to_owned()));
-            let requests = result.traffic.unwrap();
-            assert_eq!(requests.len(), 3);
-            assert!(requests.last().unwrap().body.contains("what is 2+2"));
-        }
-    }
-}
+mod billing;
 
-mod catalog {
-    use super::{Json, http};
-    use rust_decimal::Decimal;
-    #[tokio::test]
-    async fn auto_router_preview_behaviors() {
-        let model = http::adaptive().await;
-        assert_eq!(model.model_name, "live");
-        assert_eq!(model.params_cost, Some(Decimal::new(2, 6)));
-        assert_eq!(model.preferences.unwrap().quality_tier, 2);
-        let (status, body) = http::cross_team().await;
-        assert_eq!(status, 200);
-        assert_eq!(body["routed_model_configured"], Json::Bool(true));
-    }
-}
+mod catalog;
