@@ -6,10 +6,12 @@ use betterlite_core::api::responses_chat_call::completions::{
 };
 use betterlite_core::api::responses_chat_call::records::CompletionArguments;
 use betterlite_core::api::responses_chat_output::records::ChatCompletionResponse;
+use betterlite_http::error::StreamReadError;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use http::Method;
 use http::header::{
     ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName,
@@ -232,9 +234,8 @@ impl CompletionClient for HttpCompletions {
             return Err(self.capture_failure(response).await);
         }
         if stream {
-            return Ok(CompletionOutput::Stream(CompletionBody(
-                response.body_stream(),
-            )));
+            let body = response.body_stream().map_err(StreamReadError::from);
+            return Ok(CompletionOutput::Stream(CompletionBody(body.boxed())));
         }
         let upstream = response
             .buffered(self.client.limits.body_bytes)
