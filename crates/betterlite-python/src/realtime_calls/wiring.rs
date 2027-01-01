@@ -12,7 +12,6 @@ use betterlite_config::api::realtime_http_calls::{
 };
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -57,7 +56,7 @@ use super::session::SessionTransport;
 use crate::cost::settings::SettingsWire;
 use crate::python_callbacks::registered::RegisteredCallbacks;
 use crate::python_callbacks::registry::{SessionCallbacks, build_registry};
-use crate::user_secret_manager::session_secrets;
+use crate::user_secret_manager::{ptu_cost_flag, session_secrets};
 
 // Every section one session reads, from the single document its settings wire builds, and the lookup its provider names go through
 pub(crate) struct SessionSections {
@@ -140,7 +139,7 @@ fn cost_sections(
     let print = environment.get(PRINT_PAYLOAD_ENV).map(String::as_str);
     CostSections {
         mantle: mantle_globals(&config.sections.bedrock_mantle_inputs, regions),
-        ptu_cost_attribution: load_ptu_cost_flag(lookup, environment),
+        ptu_cost_attribution: ptu_cost_flag(lookup, environment),
         emit: EmitSettings::from_env(print),
     }
 }

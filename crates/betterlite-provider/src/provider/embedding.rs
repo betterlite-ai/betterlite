@@ -4,7 +4,6 @@ use crate::prepared::body::convert;
 use crate::{azure_dispatch::call::Composition, bedrock_dispatch::runtime::BedrockRuntime};
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::sources::Credentials;
-use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::credentials::error::CredentialError as AwsError;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
@@ -27,7 +26,6 @@ use http::HeaderMap;
 use secrecy::SecretString;
 use std::{error::Error as Cause, io, slice, sync::Arc, time::Instant};
 use thiserror::Error as ThisError;
-use tokio::sync::OnceCell;
 type Reply = Result<EmbeddingResponse, Error>;
 type Answer = Result<EmbeddingResult, Error>;
 mod bedrock;
@@ -36,7 +34,6 @@ mod huggingface;
 mod sagemaker;
 #[derive(Default)]
 pub struct Workers {
-    region: OnceCell<ManagedRegionWorker>,
     signing: AwsSigningExecutor,
 }
 pub struct Context<'call> {

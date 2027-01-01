@@ -88,6 +88,7 @@ pub struct RouterBuild {
 }
 
 // The live llm_router as add_deployment changes it; the wiring task implements this over the router handle
+#[async_trait]
 pub trait DeploymentRouter: Send + Sync {
     fn exists(&self) -> bool;
 
@@ -95,7 +96,7 @@ pub trait DeploymentRouter: Send + Sync {
 
     fn db_model(&self, id: &str) -> Option<bool>;
 
-    fn build(&self, build: RouterBuild);
+    async fn build(&self, build: RouterBuild);
 
     fn set_search_tools(&self, tools: Vec<ConfigSearchTool>);
 

@@ -6,8 +6,8 @@ use super::support::{
     assert_secret, azure_client, azure_failing_fake, azure_fake, empty_environment,
 };
 
-#[test]
-fn azure_returns_the_secret_value() {
+#[tokio::test]
+async fn azure_returns_the_secret_value() {
     let fake = azure_fake(Some("azure-value"));
     let client = azure_client(&fake);
     let result = get_secret_from_manager(
@@ -16,13 +16,14 @@ fn azure_returns_the_secret_value() {
         "db-password",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert_secret(result, "azure-value");
     assert_eq!(fake.names(), ["db-password"]);
 }
 
-#[test]
-fn azure_client_failure_propagates() {
+#[tokio::test]
+async fn azure_client_failure_propagates() {
     let client = azure_client(&azure_failing_fake());
     let result = get_secret_from_manager(
         &client,
@@ -30,6 +31,7 @@ fn azure_client_failure_propagates() {
         "db-password",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert!(matches!(result, Err(SecretDispatchError::AzureKeyVault(_))));
 }

@@ -20,10 +20,11 @@ use betterlite_bedrock::s3_access::{
 };
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
 
 use super::fixtures::{self, ResolutionFixture};
 use super::{Input, Operation, WireValue};
-use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
 
 pub(super) fn run(input: &Input) -> HelperResult {
@@ -195,10 +196,13 @@ fn kms_owner(input: &Input) -> HelperResult {
         secrets: &lookup,
         environment: &input.environment,
     };
-    let encryption = resolve_s3_setting(S3Setting::EncryptionKeyId, &sources)
+    let runtime = Builder::new_current_thread().build().or_value_error()?;
+    let encryption = runtime
+        .block_on(resolve_s3_setting(S3Setting::EncryptionKeyId, &sources))
         .map_err(|error| s3_failure(&error))?;
-    let owner =
-        resolve_s3_setting(S3Setting::BucketOwner, &sources).map_err(|error| s3_failure(&error))?;
+    let owner = runtime
+        .block_on(resolve_s3_setting(S3Setting::BucketOwner, &sources))
+        .map_err(|error| s3_failure(&error))?;
     Ok(json!({
         "encryption_key_id": encryption.map(|secret| secret.expose_secret().to_owned()),
         "bucket_owner": owner.map(|secret| secret.expose_secret().to_owned()),

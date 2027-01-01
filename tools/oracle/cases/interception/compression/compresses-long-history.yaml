@@ -1,0 +1,91 @@
+kind: http_scenario
+name: interception-compression-compresses-long-history
+# A history over the trigger goes upstream with the old turn stubbed and the litellm_content_retrieve tool added, and the plain answer reaches the client.
+config: |-
+  model_list:
+    - model_name: claude-compress
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  litellm_settings:
+    callbacks: ["compression_interception"]
+    compression_interception_params:
+      compression_trigger: 60
+      compression_target: 1
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: "long-history-is-compressed-before-the-send"
+    request:
+      method: "POST"
+      path: "/v1/messages"
+      headers:
+        authorization: "Bearer oracle-master"
+        content-type: "application/json"
+        anthropic-version: "2023-06-01"
+      body:
+        model: "claude-compress"
+        max_tokens: 256
+        messages:
+          - role: "user"
+            content: |-
+              # design.md
+              Section 1: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 2: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 3: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 4: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 5: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 6: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 7: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 8: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 9: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 10: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 11: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 12: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 13: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 14: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 15: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 16: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 17: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 18: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 19: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 20: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 21: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 22: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 23: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 24: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 25: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 26: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 27: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 28: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 29: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+              Section 30: the gateway retries a failed upstream call with exponential backoff, jitter and a per-deployment cooldown.
+          - role: "assistant"
+            content: "Noted."
+          - role: "user"
+            content: "What does the design say about retries?"
+    upstream:
+      - status: 200
+        headers:
+          content-type: "application/json"
+        body:
+          id: "msg_compress_plain"
+          type: "message"
+          role: "assistant"
+          model: "claude-sonnet-4-20250514"
+          content:
+            - type: "text"
+              text: "The design retries with exponential backoff and jitter."
+          stop_reason: "end_turn"
+          stop_sequence: null
+          usage:
+            input_tokens: 40
+            output_tokens: 12
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [content-type]
+      ignore: []
