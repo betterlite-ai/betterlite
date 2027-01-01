@@ -26,6 +26,7 @@ use crate::strategy_dispatch::error::StrategyDispatchError;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 const ROUTING_STRATEGY: &str = "routing_strategy";
+const ROUTING_ARGS: &str = "routing_strategy_args";
 
 // The Router attributes update_settings replaces with setattr and the router reads again on its next call; None keeps the startup value
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -237,34 +238,33 @@ where
 fn applied_strategy(
     values: &BTreeMap<String, JsonValue>,
 ) -> Result<Option<AppliedStrategy>, StrategyDispatchError> {
-    let (stored, name) = match values.get(ROUTING_STRATEGY) {
+    let strategy = match values.get(ROUTING_STRATEGY) {
         None | Some(JsonValue::Null) => return Ok(None),
-        Some(text @ JsonValue::String(given)) => (text, given),
+        Some(JsonValue::String(name)) => RoutingStrategy::parse(name)?,
         Some(other) => return Err(StrategyDispatchError::NotAName(other.clone())),
     };
-    let strategy = RoutingStrategy::parse(name)?;
-    let null = JsonValue::Null;
-    let stored_args = values.get("routing_strategy_args").unwrap_or(&null);
-    let entries = [
-        (ROUTING_STRATEGY, stored),
-        ("routing_strategy_args", stored_args),
-    ];
-    let args = selector_args(strategy, &entries).map_err(Box::new)?;
+    let raw = values.get(ROUTING_ARGS).unwrap_or(&JsonValue::Null);
+    let args = selector_args(strategy, raw).map_err(Box::new)?;
     Ok(Some(AppliedStrategy { strategy, args }))
 }
 
-// the RoutingArgs each selector reads, parsed the way the config sections parse them at startup
 fn selector_args(
     strategy: RoutingStrategy,
-    entries: &[(&str, &JsonValue)],
+    raw: &JsonValue,
 ) -> Result<Option<SelectorArgs>, AppliedValueError> {
+    let name = JsonValue::String(strategy.wire_name().to_owned());
+    let entries = &[(ROUTING_STRATEGY, &name), (ROUTING_ARGS, raw)];
     match strategy {
         RoutingStrategy::UsageBasedRouting => {
             let ttl = section::<usage_routing::Raw>(entries)?.ttl_seconds;
             Ok(ttl.map(|ttl_seconds| SelectorArgs::Usage(UsageArgs { ttl_seconds })))
         }
         RoutingStrategy::UsageBasedRoutingV2 => {
-            let ttl = section::<usage_v2_accounting::Raw>(entries)?.ttl.as_secs();
+            // RawNumber falls back to a float above i64::MAX and can round u64::MAX out of range.
+            let ttl = match raw.get("ttl").and_then(JsonValue::as_u64) {
+                Some(seconds) => seconds,
+                None => section::<usage_v2_accounting::Raw>(entries)?.ttl.as_secs(),
+            };
             // a window past i64::MAX seconds never ends either way
             let ttl_seconds = i64::try_from(ttl).unwrap_or(i64::MAX);
             Ok(Some(SelectorArgs::Usage(UsageArgs { ttl_seconds })))

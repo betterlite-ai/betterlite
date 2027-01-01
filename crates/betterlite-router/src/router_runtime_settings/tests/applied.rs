@@ -384,6 +384,14 @@ fn latency_args() -> JsonValue {
     vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", ttl(json!(30_i64)))],
     Some(applied(RoutingStrategy::UsageBasedRoutingV2, Some(usage(30_i64))))
 )]
+#[case::usage_v2_last_signed_ttl(
+    vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", ttl(json!(i64::MAX)))],
+    Some(applied(RoutingStrategy::UsageBasedRoutingV2, Some(usage(i64::MAX))))
+)]
+#[case::usage_v2_zero_ttl(
+    vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", ttl(json!(0_i64)))],
+    Some(applied(RoutingStrategy::UsageBasedRoutingV2, Some(usage(0_i64))))
+)]
 #[case::usage_v2_past_i64(
     vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", ttl(json!(u64::MAX)))],
     Some(applied(RoutingStrategy::UsageBasedRoutingV2, Some(usage(i64::MAX))))
