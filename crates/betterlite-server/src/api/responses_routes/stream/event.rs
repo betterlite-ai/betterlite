@@ -1,4 +1,5 @@
-use crate::auth::auth_identity::AuthContext;
+use std::collections::BTreeMap;
+
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_id_security::{
     ResponsesIdSecurity, error::ResponsesIdSecurityError,
@@ -15,7 +16,8 @@ use betterlite_openai::volcengine_responses::stream::decode_stream_event;
 use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use indexmap::IndexMap;
-use std::collections::BTreeMap;
+
+use crate::auth::auth_identity::AuthContext;
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::api::responses_routes) enum EventError {
