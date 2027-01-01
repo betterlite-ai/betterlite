@@ -100,9 +100,10 @@ async fn serve_index(stream: TcpStream, answer: Arc<str>, captured: mpsc::Sender
     }
 }
 
-async fn read_resp<Reader: AsyncBufRead + Unpin>(
-    reader: &mut Reader,
-) -> io::Result<Option<Vec<String>>> {
+async fn read_resp<Reader>(reader: &mut Reader) -> io::Result<Option<Vec<String>>>
+where
+    Reader: AsyncBufRead + Unpin,
+{
     let mut line = String::new();
     if reader.read_line(&mut line).await? == 0 {
         return Ok(None);

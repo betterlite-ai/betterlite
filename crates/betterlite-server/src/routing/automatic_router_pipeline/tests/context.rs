@@ -479,15 +479,12 @@ async fn notify_failure(state: &Arc<ServerState>, status: u16, response_status: 
 }
 
 fn assert_observation(state: &ServerState, status: i64) {
-    use betterlite_router::strategy_registration::registry::StrategyKey;
     let live = state.shared.strategies.get().unwrap();
     let published = live.registration.published.load_full();
     let blue = &published.adaptive.entries["smart"][1].strategy;
-    let key = StrategyKey {
-        model_name: "smart".to_owned(),
-        tags: vec!["blue".to_owned()],
-    };
-    let binding = live.observations(&key, blue).unwrap();
+    let binding = live
+        .observations("smart", &["blue".to_owned()], blue)
+        .unwrap();
     let feedback = binding.feedback.lock().unwrap();
     let session = feedback.session_state("session-blue", "fast").unwrap();
     assert_eq!(session.turn_count, 1);
@@ -595,18 +592,16 @@ async fn converse(state: &Arc<ServerState>) {
 // Every counter takes a distinct value, so a swapped or zeroed field cannot pass.
 #[tokio::test]
 async fn live_snapshot_reports_each_counter_separately() {
-    use betterlite_router::strategy_registration::registry::StrategyKey;
-
     let state = super::installed(super::ADAPTIVE).await;
     converse(&state).await;
     let live = state.shared.strategies.get().unwrap();
     let published = live.registration.published.load_full();
-    let key = StrategyKey {
-        model_name: "smart".to_owned(),
-        tags: vec!["blue".to_owned()],
-    };
     let binding = live
-        .observations(&key, &published.adaptive.entries["smart"][1].strategy)
+        .observations(
+            "smart",
+            &["blue".to_owned()],
+            &published.adaptive.entries["smart"][1].strategy,
+        )
         .unwrap();
     let counters = binding.feedback.lock().unwrap().counters();
     let queue = binding.service.queue_size().await;
@@ -624,10 +619,11 @@ async fn live_snapshot_reports_each_counter_separately() {
         blue.response_signal_updates_total,
         counters.response_updates
     );
-    assert_eq!(blue.queue.state_pending, queue.state_pending);
-    assert_eq!(blue.queue.session_pending, queue.session_pending);
-    assert_eq!(blue.queue.max_state_seen, queue.max_state_seen);
-    assert_eq!(blue.queue.max_session_seen, queue.max_session_seen);
+    let count = |value: usize| u64::try_from(value).unwrap();
+    assert_eq!(blue.queue.state_pending, count(queue.state_pending));
+    assert_eq!(blue.queue.session_pending, count(queue.session_pending));
+    assert_eq!(blue.queue.max_state_seen, count(queue.max_state_seen));
+    assert_eq!(blue.queue.max_session_seen, count(queue.max_session_seen));
     assert_eq!(reply.routers[0].feedback_attributed_total, 0);
 }
 

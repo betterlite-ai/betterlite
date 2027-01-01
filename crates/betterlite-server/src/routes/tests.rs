@@ -111,10 +111,10 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
 
 // a server whose startup handed over routed stores, as a lifespan with a read replica does; the writer is the database the audit rows and every shared store reach
 #[must_use]
-pub(crate) fn state_over<Database: DatabaseFixture>(
-    config: &Config,
-    database: Database,
-) -> Arc<ServerState> {
+pub(crate) fn state_over<Database>(config: &Config, database: Database) -> Arc<ServerState>
+where
+    Database: DatabaseFixture,
+{
     assembled(config, database, BTreeMap::new())
 }
 
@@ -124,11 +124,14 @@ pub(crate) fn state_in(config: &Config, environment: BTreeMap<String, String>) -
     assembled(config, None, environment)
 }
 
-fn assembled<Database: DatabaseFixture>(
+fn assembled<Database>(
     config: &Config,
     database: Database,
     environment: BTreeMap<String, String>,
-) -> Arc<ServerState> {
+) -> Arc<ServerState>
+where
+    Database: DatabaseFixture,
+{
     let (executor, shared) = executor_and_shared(config, environment, database);
     Arc::new(ServerState::new(
         config,
@@ -139,11 +142,14 @@ fn assembled<Database: DatabaseFixture>(
 
 // the executor and the in-memory Shared state_over builds over the process environment and routed stores, so a test can set a Shared field before the state exists
 #[must_use]
-pub(crate) fn executor_and_shared<Database: DatabaseFixture>(
+pub(crate) fn executor_and_shared<Database>(
     config: &Config,
     environment: BTreeMap<String, String>,
     database: Database,
-) -> (ChatExecutor, Shared) {
+) -> (ChatExecutor, Shared)
+where
+    Database: DatabaseFixture,
+{
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared_for(
         config,
@@ -763,7 +769,7 @@ async fn sandbox_cleanup_captures_the_container_before_remote_deletion() {
     };
     let container = Container::String("uncached".to_owned());
     cleanup.delete(&params, &container).await.unwrap();
-    let (owned, handle) = cleanup.deletion.unwrap().into_inner().unwrap();
+    let (owned, handle) = cleanup.deletion.unwrap().into_inner().unwrap().unwrap();
     assert_eq!(owned.sandbox_provider, "test");
     assert_eq!(handle, container);
     assert!(matches!(

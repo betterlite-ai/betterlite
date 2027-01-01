@@ -15,7 +15,7 @@ use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterConfig,
-    SemanticToolFilterSettings, SemanticToolIndex as _,
+    SemanticToolFilterSettings,
 };
 use betterlite_server_ops::hooks::semantic_filter_proxy::runtime::FilterRuntimeCell;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::start_semantic_filter;
