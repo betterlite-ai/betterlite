@@ -1,6 +1,9 @@
-use std::net::SocketAddr;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::Router;
+use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
@@ -13,14 +16,25 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_server_management::python_hooks::PythonHooks;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use serde_json::Number;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use super::{
     ANSWER_JSON, environment, hidden_model_id, json_request, object_fields, response_body,
-    response_hidden, router_completion, state_from,
+    router_completion, state_from,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_routing::failure::router_failure;
+use crate::messages_call::MessagesCallError;
+use crate::routes::chat::call_hooks::tests::posted;
 use crate::routing::strategy_registration::start;
+use crate::server::application;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
 
 const JSON_TYPE: (&str, &str) = ("content-type", "application/json");
@@ -49,6 +63,12 @@ fn config(upstream: &str, settings: &str) -> String {
       model: auto_router/complexity_router
       complexity_router_config:
         tiers: {{SIMPLE: fast, MEDIUM: strong}}
+  - model_name: bound
+    model_info: {{id: bound-id}}
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        tiers: {{SIMPLE: strong, MEDIUM: strong, COMPLEX: strong, REASONING: strong}}
   - model_name: fast
     model_info: {{id: fast-id}}
     litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{upstream}/v1', api_key: sk-test}}
@@ -67,9 +87,31 @@ router_settings:
     )
 }
 
-// the booted proxy's state: the router from the config, the fast tier's small window, then the strategy registration over it
+// the proxy's state over the config, with the tiered router installed
 async fn tiered(upstream: &str, settings: &str) -> Arc<ServerState> {
     let state = state_from(&config(upstream, settings), &environment());
+    install_tiers(&state).await;
+    state
+}
+
+// the booted proxy's chat routes over the tiered router, with the strategy registration its lifespan starts
+async fn booted(upstream: &str) -> (Router, Arc<ServerState>) {
+    let loaded = ConfigLoader {
+        lookup: environment(),
+    }
+    .load(&config(upstream, ""))
+    .unwrap();
+    let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
+    let shared = shared_from_process(&loaded, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let (app, state) = application(&loaded, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap();
+    install_tiers(&state).await;
+    (app, state)
+}
+
+// the router from the config, the fast tier's small window and the member marker's team, then the strategy registration over it
+async fn install_tiers(state: &Arc<ServerState>) {
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     // betterlite-config declares no model_info token-limit or member keys, so the test hands the rows their values here
     for entry in &mut parts.entries {
@@ -98,8 +140,7 @@ async fn tiered(upstream: &str, settings: &str) -> Arc<ServerState> {
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
-    start(&state).await.unwrap();
-    state
+    start(state).await.unwrap();
 }
 
 // the last attempt's metadata on the call's logging object, with the model group x-litellm-model-group reads from it
@@ -122,31 +163,19 @@ fn answers(replies: &[(&str, &str)]) -> Vec<Vec<u8>> {
 #[tokio::test]
 async fn pre_routing_sends_the_call_to_the_tier_with_its_pinned_params() {
     let upstream = serve_each(answers(&[("200 OK", ANSWER_JSON)])).unwrap();
-    let state = tiered(&upstream.address.to_string(), "").await;
-    let completion = router_completion(&state).unwrap().completion;
-    let request = json_request(
-        r#"{"model":"smart","messages":[{"role":"user","content":"hello"}],"max_tokens":500,"metadata":{}}"#,
-    );
-    let handle = logging(0.0_f64);
-    let answer = completion.acompletion(request, Some(&handle), None).await;
-    let body = response_body(answer.unwrap());
+    let (app, _state) = booted(&upstream.address.to_string()).await;
+    let body =
+        r#"{"model":"smart","messages":[{"role":"user","content":"hello"}],"max_tokens":500}"#;
+    let response = app
+        .oneshot(posted("/v1/chat/completions", body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
     // x-litellm-model-id and x-litellm-model-name carry the tier, x-litellm-model-group the marker the caller asked for
-    assert_eq!(hidden_model_id(&body), Some("fast-id"));
-    assert_eq!(
-        response_hidden(&body).get("litellm_model_name"),
-        Some(&Json::Text(String::from("openai/gpt-4o-mini")))
-    );
-    let (group, metadata) = logged(&handle);
-    assert_eq!(group.as_deref(), Some("smart"));
-    assert_eq!(
-        metadata.get("pre_routing_selected_model"),
-        Some(&Json::Text(String::from("fast")))
-    );
-    let decision = object_fields(&metadata["routing_decision"]);
-    assert_eq!(
-        decision.get("router_type"),
-        Some(&Json::Text(String::from("complexity")))
-    );
+    let headers = response.headers();
+    assert_eq!(headers["x-litellm-model-group"], "smart");
+    assert_eq!(headers["x-litellm-model-name"], "openai/gpt-4o-mini");
+    assert_eq!(headers["x-litellm-model-id"], "fast-id");
     let calls = upstream.finish().unwrap();
     let [call] = calls.as_slice() else {
         panic!("the tier should be called once");
@@ -282,6 +311,13 @@ async fn pre_routing_rejection_reaches_the_caller() {
     assert_eq!(envelope.param, WireField::Null);
     assert_eq!(envelope.code, "403");
     assert_eq!(error.failed_deployment_id, None);
+    // the chat route's exception path keeps the 403 and no param, and its renderer types the status as the class carries none
+    let MessagesCallError::Call(failure) = router_failure(error) else {
+        panic!("the refusal is a call failure");
+    };
+    assert_eq!(failure.status, Some(403));
+    assert_eq!(failure.error_type, None);
+    assert_eq!(failure.param, None);
 }
 
 // the failed tier's pick rides back to the walk, so the chain configured for the tier, not the marker, runs
@@ -307,6 +343,46 @@ async fn pre_routing_fallback_follows_the_selected_tier() {
     assert_eq!(
         json_request(&tier.body).get("model"),
         Some(&Json::Text(String::from("gpt-4o-mini")))
+    );
+    assert_eq!(
+        json_request(&backup.body).get("model"),
+        Some(&Json::Text(String::from("gpt-4.1")))
+    );
+}
+
+// a subagent call routes with the router its session is bound to, and once the bound router's tier fails the walk reads that router's chain
+#[tokio::test]
+async fn pre_routing_subagent_fallback_follows_the_bound_router() {
+    let upstream = serve_each(answers(&[
+        ("200 OK", ANSWER_JSON),
+        ("500 Internal Server Error", FAILED),
+        ("200 OK", ANSWER_JSON),
+    ]))
+    .unwrap();
+    let settings = "  num_retries: 0\n  fallbacks: [{bound: [backup]}]\n";
+    let state = tiered(&upstream.address.to_string(), settings).await;
+    let completion = router_completion(&state).unwrap().completion;
+    let parent = json_request(
+        r#"{"model":"bound","messages":[{"role":"user","content":"hello"}],"metadata":{"user_api_key_hash":"hash-one"},"proxy_server_request":{"headers":{"x-claude-code-session-id":"session-1234"}}}"#,
+    );
+    let first = response_body(completion.acompletion(parent, None, None).await.unwrap());
+    assert_eq!(hidden_model_id(&first), Some("strong-id"));
+    let subagent = json_request(
+        r#"{"model":"smart","messages":[{"role":"user","content":"hello"}],"metadata":{"user_api_key_hash":"hash-one"},"proxy_server_request":{"headers":{"x-claude-code-session-id":"session-1234","x-claude-code-agent-id":"agent-1"}}}"#,
+    );
+    let body = response_body(completion.acompletion(subagent, None, None).await.unwrap());
+    assert_eq!(hidden_model_id(&body), Some("backup-id"));
+    let calls = upstream.finish().unwrap();
+    let [bound, tier, backup] = calls.as_slice() else {
+        panic!("the upstream should see the bound call, the subagent's tier and its fallback");
+    };
+    assert_eq!(
+        json_request(&bound.body).get("model"),
+        Some(&Json::Text(String::from("gpt-4o")))
+    );
+    assert_eq!(
+        json_request(&tier.body).get("model"),
+        Some(&Json::Text(String::from("gpt-4o")))
     );
     assert_eq!(
         json_request(&backup.body).get("model"),
