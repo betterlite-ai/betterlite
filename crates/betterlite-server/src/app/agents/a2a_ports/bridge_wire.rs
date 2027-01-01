@@ -11,7 +11,7 @@ use serde_with::{As, FromIntoRef};
 #[serde(deny_unknown_fields)]
 struct Params {
     configuration: Option<Configuration>,
-    message: Message,
+    message: AgentCoreMessage,
     metadata: Option<AgentJson>,
 }
 
@@ -44,7 +44,7 @@ struct Authentication {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Message {
+struct AgentCoreMessage {
     context_id: Option<String>,
     extensions: Option<Vec<String>>,
     #[serde(default)]
