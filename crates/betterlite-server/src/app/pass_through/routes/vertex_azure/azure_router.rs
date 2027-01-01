@@ -76,7 +76,7 @@ impl AzureRouterPort for AzureRouter {
         let hop = Arc::clone(&self.hop);
         let settings = self.keepalive.clone();
         let produced = async move {
-            let answer = relay_answer(&hop, &settings, call).await;
+            let answer = Box::pin(relay_answer(&hop, &settings, call)).await;
             // _relay_late_response frames a body that is not a StreamingResponse, and only a buffered body knows its size
             let produced = if answer.body().size_hint().exact().is_some() {
                 ProducedResponse::Plain(answer)
@@ -85,8 +85,13 @@ impl AzureRouterPort for AzureRouter {
             };
             Ok::<ProducedResponse, SseFailure>(produced)
         };
-        match open_sse_before_first_byte(produced, ping_interval_seconds, SSE_MEDIA_TYPE, None)
-            .await
+        match Box::pin(open_sse_before_first_byte(
+            produced,
+            ping_interval_seconds,
+            SSE_MEDIA_TYPE,
+            None,
+        ))
+        .await
         {
             Ok(response) => response,
             Err(failure) => {
