@@ -8,6 +8,7 @@ use crate::routes::chat::provider_fields::provider_body;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_core::api::batch_create_route::text_of;
+use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_core::operation::text_stream::TextStreamResult;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::message::set_class_message;
@@ -99,6 +100,12 @@ pub(crate) fn failed(status: u16, message: &str) -> GenericError {
 }
 
 impl ProviderCall<'_> {
+    pub(crate) fn attempt_dispatch(&self) -> Arc<Dispatch> {
+        let log = Arc::new(TracingCallLog);
+        let rows = vec![self.row.clone()];
+        Arc::new(Dispatch::new(rows, Arc::new(NoRules), log))
+    }
+
     pub(crate) fn provider_error(&self, status: u16, message: &str) -> GenericError {
         let error = RawException {
             model: self.row.litellm_model.clone(),
@@ -250,17 +257,13 @@ fn hidden_params(row: &ChatDeployment, headers: &HeaderMap, time: Duration) -> H
     let provider = ResponseHeaders::from(headers);
     let additional = process_response_headers(HeaderSource::Upstream(&provider.0));
     let millis = Number::from_f64(time.as_secs_f64().mul_add(1000.0, 0.0));
+    let group = Json::Text(row.model_group.clone());
+    let duration = millis.map_or(Json::Null, Json::Number);
     HiddenParams::from([
         ("model_id".to_owned(), Json::Text(row.model_id.clone())),
         ("api_base".to_owned(), Json::Text(row.api_base.clone())),
-        (
-            "model_group".to_owned(),
-            Json::Text(row.model_group.clone()),
-        ),
+        ("model_group".to_owned(), group),
         ("additional_headers".to_owned(), Json::Object(additional)),
-        (
-            "_response_ms".to_owned(),
-            millis.map_or(Json::Null, Json::Number),
-        ),
+        ("_response_ms".to_owned(), duration),
     ])
 }

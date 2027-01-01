@@ -1,13 +1,12 @@
+use betterlite_logging::logging_state::LoggingState;
 use std::mem;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::app::inference::router_routing::single::unrouted;
 use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::dispatch::log::TracingCallLog;
-use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::CallResult;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_logging::logging_success::types::SuccessResult;
@@ -56,52 +55,37 @@ impl ProviderCall<'_> {
     pub(crate) async fn complete(&mut self) -> Result<Answer, GenericError> {
         let request = self.prompt()?;
         let context = Context::current();
-        let route = context.get::<TextStep>();
+        let route = self.intake.and_then(|_| context.get::<TextStep>());
         let mut state =
             route.map_or_else(|| completion_state(&self.server), |step| step.state.clone());
-        let log = Arc::new(TracingCallLog);
-        let rows = vec![self.row.clone()];
-        state.dispatch = Arc::new(Dispatch::new(rows, Arc::new(NoRules), log));
+        state.dispatch = self.attempt_dispatch();
         let id = resolve_call_id(self.intake.map(|sent| sent.id.as_str()));
         let endpoint = state.execution.endpoint(&self.row);
         let exits = route.and_then(|step| step.exits.clone());
-        let mut attempt = match (route, &self.request.logging) {
-            (Some(_), Some(logging)) => {
-                let kwargs = with_text_defaults(mem::take(&mut self.data), &self.row);
-                cached::lookup(&state, &self.row, &kwargs, Arc::clone(&logging.state)).await
-            }
-            _ => None,
-        };
+        let logging = self.request.logging.as_ref().map(|handle| &handle.state);
+        let kwargs = with_text_defaults(mem::take(&mut self.data), &self.row);
+        let mut attempt = cached::lookup(&state, &self.row, route.and(logging), &kwargs).await;
         if let (Some(cache), Some(step)) = (&mut attempt, route)
             && let Found::Hit { answer, cache_key } = cache.found().await
         {
-            return self.replay(step, answer, cache_key);
+            return Self::replay(step, answer, cache_key, logging.cloned());
         }
-        let logging = self
-            .request
-            .logging
-            .as_ref()
-            .map(|handle| Arc::clone(&handle.state));
-        let operation = dispatch_operation(&state, request, &self.row, (&id, logging), exits);
+        let inputs = (id.as_str(), logging.cloned());
+        let operation = dispatch_operation(&state, request, &self.row, inputs, exits);
         let outcome = dispatch_call(&state.dispatch, operation, &id, None).await;
         answered(self, outcome, endpoint, attempt)
     }
 
     fn replay(
-        &self,
         step: &TextStep,
         answer: CachedAnswer,
         key: Option<String>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<Answer, GenericError> {
         let mut hidden = answer.hidden;
         if let Some(value) = key {
             hidden.insert("cache_key".to_owned(), Json::Text(value));
         }
-        let logging = self
-            .request
-            .logging
-            .as_ref()
-            .map(|handle| Arc::clone(&handle.state));
         let output = match answer.shape {
             AnswerShape::Body(body) => {
                 if let (Some(exit), Some(state)) = (&step.success, &logging) {
@@ -160,7 +144,9 @@ fn answered(
         Err(CallFailure::Call(error)) => {
             let raised = failure_answer(error);
             let failure = call.provider_error(raised.status, &raised.message);
-            if let Some(step) = Context::current().get::<TextStep>() {
+            if call.intake.is_some()
+                && let Some(step) = Context::current().get::<TextStep>()
+            {
                 *step.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(raised);
             }
             Err(failure)

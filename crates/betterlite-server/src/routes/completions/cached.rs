@@ -48,11 +48,7 @@ pub(super) async fn cached_call(
         Ok(exit) => exit,
         Err(error) => return internal_failure(&error.to_string(), call.id, call.include_call_id),
     };
-    let cached = match logging {
-        Some(handle) => lookup(state, deployment, kwargs, Arc::clone(handle)).await,
-        None => None,
-    };
-    let Some(mut attempt) = cached else {
+    let Some(mut attempt) = lookup(state, deployment, logging, kwargs).await else {
         return Box::pin(execute(state, request, deployment, call, None)).await;
     };
     match attempt.found().await {
@@ -71,18 +67,20 @@ pub(super) async fn cached_call(
     }
 }
 
+// only a stepped request has the hooked data the key is built from
 pub(super) async fn lookup(
     state: &CompletionState,
     deployment: &ChatDeployment,
-    data: &JsonMap,
-    logging: Arc<Mutex<LoggingState>>,
+    logging: Option<&Arc<Mutex<LoggingState>>>,
+    kwargs: &JsonMap,
 ) -> Option<Box<CacheAttempt>> {
+    let handle = logging?;
     let step = cache_step(&state.cache, &state.state).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::AtextCompletion,
         target: CallTarget::Routed(deployment),
-        data,
-        logging: Some(logging),
+        data: kwargs,
+        logging: Some(Arc::clone(handle)),
     })
 }
 

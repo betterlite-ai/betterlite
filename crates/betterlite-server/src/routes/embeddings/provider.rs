@@ -4,14 +4,12 @@ use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use super::cached::Served;
-use super::embedding_state;
+use super::routed::state_for_server;
 use crate::app::inference::router_routing::single::unrouted;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::dispatch::log::TracingCallLog;
-use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::embedding::{
     self, EmbeddingCall, EmbeddingCallInput as Input, WireResponse,
 };
@@ -50,23 +48,14 @@ impl ProviderCall<'_> {
         let server = &self.server;
         let context = Context::current();
         let http = self.intake.and_then(|_| context.get::<EmbeddingStep>());
-        let mut state = http.map_or_else(
-            || {
-                embedding_state(
-                    Arc::clone(&server.executor),
-                    server.shared.cache_reinit.deps.vertex.clone(),
-                    None,
-                    server.embedding_runtimes(),
-                )
-            },
-            |step| step.state.clone(),
-        );
+        let mut state = http.map_or_else(|| state_for_server(server), |step| step.state.clone());
         let data = &self.data;
         let settings = self.settings(data)?.map(|(deployment, config)| {
             self.row.provider = deployment.provider;
             self.row.litellm_model = deployment.litellm_model;
             config
         });
+        state.dispatch = self.attempt_dispatch();
         let task = bind(&mut state, server, &self.row, settings, data)?;
         let route = (self.row.clone(), task);
         let attempt = if http.is_some() {
@@ -165,15 +154,13 @@ impl ProviderCall<'_> {
     }
 }
 
-pub(super) fn bind(
+fn bind(
     state: &mut EmbeddingState,
     server: &Arc<ServerState>,
     row: &ChatDeployment,
     settings: Option<Settings>,
     data: &JsonMap,
 ) -> Result<Option<String>, GenericError> {
-    let log = Arc::new(TracingCallLog);
-    state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
     let Some(mut settings) = settings else {
         return Ok(None);
     };

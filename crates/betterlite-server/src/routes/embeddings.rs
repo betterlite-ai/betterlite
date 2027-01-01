@@ -1,11 +1,14 @@
 use crate::api::request_intake::IntakeCaller;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{StatusCode, request::Parts};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use betterlite_core::dispatch::{Dispatch, NoRules, error::DispatchError, log::TracingCallLog};
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::dispatch::log::TracingCallLog;
+use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingFailure, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult,
     EmbeddingRoute, route_error,
@@ -19,6 +22,7 @@ use betterlite_provider::provider::embedding::Workers;
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
 use std::time::Instant;
+use tokio::sync::OnceCell;
 
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -39,7 +43,6 @@ use self::cached::{Logged, Lookup, Served, finished, looked_up};
 use self::failed::call_failed;
 use self::stepped::{StepRequest, answered, stepped_embedding};
 use self::vertex::embedding_mocks_resolve;
-use tokio::sync::OnceCell;
 
 mod cached;
 mod failed;

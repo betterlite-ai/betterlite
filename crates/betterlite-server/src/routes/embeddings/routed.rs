@@ -2,8 +2,14 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::wildcard::{self, Source};
+use super::{embedding_state, embeddings};
+use crate::api::request_intake::IntakeCaller;
+use crate::routes::completions::{completion_state, completions};
 use crate::state::ServerState;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
 use axum::http::HeaderMap;
+use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -213,4 +219,29 @@ pub(super) fn not_found(
     route.failure.status = ProxyModelNotFoundError::STATUS.as_u16();
     "invalid_request_error".clone_into(&mut route.failure.error_type);
     render(route, id, None, Some(detail))
+}
+
+pub(crate) async fn alias(
+    State((server, model, embedding)): State<(Arc<ServerState>, String, bool)>,
+    caller: IntakeCaller,
+    parts: Parts,
+    body: Bytes,
+) -> Response {
+    let path = Some(Path(model));
+    if embedding {
+        let state = state_for_server(&server);
+        return Box::pin(embeddings(State(state), path, caller, parts, body)).await;
+    }
+    let state = completion_state(&server);
+    Box::pin(completions(State(state), path, caller, parts, body)).await
+}
+
+pub(super) fn state_for_server(server: &ServerState) -> EmbeddingState {
+    let executor = Arc::clone(&server.executor);
+    embedding_state(
+        executor,
+        server.shared.cache_reinit.deps.vertex.clone(),
+        server.model_read_through.read_through.clone(),
+        server.embedding_runtimes(),
+    )
 }

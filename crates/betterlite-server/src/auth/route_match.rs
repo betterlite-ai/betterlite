@@ -28,6 +28,7 @@ use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY
 use betterlite_server_mcp::mcp::submission_review::REVIEW_PATHS;
 use std::sync::Arc;
 use tokio::sync::Notify;
+use tower::ServiceExt as _;
 
 mod agents;
 #[path = "../routes/credentials/admission.rs"]
@@ -101,6 +102,10 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     if let Some(response) = method_error(&route, &request) {
         return response;
+    }
+    if let Some(handler) = inference::model_alias(&request, &route) {
+        let Ok(answer) = handler.oneshot(mark_admitted(request)).await;
+        return answer;
     }
     admit_route(request, next, &route).await
 }

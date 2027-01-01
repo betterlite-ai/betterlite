@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Json;
-use axum::http::{HeaderMap, request::Parts};
+use axum::http::HeaderMap;
+use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::WireResponse;
@@ -117,6 +118,7 @@ async fn routed_embedding(
     hooks: RouteHooks,
     output: PreCallOutput,
 ) -> Response {
+    let config = &request.server.config.sections.error_body_call_id;
     let (call_id, hooked) = hooks.attach(output);
     let redactor = &state.executor.redactor;
     let logging = Some(&hooked.logging);
@@ -128,7 +130,6 @@ async fn routed_embedding(
         Ok(failure) => failure,
         Err(error) => return internal_message(&error.to_string(), &call_id, None, redactor),
     };
-    let config = &request.server.config.sections.error_body_call_id;
     let call = RouteCall {
         id: &call_id,
         started: request.started,

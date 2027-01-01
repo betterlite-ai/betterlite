@@ -1,15 +1,19 @@
+use crate::api::request_intake::IntakeCaller;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
-use axum::{Router, body::Bytes};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
-use betterlite_core::dispatch::{Dispatch, NoRules, error::DispatchError, log::TracingCallLog};
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::dispatch::log::TracingCallLog;
+use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCall, TextCompletionCallInput,
     TextCompletionFailure, TextCompletionRequest, TextCompletionResult,
@@ -20,12 +24,13 @@ use betterlite_core::xai_mistral::fim;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::{CompletionEndpoint, reasoning::KeyCache};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 use betterlite_tokenizer::count::Counter;
+use tokio::sync::OnceCell;
 
-use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -44,7 +49,6 @@ use self::error::{failure_answer, internal_failure, render, request_failure};
 use self::failed::{call_failed, step_failure};
 use self::stepped::{StepRequest, stepped_completion};
 use self::success_log::{StreamExits, recorded, recorded_chat, stream_exits};
-use betterlite_openai::openai_base_config::Object as JsonMap;
 
 mod answer;
 mod blocked;
@@ -69,11 +73,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     router.with_state(completion_state(state))
 }
 
-fn completion_state(state: &Arc<ServerState>) -> CompletionState {
-    let executor = &state.executor;
-    let settings = &state.config.sections.error_body_call_id;
-    let rows = executor.deployments.clone();
-    let log = Arc::new(TracingCallLog);
+pub(super) fn completion_state(state: &Arc<ServerState>) -> CompletionState {
+    let executor = Arc::clone(&state.executor);
     CompletionState {
         state: Arc::clone(state),
         catalog_keys: Arc::default(),
@@ -81,22 +82,31 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
             executor.client.clone(),
             Arc::clone(&executor.model_cost),
         )),
-        dispatch: Arc::new(Dispatch::new(rows, Arc::new(NoRules), log)),
-        include_call_id: settings.include_call_id_in_error_body,
+        dispatch: Arc::new(Dispatch::new(
+            executor.deployments.clone(),
+            Arc::new(NoRules),
+            Arc::new(TracingCallLog),
+        )),
+        include_call_id: state
+            .config
+            .sections
+            .error_body_call_id
+            .include_call_id_in_error_body,
         counter: None,
         step: pre_call_step(state),
-        cache: Arc::default(),
-        failure: Arc::default(),
+        cache: Arc::new(OnceCell::new()),
+        failure: Arc::new(OnceCell::new()),
     }
 }
 
 #[derive(Clone)]
-struct CompletionState {
+pub(super) struct CompletionState {
     state: Arc<ServerState>,
     execution: Arc<CompletionExecutor>,
     catalog_keys: Arc<KeyCache>,
     dispatch: Arc<Dispatch>,
     include_call_id: bool,
+    // the token counter the application shares with the chat route, so an output-limit reply counts as it does
     counter: Option<Arc<Counter>>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     cache: CacheStepSlot,
@@ -167,7 +177,7 @@ impl TextCompletionCall for CompletionCalls {
     }
 }
 
-async fn completions(
+pub(super) async fn completions(
     State(mut state): State<CompletionState>,
     model_in_path: Option<Path<String>>,
     caller: IntakeCaller,
