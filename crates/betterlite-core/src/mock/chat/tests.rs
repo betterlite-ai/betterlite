@@ -18,7 +18,7 @@ use betterlite_openai::chat::response::ChatUsage;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChunk};
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue, StreamChunk};
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_tokenizer::count::request::Message;
 use rstest::rstest;
@@ -50,7 +50,10 @@ fn catalog_cost(
         catalog,
         Rates {
             service_tier: tier,
-            reported: None,
+            reported: first
+                .hidden_params
+                .get("provider_response_model")
+                .and_then(JsonValue::as_str),
             request: PriceRecord::new(),
             registered: PriceRecord::new(),
             tiers: None,
