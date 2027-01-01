@@ -212,6 +212,7 @@ pub fn chat_request(request: &CompletionRequest) -> Result<ChatRequest, Completi
         content_policy_fallbacks: None,
         disable_fallbacks: None,
         retain_stream_usage: false,
+        text_headers: None,
         passthrough,
     })
 }

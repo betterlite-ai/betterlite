@@ -74,6 +74,7 @@ pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
 use crate::app::admin::config::settings::SettingsSlot;
+use crate::app::callbacks::telemetry::auth;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
@@ -185,6 +186,10 @@ impl ServerState {
         let settings = SettingsSlot::new(config, &shared);
         let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
         let redactor = Arc::new(Redactor::clone(&executor.redactor));
+        let callback_loggers = callback_loggers::Slot::new(config, &shared);
+        let mut virtual_key_auth = virtual_key_auth::Slot::new(config, &shared);
+        auth::install(&mut virtual_key_auth, &callback_loggers);
+        let runtime = callback_loggers.runtime.clone().ok().flatten();
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
@@ -202,7 +207,7 @@ impl ServerState {
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
             anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),
-            auth_admission: auth_admission::Slot::new(config, &shared),
+            auth_admission: auth_admission::Slot::new(config, &shared, runtime),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),
             auth_cached_sessions: auth_cached_sessions::Slot::new(config, &shared),
             auth_common_checks: auth_common_checks::Slot::new(config, &shared),
@@ -228,7 +233,7 @@ impl ServerState {
             auth_tenant_budgets: auth_tenant_budgets::Slot::new(config, &shared),
             azure_runtime: azure_runtime::Slot::new(config, &shared),
             budget_admission_handoff: budget_admission_handoff::Slot::new(config, &shared),
-            callback_loggers: callback_loggers::Slot::new(config, &shared),
+            callback_loggers,
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
             chat_calls: chat_calls::Slot::default(),
             cost_service: cost_service::Slot::new(config, &shared),
@@ -274,7 +279,7 @@ impl ServerState {
             )),
             team_budget_admission: team_budget_admission::Slot::new(config, &shared),
             trusted_network: trusted_network::Slot::new(config, &shared),
-            virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
+            virtual_key_auth,
             virtual_key_routes: virtual_key_routes::Slot::new(config, &shared),
             shared,
         }

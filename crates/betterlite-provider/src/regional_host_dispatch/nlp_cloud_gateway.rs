@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use std::collections::VecDeque;
 use std::str::{self, Utf8Error};
 
@@ -49,10 +50,7 @@ pub(super) fn prepare(
     stream: Option<bool>,
 ) -> Result<PreparedRequest, OperationError> {
     let (messages, optional, named) = request_parts(operation, deployment, stream)?;
-    let supplied = operation
-        .request
-        .supplied_headers()
-        .map_err(supplied_error)?;
+    let supplied = operation.request.caller_headers().map_err(supplied_error)?;
     let input = DispatchedInput {
         messages: &messages,
         optional: &optional,

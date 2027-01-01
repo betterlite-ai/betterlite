@@ -980,3 +980,5 @@ mod no_environment;
 mod parameters;
 mod request_headers;
 mod runtime;
+
+mod text_headers;
