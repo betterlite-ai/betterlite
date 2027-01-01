@@ -7,11 +7,11 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
-use super::plan::{MessagesRoute, plan_messages_route, route_input};
 use super::{
     FakeDispatch, FakeRouting, Flag, MessagesCallError, MessagesCallParts, MessagesCallSteps,
     dispatch_port, object, routing_port, routing_with_groups, text,
 };
+use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
 
 fn steps_for(
     route_type: &'static str,
