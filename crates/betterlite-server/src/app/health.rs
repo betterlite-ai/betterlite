@@ -213,6 +213,9 @@ async fn run(
         metrics.thread_count,
         format_rss_mb(metrics.rss_mb),
     );
+    if cycle.manager.is_some() {
+        tracing::info!("Initialized shared health check manager");
+    }
     background_loop(cycle, sleeper).await;
     tasks.close();
     tasks.wait().await;

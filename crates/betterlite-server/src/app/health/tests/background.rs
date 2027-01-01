@@ -290,9 +290,14 @@ async fn background_loop_shares_results_only_when_redis_and_sharing_are_enabled(
     startup.redis.usage = Some(Arc::clone(&cache));
     let state = state_from(&enabled, startup).await;
     assert!(install_router(&state, false));
+    let (logs, _guard) = capture_logs(Level::INFO);
     start(&state).await.unwrap();
     published(&state, 1).await;
     stop(&state).await;
+    assert!(
+        logs.contents()
+            .contains("Initialized shared health check manager")
+    );
     upstream.finish().unwrap();
     let reader = shared_manager(&state).unwrap().unwrap();
     let stored = reader.cached_health_check_results().await.unwrap();
@@ -433,6 +438,7 @@ async fn background_loop_logs_one_start_an_overlap_and_an_empty_group_selection(
         1
     );
     assert!(output.contains("background_health_check_loop_overlap_detected"));
+    assert!(!output.contains("Initialized shared health check manager"));
     assert!(output.contains("interval_seconds=90"));
     assert!(output.contains("thread_count="));
     assert!(output.contains("rss_mb="));
