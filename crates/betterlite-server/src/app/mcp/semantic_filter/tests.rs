@@ -206,18 +206,27 @@ async fn start_builds_the_waiting_index_through_the_router() {
     assert!(batch[2].ends_with("rain"), "{batch:?}");
 }
 
-// the cell sits in Shared and the router calls reach the logging that lists the slot, so the runtime and its encoders keep weak handles only
+// the router calls reach the logging that lists the slot, so the runtime and its encoders hold them weakly; a dropped state frees nothing here, since RouterCalls' managed agents hold the ServerState
 #[tokio::test]
 async fn start_keeps_no_strong_handle_on_the_router_calls_or_the_area() {
     let (state, _upstream, mut tasks) = gateway(StatusCode::OK, installed).await;
     ask_for_a_build(&state).await;
     let calls = router_calls(&state).unwrap();
     let area = McpState::shared(&state);
-    let before = [Arc::strong_count(&calls.single), Arc::strong_count(&area)];
+    let slot = &state.shared.semantic_filter;
+    let before = [
+        Arc::strong_count(&calls.single),
+        Arc::strong_count(&area),
+        Arc::strong_count(slot),
+    ];
     start(&state).await;
-    let hook = state.shared.semantic_filter.current().unwrap();
+    let hook = slot.current().unwrap();
     let ready_index = hook.index.is_ready().await;
-    let after = [Arc::strong_count(&calls.single), Arc::strong_count(&area)];
+    let after = [
+        Arc::strong_count(&calls.single),
+        Arc::strong_count(&area),
+        Arc::strong_count(slot),
+    ];
     tasks.shutdown().await;
     assert!(ready_index);
     assert_eq!(after, before);

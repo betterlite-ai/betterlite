@@ -81,15 +81,18 @@ impl Embedder for ModelEncoder {
 
 // the encoder lets the router's exception through, so a classified failure keeps its status; a plain exception carries none
 fn router_failure(error: GenericError) -> EmbedError {
-    let GenericError::Failed(failure) = &error else {
-        return EmbedError::Other(error.to_string());
-    };
-    let class = failure.cause.class();
-    if matches!(class, ErrorClass::Unclassified(_)) {
-        return EmbedError::Other(error.to_string());
-    }
-    EmbedError::Http {
-        status_code: class.metadata().status_code,
-        detail: error.to_string(),
+    match error {
+        GenericError::Failed(failure) => {
+            let class = failure.cause.class();
+            let detail = failure.to_string();
+            if matches!(class, ErrorClass::Unclassified(_)) {
+                return EmbedError::Other(detail);
+            }
+            EmbedError::Http {
+                status_code: class.metadata().status_code,
+                detail,
+            }
+        }
+        unknown @ GenericError::UnknownCallType(_) => EmbedError::Other(unknown.to_string()),
     }
 }
