@@ -110,9 +110,9 @@ impl Drop for OpenStream {
 #[derive(Default)]
 pub(crate) struct FirstRead(pub(crate) Mutex<Option<JsonObject>>);
 
-pub(super) fn chunk_items(open: OpenStream, redactor: &Arc<Redactor>) -> ItemStream {
+pub(super) fn chunk_items(open: OpenStream, shared_redactor: &Arc<Redactor>) -> ItemStream {
     stream::unfold(
-        (open, Arc::clone(redactor)),
+        (open, Arc::clone(shared_redactor)),
         |(mut current, redactor)| async move {
             let reader = current.reader.as_mut()?;
             let read = reader.next_chunk().await;

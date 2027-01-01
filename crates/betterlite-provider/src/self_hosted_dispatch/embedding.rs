@@ -1,17 +1,28 @@
 use std::collections::BTreeMap;
 
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::names::OPENAI_EMBEDDING_PARAMS;
+use betterlite_context::non_default_params::pre_process::{
+    PreProcessRequest, base_pre_process_params,
+};
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json as DecisionsJson;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::compatible_embedding::Mode;
-use betterlite_openai::embedding::EmbeddingInput;
+use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest as GatewayRequest};
+use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use crate::compatible_embedding_call::SharedEmbedding;
+use crate::compatible_embedding_call::{SharedEmbedding, send_shared};
+use crate::operation::OperationError;
+use crate::prepared::body::convert;
+use crate::prepared::{Upstream, deployment::Deployment};
 
 use super::call::{EmbeddingCall, EmbeddingProvider, EmbeddingRequest, OllamaRequest};
 use super::context::{EmbeddingContext, first_nonempty, first_secret, ollama_api_base};
 use super::error::DispatchError;
+use super::gateway::{SharedCall, call_logging, dispatch_error, raised, runtime_for};
 use super::logging;
 
 const XINFERENCE_API_BASE: &str = "XINFERENCE_API_BASE";
@@ -20,6 +31,25 @@ const XINFERENCE_DEFAULT_API_BASE: &str = "http://127.0.0.1:9997/v1";
 const XINFERENCE_DEFAULT_KEY: &str = "stub-xinference-key";
 
 type Request = Result<EmbeddingRequest, DispatchError>;
+
+// The adapter copies its extras into the named arguments, where provider filtering no longer applies.
+pub(crate) fn filter_extras(
+    request: &mut GatewayRequest,
+    slug: &str,
+) -> Result<(), OperationError> {
+    let options = PreProcessRequest {
+        passed_params: &Params::new(),
+        special_params: &convert(&request.passthrough)?,
+        custom_llm_provider: slug,
+        additional_drop_params: &[],
+        provider_config: None,
+    };
+    let filtered = base_pre_process_params(&options, OPENAI_EMBEDDING_PARAMS, &["input"]);
+    request
+        .passthrough
+        .retain(|name, _| filtered.passed_params.contains_key(name));
+    Ok(())
+}
 
 // main.py's embedding arms: five resolve base and key, llamafile/lm_studio go through B1440; the skip keeps the exhaustive no-op arm within clippy's 40-line limit
 #[rustfmt::skip]
@@ -232,5 +262,37 @@ fn shared_view<'source>(
         } else {
             Mode::Sync
         },
+    }
+}
+
+// The gateway validates the optional parameters separately, so only the handler sees the merged headers.
+impl SharedCall {
+    pub(crate) async fn send_with_headers(
+        &self,
+        client: &ProxiedClient,
+        deployment: &Deployment,
+        headers: &BTreeMap<String, String>,
+        format: Option<&str>,
+    ) -> Result<Upstream, OperationError> {
+        let runtime = runtime_for(self.member, deployment)?;
+        let mut inputs = SharedInputs::convert(&self.call).map_err(dispatch_error)?;
+        if let Some(text) = format {
+            inputs.optional_params.insert(
+                String::from("encoding_format"),
+                DecisionsJson::Text(text.to_owned()),
+            );
+        }
+        let mut view = shared_view(&self.call, &inputs.input, &inputs.optional_params);
+        view.headers = Some(headers);
+        let (mut state, env) = call_logging(runtime, view.model)?;
+        let response = send_shared(view.handler_call(), client, &mut state, &env)
+            .await
+            .map_err(|error| raised(error.status_code(), error.to_string()))?;
+        Ok(Upstream::Buffered(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: serde_json::to_vec(&response)
+                .map_err(|source| OperationError::Encode { source })?,
+        }))
     }
 }
