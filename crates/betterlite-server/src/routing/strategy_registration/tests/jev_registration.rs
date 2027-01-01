@@ -155,10 +155,7 @@ async fn jev_secret_reader_serves_a_lookup_that_yields() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        read.as_ref().map(|secret| secret.expose_secret()),
-        Some("secret-key")
-    );
+    assert_eq!(read.unwrap().expose_secret(), "secret-key");
 }
 
 // read blocks the only runtime thread, so the lookup's first poll comes after the wait, and it must not start a new deadline
