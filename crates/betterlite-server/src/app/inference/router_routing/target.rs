@@ -4,18 +4,19 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 
-use super::failure::class_failure;
-use super::{A2A_PREFIX, RouterRouting, responses};
+use super::audio::Audio;
+use super::failure::{class_failure, generic_failure};
+use super::{A2A_PREFIX, RouterRouting, responses, routed};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 
 pub(super) enum RouterTarget {
+    Audio(Audio),
     Generic(Arc<RouterGeneric>),
     Table {
         call_type: &'static str,
@@ -44,8 +45,9 @@ impl RouterRouting {
         &self,
         request: RequestMap,
         scope: &AttemptScope,
-    ) -> Result<GenericOutcome, GenericError> {
-        match &self.target {
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        let outcome = match &self.target {
+            RouterTarget::Audio(audio) => return audio.call(self.route_type, request, scope).await,
             RouterTarget::Generic(generic) => {
                 generic
                     .dispatch_generic_call_type(self.route_type, request, scope)
@@ -64,6 +66,7 @@ impl RouterRouting {
                 };
                 Box::pin(call_types.call_with(call)).await
             }
-        }
+        };
+        routed(outcome.map_err(generic_failure)?)
     }
 }
