@@ -1,37 +1,39 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::Json;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_error::envelope::EnvelopeError;
-use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
+use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_models::prompt_contracts::PromptParams;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::Redactor;
-use secrecy::SecretString;
 use thiserror::Error;
 use tokio::sync::OnceCell;
 
-use self::options::provider_request;
-use super::intake::startup_row;
-use super::{CallContext, ChatRouteState, ErrorLayer, PreparedChat, execute_chat};
+use super::call_hooks::error::HookSetupError;
+use super::stepped::{StepRequest, called_chat, route_parts};
+use super::{ChatRouteState, ErrorLayer};
 use crate::api::request_intake::IntakeCaller;
-use crate::app::inference::chat_stream::stream_caller;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::auth::request_body_safety::request_model;
-use crate::management_effects::wrapper::default_management_auth;
+use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::router_routing::calls_routing;
+use crate::app::inference::router_routing::realtime::{RequestCallsError, request_calls};
+use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput};
+use crate::route_read_through::route_with_read_through;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+
+const ACOMPLETION: &str = "acompletion";
 
 #[derive(Error)]
 pub(crate) enum ExecutionError {
@@ -41,22 +43,14 @@ pub(crate) enum ExecutionError {
     Envelope(#[from] EnvelopeError),
     #[error("chat setup failed")]
     Setup(#[source] Arc<Self>),
-    #[error("could not load the prompt caller")]
-    Key(#[from] AuthError),
+    #[error("could not set up the prompt call")]
+    Hooks(#[from] HookSetupError),
+    #[error("the router is unavailable")]
+    Router(#[from] RequestCallsError),
     #[error("prompt pre-call failed")]
     PreCall(#[source] Box<PreCallError>),
     #[error("could not encode the chat request")]
     Encode(#[from] serde_json::Error),
-    #[error("invalid or unsupported prompt parameter: {name}")]
-    Parameter { name: &'static str },
-    #[error("invalid chat parameter: {name}")]
-    Request {
-        name: String,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("missing pre-call identifier")]
-    MissingId,
 }
 
 impl fmt::Debug for ExecutionError {
@@ -66,6 +60,7 @@ impl fmt::Debug for ExecutionError {
 }
 
 pub(crate) struct Execution {
+    server: Arc<ServerState>,
     chat: Result<ChatRouteState, Arc<ExecutionError>>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
 }
@@ -74,33 +69,32 @@ impl Execution {
     pub(crate) fn new(server: &Arc<ServerState>) -> Self {
         let chat = chat_state(server).map_err(Arc::new);
         Self {
+            server: Arc::clone(server),
             chat,
             step: pre_call_step(server),
         }
     }
 
+    // test_prompt's base_process_llm_request as acompletion: the chat route's steps, with its own answer for an unknown model
     pub(crate) async fn run(
         &self,
         caller: &IntakeCaller,
-        parts: &Parts,
-        data: &PromptParams,
+        parts: Parts,
+        rendered: &PromptParams,
     ) -> Result<Response, ExecutionError> {
         let started = Instant::now();
         let chat = self
             .chat
             .as_ref()
             .map_err(|source| ExecutionError::Setup(Arc::clone(source)))?;
-        let source_key = parts
-            .extensions
-            .get::<UserAPIKeyAuth>()
-            .or_else(|| caller.auth.as_ref()?.principal.source_key.0.as_ref());
-        let key = default_management_auth(source_key)?;
+        let (hooks, failure) = route_parts(chat, &self.server, caller).await?;
+        let data: Object = serde_json::from_slice(&serde_json::to_vec(rendered)?)?;
         let output = self
             .step
             .pre_call(PreCallInput {
-                data: serde_json::from_slice(&serde_json::to_vec(data)?)?,
-                request: parts,
-                key: &key,
+                data: data.clone(),
+                request: &parts,
+                key: &hooks.key,
                 route_type: RouteType::Completion,
                 version: None,
                 model: None,
@@ -108,76 +102,70 @@ impl Execution {
             })
             .await
             .map_err(|error| ExecutionError::PreCall(Box::new(error)))?;
-        send(chat, caller, data, output.data, started).await
-    }
-}
-
-async fn send(
-    chat: &ChatRouteState,
-    caller: &IntakeCaller,
-    original: &PromptParams,
-    mut data: Object,
-    started: Instant,
-) -> Result<Response, ExecutionError> {
-    let id = data
-        .remove("litellm_call_id")
-        .ok_or(ExecutionError::MissingId)?;
-    let call = CallContext {
-        id: id.as_str().ok_or(ExecutionError::MissingId)?,
-        include_in_body: chat.include_call_id,
-        started,
-        errors: &chat.errors,
-    };
-    let model = data.get("model").and_then(JsonValue::as_str);
-    let (mut deployment, slot) = match startup_row(chat, model, caller).await {
-        Ok(deployment) => deployment,
-        Err(error) => {
-            let body = BTreeMap::from([("detail", error.detail)]);
+        let calls = request_calls(&self.server).await?;
+        let proxy_admin = auth_is_proxy_admin(&hooks.key);
+        if let Err(missing) = self.routes(&calls, &output.data, proxy_admin).await {
+            let body = BTreeMap::from([("detail", missing.detail)]);
             return Ok((ProxyModelNotFoundError::STATUS, Json(body)).into_response());
         }
-    };
-    apply_transport(&mut deployment, &mut data)?;
-    let prepared = prepare(caller, original, &data)?.routed(slot, call.started);
-    Ok(Box::pin(execute_chat(chat, prepared, &deployment, &call)).await)
-}
-
-// The production step returns the resolved edge settings in data, without the intermediate intake result.
-fn apply_transport(
-    deployment: &mut ChatDeployment,
-    data: &mut Object,
-) -> Result<(), ExecutionError> {
-    // The chat deployment has one deadline and no per-call retry budget.
-    for name in ["stream_timeout", "num_retries", "base_url", "api_base"] {
-        if data.get(name).is_some_and(|value| !value.is_null()) {
-            return Err(ExecutionError::Parameter { name });
-        }
-    }
-    if let Some(key) = take_text(data, "api_key")? {
-        deployment.api_key = Some(SecretString::from(key));
-        deployment.authorization = None;
-    }
-    if let Some(organization) = take_text(data, "organization")? {
-        deployment.organization = Some(organization);
-    }
-    if let Some(value) = data.remove("timeout").filter(|item| !item.is_null()) {
-        let invalid = ExecutionError::Parameter { name: "timeout" };
-        let Some(seconds) = value.as_f64() else {
-            return Err(invalid);
+        let request = StepRequest {
+            server: Arc::clone(&self.server),
+            parts,
+            path_model: None,
+            data,
         };
-        let timeout = Duration::try_from_secs_f64(seconds).map_err(|_error| invalid)?;
-        deployment.timeout = timeout;
-        deployment.timeout_seconds = seconds;
+        let answer = called_chat(chat, request, (hooks, failure), output, started);
+        Ok(Box::pin(answer).await)
     }
-    Ok(())
+
+    // route_request raises ProxyModelNotFoundError before any call, after the model read-through had its turn
+    async fn routes(
+        &self,
+        calls: &RouterCalls,
+        data: &Object,
+        proxy_admin: bool,
+    ) -> Result<(), ProxyModelNotFoundError> {
+        let model = data.get("model").and_then(JsonValue::as_str);
+        let reader = self.server.model_read_through.read_through.as_deref();
+        let server = Arc::clone(&self.server);
+        let planned_calls = calls.clone();
+        let body = data.clone();
+        // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
+        let attempt = move || {
+            let routed_server = Arc::clone(&server);
+            let routed_calls = planned_calls.clone();
+            let routed_body = body.clone();
+            async move { planned(&routed_server, &routed_calls, &routed_body, proxy_admin) }
+        };
+        route_with_read_through(model, reader, attempt).await
+    }
 }
 
-fn take_text(data: &mut Object, name: &'static str) -> Result<Option<String>, ExecutionError> {
-    match data.remove(name) {
-        Some(JsonValue::String(text)) => Ok(Some(text)),
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_) | JsonValue::Array(_),
-        ) => Err(ExecutionError::Parameter { name }),
+fn planned(
+    server: &ServerState,
+    calls: &RouterCalls,
+    data: &Object,
+    proxy_admin: bool,
+) -> Result<(), ProxyModelNotFoundError> {
+    let user_model = server.shared.cli.user_model.as_deref();
+    let input = route_input(ACOMPLETION, data, proxy_admin, user_model);
+    let routing = server
+        .shared
+        .router_views
+        .current()
+        .map(|_| calls_routing(ACOMPLETION, Arc::clone(&server.shared.router), calls));
+    match plan_messages_route(&input, routing.as_deref()) {
+        MessagesRoute::NotFound => Err(ProxyModelNotFoundError::new(
+            route_endpoint(ACOMPLETION).unwrap_or(ACOMPLETION),
+            input.model.as_deref().unwrap_or_default(),
+            true,
+        )),
+        MessagesRoute::Router { .. }
+        | MessagesRoute::Direct
+        | MessagesRoute::UserConfig
+        | MessagesRoute::Blocked
+        | MessagesRoute::A2aAgent
+        | MessagesRoute::MissingModel => Ok(()),
     }
 }
 
@@ -200,22 +188,4 @@ pub(super) fn chat_state(state: &ServerState) -> Result<ChatRouteState, Executio
     })
 }
 
-fn prepare(
-    caller: &IntakeCaller,
-    original: &PromptParams,
-    data: &Object,
-) -> Result<PreparedChat, ExecutionError> {
-    let bytes = serde_json::to_vec(data)?;
-    let mut request = provider_request(original, data)?;
-    let client_model = Some(request_model(original).to_owned());
-    let stream = stream_caller(caller, &bytes, client_model, &mut request);
-    Ok(PreparedChat {
-        request,
-        has_content: first_message_has_content(&bytes),
-        stream,
-        stepped: None,
-    })
-}
-
-mod options;
 mod tests;

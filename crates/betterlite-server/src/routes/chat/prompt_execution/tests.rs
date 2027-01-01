@@ -12,15 +12,11 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_models::prompt_contracts::PromptParams;
-use betterlite_openai::openai_base_config::Object;
 use betterlite_tokenizer::count::error::CountError;
-use rstest::rstest;
-use secrecy::ExposeSecret as _;
-use std::time::Duration;
 
-use super::{Execution, ExecutionError, apply_transport, prepare, provider_request};
+use super::{Execution, ExecutionError};
 use crate::api::request_intake::IntakeCaller;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::pre_call::failure::PreCallError;
@@ -72,6 +68,13 @@ fn demo_server() -> Arc<ServerState> {
 #[tokio::test]
 async fn one_step_can_return_json() {
     let state = demo_server();
+    // the booted proxy, whose startup installs the router the prompt route plans on
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, false, RouterConstruction::default())
+        .unwrap();
+    assert!(installed);
     let mut execution = Execution::new(&state);
     let step = Arc::new(Complete {
         count: AtomicUsize::new(0),
@@ -93,7 +96,7 @@ async fn one_step_can_return_json() {
         r#"{"model":"demo","stream":true,"messages":[{"role":"user","content":"Hi"}]}"#,
     )
     .unwrap();
-    let response = execution.run(&caller, &parts, &data).await.unwrap();
+    let response = execution.run(&caller, parts, &data).await.unwrap();
     assert_eq!(step.count.load(Ordering::SeqCst), 1);
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "application/json");
@@ -128,180 +131,9 @@ async fn the_prompt_execution_keeps_the_server_chat_calls_error() {
     assert!(Arc::ptr_eq(source, &failure));
 }
 
-#[tokio::test]
-async fn filters_internal_fields() {
-    let (mut parts, ()) = Request::post("/prompts/test")
-        .body(())
-        .unwrap()
-        .into_parts();
-    let caller = IntakeCaller::from_request_parts(&mut parts, &())
-        .await
-        .unwrap();
-    let original: PromptParams = serde_json::from_str(
-        r#"{"model":"before","messages":[],"custom":"yes","secret_fields":"bad","private":"given","success_callback":"name","router_settings_override":{},"metadata":{},"litellm_metadata":{}}"#,
-    )
-    .unwrap();
-    let data = serde_json::from_str(r#"{"model":"after","messages":[{"role":"user","content":"Hi"}],"extra_headers":{"x-demo":"ok"},"custom":"yes","secret_fields":"bad","private":"hidden","litellm_trusted_callback_vars":{"private":"hidden"},"success_callback":"name","router_settings_override":{},"metadata":{"token":"hidden"},"litellm_metadata":{"user":"private"},"litellm_call_id":"id","stream":true,"max_tokens":5}"#).unwrap();
-    let prepared = prepare(&caller, &original, &data).unwrap();
-    assert_eq!(prepared.request.model.as_deref(), Some("after"));
-    assert!(prepared.request.stream);
-    assert_eq!(prepared.request.max_tokens, Some(5));
-    assert!(prepared.has_content);
-    assert_eq!(prepared.request.passthrough.len(), 2);
-    assert!(prepared.request.passthrough.contains_key("extra_headers"));
-    assert_eq!(prepared.request.passthrough["custom"], "yes");
-}
-
-#[tokio::test]
-async fn transport_uses_prepared_values() {
-    let server = demo_server();
-    let mut deployment = server.executor.deployments.first().unwrap().clone();
-    let mut data =
-        serde_json::from_str(r#"{"api_key":"override","organization":"customer","timeout":8}"#)
-            .unwrap();
-    apply_transport(&mut deployment, &mut data).unwrap();
-    assert!(data.is_empty());
-    assert_eq!(deployment.organization.as_deref(), Some("customer"));
-    assert_eq!(deployment.timeout, Duration::from_secs(8));
-    assert_eq!(
-        deployment.api_key.as_ref().unwrap().expose_secret(),
-        "override"
-    );
-    assert!(deployment.authorization.is_none());
-    let mut absent =
-        serde_json::from_str(r#"{"api_key":null,"organization":null,"timeout":null}"#).unwrap();
-    apply_transport(&mut deployment, &mut absent).unwrap();
-    assert!(absent.is_empty());
-    assert_eq!(deployment.timeout, Duration::from_secs(8));
-}
-
-#[rstest]
-#[case::timeout("timeout", "-1")]
-#[case::string_timeout("timeout", r#""1""#)]
-#[case::retry_count("num_retries", "0")]
-#[case::stream_timeout("stream_timeout", "2")]
-#[case::credential("api_key", "7")]
-#[case::organization("organization", "true")]
-#[tokio::test]
-async fn rejects_transport(#[case] field: &str, #[case] value: &str) {
-    let server = demo_server();
-    let mut deployment = server.executor.deployments.first().unwrap().clone();
-    let mut data = serde_json::from_str(&format!(r#"{{"{field}":{value}}}"#)).unwrap();
-    let failure = apply_transport(&mut deployment, &mut data).unwrap_err();
-    assert!(matches!(failure,ExecutionError::Parameter { name } if name == field));
-}
-
-#[tokio::test]
-async fn replays_chat_options() {
-    let (mut parts, ()) = Request::post("/prompts/test")
-        .body(())
-        .unwrap()
-        .into_parts();
-    let caller = IntakeCaller::from_request_parts(&mut parts, &())
-        .await
-        .unwrap();
-    let source = r#"{"model":"demo","messages":[],"stream_chunk_size":4,"allowed_openai_params":["seed"],"headers":{"x-demo":"yes"},"fallbacks":["alternate"]}"#;
-    let original = serde_json::from_str(source).unwrap();
-    let mut data = serde_json::from_str::<Object>(source).unwrap();
-    data.insert("api_version".to_owned(), JsonValue::String("v2".to_owned()));
-    data.insert("ttl".to_owned(), JsonValue::from(2_u32));
-    data.insert("drop_params".to_owned(), JsonValue::Bool(true));
-    let prepared = prepare(&caller, &original, &data).unwrap();
-    let fields = prepared.request.passthrough;
-    assert_eq!(fields["api_version"], "v2");
-    assert_eq!(fields["ttl"], 2_u64);
-    assert_eq!(fields["drop_params"], true);
-    assert_eq!(fields["stream_chunk_size"], 4_u64);
-    assert_eq!(fields["allowed_openai_params"][0_usize], "seed");
-    assert_eq!(fields["headers"]["x-demo"], "yes");
-    assert!(prepared.request.fallbacks.is_some());
-    assert_eq!(fields.len(), 6);
-}
-
-#[rstest]
-#[case::cache("caching", "false")]
-#[case::fallback("context_window_fallback_dict", r#"{"demo":"large"}"#)]
-#[case::retries("max_retries", "0")]
-#[case::delay("mock_delay", "0")]
-#[case::timeout("mock_timeout", "true")]
-fn rejects_call_controls(#[case] field: &str, #[case] value: &str) {
-    let source = format!(r#"{{"model":"demo","messages":[],"{field}":{value}}}"#);
-    let original = serde_json::from_str(&source).unwrap();
-    let data = serde_json::from_str(&source).unwrap();
-    let failure = provider_request(&original, &data).unwrap_err();
-    assert!(matches!(failure, ExecutionError::Parameter { name } if name == field));
-}
-
-#[test]
-fn excludes_call_kwargs() {
-    let source = r#"{
-        "model":"demo","messages":[],"custom":"keep",
-        "caching":null,"max_retries":null,"context_window_fallback_dict":null,
-        "mock_delay":null,"mock_timeout":null,"num_retries":null,"stream_timeout":null,
-        "litellm_call_id":"internal","litellm_logging_obj":{},"litellm_router":{},
-        "_litellm_messages_presanitized":true,"_skip_mcp_handler":true,
-        "is_async":true,"context_management":{},"user_api_key_auth":{},"custom_llm_provider":"openai",
-        "litellm_params":{},"cache_key":"private","client_secret":"private",
-        "guardrails":["redact"],"retry_strategy":"fixed","model_info":{"id":"internal"}
-    }"#;
-    let original = serde_json::from_str(source).unwrap();
-    let data = serde_json::from_str(source).unwrap();
-    let request = provider_request(&original, &data).unwrap();
-    assert_eq!(request.passthrough.len(), 2);
-    let body = serde_json::to_value(request).unwrap();
-    let expected = serde_json::from_str::<JsonValue>(
-        r#"{"model":"demo","messages":[],"stream":false,"custom":"keep","context_management":{}}"#,
-    )
-    .unwrap();
-    assert_eq!(body, expected);
-}
-
 #[test]
 fn execution_debug_is_private() {
     let source = serde_json::from_str::<bool>(r#""private body""#).unwrap_err();
     let failure = ExecutionError::Encode(source);
     assert_eq!(format!("{failure:?}"), "could not encode the chat request");
-}
-
-#[test]
-fn invalid_tag_filtering() {
-    let source = r#"{"messages":[],"enable_tag_filtering":1}"#;
-    let original = serde_json::from_str(source).unwrap();
-    let data = serde_json::from_str(source).unwrap();
-    let failure = provider_request(&original, &data).unwrap_err();
-    assert!(matches!(
-        failure,
-        ExecutionError::Parameter {
-            name: "enable_tag_filtering"
-        }
-    ));
-}
-
-#[test]
-fn rejects_bad_headers() {
-    let source = r#"{"model":"demo","messages":[],"headers":{"x-demo":9}}"#;
-    let original = serde_json::from_str(source).unwrap();
-    let data = serde_json::from_str(source).unwrap();
-    let failure = provider_request(&original, &data).unwrap_err();
-    assert!(matches!(failure, ExecutionError::Request { name, .. } if name == "headers"));
-    let extra =
-        serde_json::from_str(r#"{"model":"demo","messages":[],"extra_headers":{"x-demo":false}}"#)
-            .unwrap();
-    let error = provider_request(&original, &extra).unwrap_err();
-    assert!(matches!(error,ExecutionError::Request {name,..} if name == "extra_headers"));
-}
-
-#[test]
-fn allows_only_admitted_mocks() {
-    let source =
-        r#"{"messages":[],"mock_response":"ok","mock_tool_calls":[],"enable_tag_filtering":true}"#;
-    let original = serde_json::from_str(source).unwrap();
-    let data = serde_json::from_str(source).unwrap();
-    let allowed = provider_request(&original, &data).unwrap();
-    assert_eq!(allowed.passthrough.len(), 2);
-    assert_eq!(allowed.passthrough["mock_response"], "ok");
-    assert!(allowed.passthrough.contains_key("mock_tool_calls"));
-    let stripped = serde_json::from_str(r#"{"messages":[]}"#).unwrap();
-    let denied = provider_request(&original, &stripped).unwrap();
-    assert!(denied.passthrough.is_empty());
 }

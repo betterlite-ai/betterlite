@@ -65,10 +65,28 @@ pub(super) async fn stepped_chat(
         Ok(output) => output,
         Err(response) => return *response,
     };
+    Box::pin(called_chat(
+        state,
+        request,
+        (hooks, failure),
+        output,
+        started,
+    ))
+    .await
+}
+
+// the rest of base_process_llm_request once the pre-call step ran: the hooks, the batch, the cache and route_request
+pub(super) async fn called_chat(
+    state: &ChatRouteState,
+    request: StepRequest,
+    (hooks, failure): (RouteHooks, Arc<FailureExit>),
+    output: PreCallOutput,
+    started: Instant,
+) -> Response {
     let (call_id, attached) = hooks.attach(output);
     let mut stepped_call = CallContext {
         id: &call_id,
-        include_in_body: include,
+        include_in_body: state.include_call_id,
         started,
         errors: &state.errors,
     };
@@ -222,7 +240,7 @@ async fn routed_chat(
 }
 
 // the route's hooks and its failure exit, both ready before a stepped request's pre-call step runs
-async fn route_parts(
+pub(super) async fn route_parts(
     state: &ChatRouteState,
     server: &Arc<ServerState>,
     caller: &IntakeCaller,
