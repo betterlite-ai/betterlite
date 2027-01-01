@@ -56,6 +56,15 @@ pub struct AiohttpChatResponse {
     // LiteLLM copies no usage from the upstream, so the zero one it starts with stays
     #[serde(default, skip_deserializing)]
     pub usage: ChatUsage,
+    // restamped's _hidden_params, holding only the model the provider answered with
+    #[serde(default, rename = "_hidden_params")]
+    pub hidden_params: Option<ProviderModel>,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ProviderModel {
+    pub provider_model: Option<String>,
 }
 
 // finish_reason and role arrive optional and leave filled in, the way LiteLLM's Choices and Message build them
@@ -123,6 +132,8 @@ impl Adapter for AiohttpOpenAi {
                         source,
                     })?;
                 normalize(&mut decoded);
+                // an upstream's own _hidden_params is no provider model
+                decoded.hidden_params = None;
                 // the proxy answers with the model the client asked for, not the one the upstream reported
                 if let Some(model) = chat.client_model.as_ref().filter(|model| !model.is_empty()) {
                     decoded.model = Some(model.clone());

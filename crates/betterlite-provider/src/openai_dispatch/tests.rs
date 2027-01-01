@@ -27,6 +27,7 @@ use std::{fs, io, iter};
 
 use super::completion;
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields};
+use crate::operation::ChatCompletion;
 use crate::stream_frames::frames as provider_frames;
 use crate::stream_frames::reported_usage::closing::ClosingError;
 use crate::stream_frames::reported_usage::{Accumulator, reported_totals};
@@ -961,4 +962,32 @@ async fn text_headers() {
         panic!("expected chat")
     };
     fixture::wire(&sent.http.headers, &sent.http.body);
+}
+
+const EXTENDED_REPLY: &str = r#"{"id":"c","object":"chat.completion","created":7,"model":"provider-v2","choices":[{"index":0,"message":{"role":"assistant","content":"hi","provider_specific_fields":{"citations":["a"]}},"finish_reason":"stop"}]}"#;
+
+#[rstest]
+#[case::renamed(Some("alpha"), "alpha", Some("provider-v2"))]
+#[case::same_name(Some("provider-v2"), "provider-v2", None)]
+fn an_extended_reply_keeps_the_provider_model_only_after_a_restamp(
+    #[case] requested: Option<&str>,
+    #[case] model: &str,
+    #[case] provider_model: Option<&str>,
+) {
+    let ChatCompletion::AiohttpOpenAi(reply) =
+        completion(EXTENDED_REPLY.as_bytes(), requested).unwrap()
+    else {
+        panic!("provider fields answer the extended chat shape");
+    };
+    let sent = serde_json::to_value(&*reply).unwrap();
+    assert_eq!(sent.pointer("/model").unwrap(), model);
+    let kept = reply
+        .hidden_params
+        .as_ref()
+        .and_then(|hidden| hidden.provider_model.as_deref());
+    assert_eq!(kept, provider_model);
+    assert_eq!(
+        sent.pointer("/_hidden_params/provider_model").is_some(),
+        provider_model.is_some()
+    );
 }

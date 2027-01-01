@@ -282,6 +282,7 @@ pub(super) fn decode(call: &Call, upstream: Upstream) -> Result<OperationResult,
                 service_tier: None,
                 // LiteLLM leaves the zero usage it starts with; nothing is counted for this path
                 usage: ChatUsage::default(),
+                hidden_params: None,
             };
             Ok(OperationResult::Chat(ChatCompletion::AiohttpOpenAi(
                 Box::new(response),
