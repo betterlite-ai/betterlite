@@ -28,7 +28,6 @@ use betterlite_server_base::middleware::budget_release::BudgetReleaseLayer;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::app_setup::cors::LITELLM_UI_ALLOW_HEADERS;
 use http_body::Body as _;
-use opentelemetry::global;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use rstest::rstest;
@@ -43,9 +42,9 @@ use tracing::subscriber::with_default;
 use super::error_map::ProxyFailure;
 use super::server_span;
 use crate::admin_settings_views::denial::ModelAccessError;
-use crate::app::edge::{mount_public, wrap};
+use crate::app::edge::{mount_public, wrap, wrap_with_provider};
 use crate::list_api::problem::{ManagementProblem, invalid_query_parameter};
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, state_for, state_in};
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
 use crate::state::ServerState;
@@ -752,16 +751,19 @@ async fn layers_release_reservation(#[case] preinstalled: bool) {
     assert!(handle.0.lock().unwrap().finalized);
 }
 
-fn exporter() -> InMemorySpanExporter {
+fn instrumented(gate: &str, excluded: Option<&str>) -> (Router, InMemorySpanExporter) {
     let sink = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(sink.clone())
         .build();
-    global::set_tracer_provider(provider);
-    sink
-}
-
-fn instrumented(gate: &str, excluded: Option<&str>) -> Router {
+    let mut environment = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), gate.to_owned())]);
+    if let Some(pattern) = excluded {
+        environment.insert(
+            "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS".to_owned(),
+            pattern.to_owned(),
+        );
+    }
+    let state = state_in(&empty_config(), environment);
     let routes = panicking()
         .route("/health/readiness", get(|| async { "ready" }))
         .route(
@@ -774,30 +776,27 @@ fn instrumented(gate: &str, excluded: Option<&str>) -> Router {
                 "models"
             }),
         );
-    temp_env::with_vars(
-        [
-            ("LITELLM_OTEL_V2", Some(gate)),
-            ("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS", excluded),
-        ],
-        || wrap(routes, &state_for(&empty_config())),
-    )
+    let router = wrap_with_provider(routes, &state, Some(&provider));
+    (router, sink)
 }
 
 #[tokio::test]
 async fn later_provider_selection_cannot_redirect_an_existing_router() {
-    let first = exporter();
-    let router = instrumented("true", None);
-    let second = exporter();
+    let (router, first) = instrumented("true", None);
+    let (other, second) = instrumented("true", None);
     let response = send(&router, Request::get(TRACE_PATH)).await;
     assert_eq!(text(response).await, "models");
     assert_eq!(first.get_finished_spans().unwrap().len(), 1);
     assert!(second.get_finished_spans().unwrap().is_empty());
+    let reply = send(&other, Request::get(TRACE_PATH)).await;
+    assert_eq!(text(reply).await, "models");
+    assert_eq!(second.get_finished_spans().unwrap().len(), 1);
+    assert_eq!(first.get_finished_spans().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn layers_server_span() {
-    let sink = exporter();
-    let router = instrumented("true", None);
+    let (router, sink) = instrumented("true", None);
     let request = Request::get(TRACE_PATH)
         .header(
             "traceparent",
@@ -833,8 +832,7 @@ async fn layers_server_span() {
 
 #[tokio::test]
 async fn layers_span_body_completion() {
-    let sink = exporter();
-    let router = instrumented("true", None);
+    let (router, sink) = instrumented("true", None);
     let mut body = send(&router, Request::get(TRACE_PATH)).await.into_body();
     let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
         .await
@@ -852,8 +850,7 @@ async fn layers_span_body_completion() {
 
 #[tokio::test]
 async fn layers_span_on_panic_drop() {
-    let sink = exporter();
-    let router = instrumented("true", None);
+    let (router, sink) = instrumented("true", None);
     let (slot, response) = request_slot_scope(send(&router, Request::get("/panic"))).await;
     assert_eq!(response.status(), 500);
     assert!(sink.get_finished_spans().unwrap().is_empty());
@@ -896,7 +893,7 @@ fn layers_span_policy_diagnostics(
         .with_ansi(false)
         .with_writer(Arc::new(log.reopen().unwrap()))
         .finish();
-    let policy = with_default(subscriber, || server_span::policy(&environment));
+    let policy = with_default(subscriber, || server_span::policy(&environment, None));
     assert!(policy.is_none());
     let output = fs::read_to_string(log.path()).unwrap();
     assert!(
@@ -920,8 +917,7 @@ async fn layers_span_policy(
     #[case] path: &str,
     #[case] expected: usize,
 ) {
-    let sink = exporter();
-    let router = instrumented(gate, excluded);
+    let (router, sink) = instrumented(gate, excluded);
     let response = send(&router, Request::get(path)).await;
     assert_eq!(response.status(), 200);
     drop(response);

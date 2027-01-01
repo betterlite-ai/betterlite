@@ -16,10 +16,14 @@ use http_body::{Body as HttpBody, Frame, SizeHint};
 use opentelemetry::context::FutureExt as _;
 use opentelemetry::global::BoxedTracer;
 use opentelemetry::propagation::TextMapPropagator as _;
-use opentelemetry::trace::{Span as _, SpanKind, Status, TraceContextExt as _, Tracer as _};
-use opentelemetry::{Context, KeyValue, global};
+use opentelemetry::trace::noop::NoopTracer;
+use opentelemetry::trace::{
+    Span as _, SpanKind, Status, TraceContextExt as _, Tracer as _, TracerProvider as _,
+};
+use opentelemetry::{Context, KeyValue};
 use opentelemetry_http::HeaderExtractor;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
+use opentelemetry_sdk::trace::SdkTracerProvider;
 
 use crate::app::callbacks::telemetry::otel_v2_enabled;
 
@@ -29,15 +33,22 @@ pub(crate) struct ServerSpans {
     propagator: TraceContextPropagator,
 }
 
-pub(crate) fn policy(env: &BTreeMap<String, String>) -> Option<ServerSpans> {
+pub(crate) fn policy(
+    env: &BTreeMap<String, String>,
+    provider: Option<&SdkTracerProvider>,
+) -> Option<ServerSpans> {
     let enabled = otel_v2_enabled(env);
     let policy = ServerSpanPolicy::from_gate(enabled, env).unwrap_or_else(|error| {
         tracing::debug!(%error, "skipping OpenTelemetry server spans");
         None
     })?;
+    let tracer = match provider {
+        Some(active) => BoxedTracer::new(Box::new(active.tracer("betterlite-server"))),
+        None => BoxedTracer::new(Box::new(NoopTracer::new())),
+    };
     Some(ServerSpans {
         policy,
-        tracer: global::tracer("betterlite-server"),
+        tracer,
         propagator: TraceContextPropagator::new(),
     })
 }
