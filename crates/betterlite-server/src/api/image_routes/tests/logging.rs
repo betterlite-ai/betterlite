@@ -352,8 +352,7 @@ async fn edit_log_a_served_edit_logs_the_data_id_in_the_call_params_and_the_obje
 #[tokio::test]
 async fn edit_log_a_failed_openrouter_edit_keeps_the_deployment_id_for_the_failure_count() {
     let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
-    let deployment =
-        "model: openrouter/google/primary, api_base: 'http://{address}', api_key: first";
+    let deployment = "model: openrouter/google/primary, api_base: 'http://{address}', api_key: first, additional_drop_params: [user]";
     let fixture = routed_fixture(upstream.address, deployment);
     let served = record_both(&fixture.server);
     let answered = answer(
@@ -372,6 +371,7 @@ async fn edit_log_a_failed_openrouter_edit_keeps_the_deployment_id_for_the_failu
     assert_eq!(failed[0].model_id.as_deref(), Some("edited"));
     let cooldowns = &fixture.server.token_limits.as_ref().unwrap().cooldowns;
     assert_eq!(cooldowns.counters.failures_for_minute("edited"), 1);
+    assert_eq!(upstream.finish().unwrap().len(), 1);
 }
 
 // the router hands aimage_edit the request's object, so the resolved options, the request's id and the provider's pre_call land on it
