@@ -37,7 +37,9 @@ use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::ports::Routing;
-use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
+use betterlite_sdk::router_completion::types::{
+    Deployment, Picked, RetryFailure, RouterError, Selection,
+};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::cell::Cell;
@@ -223,22 +225,10 @@ impl Routing for RoutingAdapter {
         Ok(picked.await?.deployment)
     }
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
-        let router = self.source.current()?;
-        match self.config.strategy {
-            RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
-                self.unhooked(&router, selection, RouteKind::Blocking).await
-            }
-            // Async lar1 filters tags but still has no native plugin selector.
-            RoutingStrategy::Lar1 => {
-                self.unhooked(&router, selection, RouteKind::Selection)
-                    .await
-            }
-            RoutingStrategy::SimpleShuffle
-            | RoutingStrategy::UsageBasedRoutingV2
-            | RoutingStrategy::CostBasedRouting
-            | RoutingStrategy::LatencyBasedRouting
-            | RoutingStrategy::LeastBusy => pre_routing::hooked(self, &router, selection).await,
-        }
+        Ok(self.select_for_retry(selection).await?)
+    }
+    async fn select_for_retry(&self, selection: &Selection<'_>) -> Result<Picked, RetryFailure> {
+        pre_routing::selected(self, selection).await
     }
     fn model_names_contains(&self, model: &str) -> bool {
         self.source

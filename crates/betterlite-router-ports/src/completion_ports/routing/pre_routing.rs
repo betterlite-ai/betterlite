@@ -11,6 +11,8 @@ use betterlite_router::complexity_placement::params_on_request::{
     TierTarget, pin_tier_params_onto_request,
 };
 use betterlite_router::deployment_catalog::types::Authority;
+use betterlite_router::fallback_attempts::metadata::request_metadata;
+use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::pre_routing::CallContext;
@@ -19,10 +21,13 @@ use betterlite_router::router_core::pipeline::select::{
 };
 use betterlite_router::router_core::route::RouteKind;
 use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::tag_routing::request::tags_from_request_kwargs;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::CallCompaction;
-use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
+use betterlite_sdk::router_completion::types::{
+    Deployment, Picked, RetryFailure, RouterError, Selection,
+};
 
 use super::RoutingAdapter;
 use super::route_inputs::{request_kwargs, typed_messages};
@@ -125,12 +130,33 @@ impl SelectionRoute for AdapterRoute<'_> {
     }
 }
 
+// Router.async_get_available_deployment by the router's strategy, whose failure carries the pick the hook stamped
+pub(super) async fn selected(
+    adapter: &RoutingAdapter,
+    selection: &Selection<'_>,
+) -> Result<Picked, RetryFailure> {
+    let router = adapter.source.current().map_err(RouterError::from)?;
+    let kind = match adapter.config.strategy {
+        RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
+            RouteKind::Blocking
+        }
+        // Async lar1 filters tags but still has no native plugin selector.
+        RoutingStrategy::Lar1 => RouteKind::Selection,
+        RoutingStrategy::SimpleShuffle
+        | RoutingStrategy::UsageBasedRoutingV2
+        | RoutingStrategy::CostBasedRouting
+        | RoutingStrategy::LatencyBasedRouting
+        | RoutingStrategy::LeastBusy => return hooked(adapter, &router, selection).await,
+    };
+    Ok(adapter.unhooked(&router, selection, kind).await?)
+}
+
 // Router.async_get_available_deployment for the five strategies with an async selector: the hook, then the route
-pub(super) async fn hooked(
+async fn hooked(
     adapter: &RoutingAdapter,
     router: &ProxyRouter,
     selection: &Selection<'_>,
-) -> Result<Picked, RouterError> {
+) -> Result<Picked, RetryFailure> {
     let hook = adapter.config.services.pre_routing();
     if hook.is_none() {
         table_arm(selection).await?;
@@ -164,15 +190,8 @@ pub(super) async fn hooked(
         selection,
     };
     let mut written = selection.3.clone();
-    let (deployment, affinity_edits) = select(hooked, call, &mut written, &route)
-        .await
-        .map_err(|error| hook_failure(error, selection.0))?;
-    Ok(request_writes(
-        selection.3,
-        written,
-        deployment,
-        affinity_edits,
-    ))
+    let routed = select(hooked, call, &mut written, &route).await;
+    request_writes(selection, written, routed)
 }
 
 // the caller's authority, tags and tag filtering flag, which the hook's strategy lookup reads
@@ -194,11 +213,23 @@ fn hook_request<'call>(selection: &Selection<'call>) -> Result<Request<'call>, R
 
 // the pick with the keys the hook, the stamp and the pins set on the request, the ones they took off it and the affinity's own
 fn request_writes(
-    before: &RequestMap,
+    selection: &Selection<'_>,
     after: RequestMap,
-    deployment: Deployment,
-    affinity_edits: RequestMap,
-) -> Picked {
+    routed: Result<(Deployment, RequestMap), SelectError<RouterError>>,
+) -> Result<Picked, RetryFailure> {
+    let (deployment, affinity_edits) = match routed {
+        Ok(found) => found,
+        // LiteLLM's attempt shares the metadata dict the hook stamped, so a failed route still hands the walk the pick
+        Err(error) => {
+            let pick = get_pre_routing_selection(&request_metadata(&after)).map(str::to_owned);
+            return Err(RetryFailure {
+                error: Box::new(hook_failure(error, selection.0)),
+                retry_skip_deployment_id: None,
+                pre_routing_selection: pick,
+            });
+        }
+    };
+    let before = selection.3;
     let removed = before
         .keys()
         .filter(|key| !after.contains_key(*key))
@@ -209,11 +240,11 @@ fn request_writes(
         .filter(|(key, value)| before.get(key) != Some(value))
         .collect();
     edits.extend(affinity_edits);
-    Picked {
+    Ok(Picked {
         deployment,
         edits,
         removed,
-    }
+    })
 }
 
 fn hook_failure(error: SelectError<RouterError>, model: &str) -> RouterError {

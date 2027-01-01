@@ -33,8 +33,8 @@ use crate::router_completion::ports::{
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, CallCounts, Deployment, DeploymentSlot, FallbackRun,
-    PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
-    SyncAnswer, SyncAttempt, SyncBridge, SyncChunkStream,
+    Picked, PromptCalls, RetryFailure, RouterChains, RouterError, RouterService, RouterStream,
+    Selection, StreamTakeover, SyncAnswer, SyncAttempt, SyncBridge, SyncChunkStream,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
@@ -215,6 +215,7 @@ pub(super) struct FakeRouting {
     pub deployment: Mutex<Deployment>,
     pub by_group: Mutex<BTreeMap<String, Deployment>>,
     pub selection_error: Mutex<Option<RouterError>>,
+    pub selection_pick: Mutex<Option<String>>,
     pub blocked: AtomicBool,
     pub model_names: Mutex<Vec<String>>,
     pub model_ids: Mutex<Vec<String>>,
@@ -250,12 +251,20 @@ impl Routing for FakeRouting {
         self.record(selection);
         self.pick(selection.0)
     }
-
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         self.record(selection);
         self.pick(selection.0)
     }
-
+    // the model a pre-routing hook stamped before the failing selection's route rides on the failure
+    async fn select_for_retry(&self, selection: &Selection<'_>) -> Result<Picked, RetryFailure> {
+        self.select_editing(selection)
+            .await
+            .map_err(|error| RetryFailure {
+                error: Box::new(error),
+                retry_skip_deployment_id: None,
+                pre_routing_selection: lock(&self.selection_pick).clone(),
+            })
+    }
     fn model_names_contains(&self, model: &str) -> bool {
         lock(&self.model_names).iter().any(|name| name == model)
     }
@@ -843,6 +852,7 @@ fn fake_routing(deployment: Deployment) -> Arc<FakeRouting> {
         deployment: Mutex::new(deployment),
         by_group: Mutex::new(BTreeMap::new()),
         selection_error: Mutex::new(None),
+        selection_pick: Mutex::new(None),
         blocked: AtomicBool::new(false),
         model_names: Mutex::new(Vec::new()),
         model_ids: Mutex::new(Vec::new()),

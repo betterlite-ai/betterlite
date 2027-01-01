@@ -35,9 +35,7 @@ impl AsyncAttempt for RouterAsyncAttempt {
     }
 
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        self.call_for_retry(request)
-            .await
-            .map_err(|failure| *failure.error)
+        Ok(self.call_for_retry(request).await?)
     }
 
     // Router._acompletion, whose failure hands the walk the pick the attempt's pre-routing hook stamped
@@ -93,22 +91,24 @@ pub(crate) async fn begin_attempt(
     compaction: &Arc<dyn CallCompaction>,
     scope: &AttemptScope,
     mut request: RequestMap,
-) -> Result<AttemptContext, RouterError> {
+) -> Result<AttemptContext, RetryFailure> {
     let parts = router.parts.as_ref();
     let (group, mut messages, stream_request, specific) = attempt_request(&mut request)?;
-    let handle = Some(compaction.as_ref());
     let selection = Selection(
         &group,
         &messages,
         specific.as_deref(),
         &request,
         scope.caller.as_deref(),
-        handle,
+        Some(compaction.as_ref()),
     );
     let started = parts.clock.now();
-    let deployment = match parts.routing.select_editing(&selection).await {
+    let deployment = match parts.routing.select_for_retry(&selection).await {
         Ok(picked) => picked.apply(&mut request, &mut messages),
-        Err(error) => return Err(attempt_error(router, error, None, None, &request)),
+        Err(failure) => {
+            let error = Box::new(attempt_error(router, *failure.error, None, None, &request));
+            return Err(RetryFailure { error, ..failure });
+        }
     };
     parts
         .reasoning

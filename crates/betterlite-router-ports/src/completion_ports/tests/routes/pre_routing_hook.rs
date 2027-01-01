@@ -189,6 +189,31 @@ async fn the_call_is_armed_once_by_the_hook_or_else_by_the_table(
     assert_eq!(seen, registered.then(|| vec![(String::from("chat"), true)]));
 }
 
+// LiteLLM's attempt shares the metadata dict the hook stamped, so a route that fails afterwards still names the pick
+#[rstest]
+#[case::stamped(true, Some("tier"))]
+#[case::no_metadata_bucket(false, None)]
+#[tokio::test]
+async fn a_failed_route_after_the_hook_carries_its_pick(
+    #[case] bucket: bool,
+    #[case] expected: Option<&str>,
+) {
+    let lone = vec![entry("chat", "dep-marker", "openai/gpt-4o")];
+    let router = Arc::new(ProxyRouter::build(parts(lone)).unwrap());
+    let routing = routed(router, Hooked(tier_hook(None, None)));
+    let mut request = chat_request("chat");
+    if bucket {
+        request.insert(String::from("metadata"), from_str("{}").unwrap());
+    }
+    let messages = request.get("messages").cloned().unwrap();
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    let Err(failure) = routing.select_for_retry(&selection).await else {
+        panic!("the pick found a tier group the router lacks");
+    };
+    assert_eq!(failure.pre_routing_selection.as_deref(), expected);
+    assert_eq!(failure.retry_skip_deployment_id, None);
+}
+
 #[tokio::test]
 async fn a_refusing_hook_answers_its_class_and_picks_nothing() {
     let hook = Arc::new(TierHook {
@@ -201,9 +226,13 @@ async fn a_refusing_hook_answers_its_class_and_picks_nothing() {
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("chat", &messages, None, &request, None, None);
-    let Err(error) = routing.select_editing(&selection).await else {
+    let Err(failure) = routing.select_for_retry(&selection).await else {
         panic!("the pick answered although the hook refused it");
     };
-    assert!(matches!(error.class, ErrorClass::PermissionDenied(_)));
+    assert!(matches!(
+        failure.error.class,
+        ErrorClass::PermissionDenied(_)
+    ));
+    assert_eq!(failure.pre_routing_selection, None);
     assert_eq!(lock(&hook.models).len(), 1);
 }

@@ -151,6 +151,12 @@ impl From<RouterError> for RetryFailure {
     }
 }
 
+impl From<RetryFailure> for RouterError {
+    fn from(failure: RetryFailure) -> Self {
+        *failure.error
+    }
+}
+
 #[async_trait]
 pub trait AsyncAttempt: Send + Sync {
     // The attempt owns the request scope across retries and stream takeovers.

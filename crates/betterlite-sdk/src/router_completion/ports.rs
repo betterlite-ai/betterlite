@@ -9,8 +9,8 @@ use chrono::{DateTime, FixedOffset};
 
 use super::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, Picked, PreparedHidden,
-    PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
-    SyncAnswer, SyncAttempt,
+    PromptCalls, RetryFailure, RouterChains, RouterError, RouterService, RouterStream, Selection,
+    StreamTakeover, SyncAnswer, SyncAttempt,
 };
 use crate::call_setup::RequestMap;
 
@@ -26,6 +26,10 @@ pub trait Routing: Send + Sync {
             edits: RequestMap::new(),
             removed: Vec::new(),
         })
+    }
+    // Router._acompletion's pick, whose failure carries the model a pre-routing hook stamped before the route failed
+    async fn select_for_retry(&self, selection: &Selection<'_>) -> Result<Picked, RetryFailure> {
+        Ok(self.select_editing(selection).await?)
     }
     fn model_names_contains(&self, model: &str) -> bool;
     fn has_model_id(&self, model: &str) -> bool;

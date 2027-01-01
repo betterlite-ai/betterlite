@@ -7,7 +7,8 @@ use super::support::{
     settings, timeout_class,
 };
 use crate::call_wrapper::error::CallError;
-use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_completion::acompletion::RouterAsyncAttempt;
+use crate::router_completion::types::{AsyncAttempt as _, AttemptScope, CallCounts, RouterError};
 
 #[tokio::test]
 async fn acompletion_error_blocked_answer_raises_content_policy() {
@@ -138,4 +139,24 @@ async fn acompletion_error_selection_failure_is_not_stamped() {
     assert_eq!(error.sent_body, None);
     assert!(lock(&harness.stamps.stamped).is_empty());
     assert!(lock(&harness.router.counters).is_empty());
+}
+
+// the walk reads the pick a failed selection's hook stamped, as Python's attempt shares that metadata dict with it
+#[tokio::test]
+async fn acompletion_error_selection_failure_keeps_the_hooks_pick() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let failed = RouterError::from(plain_class("no deployments are healthy"));
+    *lock(&harness.routing.selection_error) = Some(failed);
+    *lock(&harness.routing.selection_pick) = Some(String::from("tier"));
+    let attempt = RouterAsyncAttempt {
+        router: harness.router.clone(),
+        compaction: harness.router.parts.compaction.begin("chat"),
+        scope: AttemptScope::default(),
+    };
+    let Err(failure) = attempt.call_for_retry(chat_request("group")).await else {
+        panic!("the selection fails");
+    };
+    assert_eq!(failure.pre_routing_selection.as_deref(), Some("tier"));
+    assert_eq!(failure.error.to_string(), "no deployments are healthy");
+    assert_eq!(failure.error.failed_deployment_id, None);
 }
