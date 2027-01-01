@@ -2,15 +2,20 @@ use super::super::transport::{EditUsage, RecordingClient, Reply};
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
-use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
+use betterlite_core::api::image_edit_call::error::{
+    ImageEditError, ImageEditException, ProviderFailure,
+};
 use betterlite_core::api::image_edit_call::send::{ImageEditProvider, ImageEditSendRequest};
 use betterlite_core::api::image_input_options::options::ImageEditOptionalRequestParams;
 use betterlite_core::api::image_input_options::selection::{
     OptionalParamsPolicy, optional_params_image_edit,
 };
 use betterlite_core::operation::image_edit::ImageEditResult;
+use betterlite_core::operation::image_generation::{ImageGenerationResult, ImageRouteFailure};
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
+use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::{
@@ -29,18 +34,23 @@ use betterlite_openai::image_edits::request::{
 };
 use betterlite_openai::image_edits::response::transform_image_edit_response;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_redact::secret::Redactor;
 use http::Method;
+use indexmap::IndexMap;
 use uuid::Uuid;
 
 use super::super::error;
+use super::super::operations::answer::generated;
 use super::super::success::now_seconds;
 use super::OpenAiOptions;
+use crate::api::responses_read_routes::processor::ServerProcessor;
 
 // the OpenAI SDK's edit for the picked deployment: its multipart request at the deployment's base, key and organization
 pub(super) struct OpenAiEdits<'call> {
     pub(super) client: &'call RecordingClient,
     pub(super) deployment: &'call ChatDeployment,
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
+    pub(super) redactor: &'call Redactor,
 }
 
 impl ImageEditProvider for OpenAiEdits<'_> {
@@ -63,8 +73,37 @@ impl ImageEditProvider for OpenAiEdits<'_> {
 
     // the request is built before the send, so the pending edit borrows only the route
     fn send(&self, request: ImageEditSendRequest<'_>) -> Result<ImageEditStep<'_>, ImageEditError> {
-        let outbound = edit_request(self.deployment, &request)?;
+        let (outbound, data) = edit_request(self.deployment, &request)?;
+        if let Some(handle) = &self.client.logging {
+            let mut held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let record = pre_call_record(request.prompt, &outbound, data);
+            pre_call(&mut held, &record, &ServerProcessor::env(self.redactor)).map(drop)?;
+        }
         Ok(ImageEditStep::Pending(Box::pin(self.sent(outbound))))
+    }
+}
+
+// async_image_edit_handler's pre_call before the POST: the prompt, the form's fields, the complete URL and the headers
+fn pre_call_record(prompt: Option<&str>, outbound: &OutboundRequest, data: ImageParams) -> PreCall {
+    let headers = outbound
+        .headers
+        .iter()
+        .map(|(name, value)| {
+            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.as_str().to_owned(), Json::Text(text))
+        })
+        .collect();
+    PreCall {
+        input: prompt.map_or(Json::Null, |text| Json::Text(text.to_owned())),
+        model: None,
+        additional_args: AdditionalArgs {
+            api_base: Some(outbound.url.to_string()),
+            headers: Some(headers),
+            complete_input_dict: Some(RawBody::Object(data)),
+            request_str: None,
+            openai_sdk: None,
+            passthrough: IndexMap::new(),
+        },
     }
 }
 
@@ -146,7 +185,7 @@ pub(super) fn sdk_form(
 fn edit_request(
     deployment: &ChatDeployment,
     request: &ImageEditSendRequest<'_>,
-) -> Result<OutboundRequest, ImageEditError> {
+) -> Result<(OutboundRequest, ImageParams), ImageEditError> {
     let form = sdk_form(select_image_edit_family(request.model), request)?;
     let url = complete_url(&deployment.api_base)
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
@@ -165,7 +204,7 @@ fn edit_request(
         push_field(&mut parts, name, value)?;
     }
     parts.extend(multipart_parts(&form.files));
-    Ok(OutboundRequest {
+    let outbound = OutboundRequest {
         method: Method::POST,
         url,
         query: Vec::new(),
@@ -175,7 +214,8 @@ fn edit_request(
             parts,
         },
         deadline: deployment.timeout,
-    })
+    };
+    Ok((outbound, form.data))
 }
 
 // the proxy hands BytesIO uploads, not BufferedReaders, so the transform names them image.png and mask.png
@@ -233,6 +273,22 @@ fn field_part(name: &str, text: String) -> MultipartPart {
         file_name: None,
         content_type: None,
         data: text.into_bytes(),
+    }
+}
+
+// OpenAI preserves the raw SDK reply. Other providers return the transformed ImageResponse.
+pub(super) fn finish(
+    answer: Result<ImageResponse, ImageEditException>,
+    sdk: Option<ImageEditResult>,
+    client: &RecordingClient,
+) -> Result<ImageEditResult, ImageRouteFailure> {
+    match (answer, sdk) {
+        (Ok(_response), Some(result)) => Ok(result),
+        (Ok(response), None) => {
+            let ImageGenerationResult { reply, body } = generated(response)?;
+            Ok(ImageEditResult { reply, body })
+        }
+        (Err(exception), _sdk) => Err(client.mapped(exception.class, exception.message)),
     }
 }
 
