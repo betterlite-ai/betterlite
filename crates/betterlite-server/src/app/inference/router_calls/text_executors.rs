@@ -7,6 +7,8 @@ use crate::routes::chat::provider_fields::provider_body;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_bedrock::marengo_embeddings::params as marengo;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_intake::handoff::TRUSTED_CALLBACK_VARS_FIELD;
 use betterlite_core::api::rerank_provider_plan::dispatch::provider_failure;
 use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_core::operation::text_stream::TextStreamResult;
@@ -147,18 +149,26 @@ fn provider_option(name: &str) -> bool {
         || EMBEDDING_OPTIONS.split_whitespace().any(|key| key == name)
 }
 
-fn excluded(key: &str, route: &str) -> bool {
+fn excluded(key: &str, route: &str, callback_var: bool) -> bool {
     const CONTROLS: &str = "api_key api_base model_info litellm_metadata num_retries router_settings_override _router_weights \
         fallbacks context_window_fallbacks content_policy_fallbacks secret_fields proxy_server_request";
     const CREDENTIALS: &str = "aws_access_key_id aws_secret_access_key aws_session_token aws_web_identity_token azure_ad_token client_secret azure_password";
-    CONTROLS.split_whitespace().any(|name| name == key)
+    callback_var
+        || key == TRUSTED_CALLBACK_VARS_FIELD
+        || CONTROLS.split_whitespace().any(|name| name == key)
         || (route == EMBEDDING && CREDENTIALS.split_whitespace().any(|name| name == key))
 }
 
 pub(crate) fn intake_fields(source: &JsonMap, route: &str) -> JsonMap {
+    let callbacks = source
+        .get(TRUSTED_CALLBACK_VARS_FIELD)
+        .and_then(JsonValue::as_object);
     source
         .iter()
-        .filter(|(key, _)| !excluded(key, route))
+        .filter(|(key, _)| {
+            let callback = callbacks.is_some_and(|vars| vars.contains_key(*key));
+            !excluded(key, route, callback)
+        })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
 }
@@ -174,8 +184,10 @@ fn parameters(
     // Only the unchanged bound prompt needs its original token or string array restored.
     let array = data.get("prompt").filter(|value| value.is_array());
     let bound = array.map(|value| Json::Text(value.to_string()));
+    let callbacks = request.args.get(TRUSTED_CALLBACK_VARS_FIELD);
     for (name, value) in &request.args {
-        if !excluded(name, route)
+        let callback = matches!(callbacks, Some(Json::Object(vars)) if vars.contains_key(name));
+        if !excluded(name, route, callback)
             && (data.contains_key(name) || provider_option(name))
             && !(name == "prompt" && bound.as_ref() == Some(value))
         {

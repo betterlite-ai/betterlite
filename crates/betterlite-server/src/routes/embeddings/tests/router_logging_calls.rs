@@ -300,15 +300,10 @@ impl Endpoint {
     ) {
         let context = r#"{"error":{"message":"This model's maximum context length is 4096 tokens.","type":"invalid_request_error","code":"context_length_exceeded","param":"prompt"}}"#;
         let policy_block = r#"{"error":{"message":"Invalid prompt violating our usage policy","type":"invalid_request_error","code":"content_policy_violation","param":"input"}}"#;
-        let error = if policy == "fallbacks" {
-            reply("500 Internal Server Error", &JSON, BROKEN)
-        } else {
-            let detail = if policy == "content_policy_fallbacks" {
-                policy_block
-            } else {
-                context
-            };
-            reply("400 Bad Request", &JSON, detail)
+        let error = match policy {
+            "fallbacks" => reply("500 Internal Server Error", &JSON, BROKEN),
+            "content_policy_fallbacks" => reply("400 Bad Request", &JSON, policy_block),
+            _ => reply("400 Bad Request", &JSON, context),
         };
         let first = serve(error, Duration::ZERO).unwrap();
         let second = serve(
@@ -381,10 +376,8 @@ impl Endpoint {
         let request = posted(self.path, &body.to_string());
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response.headers().contains_key("x-litellm-model-group"),
-            refresh
-        );
+        let headers = response.headers();
+        assert_eq!(headers.contains_key("x-litellm-model-group"), refresh);
         let sent = upstream.finish().unwrap();
         let token = if refresh { "deployment" } else { "direct-key" };
         assert!(sent.head.contains(&format!("Bearer {token}")));
@@ -544,7 +537,7 @@ fn router_direct_typed_credentials() {
     .unwrap();
     let env = BTreeMap::from([("AWS_ACCESS_KEY_ID".to_owned(), "env-access".to_owned())]);
     let settings = Settings::direct(&params, &env).unwrap();
-    let aws = settings.credentials.aws;
+    let aws = settings.aws.deployments.first().unwrap();
     assert!(settings.configured.key);
     assert!(aws.access_key_id.is_some());
     assert!(aws.secret_access_key.is_some());

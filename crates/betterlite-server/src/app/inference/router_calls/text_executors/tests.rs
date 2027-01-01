@@ -25,6 +25,8 @@ use crate::server::chat_setup::provider_call::embedding::tests::AZURE_ANSWER;
 const INTAKE: &str = r#"{"model":"embed","input":"hi","api_key":"provider-key","azure_ad_token":"entra-token",
         "aws_access_key_id":"access","aws_secret_access_key":"private","aws_session_token":"session",
         "aws_web_identity_token":"identity","client_secret":"client","azure_password":"password",
+        "litellm_trusted_callback_vars":{"langfuse_secret_key":"team-secret","title":"private-title"},
+        "langfuse_secret_key":"team-secret","title":"private-title",
         "secret_fields":{"raw_headers":{"authorization":"Bearer intake-header"}},
         "proxy_server_request":{"method":"POST","url":"http://localhost/v1/embeddings",
             "body":{"model":"embed","input":"hi","aws_access_key_id":"snapshot-id",
@@ -57,7 +59,11 @@ fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool)
     for map in [&fields, &data] {
         assert!(!map.contains_key("secret_fields"));
         assert!(!map.contains_key("proxy_server_request"));
+        assert!(!map.contains_key("litellm_trusted_callback_vars"));
+        assert!(!map.contains_key("langfuse_secret_key"));
+        assert!(!map.contains_key("title"));
         let debug = format!("{map:?}");
+        assert!(!debug.contains("team-secret"));
         assert!(!debug.contains("intake-header"));
         assert!(!debug.contains("snapshot-id"));
         assert!(!debug.contains("snapshot-secret"));
@@ -84,15 +90,24 @@ async fn call_embedding(config: &str, args: &str) {
     let _answer = registered[1].1.call(request).await.unwrap();
 }
 
+#[rstest]
+#[case::azure_openai("azure", "deployment-token")]
+#[case::foundry("azure_ai", "deployment-token")]
+#[case::foundry_request_only("azure_ai", "null")]
 #[tokio::test]
-async fn routed_azure_token_reaches_only_the_transport() {
+async fn routed_azure_token_reaches_only_the_transport(
+    #[case] provider: &str,
+    #[case] configured: &str,
+) {
     let upstream = answering_upstream(AZURE_ANSWER);
     let config = format!(
-        "model_list:\n  - model_name: embed\n    model_info: {{id: azure-one}}\n    litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: deployment-token}}",
+        "model_list:\n  - model_name: embed\n    model_info: {{id: azure-one}}\n    litellm_params: {{model: {provider}/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: {configured}}}",
         upstream.address
     );
-    let args = r#"{"model":"azure/embed-up","model_info":{"id":"azure-one"},"input":"hello","azure_ad_token":"call-token"}"#;
-    call_embedding(&config, args).await;
+    let args = format!(
+        r#"{{"model":"{provider}/embed-up","model_info":{{"id":"azure-one"}},"input":"hello","azure_ad_token":"call-token"}}"#
+    );
+    call_embedding(&config, &args).await;
     let sent = upstream.finish().unwrap();
     assert!(sent.head.contains("Bearer call-token"));
     assert!(!sent.head.contains("deployment-token"));

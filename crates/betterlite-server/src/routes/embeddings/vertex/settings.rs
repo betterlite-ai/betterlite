@@ -6,13 +6,13 @@ use betterlite_config::sections::azure_credentials::{DEFAULT_SCOPE, DeploymentSe
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::deployment_request_params::Raw as RawDefaults;
 use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
-use betterlite_config::types::ModelDeployment;
+use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use secrecy::SecretString;
 
-use super::{Configured, Credentials, EmbeddingDefaults, RowError, RowSource, Settings};
+use super::{Configured, EmbeddingDefaults, RowError, RowSource, Settings};
 
 struct Direct<'a>(&'a JsonObject, &'a BTreeMap<String, String>);
 
@@ -61,15 +61,41 @@ impl Direct<'_> {
     }
 }
 
+fn azure_row(identity: DeploymentSettings, explicit: bool) -> azure_credentials::Settings {
+    let mut azure = azure_credentials::Settings::default();
+    azure.deployments.push(identity);
+    if explicit {
+        azure.explicit_token_rows.insert(0);
+    }
+    azure
+}
+
+pub(super) fn startup_auth(
+    config: &Config,
+    index: usize,
+) -> Option<(bedrock_settings::Settings, azure_credentials::Settings)> {
+    let bedrock = &config.sections.bedrock_settings;
+    let aws = bedrock_settings::Settings {
+        deployments: vec![bedrock.deployments.get(index)?.clone()],
+        embedding_targets: vec![bedrock.embedding_targets.get(index)?.clone()],
+    };
+    let source = &config.sections.azure_credentials;
+    let identity = source.deployments.get(index)?.clone();
+    let explicit = source.explicit_token_rows.contains(&index);
+    Some((aws, azure_row(identity, explicit)))
+}
+
 impl Settings {
     pub(in super::super) fn routed(mut self, args: &JsonObject) -> Result<Self, GenericError> {
-        let aws = &mut self.credentials.aws;
+        let invalid = || failed(500, INVALID_ROW);
+        let aws = self.aws.deployments.first_mut().ok_or_else(invalid)?;
+        let mut token = None;
         for (name, slot) in [
             ("aws_access_key_id", &mut aws.access_key_id),
             ("aws_secret_access_key", &mut aws.secret_access_key),
             ("aws_session_token", &mut aws.session_token),
             ("aws_web_identity_token", &mut aws.web_identity_token),
-            ("azure_ad_token", &mut self.row.token),
+            ("azure_ad_token", &mut token),
         ] {
             match args.get(name) {
                 Some(Json::Text(value)) if value.starts_with("os.environ/") => {}
@@ -77,6 +103,12 @@ impl Settings {
                 None | Some(Json::Null) => {}
                 Some(_) => return Err(failed(400, &format!("Invalid {name}"))),
             }
+        }
+        if let Some(value) = token {
+            let identity = self.azure.deployments.first_mut().ok_or_else(invalid)?;
+            identity.azure_ad_token = Some(value.clone());
+            self.azure.explicit_token_rows.insert(0);
+            self.row.token = Some(value);
         }
         Ok(self)
     }
@@ -86,14 +118,11 @@ impl Settings {
         lookup: &BTreeMap<String, String>,
     ) -> Result<Self, GenericError> {
         let input = Direct(params, lookup);
-        let mut auth = azure_credentials::Settings::default();
         let token = input.azure("azure_ad_token")?.map(SecretString::from);
         let supplied = |value: &str| !value.is_empty();
-        if input.field("azure_ad_token")?.is_some_and(supplied) {
-            auth.explicit_token_rows.insert(0);
-        }
+        let explicit = input.field("azure_ad_token")?.is_some_and(supplied);
         let scope = input.azure("azure_scope")?.unwrap_or(DEFAULT_SCOPE);
-        auth.deployments.push(DeploymentSettings {
+        let identity = DeploymentSettings {
             tenant_id: input.azure("tenant_id")?.map(str::to_owned),
             client_id: input.azure("client_id")?.map(str::to_owned),
             client_secret: input.azure("client_secret")?.map(SecretString::from),
@@ -101,20 +130,20 @@ impl Settings {
             azure_scope: scope.to_owned(),
             azure_username: input.azure("azure_username")?.map(str::to_owned),
             azure_password: input.azure("azure_password")?.map(SecretString::from),
-        });
+        };
         let base = input.field("api_base")?;
         let configured = Configured {
             base: base.is_some_and(supplied),
             key: input.field("api_key")?.is_some_and(supplied),
         };
-        let credentials = Credentials::at(0, &input.aws()?, &auth, base.map(str::to_owned))
-            .ok_or_else(|| failed(400, INVALID_ROW))?;
         Ok(Self {
             configured,
             mock: None,
             verify: None,
             defaults: EmbeddingDefaults::default(),
-            credentials,
+            aws: input.aws()?,
+            azure: azure_row(identity, explicit),
+            base: base.map(str::to_owned),
             row: RowSource {
                 params: DeploymentRequestParams::default(),
                 api_version: input.field("api_version")?.map(str::to_owned),
@@ -134,22 +163,25 @@ pub(super) fn catalog(
     // The caller can still select a mock after routing, even for a provider without a live adapter.
     let document = format!(r#"{{"model_list":[{encoded}]}}"#);
     let aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
-    let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
+    let azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let (raw, _) = RawDefaults::parse(&document)?;
     let mut converted = raw.convert(lookup)?;
-    let base = entry.litellm_params.api_base.clone();
-    let credentials = Credentials::at(0, &aws, &azure, base).unwrap_or_default();
     let row = RowSource {
         params: converted.deployments.pop().unwrap_or_default(),
         api_version: entry.litellm_params.api_version.clone(),
-        token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
+        token: azure
+            .deployments
+            .first()
+            .and_then(|auth| auth.azure_ad_token.clone()),
         client: RowSource::client_options(params),
     };
     Ok(Settings {
         verify: entry.litellm_params.ssl_verify,
         configured: Configured::from(&entry.litellm_params),
         mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
-        credentials,
+        aws,
+        azure,
+        base: entry.litellm_params.api_base.clone(),
         defaults: converted.embeddings.pop().unwrap_or_default(),
         row,
     })
