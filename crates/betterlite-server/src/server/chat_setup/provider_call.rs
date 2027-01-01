@@ -159,7 +159,7 @@ fn completed_vertex(
     let response: ChatResponse = serde_json::from_slice(&body)
         .map_err(|source| CallError::Route(ChatError::Decode { source }))?;
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-        response.for_client(client_model),
+        response.restamped(client_model),
     ))))
 }
 
