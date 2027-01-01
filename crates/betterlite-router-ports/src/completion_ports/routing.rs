@@ -128,7 +128,7 @@ impl RoutingAdapter {
             model_alias_map: &BTreeMap::new(),
             view: &view,
         };
-        let settled = inputs.shape.settled;
+        let settled = inputs.shape.settled.routing;
         let mut dispatch = StrategyDispatch::new(settled.strategy, settled.args)
             .map_err(|error| RouterError::from(error.to_string()))?;
         let (groups, shadowing) = routing_scope(indexes, snapshot, &mut dispatch, &aliases)?;
@@ -200,7 +200,8 @@ impl Routing for RoutingAdapter {
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         let router = self.source.current()?;
         let settled = settle(&self.config, &router)?;
-        let (kind, parts) = match settled.strategy {
+        let strategy = settled.routing.strategy;
+        let (kind, parts) = match strategy {
             RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
                 (RouteKind::Blocking, None)
             }
@@ -220,7 +221,7 @@ impl Routing for RoutingAdapter {
             specific_deployment: selection.2.is_some(),
             affinity: parts.as_ref().map(|held| &held.lent),
             kind,
-            synchronous: kind == RouteKind::Blocking || settled.strategy == RoutingStrategy::Lar1,
+            synchronous: kind == RouteKind::Blocking || strategy == RoutingStrategy::Lar1,
             settled,
         };
         let deployment = self.pick(&router, selection, shape).await?;

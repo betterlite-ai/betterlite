@@ -18,7 +18,7 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::Selection;
 
-use super::{Settled, settle};
+use super::settle;
 use crate::completion_ports::routing::eligibility::SyncRouteServices;
 use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
 use crate::completion_ports::tests::support::{
@@ -163,7 +163,7 @@ fn strategy_switch_args_alone_rebuild_the_default_selector_and_keep_it_for_inval
         Some(latency(0.5_f64, None)),
     );
     let rebuilt = settle(&config, &router).unwrap();
-    assert_eq!(rebuilt.args, Some(latency(0.5_f64, None)));
+    assert_eq!(rebuilt.routing.args, Some(latency(0.5_f64, None)));
     let seen = changes(&recorded);
     assert_eq!(seen.len(), 2);
     let (first, second) = (seen[0].selector.unwrap(), seen[1].selector.unwrap());
@@ -185,7 +185,7 @@ fn strategy_switch_args_alone_rebuild_the_default_selector_and_keep_it_for_inval
         Some(latency(0.5_f64, Some(1.5_f64))),
     );
     let kept = settle(&config, &router).unwrap();
-    assert_eq!(kept.args, Some(latency(0.5_f64, None)));
+    assert_eq!(kept.routing.args, Some(latency(0.5_f64, None)));
     assert_eq!(changes(&recorded).len(), 2);
 }
 
@@ -199,7 +199,7 @@ fn strategy_switch_new_routing_groups_rebuild_only_the_group_selectors() {
     settle(&config, &router).unwrap();
     grouped(&router, RoutingStrategy::LatencyBasedRouting);
     let settled = settle(&config, &router).unwrap();
-    assert_eq!(settled.strategy, RoutingStrategy::SimpleShuffle);
+    assert_eq!(settled.routing.strategy, RoutingStrategy::SimpleShuffle);
     let seen = changes(&recorded);
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].selector, None);
@@ -212,6 +212,37 @@ fn strategy_switch_new_routing_groups_rebuild_only_the_group_selectors() {
     grouped(&router, RoutingStrategy::LatencyBasedRouting);
     settle(&config, &router).unwrap();
     assert_eq!(changes(&recorded).len(), 2);
+}
+
+#[test]
+fn strategy_switch_alias_changes_do_not_replace_group_selectors() {
+    let router = two_deployments();
+    grouped(&router, RoutingStrategy::LeastBusy);
+    let (config, recorded) = switching();
+    let before = settle(&config, &router).unwrap();
+    let mut indexes = RouterIndexes::clone(&before.indexes);
+    indexes.routing_groups.replace_aliases(
+        &BTreeSet::from(["chat".to_owned()]),
+        BTreeMap::from([("grouped".to_owned(), "chat".to_owned())]),
+    );
+    *router.indexes.write().unwrap() = Arc::new(indexes);
+    let after = settle(&config, &router).unwrap();
+    assert!(
+        before
+            .indexes
+            .routing_groups
+            .callable_group("grouped")
+            .is_some()
+    );
+    assert!(
+        after
+            .indexes
+            .routing_groups
+            .callable_group("grouped")
+            .is_none()
+    );
+    assert!(Arc::ptr_eq(&after.indexes, &router.indexes_snapshot()));
+    assert_eq!(changes(&recorded).len(), 1);
 }
 
 #[test]
@@ -261,12 +292,12 @@ fn strategy_switch_a_rebuilt_router_with_the_same_applied_values_triggers_nothin
     // a rebuilt router reads no applied value until the sync publishes again, and keeps the strategy
     let unpublished = settle(&config, &two_deployments()).unwrap();
     assert_eq!(changes(&recorded).len(), 1);
-    let expected = Settled {
+    let expected = AppliedStrategy {
         strategy: RoutingStrategy::LatencyBasedRouting,
         args: Some(latency(0.0_f64, None)),
     };
-    assert_eq!(settled, expected);
-    assert_eq!(unpublished, expected);
+    assert_eq!(settled.routing, expected);
+    assert_eq!(unpublished.routing, expected);
 }
 
 #[test]
@@ -281,7 +312,10 @@ fn strategy_switch_two_concurrent_calls_apply_one_change_once() {
     thread::scope(|scope| {
         let first = scope.spawn(|| settle(&config, &router).unwrap());
         let second = scope.spawn(|| settle(&config, &router).unwrap());
-        assert_eq!(first.join().unwrap(), second.join().unwrap());
+        assert_eq!(
+            first.join().unwrap().routing,
+            second.join().unwrap().routing
+        );
     });
     assert_eq!(changes(&recorded).len(), 1);
 }
@@ -296,7 +330,7 @@ fn strategy_switch_an_init_that_fails_keeps_the_previous_strategy() {
         Some(latency(0.0_f64, Some(0.0_f64))),
     );
     let settled = settle(&config, &router).unwrap();
-    assert_eq!(settled.strategy, RoutingStrategy::SimpleShuffle);
+    assert_eq!(settled.routing.strategy, RoutingStrategy::SimpleShuffle);
     assert!(changes(&recorded).is_empty());
 }
 
@@ -312,7 +346,7 @@ fn strategy_switch_lar1_leaves_the_previous_selector_registered() {
     settle(&config, &router).unwrap();
     applied(&router, RoutingStrategy::Lar1, None);
     let settled = settle(&config, &router).unwrap();
-    assert_eq!(settled.strategy, RoutingStrategy::Lar1);
+    assert_eq!(settled.routing.strategy, RoutingStrategy::Lar1);
     let seen = changes(&recorded);
     assert_eq!(seen.len(), 2);
     assert_eq!(
@@ -325,19 +359,22 @@ fn strategy_switch_lar1_leaves_the_previous_selector_registered() {
 fn strategy_switch_without_a_kept_dispatch_routes_on_the_applied_value() {
     let router = two_deployments();
     let config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
-    let boot = Settled {
+    let boot = AppliedStrategy {
         strategy: RoutingStrategy::SimpleShuffle,
         args: None,
     };
-    assert_eq!(settle(&config, &router).unwrap(), boot);
+    assert_eq!(settle(&config, &router).unwrap().routing, boot);
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
         Some(latency(0.5_f64, None)),
     );
     let settled = settle(&config, &router).unwrap();
-    assert_eq!(settled.strategy, RoutingStrategy::LatencyBasedRouting);
-    assert_eq!(settled.args, Some(latency(0.5_f64, None)));
+    assert_eq!(
+        settled.routing.strategy,
+        RoutingStrategy::LatencyBasedRouting
+    );
+    assert_eq!(settled.routing.args, Some(latency(0.5_f64, None)));
 }
 
 struct Measured(Arc<LatencyObservations>);

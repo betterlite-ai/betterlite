@@ -19,11 +19,11 @@ use crate::responses_affinity::config::AffinitySettings;
 use crate::router_runtime_settings::applied::AppliedStrategy;
 use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
-use crate::routing_groups::index::RoutingGroupIndex;
+use crate::routing_groups::index::GroupSelectors;
 use crate::routing_plugins::RoutingPlugin;
 use crate::routing_state_store::RoutingStateStore;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
-use crate::strategy_dispatch::selector::{SelectorId, SelectorState};
+use crate::strategy_dispatch::selector::SelectorState;
 use crate::strategy_dispatch::service::StrategyDispatch;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 use crate::tag_routing::service::TagPolicy;
@@ -53,8 +53,7 @@ pub struct KeptDispatch {
     pub strategy: RoutingStrategy,
     // None until a runtime update names a strategy, and a router rebuilt with none keeps what it had
     pub applied: Option<AppliedStrategy>,
-    pub groups: RoutingGroupIndex,
-    pub group_selectors: Vec<SelectorId>,
+    pub groups: GroupSelectors,
     pub dispatch: StrategyDispatch,
 }
 

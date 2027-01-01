@@ -71,7 +71,7 @@ pub(super) async fn prepared_route<'route>(
     shape: RouteShape<'route>,
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
-    let indexes = router.indexes_snapshot();
+    let indexes = Arc::clone(&shape.settled.indexes);
     let facts = route_facts(adapter, &snapshot, selection).await;
     let (prompt_messages, prompt_kwargs) = if shape.synchronous {
         (None, None)

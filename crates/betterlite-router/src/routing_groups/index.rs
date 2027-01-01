@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -14,9 +15,9 @@ use crate::strategy_dispatch::service::StrategyDispatch;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 // Router._routing_groups plus the names that shadow a same-named group.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct RoutingGroupIndex {
-    groups: IndexMap<String, RoutingGroup>,
+    groups: Arc<IndexMap<String, RoutingGroup>>,
     shadowing: BTreeSet<String>,
     aliases: BTreeMap<String, String>,
 }
@@ -28,6 +29,46 @@ pub struct Built {
     pub warnings: Vec<String>,
 }
 
+#[derive(Default)]
+pub struct GroupSelectors {
+    groups: Arc<IndexMap<String, RoutingGroup>>,
+    registered: Vec<SelectorId>,
+}
+
+impl GroupSelectors {
+    pub fn refresh(
+        &mut self,
+        index: &RoutingGroupIndex,
+        dispatch: &mut StrategyDispatch,
+        strategy_changed: bool,
+    ) -> Result<bool, StrategyDispatchError> {
+        if !strategy_changed {
+            // Alias edits keep the groups Arc. A rebuilt router can have the same definitions in a new Arc.
+            if Arc::ptr_eq(&self.groups, &index.groups) {
+                return Ok(false);
+            }
+            if self.groups.values().eq(index.groups.values()) {
+                self.groups = Arc::clone(&index.groups);
+                return Ok(false);
+            }
+        }
+        dispatch.unregister(&self.registered)?;
+        self.registered.clear();
+        for group in index.groups.values() {
+            let GroupStrategy::Routing(strategy) = group.routing_strategy else {
+                continue;
+            };
+            // The request's routing_scope also uses the strategy defaults for group selectors.
+            if let Some(selector) = dispatch.build_group_selector(strategy, None)? {
+                dispatch.register_selector(selector)?;
+                self.registered.push(selector);
+            }
+        }
+        self.groups = Arc::clone(&index.groups);
+        Ok(true)
+    }
+}
+
 impl RoutingGroupIndex {
     // _init_routing_groups: a priority group may not be shadowed, a strategy group only warns.
     pub fn build(
@@ -36,7 +77,7 @@ impl RoutingGroupIndex {
         aliases: &BTreeMap<String, String>,
     ) -> Result<Built, RoutingGroupError> {
         let mut index = Self {
-            groups: IndexMap::new(),
+            groups: Arc::default(),
             shadowing: aliases.keys().chain(known_model_names).cloned().collect(),
             aliases: aliases.clone(),
         };
@@ -57,7 +98,7 @@ impl RoutingGroupIndex {
                     group.group_name
                 ));
             }
-            index.groups.insert(group.group_name.clone(), group);
+            Arc::make_mut(&mut index.groups).insert(group.group_name.clone(), group);
         }
         Ok(Built { index, warnings })
     }
@@ -129,25 +170,6 @@ impl RoutingGroupIndex {
             });
         }
         Ok(RoutingGroups::new(routes)?)
-    }
-
-    // _replace_routing_groups registers each strategy group's own selector beside the default one, a priority group building none
-    pub fn register_group_selectors(
-        &self,
-        dispatch: &mut StrategyDispatch,
-    ) -> Result<Vec<SelectorId>, StrategyDispatchError> {
-        let mut registered = Vec::new();
-        for group in self.groups.values() {
-            let GroupStrategy::Routing(strategy) = group.routing_strategy else {
-                continue;
-            };
-            // routing_strategy_args are not decoded per group yet, as the per-call dispatch_groups runs them
-            if let Some(selector) = dispatch.build_group_selector(strategy, None)? {
-                dispatch.register_selector(selector)?;
-                registered.push(selector);
-            }
-        }
-        Ok(registered)
     }
 
     // routing_group_has_alternatives: the alias target names the group, and each member's deployment count.

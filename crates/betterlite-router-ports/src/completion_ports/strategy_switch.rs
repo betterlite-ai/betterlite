@@ -1,10 +1,8 @@
-use std::mem::take;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_router::router_core::services::KeptDispatch;
 use betterlite_router::router_runtime_settings::applied::AppliedStrategy;
-use betterlite_router::routing_groups::index::RoutingGroupIndex;
-use betterlite_router::strategy_dispatch::args::SelectorArgs;
+use betterlite_router::routing_groups::index::{GroupSelectors, RoutingGroupIndex};
 use betterlite_router::strategy_dispatch::error::StrategyDispatchError;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -12,38 +10,31 @@ use betterlite_router::strategy_dispatch::types::ArgsUpdate;
 use betterlite_sdk::router_completion::types::RouterError;
 
 use super::routing::RoutingConfig;
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 
 mod tests;
 
-// The strategy and arguments one selection routes with, read once so its route shape and its dispatch agree
-#[derive(Clone, Copy, Debug, PartialEq)]
+// A group swap while a request awaits compaction must not change the selectors it resolved.
 pub(crate) struct Settled {
-    pub(crate) strategy: RoutingStrategy,
-    pub(crate) args: Option<SelectorArgs>,
-}
-
-impl From<AppliedStrategy> for Settled {
-    fn from(update: AppliedStrategy) -> Self {
-        Self {
-            strategy: update.strategy,
-            args: update.args,
-        }
-    }
+    pub(crate) routing: AppliedStrategy,
+    pub(crate) indexes: Arc<RouterIndexes>,
 }
 
 // Publish the services before another selection can see the new strategy.
 pub(crate) fn settle(config: &RoutingConfig, router: &ProxyRouter) -> Result<Settled, RouterError> {
     let Some(switch) = config.services.strategy_switch() else {
         // a router that keeps no dispatch builds one per call from the applied value, else from startup's
-        let boot = Settled {
-            strategy: config.strategy,
-            args: None,
-        };
-        return Ok(router
-            .applied_settings()
-            .strategy
-            .map_or(boot, Settled::from));
+        return Ok(Settled {
+            routing: router
+                .applied_settings()
+                .strategy
+                .unwrap_or(AppliedStrategy {
+                    strategy: config.strategy,
+                    args: None,
+                }),
+            indexes: router.indexes_snapshot(),
+        });
     };
     let failed = |error: StrategyDispatchError| RouterError::from(error.to_string());
     let mut held = switch.kept.lock().unwrap_or_else(PoisonError::into_inner);
@@ -54,8 +45,7 @@ pub(crate) fn settle(config: &RoutingConfig, router: &ProxyRouter) -> Result<Set
         None => KeptDispatch {
             strategy: config.strategy,
             applied: None,
-            groups: RoutingGroupIndex::default(),
-            group_selectors: Vec::new(),
+            groups: GroupSelectors::default(),
             dispatch: StrategyDispatch::new(config.strategy, None).map_err(failed)?,
         },
     };
@@ -67,10 +57,11 @@ pub(crate) fn settle(config: &RoutingConfig, router: &ProxyRouter) -> Result<Set
         switch.changes.changed(&state);
     }
     drop(held);
-    Ok(Settled {
+    let routing = AppliedStrategy {
         strategy,
         args: state.selector.map(|selector| selector.args),
-    })
+    };
+    Ok(Settled { routing, indexes })
 }
 
 // a new strategy re-inits and rebuilds the groups, new arguments alone rebuild the default selector, new groups only theirs
@@ -79,30 +70,22 @@ fn apply(
     applied: Option<AppliedStrategy>,
     groups: &RoutingGroupIndex,
 ) -> Result<bool, StrategyDispatchError> {
-    let mut changed = false;
-    let mut rebuild_groups = kept.groups != *groups;
+    let mut initialized = false;
+    let mut rebuilt = false;
     if let Some(update) = applied
         && kept.applied != applied
     {
         let previous = kept.applied.replace(update);
-        changed = if update.strategy != kept.strategy {
-            let initialized = init(kept, update);
-            rebuild_groups |= initialized;
-            initialized
+        if update.strategy != kept.strategy {
+            initialized = init(kept, update);
         } else if previous.and_then(|before| before.args) != update.args {
-            rebuilt_args(&mut kept.dispatch, update)
-        } else {
-            false
-        };
+            rebuilt = rebuilt_args(&mut kept.dispatch, update);
+        }
     }
-    if rebuild_groups {
-        let retired = take(&mut kept.group_selectors);
-        kept.dispatch.unregister(&retired)?;
-        kept.group_selectors = groups.register_group_selectors(&mut kept.dispatch)?;
-        kept.groups = groups.clone();
-        changed = true;
-    }
-    Ok(changed)
+    let refreshed = kept
+        .groups
+        .refresh(groups, &mut kept.dispatch, initialized)?;
+    Ok(rebuilt || refreshed)
 }
 
 // routing_strategy_init, while apply_lar1_routing_strategy sets its custom strategy and leaves the selectors registered
