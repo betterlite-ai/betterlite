@@ -30,8 +30,8 @@ async fn build_indexes_every_registry_tool() {
     assert_eq!(
         embedder.batches(),
         vec![vec![
-            String::from("weather tool"),
             String::from("stock tool"),
+            String::from("weather tool"),
         ]]
     );
     let state = filter.state.lock().await;
@@ -39,6 +39,57 @@ async fn build_indexes_every_registry_tool() {
     assert_eq!(router.top_k, 5);
     assert_eq!(router.routes.len(), 2);
     drop(state);
+}
+
+#[tokio::test]
+async fn build_embeds_one_row_per_sync_key_in_key_order() {
+    let embedder = FixedEmbedder::new(&[
+        ("weather tool", &[1.0_f64, 0.0_f64]),
+        ("stock tool", &[0.0_f64, 1.0_f64]),
+        ("weather", &[0.5_f64, 0.5_f64]),
+    ]);
+    let filter = filter_with(embedder.clone(), settings());
+    let catalog = StaticCatalog::new(vec![
+        ("one", vec![gateway_tool("weather", "weather tool")]),
+        (
+            "two",
+            vec![
+                gateway_tool("weather", "weather tool"),
+                gateway_tool("stocks", "stock tool"),
+                gateway_tool("weather", "weather"),
+            ],
+        ),
+    ]);
+    filter
+        .build_router_from_mcp_registry(&catalog)
+        .await
+        .unwrap();
+    assert_eq!(
+        embedder.batches(),
+        vec![vec![
+            String::from("stock tool"),
+            String::from("weather tool"),
+            String::from("weather"),
+        ]]
+    );
+    let state = filter.state.lock().await;
+    let rows: Vec<(String, Vec<f64>)> = state
+        .tool_router
+        .as_ref()
+        .unwrap()
+        .routes
+        .iter()
+        .map(|route| (route.name.clone(), route.vector.clone()))
+        .collect();
+    drop(state);
+    assert_eq!(
+        rows,
+        vec![
+            (String::from("stocks"), vec![0.0_f64, 1.0_f64]),
+            (String::from("weather"), vec![1.0_f64, 0.0_f64]),
+            (String::from("weather"), vec![0.5_f64, 0.5_f64]),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -66,10 +66,11 @@ impl ServerHandler for Weather {
         // a tool without a description, which the filter names by its name and the expansion sends without a null
         let mut rain = Tool::new("rain", "Chance of rain", JsonObject::new());
         rain.description = None;
+        // listed against the order of semantic-router's sync keys, which the startup batch follows
         ready(Ok(ListToolsResult::with_all_items(vec![
-            Tool::new("forecast", "Future weather", JsonObject::new()),
-            Tool::new("history", "Past weather", JsonObject::new()),
             rain,
+            Tool::new("history", "Past weather", JsonObject::new()),
+            Tool::new("forecast", "Future weather", JsonObject::new()),
         ])))
     }
 }
@@ -198,9 +199,8 @@ async fn start_builds_the_waiting_index_through_the_router() {
     assert_eq!(inputs[0], ["test"]);
     let batch = &inputs[1];
     assert_eq!(batch.len(), 3);
-    assert!(batch.contains(&String::from("Future weather")), "{batch:?}");
-    assert!(batch.contains(&String::from("Past weather")), "{batch:?}");
-    assert!(batch.iter().any(|text| text.ends_with("rain")), "{batch:?}");
+    assert_eq!(batch[..2], ["Future weather", "Past weather"]);
+    assert!(batch[2].ends_with("rain"), "{batch:?}");
 }
 
 #[tokio::test]

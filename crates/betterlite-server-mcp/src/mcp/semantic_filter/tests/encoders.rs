@@ -123,7 +123,7 @@ async fn build_probes_then_embeds_descriptions_through_embedding() {
         run.calls(),
         vec![
             (Port::Embedding, texts(&["test"])),
-            (Port::Embedding, texts(&["weather tool", "stock tool"])),
+            (Port::Embedding, texts(&["stock tool", "weather tool"])),
         ]
     );
     let models: Vec<String> = run

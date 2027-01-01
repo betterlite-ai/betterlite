@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_mcp::wire_compat::result_conversion::GatewayTool;
 use betterlite_router::semantic_math::DIMENSION_PROBE_TEXT;
 use betterlite_router::semantic_router::select::TOP_K;
@@ -115,8 +117,19 @@ pub(super) async fn install_tools(
     filter: &SemanticMCPToolFilter,
     tools: &[GatewayTool],
 ) -> Result<(), SemanticFilterError> {
-    let names: Vec<String> = tools.iter().map(|tool| tool.name().to_owned()).collect();
-    let descriptions: Vec<String> = tools.iter().map(SemanticTool::description).collect();
+    // semantic-router's local sync upserts the utterances sorted and deduplicated by their key, route, utterance, function schemas and metadata
+    let utterances: BTreeMap<String, (String, String)> = tools
+        .iter()
+        .map(|tool| {
+            let name = tool.name().to_owned();
+            let description = SemanticTool::description(tool);
+            (
+                format!("{name}: {description} | None | {{}}"),
+                (name, description),
+            )
+        })
+        .collect();
+    let (names, descriptions): (Vec<String>, Vec<String>) = utterances.into_values().unzip();
     let mut state = filter.state.lock().await;
     state.context_window_error = None;
     // _build_router fills its tool map before the router embeds, so a failed build still records the names it saw
@@ -132,12 +145,8 @@ pub(super) async fn install_tools(
     .await;
     match built {
         Ok(router) => {
-            let mut installed = filter.state.lock().await;
-            installed.tool_router = Some(router);
-            tracing::info!(
-                tool_count = installed.tool_names.len(),
-                "Built semantic router with tools"
-            );
+            filter.state.lock().await.tool_router = Some(router);
+            tracing::info!(tool_count = tools.len(), "Built semantic router with tools");
             Ok(())
         }
         Err(error) => fail_install(filter, error).await,
