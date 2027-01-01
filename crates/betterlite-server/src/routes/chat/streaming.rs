@@ -99,14 +99,14 @@ impl ChatCalls {
         })
     }
 
-    pub(crate) fn apply_bedrock_key(&self, deployment: &mut ChatDeployment) {
+    fn apply_bedrock_key(&self, deployment: &mut ChatDeployment) {
         if let Some(key) = &self.bedrock_key {
             deployment.model_id.clone_from(key);
         }
     }
 
     // every runtime a call through this port reaches, with the request's logging state an xAI failure posts on
-    pub(crate) fn runtimes<'call>(
+    fn runtimes<'call>(
         &'call self,
         logging: Option<&'call Mutex<LoggingState>>,
     ) -> Runtimes<'call> {

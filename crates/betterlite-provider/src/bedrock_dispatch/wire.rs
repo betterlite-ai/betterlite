@@ -95,8 +95,7 @@ pub(crate) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -
         match shared.bedrock_payload(inputs, mantle).await? {
             Payload::Body(mut body) => {
                 let warnings = take(&mut body.warnings);
-                let mode = body.json_mode;
-                let simulated = body.fake_stream;
+                let (mode, simulated) = (body.json_mode, body.fake_stream);
                 let signed = sign(inputs, settings, region_inputs, body, mantle_url.as_deref()).boxed().await?;
                 (signed, mode, simulated, warnings)
             }

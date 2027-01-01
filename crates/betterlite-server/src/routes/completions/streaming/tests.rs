@@ -23,6 +23,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
+use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
@@ -706,6 +707,18 @@ async fn a_bridged_chat_stream_keeps_the_usage_frame_only_when_asked() {
 }
 
 // the provider adds no usage default on either route: the chat route's include_usage comes from the pre-call step, and a completion sends the caller's own options only
+// only a self-hosted member reads the route marker, so an OpenAI text stream never carries it
+#[tokio::test]
+async fn a_text_stream_names_no_route_for_an_openai_member() {
+    let body = provider_body(
+        StreamUsage::Text,
+        r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+    )
+    .await;
+    let sent = serde_json::to_string(&body).unwrap();
+    assert!(!sent.contains(TEXT_COMPLETION_ROUTE), "{sent}");
+}
+
 #[tokio::test]
 async fn a_bridged_completion_stream_gets_no_provider_usage_default() {
     let unasked = provider_body(

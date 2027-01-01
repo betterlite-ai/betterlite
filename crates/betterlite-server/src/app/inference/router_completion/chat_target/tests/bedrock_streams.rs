@@ -8,29 +8,22 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
-use betterlite_provider::provider::Provider;
-use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
 use chrono::NaiveDateTime;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::Number;
+use secrecy::SecretString;
 use tracing::Level;
 
 use super::provenance::named_request;
 use super::selection::assert_bedrock_stream;
-use super::target;
 use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::router_completion::identity::{STARTUP_INDEX, attempt_calls};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::health_readiness::tests::support::capture_logs;
-use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_handoff};
-use crate::state::ServerState;
 
 const EVENTS: &str =
     "data: {\"choices\":[{\"delta\":{\"content\":\"bedrock-stream\"}}]}\n\ndata: [DONE]\n\n";
+const HANDOFF: &str = "stream handed to its provider";
 // group, access key ID, secret access key, session token
 const ROWS: [(&str, &str, &str, &str); 2] = [
     ("first", "first-access", "first-secret", "first-token"),
@@ -78,8 +71,21 @@ fn header<'head>(head: &'head str, name: &str) -> &'head str {
         .unwrap()
 }
 
-// The signature over the captured bytes at the captured time, with only this row's keys.
-fn expected_authorization(sent: &Request, address: SocketAddr, keys: (&str, &str, &str)) -> String {
+// The headers the captured Authorization names, less the ones the signer computes itself.
+fn signed_headers(sent: &Request) -> Vec<(String, String)> {
+    let (_, named) = header(&sent.head, "authorization")
+        .split_once("SignedHeaders=")
+        .unwrap();
+    let (names, _) = named.split_once(',').unwrap();
+    names
+        .split(';')
+        .filter(|name| !matches!(*name, "host" | "x-amz-date" | "x-amz-security-token"))
+        .map(|name| (name.to_owned(), header(&sent.head, name).to_owned()))
+        .collect()
+}
+
+// The signature over the captured bytes at the captured time, with only these keys.
+fn expected_authorization(sent: &Request, url: &str, keys: (&str, &str, &str)) -> String {
     let (access, secret, token) = keys;
     let stamp = NaiveDateTime::parse_from_str(header(&sent.head, "x-amz-date"), "%Y%m%dT%H%M%SZ");
     let credentials = Credentials {
@@ -87,12 +93,11 @@ fn expected_authorization(sent: &Request, address: SocketAddr, keys: (&str, &str
         secret_access_key: SecretString::from(secret),
         session_token: Some(SecretString::from(token)),
     };
-    let url = format!("http://{address}/openai/v1/chat/completions");
-    let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
+    let headers = signed_headers(sent);
     let signed = sign_aws_json_post(JsonPost {
         service_name: "bedrock",
         region: Some("us-east-1"),
-        url: &url,
+        url,
         body: &sent.body,
         headers: &headers,
         credentials: &credentials,
@@ -109,7 +114,8 @@ fn expected_authorization(sent: &Request, address: SocketAddr, keys: (&str, &str
 
 fn assert_signed_by(sent: &Request, address: SocketAddr, keys: (&str, &str, &str)) {
     assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
-    let expected = expected_authorization(sent, address, keys);
+    let url = format!("http://{address}/openai/v1/chat/completions");
+    let expected = expected_authorization(sent, &url, keys);
     assert_eq!(header(&sent.head, "authorization"), expected);
     assert_eq!(header(&sent.head, "x-amz-security-token"), keys.2);
 }
@@ -171,62 +177,14 @@ fn assert_row_private(texts: &[String], sent: &[Request], row: (&str, &str, &str
     );
 }
 
-// The real stream handoff for one row: only the provider deployment may hold its keys, as typed secrets.
-async fn assert_handoff_private(state: &ServerState, index: usize, row: (&str, &str, &str, &str)) {
-    let (group, access, secret, token) = row;
-    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    let mut kwargs = named_request(group);
-    kwargs.extend(catalog.models[index].litellm_params.clone());
-    kwargs.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(index)));
-    let startup = &state.executor.deployments[index];
-    let calls = attempt_calls(&target(state).picker, startup, &kwargs)
-        .await
-        .unwrap();
-    let mut deployment = startup.clone();
-    calls.apply_bedrock_key(&mut deployment);
-    let route = StreamRoute {
-        usage: StreamUsage::Chat,
-        runtimes: calls.runtimes(None),
-        aws_keys: calls.bedrock_keys.as_ref(),
-    };
-    let Ok(provider) = Provider::from_deployment(&deployment, route.runtimes.azure) else {
-        panic!("the row is a Bedrock deployment");
-    };
-    let body = br#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
-    let client = ChatRequest::parse(body).unwrap();
-    let (inputs, chat) = provider_handoff(&deployment, &client, route, &provider);
-    // only a self-hosted text stream names its route, so a Bedrock text stream hands over the same request
-    let text_route = StreamRoute {
-        usage: StreamUsage::Text,
-        ..route
-    };
-    let (_, text) = provider_handoff(&deployment, &client, text_route, &provider);
-    assert!(!text.passthrough.contains_key(TEXT_COMPLETION_ROUTE));
-    for name in [
-        "aws_access_key_id",
-        "aws_secret_access_key",
-        "aws_session_token",
-    ] {
-        assert!(!chat.passthrough.contains_key(name), "{name}");
+// The handoff lines logged so far; each names the parameters handed over, and none is an AWS key.
+fn handoff_count(logs: &str) -> usize {
+    let lines: Vec<&str> = logs.lines().filter(|line| line.contains(HANDOFF)).collect();
+    for line in &lines {
+        let (_, params) = line.split_once("params=").unwrap();
+        assert!(!params.contains("aws_"), "{line}");
     }
-    let exposed = [serde_json::to_string(&chat).unwrap(), format!("{inputs:?}")];
-    for (_, any_access, any_secret, any_token) in ROWS {
-        for text in &exposed {
-            assert!(
-                !text.contains(any_access)
-                    && !text.contains(any_secret)
-                    && !text.contains(any_token),
-                "{text}"
-            );
-        }
-    }
-    let keys = inputs
-        .aws_environment
-        .and_then(|read| read.attempt_keys)
-        .unwrap();
-    assert_eq!(keys.access_key_id.unwrap().expose_secret(), access);
-    assert_eq!(keys.secret_access_key.unwrap().expose_secret(), secret);
-    assert_eq!(keys.session_token.unwrap().expose_secret(), token);
+    lines.len()
 }
 
 #[tokio::test]
@@ -275,11 +233,13 @@ async fn converse_stream_signs_with_caller_keys() {
         "{\"message\":\"rejected\"}",
     );
     let upstream = serve_each(vec![answer]).unwrap();
-    let rows = shared_id_rows(upstream.address).replace("chat_completions/test", "converse/test");
+    let address = upstream.address;
+    let rows = shared_id_rows(address).replace("chat_completions/test", "converse/test");
     let state = state_from(&rows, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let mut request = caller_request(("caller-access", "caller-secret", "caller-token"));
+    let keys = ("caller-access", "caller-secret", "caller-token");
+    let mut request = caller_request(keys);
     request.insert("stream".to_owned(), Json::Bool(true));
     // the 400 ends the stream; only the signed request matters here
     let _rejected = router.acompletion(request, None, None).await;
@@ -288,16 +248,10 @@ async fn converse_stream_signs_with_caller_keys() {
         panic!("one attempt reached the provider");
     };
     assert_eq!(only.line, "POST /model/test/converse-stream HTTP/1.1");
-    let authorization = header(&only.head, "authorization");
-    assert!(
-        authorization.contains("Credential=caller-access/"),
-        "{authorization}"
-    );
-    assert_eq!(header(&only.head, "x-amz-security-token"), "caller-token");
-    assert!(
-        !only.head.contains("second-"),
-        "the startup row signed the Converse stream"
-    );
+    let url = format!("http://{address}/model/test/converse-stream");
+    let expected = expected_authorization(only, &url, keys);
+    assert_eq!(header(&only.head, "authorization"), expected);
+    assert_eq!(header(&only.head, "x-amz-security-token"), keys.2);
 }
 
 #[tokio::test]
@@ -309,15 +263,14 @@ async fn keeps_credentials_private() {
     let router = router_completion(&state).unwrap().completion;
     let (logs, _guard) = capture_logs(Level::DEBUG);
     let [first_row, second_row] = ROWS;
-    let logged = vec![
-        logged_attempt(&router, first_row.0).await,
-        logged_attempt(&router, second_row.0).await,
-    ];
+    let first = logged_attempt(&router, first_row.0).await;
+    assert_eq!(handoff_count(&logs.contents()), 1);
+    let second = logged_attempt(&router, second_row.0).await;
+    let captured = logs.contents();
+    assert_eq!(handoff_count(&captured), 2);
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.len(), 2);
-    let texts = exposed_texts(logged, logs.contents(), &sent);
+    let texts = exposed_texts(vec![first, second], captured, &sent);
     assert_row_private(&texts, &sent, first_row);
     assert_row_private(&texts, &sent, second_row);
-    assert_handoff_private(&state, 0, first_row).await;
-    assert_handoff_private(&state, 1, second_row).await;
 }

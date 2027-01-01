@@ -82,7 +82,7 @@ fn attempt_environment(keys: Option<&AttemptKeys>) -> Option<AwsEnvironment> {
 }
 
 // What a stream hands its provider: the call's deployment, which alone carries the attempt's keys, and the merged request
-pub(crate) fn provider_handoff(
+fn provider_handoff(
     deployment: &ChatDeployment,
     request: &ChatRequest,
     route: StreamRoute<'_>,
@@ -96,6 +96,9 @@ pub(crate) fn provider_handoff(
         chat.passthrough
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
     }
+    // names only, since a passthrough value can be a caller's secret
+    let params: Vec<&str> = chat.passthrough.keys().map(String::as_str).collect();
+    tracing::debug!(?params, "stream handed to its provider");
     (inputs, chat)
 }
 
