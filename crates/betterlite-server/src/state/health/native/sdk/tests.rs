@@ -104,3 +104,39 @@ async fn azure_batch_probe_reports_the_transport_limitation() {
             .contains("batch listing provider azure is unavailable")
     );
 }
+
+#[tokio::test]
+async fn batch_probe_preserves_provider_options_without_a_router() {
+    use crate::api::batch_list_route::list_provider;
+    use betterlite_core::api::batch_provider_list::BatchListTimeoutValue;
+    let call = ProbeCall {
+        parameters: serde_json::from_str(
+            r#"{
+            "custom_llm_provider":"openai","model":"test","timeout":"bad",
+            "request_timeout":12,"max_retries":0,"limit":5,"organization":"test-org",
+            "vertex_credentials":{"client_email":"test@example.com"}
+        }"#,
+        )
+        .unwrap(),
+        api_key: None,
+        logging: None,
+    };
+    let request = super::provider_request(call).unwrap();
+    assert!(
+        matches!(request.timeout, Some(BatchListTimeoutValue::Text(ref value)) if value == "bad")
+    );
+    assert_eq!(request.request_timeout, Some(12.0_f64));
+    assert_eq!(request.max_retries, Some(0));
+    assert_eq!(request.limit, Some(5));
+    assert_eq!(request.organization.as_deref(), Some("test-org"));
+    assert!(request.vertex_credentials.is_some());
+    assert!(request.alist_batches);
+    let server = state_for(&empty_config());
+    let result = list_provider(&server, request).await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("timeout is not a number")
+    );
+}

@@ -1,17 +1,11 @@
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
-use axum::body::{Body, to_bytes};
-use axum::extract::State;
-use axum::http::Request;
-use axum::response::Response;
-use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::batch_provider_list::BatchProviderListInput;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_error::parse::extract_facts;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
-use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_wrapper::error::field_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -25,10 +19,9 @@ use betterlite_server_ops::health_native_backend::seams::{
     TranscriptionProbeCall, VideoGenerationProbeCall,
 };
 use secrecy::{ExposeSecret as _, SecretString};
-use url::form_urlencoded::Serializer;
 
 use super::{Unavailable, json_reply, reply, status_failure, unclassified};
-use crate::api::batch_list_route::{BatchListRouteState, list};
+use crate::api::batch_list_route::{list_provider, transport::failure_status};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::state::ServerState;
 
@@ -169,53 +162,43 @@ impl EvaluationProbeCall for SdkProbes {
 impl BatchProbeCall for SdkProbes {
     async fn list_batches(&self, call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
         let request = provider_request(call)?;
-        let state = State(Arc::new(BatchListRouteState::new(&self.server()?)));
-        // A request without an AuthContext bypasses the managed page and team credentials.
-        batch_reply(Box::pin(list(state, request)).await).await
+        let server = self.server()?;
+        Box::pin(list_provider(&server, request))
+            .await
+            .map_err(|error| status_failure(failure_status(&error).as_u16(), error))?;
+        Ok(HealthProbeReply::default())
     }
 }
 
-fn provider_request(mut call: ProbeCall) -> Result<Request<Body>, HealthProbeError> {
-    let fields = &mut call.parameters;
-    let provider = text(fields, "custom_llm_provider")
+fn provider_request(call: ProbeCall) -> Result<BatchProviderListInput, HealthProbeError> {
+    let mut fields = call.parameters;
+    let provider = fields
+        .shift_remove("custom_llm_provider")
         .ok_or_else(|| unclassified(field_error("custom_llm_provider", "a batch provider")))?;
-    let mut query = Serializer::new(String::new());
-    query.append_pair("provider", provider);
-    if let Some(after) = text(fields, "after") {
-        query.append_pair("after", after);
-    }
-    if let Some(Json::Number(limit)) = fields.get("limit") {
-        query.append_pair("limit", &limit.to_string());
-    }
-    let uri = format!("/v1/batches?{}", query.finish());
-    let forwarded = [
+    let options = [
+        "after",
+        "limit",
         "api_base",
+        "api_version",
         "organization",
+        "timeout",
+        "request_timeout",
+        "max_retries",
         "vertex_project",
         "vertex_location",
         "vertex_credentials",
+        "azure_ad_token",
+        "tenant_id",
+        "client_id",
+        "client_secret",
+        "azure_scope",
+        "azure_username",
+        "azure_password",
     ];
-    fields.retain(|name, _| forwarded.contains(&name.as_str()));
-    set_key(fields, call.api_key.as_ref());
-    let body = serde_json::to_vec(fields).map_err(unclassified)?;
-    Request::get(uri)
-        .body(Body::from(body))
-        .map_err(unclassified)
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct BatchFailure(String);
-
-async fn batch_reply(response: Response) -> Result<HealthProbeReply, HealthProbeError> {
-    let status = response.status();
-    if status.is_success() {
-        return Ok(HealthProbeReply::default());
-    }
-    let body = to_bytes(response.into_body(), ApiLimits::default().max_json_bytes).await;
-    let facts = extract_facts(body.as_deref().unwrap_or_default(), Some(status.as_u16()));
-    let message = facts
-        .message
-        .unwrap_or_else(|| format!("batch listing failed ({status})"));
-    Err(status_failure(status.as_u16(), BatchFailure(message)))
+    fields.retain(|name, _| options.contains(&name.as_str()));
+    fields.insert("provider".to_owned(), provider);
+    let mut request: BatchProviderListInput = transcode(&fields).map_err(unclassified)?;
+    request.alist_batches = true;
+    request.api_key = call.api_key;
+    Ok(request)
 }
