@@ -2,7 +2,7 @@ use betterlite_bedrock::aws_endpoints::live_reads::{AttemptKeys, AwsEnvironment}
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::collections::VecDeque;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -38,7 +38,7 @@ use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::legacy_providers::handler;
 use crate::server::chat_setup::provider_call::{
-    CallError, Runtimes, chat_error, posted_error, vertex_operation,
+    CallAttempt, CallError, Runtimes, chat_error, posted_error, vertex_operation,
 };
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
@@ -63,10 +63,8 @@ pub(crate) enum StreamUsage {
 pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
     pub(crate) runtimes: Runtimes<'runtime>,
-    // the selected Bedrock attempt's keys, which reach the signer on the call's deployment and never in the request
-    pub(crate) aws_keys: Option<&'runtime AttemptKeys>,
-    // where a caller asked to see each merged request this route hands its provider
-    pub(crate) handoff: Option<&'runtime Mutex<Vec<ChatRequest>>>,
+    // the router attempt a chat stream serves; the text routes pin none
+    pub(crate) attempt: Option<&'runtime CallAttempt>,
 }
 
 // the credentials stage keeps these keys and fills every live read around them
@@ -91,7 +89,11 @@ fn provider_handoff(
     provider: &Provider,
 ) -> (Deployment, ChatRequest) {
     let mut inputs = route.runtimes.inputs(deployment);
-    inputs.aws_environment = attempt_environment(route.aws_keys);
+    let attempt = route.attempt;
+    let keys = attempt
+        .and_then(|kept| kept.bedrock.as_ref())
+        .map(|(_, signing)| signing);
+    inputs.aws_environment = attempt_environment(keys);
     let mut chat = merged_request(deployment, request);
     // atext_completion names its route, which native Lemonade's text_completion flag reads
     if matches!(route.usage, StreamUsage::Text) && matches!(provider, Provider::SelfHosted(_)) {
@@ -100,7 +102,7 @@ fn provider_handoff(
     }
     // names only, since a passthrough value can be a caller's secret
     tracing::debug!(params = ?chat.passthrough.keys().collect::<Vec<_>>(), "stream handed to its provider");
-    if let Some(handed) = route.handoff {
+    if let Some(handed) = attempt.and_then(|kept| kept.handoff.as_ref()) {
         handed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -225,7 +227,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:system_messages_first(&calls.state.shared.config_sync.runtime_overrides,calls.state.config.sections.openai_chat_content.openai_system_messages_first)},aws_keys:None,handoff:None};
+    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:system_messages_first(&calls.state.shared.config_sync.runtime_overrides,calls.state.config.sections.openai_chat_content.openai_system_messages_first)},attempt:None};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await

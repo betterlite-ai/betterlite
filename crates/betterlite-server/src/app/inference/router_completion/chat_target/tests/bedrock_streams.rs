@@ -197,13 +197,13 @@ fn handoff_count(logs: &str) -> usize {
     lines.len()
 }
 
-// The router whose chat calls keep each merged request a stream hands its provider.
+// Bedrock preparation can strip a leaked credential before the upstream body shows it, so the test reads each request at handoff.
 fn recording_router(
     state: &Arc<ServerState>,
     handed: &Arc<Mutex<Vec<ChatRequest>>>,
 ) -> RouterCompletion {
     let mut calls = ChatCalls::new(&state.config, Arc::clone(&state.executor), state).unwrap();
-    calls.handoff = Some(Arc::clone(handed));
+    calls.attempt.handoff = Some(Arc::clone(handed));
     let mut chat = target(state);
     chat.picker.client = Arc::new(Client::over_calls(state, Arc::new(calls)));
     let leg: Arc<dyn CallTarget> = Arc::new(chat);
@@ -214,18 +214,18 @@ fn recording_router(
         .completion
 }
 
-// Each merged request handed over in full, after checking no AWS key rode in its passthrough.
 fn handed_texts(handed: &Mutex<Vec<ChatRequest>>) -> Vec<String> {
-    let requests = handed.lock().unwrap().clone();
+    let requests = handed.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    let mut texts = Vec::new();
-    for request in &requests {
-        for name in AWS_KEYS {
-            assert!(!request.passthrough.contains_key(name), "{name}");
-        }
-        texts.push(serde_json::to_string(request).unwrap());
-    }
-    texts
+    requests
+        .iter()
+        .map(|request| {
+            for name in AWS_KEYS {
+                assert!(!request.passthrough.contains_key(name), "{name}");
+            }
+            serde_json::to_string(request).unwrap()
+        })
+        .collect()
 }
 
 #[tokio::test]

@@ -246,8 +246,7 @@ fn bare_route(usage: StreamUsage, azure: &Arc<Composition>) -> StreamRoute<'_> {
             legacy: None,
             system_messages_first: false,
         },
-        aws_keys: None,
-        handoff: None,
+        attempt: None,
     }
 }
 

@@ -667,7 +667,11 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
     assert_eq!(identity(&runtime.ids, Some("shared")), Some(0_usize));
-    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    let position = identity(
+        &runtime.ids,
+        calls.attempt.bedrock.as_ref().map(|(key, _)| key.as_str()),
+    )
+    .unwrap();
     assert_eq!(position, index);
     let settings = &runtime.settings.deployments[position];
     assert_eq!(settings.region_name.as_deref(), Some(region));
@@ -751,7 +755,11 @@ async fn live_bedrock_row_cannot_inherit_the_startup_aws_credentials() {
         .await
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
-    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    let position = identity(
+        &runtime.ids,
+        calls.attempt.bedrock.as_ref().map(|(key, _)| key.as_str()),
+    )
+    .unwrap();
     assert!(runtime.settings.deployments[0].access_key_id.is_some());
     let resolved = &runtime.settings.deployments[position];
     assert!(resolved.access_key_id.is_none());
@@ -824,7 +832,11 @@ async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
         .await
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
-    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    let position = identity(
+        &runtime.ids,
+        calls.attempt.bedrock.as_ref().map(|(key, _)| key.as_str()),
+    )
+    .unwrap();
     assert_eq!(
         runtime.settings.deployments[position]
             .region_name

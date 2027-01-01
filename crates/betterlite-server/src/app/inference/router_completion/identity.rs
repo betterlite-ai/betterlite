@@ -37,6 +37,7 @@ use super::chat_target::ChatTarget;
 use crate::proxy_router::handle::chat_params;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
+use crate::server::chat_setup::provider_call::CallAttempt;
 
 #[derive(Clone, Copy)]
 pub(super) struct StartupRow {
@@ -261,7 +262,7 @@ fn isolated(
     legacy: Option<LegacyProviders>,
     bedrock: Option<(String, AttemptKeys)>,
 ) -> ChatCalls {
-    let (bedrock_key, bedrock_keys) = bedrock.unzip();
+    let handoff = shared.attempt.handoff.clone();
     let source = &shared.executor;
     let rng = &source.random;
     let random = rng.lock().unwrap_or_else(PoisonError::into_inner).fork();
@@ -286,9 +287,7 @@ fn isolated(
         counter: Arc::clone(&shared.counter),
         anthropic: Arc::clone(&shared.anthropic),
         owns_bedrock: shared.owns_bedrock,
-        bedrock_key,
-        bedrock_keys,
-        handoff: shared.handoff.clone(),
+        attempt: CallAttempt { bedrock, handoff },
         regional: Arc::clone(&shared.regional),
         self_hosted: Arc::clone(&shared.self_hosted),
         subscription: Arc::clone(&shared.subscription),
