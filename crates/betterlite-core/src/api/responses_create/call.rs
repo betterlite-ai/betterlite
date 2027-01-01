@@ -15,7 +15,8 @@ use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::Number;
-#[derive(Clone, Debug, Deserialize)]
+use std::fmt;
+#[derive(Clone, Deserialize)]
 pub struct ResponsesCreateCall {
     pub model: String,
     pub input: ResponsesInput,
@@ -53,6 +54,21 @@ pub struct ResponsesCreateCall {
     pub shared_session: Option<SharedSession>,
     #[serde(default)]
     pub kwargs: ParameterMap,
+}
+// A client's extra_headers and kwargs can carry credentials, so Debug shows names only
+impl fmt::Debug for ResponsesCreateCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers = self
+            .extra_headers
+            .as_ref()
+            .map(|names| names.keys().collect::<Vec<_>>());
+        f.debug_struct("ResponsesCreateCall")
+            .field("model", &self.model)
+            .field("custom_llm_provider", &self.custom_llm_provider)
+            .field("extra_headers", &headers)
+            .field("kwargs", &self.kwargs.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
 }
 #[must_use]
 pub fn resolution_params(call: &ResponsesCreateCall) -> CallParams {
