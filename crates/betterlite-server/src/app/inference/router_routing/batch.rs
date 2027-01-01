@@ -113,7 +113,7 @@ impl RouterBatch {
                     BatchAnswer::Answer(completion_outcome(answered, &self.tasks, &self.redactor)?)
                 }
                 Err(error) => BatchAnswer::Failed(
-                    failed_item(&error)
+                    failed_item(&error, &self.redactor)
                         .map_err(|source| class_failure(&plain_error(&source.to_string())))?,
                 ),
             };

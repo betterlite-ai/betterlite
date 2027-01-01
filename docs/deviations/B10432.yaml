@@ -15,7 +15,7 @@ deviations:
   - what: Failed batch items use the same header projection as successful responses. It excludes Set-Cookie and prefixes provider headers with llm_provider-.
     why: Copying every upstream header into the list would expose the provider's session cookies to the caller.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2724
-  - what: Failed batch items redact string values in the provider's error body and the exception fields derived from it.
+  - what: Failed batch items redact every string in the item's body, param, type and code. The same fields of a direct call's error stay as the provider sent them.
     why: A provider can echo the deployment's API key in an error. Returning the raw text would disclose that key to the caller.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2724
 kept_bugs:

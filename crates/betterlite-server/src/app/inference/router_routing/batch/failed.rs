@@ -10,6 +10,7 @@ use betterlite_models::call_helpers::headers::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use betterlite_router::router_core::no_deployment::NoDeploymentType;
 use betterlite_sdk::router_completion::types::RouterError;
 use serde::Serialize;
@@ -40,7 +41,7 @@ struct FailedItem<'error> {
     timeout: Option<&'error Json>,
 }
 
-// The SDK redacts the provider body before the router sees it. Some classes keep only type, param and code.
+// Some classes keep only type, param and code of the provider's body.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ItemBody<'error> {
@@ -79,7 +80,10 @@ struct CooledItem<'error> {
     kind: &'error str,
 }
 
-pub(super) fn failed_item(error: &RouterError) -> Result<JsonMap, serde_json::Error> {
+pub(super) fn failed_item(
+    error: &RouterError,
+    redactor: &Redactor,
+) -> Result<JsonMap, serde_json::Error> {
     if let Some(facts) = &error.no_deployment {
         let item = CooledItem {
             cooldown_time: facts.cooldown_time,
@@ -114,13 +118,14 @@ pub(super) fn failed_item(error: &RouterError) -> Result<JsonMap, serde_json::Er
             .map(|headers| process_response_headers(HeaderSource::Upstream(&headers.0))),
         timeout: error.timeout.as_deref(),
     };
-    item_fields(item, metadata.param, metadata.error_type)
+    item_fields(item, metadata.param, metadata.error_type, redactor)
 }
 
 fn item_fields(
     item: FailedItem<'_>,
     param: WireField,
     error_type: WireField,
+    redactor: &Redactor,
 ) -> Result<JsonMap, serde_json::Error> {
     let mut fields: JsonMap = serde_json::from_value(serde_json::to_value(item)?)?;
     for (name, field) in [("param", param), ("type", error_type)] {
@@ -132,7 +137,30 @@ fn item_fields(
         };
         fields.insert(name.to_owned(), value);
     }
+    // a provider can echo the deployment's key in its error, so the caller never sees these raw
+    for name in ["body", "param", "type", "code"] {
+        if let Some(value) = fields.get_mut(name) {
+            redact_value(value, redactor);
+        }
+    }
     Ok(fields)
+}
+
+fn redact_value(value: &mut JsonValue, redactor: &Redactor) {
+    match value {
+        JsonValue::String(text) => *text = redactor.redact_string(text),
+        JsonValue::Array(items) => {
+            for item in items {
+                redact_value(item, redactor);
+            }
+        }
+        JsonValue::Object(fields) => {
+            for field in fields.values_mut() {
+                redact_value(field, redactor);
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
+    }
 }
 
 fn class_fields(class: &ErrorClass, message: String) -> Option<ClassFields<'_>> {

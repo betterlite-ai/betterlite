@@ -17,6 +17,7 @@ use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
@@ -350,8 +351,8 @@ const INVALID: &str = r#"{"error":{"message":"bad temperature","type":"invalid_r
 )]
 #[case::echoed_deployment_key(
     "400 Bad Request",
-    &format!(r#"{{"error":{{"message":"invalid {DEPLOYMENT_KEY}","param":"{DEPLOYMENT_KEY}","details":[{{"value":"{DEPLOYMENT_KEY}"}},42]}}}}"#),
-    r#"{"body":{"message":"invalid REDACTED","param":"REDACTED","details":[{"value":"REDACTED"},42]},"param":"REDACTED"}"#
+    &format!(r#"{{"error":{{"message":"invalid {DEPLOYMENT_KEY}","type":"{DEPLOYMENT_KEY}","param":"{DEPLOYMENT_KEY}","code":"{DEPLOYMENT_KEY}","details":[{{"value":"{DEPLOYMENT_KEY}"}},42]}}}}"#),
+    r#"{"body":{"message":"invalid REDACTED","type":"REDACTED","param":"REDACTED","code":"REDACTED","details":[{"value":"REDACTED"},42]},"type":"REDACTED","param":"REDACTED","code":"REDACTED"}"#
 )]
 #[case::plain_text_key(
     "400 Bad Request",
@@ -440,7 +441,8 @@ fn a_failed_item_names_the_deployment_and_leaves_out_the_attributes_it_never_set
     let mut error = RouterError::from(plain_error("boom"));
     error.failed_deployment_id = Some("dep-1".to_owned());
     error.timeout = Some(Box::new(serde_json::from_str::<Json>("6000.0").unwrap()));
-    let item = failed_item(&error).unwrap();
+    let redactor = Redactor::new(16).unwrap();
+    let item = failed_item(&error, &redactor).unwrap();
     assert_eq!(
         item.get("failed_deployment_id"),
         Some(&JsonValue::from("dep-1"))
@@ -452,7 +454,7 @@ fn a_failed_item_names_the_deployment_and_leaves_out_the_attributes_it_never_set
     assert!(!item.contains_key("param"));
     assert!(!item.contains_key("request_id"));
     // a call that never set them leaves both attributes out of vars()
-    let bare = failed_item(&RouterError::from(plain_error("boom"))).unwrap();
+    let bare = failed_item(&RouterError::from(plain_error("boom")), &redactor).unwrap();
     assert!(!bare.contains_key("timeout"), "{bare:?}");
     assert!(!bare.contains_key("failed_deployment_id"), "{bare:?}");
 }

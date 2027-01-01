@@ -104,7 +104,7 @@ pub fn into_call_error(
     let response = provider_response(error);
     // only an openai SDK error holds the answer's body and text; other families raise without them
     let sdk_response = response.filter(|_| is_openai_family(provider));
-    let answered = sdk_response.map(|answer| redacted_answer(&answer.body, redactor));
+    let answered = sdk_response.map(|answer| answer_body(&answer.body));
     let (sent, body) = answered.map_or((None, None), |(sent, body)| (Some(sent), body));
     let raw = RawException {
         model: model.to_owned(),
@@ -125,38 +125,6 @@ pub fn into_call_error(
         response.map(|answer| Box::new(ResponseHeaders::from(&answer.headers)));
     call_error.sent_body = sent.map(Box::new);
     call_error
-}
-
-fn redacted_answer(bytes: &[u8], redactor: &Redactor) -> (Json, Option<RawExceptionBody>) {
-    let (mut sent, mut body) = answer_body(bytes);
-    redact_body(&mut sent, redactor);
-    // The exception also exposes these fields outside the provider body.
-    if let Some(fields) = &mut body {
-        for text in [&mut fields.kind, &mut fields.param, &mut fields.code]
-            .into_iter()
-            .flatten()
-        {
-            *text = redactor.redact_string(text);
-        }
-    }
-    (sent, body)
-}
-
-fn redact_body(value: &mut Json, redactor: &Redactor) {
-    match value {
-        Json::Text(text) => *text = redactor.redact_string(text),
-        Json::List(items) => {
-            for item in items {
-                redact_body(item, redactor);
-            }
-        }
-        Json::Object(fields) => {
-            for field in fields.values_mut() {
-                redact_body(field, redactor);
-            }
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) => {}
-    }
 }
 
 // openai's _make_status_error body as sent, and the type, param and code openai.APIError reads off it without its message
