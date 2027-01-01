@@ -25,6 +25,8 @@ pub(crate) fn loaded_state(config: &Config, variables: &BTreeMap<String, String>
         variables.clone(),
     )
     .unwrap();
+    // start seeds the live map an attempt reads from the same variables the executor sees
+    *memory.live_secrets.environment.try_lock().unwrap() = variables.clone();
     let state = ServerState::new(config, Arc::new(executor), Arc::new(memory));
     assert!(state.token_limits.is_some(), "the routing runtime builds");
     state
