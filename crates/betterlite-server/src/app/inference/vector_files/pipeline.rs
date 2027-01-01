@@ -66,12 +66,13 @@ impl VectorFileProcessor {
         }
     }
 
-    // common_processing_pre_call_logic; from here self.data is the step's output, also when the step refuses
-    async fn prepared(
+    async fn attempt(
         &self,
         call: &VectorFileCall<'_>,
         held: &mut JsonMap,
-    ) -> Result<LoggingState, LlmApiFailure> {
+    ) -> Result<VectorFileReply, LlmApiFailure> {
+        let route_type = <&'static str>::from(call.route_type);
+        let steps = self.steps(route_type)?;
         let input = PreCallInput {
             data: take(held),
             request: call.request,
@@ -81,31 +82,19 @@ impl VectorFileProcessor {
             model: call.model,
             skip_guardrails: false,
         };
-        let output = self.pre_call.pre_call(input).await.map_err(|error| {
-            *held = error.data;
-            LlmApiFailure::from(error.failure)
-        })?;
-        let PreCallOutput { data, logging } = output;
-        *held = data;
-        Ok(logging)
-    }
-
-    async fn attempt(
-        &self,
-        call: &VectorFileCall<'_>,
-        held: &mut JsonMap,
-    ) -> Result<VectorFileReply, LlmApiFailure> {
-        let route_type = <&'static str>::from(call.route_type);
-        let route = route_type.parse::<FileRoute>().map_err(|_error| {
-            LlmApiFailure::from(Raised {
-                status: None,
-                message: format!("{route_type} is not a vector store file call"),
-            })
-        })?;
-        let logging = Box::pin(self.prepared(call, held)).await?;
+        // common_processing_pre_call_logic; from here self.data is the step's output, also when the step refuses
+        let logging = match Box::pin(self.pre_call.pre_call(input)).await {
+            Ok(PreCallOutput { data, logging }) => {
+                *held = data;
+                logging
+            }
+            Err(error) => {
+                *held = error.data;
+                return Err(LlmApiFailure::from(error.failure));
+            }
+        };
         let call_id = logging.litellm_call_id.clone();
         let lent = Arc::new(Mutex::new(logging));
-        let steps = self.steps(route_type, route);
         let outcome = Box::pin(self.call_steps(&steps, call, held, &lent)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
@@ -145,7 +134,13 @@ impl VectorFileProcessor {
     }
 
     // route_request for this call; built per call, since MessagesDispatch takes only the data and the route rides in the dispatch
-    fn steps(&self, route_type: &'static str, route: FileRoute) -> MessagesCallSteps {
+    fn steps(&self, route_type: &'static str) -> Result<MessagesCallSteps, LlmApiFailure> {
+        let route = route_type.parse::<FileRoute>().map_err(|_error| {
+            LlmApiFailure::from(Raised {
+                status: None,
+                message: format!("{route_type} is not a vector store file call"),
+            })
+        })?;
         let shared = &self.state.shared;
         // LiteLLM's llm_router is None until a router is installed
         let routing = shared
@@ -153,19 +148,17 @@ impl VectorFileProcessor {
             .current()
             .is_some()
             .then(|| calls_routing(route_type, Arc::clone(&shared.router), &self.router_calls));
-        MessagesCallSteps::new(
-            route_type,
-            MessagesCallParts {
-                dispatch: Arc::new(VectorFileDirect {
-                    route,
-                    calls: Arc::clone(&self.calls),
-                }),
-                routing,
-                read_through: None,
-                mock: self.mock,
-                user_model: self.user_model.clone(),
-            },
-        )
+        let parts = MessagesCallParts {
+            dispatch: Arc::new(VectorFileDirect {
+                route,
+                calls: Arc::clone(&self.calls),
+            }),
+            routing,
+            read_through: None,
+            mock: self.mock,
+            user_model: self.user_model.clone(),
+        };
+        Ok(MessagesCallSteps::new(route_type, parts))
     }
 
     // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
