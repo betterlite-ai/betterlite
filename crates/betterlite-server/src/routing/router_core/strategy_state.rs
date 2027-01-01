@@ -38,7 +38,7 @@ pub struct StrategyState {
     // the server's RoutingState holds the one in-flight store, which pass-through selection reads too
     pub least_busy: bool,
     // Both callback lists and later selector registrations use the same per-counter write order.
-    in_flight_writes: Arc<PendingWrites>,
+    pub in_flight_writes: Arc<PendingWrites>,
     pub latency: Option<Arc<LatencyObservations>>,
     pub switched_latency: OnceCell<Arc<LatencyObservations>>,
     // LowestTPMLoggingHandler keeps its windows in Router.cache's own map values, which the rpm check's window view already reads
