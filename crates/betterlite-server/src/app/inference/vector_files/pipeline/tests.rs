@@ -187,7 +187,9 @@ fn cli_state(
     }
     .load(source)
     .unwrap();
-    let executor = chat_executor(&config, environment, StdRng::seed_from_u64(5)).unwrap();
+    let mut executor = chat_executor(&config, environment, StdRng::seed_from_u64(5)).unwrap();
+    // Keep the usage write and the group quota read in the same UTC minute.
+    executor.clock = || 1_700_000_000;
     let mut values = shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
@@ -417,6 +419,12 @@ async fn create_without_model_reaches_the_sdk_with_the_environment_key() {
     assert_eq!(answered.body, json(OK));
     assert_eq!(header(&answered, "x-litellm-call-id"), CALL_ID);
     assert_eq!(header(&answered, "x-litellm-version"), "1.105.1");
+    assert!(!answered.headers.contains_key("x-ratelimit-limit-requests"));
+    assert!(
+        !answered
+            .headers
+            .contains_key("x-ratelimit-remaining-requests")
+    );
     assert_sent(
         &direct.finish().unwrap(),
         "POST /vector_stores/vs_a/files",
@@ -857,9 +865,9 @@ async fn a_routed_create_names_the_deployment_model_in_its_headers() {
     assert_eq!(header(&answered, "x-litellm-attempted-retries"), "0");
     assert_eq!(header(&answered, "x-litellm-attempted-fallbacks"), "0");
     // the group's rpm limit of 10 rides along with the usage this call left (router.py L11356-L11394)
+    assert_eq!(header(&answered, "x-litellm-model-group"), "vs-group");
     assert_eq!(header(&answered, "x-ratelimit-limit-requests"), "10");
-    let left = header(&answered, "x-ratelimit-remaining-requests");
-    assert!((9..=10).contains(&left.parse::<i64>().unwrap()), "{left}");
+    assert_eq!(header(&answered, "x-ratelimit-remaining-requests"), "9");
     deployed.finish().unwrap();
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
