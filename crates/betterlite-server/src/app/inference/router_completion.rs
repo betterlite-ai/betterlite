@@ -11,6 +11,7 @@ mod tool_calls;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -169,6 +170,7 @@ pub(crate) fn assemble_completion(
             failure: Arc::clone(&failure),
             input: Arc::clone(&input),
             server: Arc::downgrade(state),
+            now: SystemTime::now,
         })
     };
     assemble_with_targets(state, seam, target(Leg::Async), target(Leg::Blocking))

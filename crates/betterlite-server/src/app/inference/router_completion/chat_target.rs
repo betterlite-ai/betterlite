@@ -5,6 +5,7 @@ pub(crate) mod tests;
 
 use std::slice;
 use std::sync::{Arc, Weak};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -56,6 +57,7 @@ pub(super) struct LoggedTarget {
     pub(super) input: Arc<InputHooks>,
     // weak, since the server holds the router calls this target sits in
     pub(super) server: Weak<ServerState>,
+    pub(super) now: fn() -> SystemTime,
 }
 
 impl LoggedTarget {
@@ -73,7 +75,7 @@ impl LoggedTarget {
         };
         let own = match logging {
             Some(_) => None,
-            None => OwnAttempt::open(&self.server, &request),
+            None => OwnAttempt::open(&self.server, &request, self.now),
         };
         let live = logging.or(own.as_ref().map(|opened| &opened.handle));
         let stamped = match live {
@@ -143,6 +145,7 @@ impl CallTarget for LoggedTarget {
             failure,
             input,
             server: Weak::clone(&self.server),
+            now: self.now,
         }
         .call(request, logging)
         .await

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatResult, TextCallMode};
 use betterlite_http_fixture::reply::reply;
@@ -19,6 +19,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
+use rust_decimal::Decimal;
 
 use super::{
     ANSWER, FAILURE, Leg, answering, assert_bearer, attempt, delivery, failed_payload, installed,
@@ -26,12 +27,42 @@ use super::{
 };
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::own_call_logging::tests::{Seen, recorded};
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
-use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::app::inference::router_completion::tests::{CHUNK_JSON, install_router, state_from};
 use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
 use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
+
+#[rstest]
+#[case::plain(false)]
+#[case::buffered_stream(true)]
+#[tokio::test]
+async fn owned_attempt_reports_the_injected_end_time(#[case] stream: bool) {
+    const END: u64 = 2_000_000_000;
+    let upstream = if stream {
+        let body = format!("data: {CHUNK_JSON}\n\ndata: [DONE]\n\n");
+        let response = reply("200 OK", &[("content-type", "text/event-stream")], &body);
+        serve(response, Duration::ZERO).unwrap()
+    } else {
+        answering()
+    };
+    let state = installed(upstream.address);
+    let recorder = recorded(&state);
+    let mut chat = target(&state);
+    chat.server = Arc::downgrade(&state);
+    chat.now = || UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap();
+    let mut request = attempt(r#","model_info":{"id":"dep-one"}"#);
+    request.insert("stream".to_owned(), Json::Bool(stream));
+    chat.call(request, None).await.unwrap();
+    assert_bearer(upstream, "startup-key");
+    let events = recorder.drained(&state).await;
+    let [Seen::Success(event)] = events.as_slice() else {
+        panic!("expected one successful attempt, got {events:?}");
+    };
+    assert_eq!(event.payload.end_time, Decimal::from(END));
+}
 
 #[test]
 fn bedrock_tls_policies_have_distinct_runtime_indices_and_clients() {
