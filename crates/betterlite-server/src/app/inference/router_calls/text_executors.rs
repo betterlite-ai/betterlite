@@ -1,4 +1,3 @@
-mod stream;
 pub(super) mod tests;
 
 use std::sync::{Arc, Weak};
@@ -35,16 +34,18 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::RouterCompletion;
+use futures_util::StreamExt as _;
 use opentelemetry::Context;
 use serde_json::Number;
 
-use self::stream::TextChunks;
 use super::{CallExecutors, RouterSeam, chat_target};
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
-use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::google_sdk_call::{converted, executors::SourceStream};
 use crate::app::inference::router_completion::chat_target::ChatTarget;
+use crate::app::inference::router_routing::failure::stream_failure;
 use crate::app::inference::router_routing::single::Intake;
 use crate::state::ServerState;
+use crate::stream_chunks::StreamItem;
 
 pub(crate) const COMPLETION: &str = "atext_completion";
 pub(crate) const EMBEDDING: &str = "aembedding";
@@ -156,12 +157,25 @@ fn parameters(
     request: &GenericRequest,
     intake: Option<&Intake>,
 ) -> Result<(JsonMap, JsonMap), GenericError> {
-    let mut data = intake.map(|sent| sent.data.clone()).unwrap_or_default();
+    let controls = "api_key api_base model_info litellm_metadata num_retries router_settings_override _router_weights \
+        fallbacks context_window_fallbacks content_policy_fallbacks";
+    let secrets = "aws_access_key_id aws_secret_access_key aws_session_token aws_web_identity_token azure_ad_token client_secret azure_password";
+    let direct =
+        request.call_type == EMBEDDING && request_facts(&request.args).deployment_id.is_none();
+    let excluded = |key: &str| {
+        controls.split_whitespace().any(|name| name == key)
+            || (direct && secrets.split_whitespace().any(|name| name == key))
+    };
+    let original = intake.into_iter().flat_map(|sent| &sent.data);
+    let mut data: JsonMap = original
+        .filter(|(key, _)| !excluded(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     // Only the unchanged bound prompt needs its original token or string array restored.
     let array = data.get("prompt").filter(|value| value.is_array());
     let bound = array.map(|value| Json::Text(value.to_string()));
     for (name, value) in &request.args {
-        if (provider_option(name) || data.contains_key(name))
+        if (data.contains_key(name) || (provider_option(name) && !excluded(name)))
             && !(name == "prompt" && bound.as_ref() == Some(value))
         {
             data.insert(name.clone(), converted(value)?);
@@ -172,11 +186,6 @@ fn parameters(
         .into_iter()
         .chain(options.split_whitespace());
 
-    let controls = "api_key api_base model_info litellm_metadata num_retries router_settings_override _router_weights \
-        fallbacks context_window_fallbacks content_policy_fallbacks";
-    for name in controls.split_whitespace() {
-        data.remove(name);
-    }
     // Keep the provider name until the route applies the client's naming policy.
     let fields = provider_body(&JsonMap::new(), &data, accepted);
     Ok((fields, data))
@@ -244,11 +253,15 @@ impl TextExecutor {
         }
         self.metadata.update(Some(&mut hidden), update).await;
         if let Some(stream) = stream {
-            return Ok(GenericOutcome::Stream(Box::new(TextChunks {
-                body: stream.body,
-                hidden,
-                model,
-            })));
+            let items = stream
+                .body
+                .map(|item| {
+                    item.and_then(|chunk| Ok(StreamItem::Text(serde_json::to_string(&chunk)?)))
+                        .map_err(|error| stream_failure(error.to_string()))
+                })
+                .boxed();
+            let source = SourceStream { items, hidden };
+            return Ok(GenericOutcome::Stream(Box::new(source)));
         }
         let Some(Json::Object(mut object)) = body else {
             return Err(failed(500, "the provider response must be an object"));

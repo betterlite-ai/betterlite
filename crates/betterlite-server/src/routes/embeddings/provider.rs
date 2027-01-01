@@ -5,23 +5,19 @@ use std::sync::{Arc, PoisonError};
 
 use crate::app::inference::router_routing::single::unrouted;
 use axum::response::Response;
-use betterlite_auth::resolved_key::auth::readers::team_id;
-use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::embedding::{
     self, EmbeddingCall, EmbeddingCallInput as Input, WireResponse,
 };
 use betterlite_openai::chat::{deployment::ChatDeployment, provider_error::rendered};
 use betterlite_provider::provider::{Provider, embedding::Adapter};
-use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
 use betterlite_router::router_observations::logged::request_facts;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
 
 use super::cached::{Served, embedding_attempt, selected_input_type};
-use super::routed::{EmbeddingStep, not_found, state_for_server};
+use super::routed::{EmbeddingStep, lookup, not_found, state_for_server};
 use super::stepped::expanded;
 use super::vertex::{Selected, Settings, startup_settings};
 use super::wildcard::WildcardError;
@@ -32,7 +28,6 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::text_executors::{
     Answer, EMBEDDING, INVALID_ROW, Output, ProviderCall, failed,
 };
-use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::CallFailure;
 
@@ -121,19 +116,11 @@ impl ProviderCall<'_> {
         };
         let snapshot = router.catalog_snapshot();
         let indexes = router.indexes_snapshot();
-        let auth = self.request.caller.as_deref();
-        let authority = Authority {
-            team_id: auth.and_then(team_id),
-            proxy_admin: auth.is_some_and(auth_is_proxy_admin),
-        };
-        let lookup = LookupRequest {
-            model: facts.model_group.unwrap_or(&self.row.model_group),
-            authority,
-            specific_deployment: false,
-        };
+        let group = facts.model_group.unwrap_or(&self.row.model_group);
+        let request = lookup(group, self.request.caller.as_deref());
         let catalog = (&*router, &*snapshot, &*indexes);
         let (selected, source) =
-            registration::registered(&self.server, catalog, &lookup, id, args)?;
+            registration::registered(&self.server, catalog, &request, id, args)?;
         let (deployment, settings) =
             expanded(&self.server, &selected, &source).map_err(|error| {
                 if let WildcardError::Row(cause) = error {
@@ -150,21 +137,9 @@ impl ProviderCall<'_> {
     }
 
     fn bind(&mut self, state: &mut EmbeddingState) -> Result<Option<String>, GenericError> {
-        let mut settings = if let Some(selected) = self.settings()? {
-            selected
-        } else {
-            // A direct call must never inherit settings from a colliding startup ID.
-            let names = "model api_base api_key api_version client_id client_secret tenant_id azure_ad_token azure_scope azure_username azure_password";
-            let params = names
-                .split_whitespace()
-                .chain(AUTHENTICATION_PARAMS)
-                .filter_map(|name| self.request.args.get_key_value(name))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect();
-            reject_os_environ_references(&params)
-                .map_err(|error| failed(400, &error.to_string()))?;
-            Settings::direct(&params, &self.server.shared.environment)
-                .map_err(|_| failed(400, INVALID_ROW))?
+        let mut settings = match self.settings()? {
+            Some(selected) => selected,
+            None => Settings::direct(&self.request.args, &self.server.shared.environment)?,
         };
         state.dispatch = self.attempt_dispatch();
         let (row, data) = (&self.row, &self.data);
