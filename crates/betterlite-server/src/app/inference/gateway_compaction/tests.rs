@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::http::header::{AUTHORIZATION, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
@@ -15,6 +16,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
+use betterlite_router::compaction_executor::native_compaction_call;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -38,6 +40,7 @@ const COMPACTED: &str = r#"{"id":"msg_summary","type":"message","role":"assistan
 const CHAT_ANSWER: &str = r#"{"id":"answer","model":"gpt-4o-mini","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
 const RESPONSES_ANSWER: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o-mini","output":[],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
 const CHILD_FAILED: &str = "Native compaction child request failed (HTTP 500)";
+const CALLER_AUTH: &str = "Bearer sk-master";
 
 fn config(upstream: &str) -> String {
     format!(
@@ -58,6 +61,8 @@ fn config(upstream: &str) -> String {
 router_settings:
   routing_strategy: simple-shuffle
   num_retries: 0
+general_settings:
+  master_key: sk-master
 "
     )
 }
@@ -138,7 +143,12 @@ async fn routed(
 ) -> (StatusCode, String, Vec<Captured>) {
     let upstream = serve_each(replies).unwrap();
     let app = booted(&upstream.address.to_string()).await;
-    let response = app.oneshot(posted(path, body)).await.unwrap();
+    // the proxy has a master key, so a summary child that lost the caller's Authorization would be refused
+    let mut request = posted(path, body);
+    request
+        .headers_mut()
+        .insert(AUTHORIZATION, HeaderValue::from_static(CALLER_AUTH));
+    let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     let text = text_of(response).await;
     (status, text, upstream.finish().unwrap())
@@ -152,6 +162,12 @@ fn assert_compactor_call(compactor: &Captured) {
         compactor.line
     );
     assert!(compactor.body.contains("alpha alpha"), "{}", compactor.body);
+    let head = compactor.head.to_ascii_lowercase();
+    assert!(
+        head.contains("anthropic-beta: compact-2026-09-04"),
+        "{}",
+        compactor.head
+    );
 }
 
 fn assert_compacted_tier_call(tier: &Captured, path: &str) {
@@ -270,11 +286,50 @@ async fn plain_a_request_that_fits_reaches_the_tier_unchanged() {
     );
 }
 
+// the summary child a loopback sends: its own call to the compactor group, inside the child scope the executor opens
+#[tokio::test]
+async fn plain_a_compaction_child_reaches_the_compactor_unchanged() {
+    let answer = r#"{"id":"msg_child","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
+    let upstream = serve_each(vec![reply("200 OK", &[JSON_TYPE], answer)]).unwrap();
+    let app = booted(&upstream.address.to_string()).await;
+    let body = r#"{"model":"compactor-model","max_tokens":512,"messages":[{"role":"user","content":"summarize this"}]}"#;
+    let mut request = posted("/v1/messages", body);
+    request
+        .headers_mut()
+        .insert(AUTHORIZATION, HeaderValue::from_static(CALLER_AUTH));
+    let child = app.oneshot(request);
+    let response = native_compaction_call(Some("auto-compact"), Some("compactor-model"), child)
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = text_of(response).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let calls = upstream.finish().unwrap();
+    let [compactor] = calls.as_slice() else {
+        panic!("the child should send one compactor call");
+    };
+    assert!(
+        compactor.line.contains("/v1/messages"),
+        "{}",
+        compactor.line
+    );
+    assert!(
+        compactor.body.contains("summarize this"),
+        "{}",
+        compactor.body
+    );
+    assert!(
+        !compactor.body.contains("Summary of earlier conversation"),
+        "{}",
+        compactor.body
+    );
+}
+
 fn parts(target: bool) -> Parts {
     let mut request = Request::builder()
         .method(Method::POST)
         .uri("/v1/chat/completions")
-        .header("authorization", "Bearer parent-key")
+        .header(AUTHORIZATION, CALLER_AUTH)
         .body(Body::empty())
         .unwrap();
     if target {
