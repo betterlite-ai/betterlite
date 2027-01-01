@@ -17,6 +17,7 @@ use betterlite_core::api::speech_providers::operations::{ProviderSpeechOperation
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::reported_cost_from_headers;
@@ -33,7 +34,7 @@ use super::super::calls::{
 };
 use super::gemini::GeminiCompletions;
 use super::provider_error::{client_failure, provider_failure};
-use super::support::{Routing, build_client, call_logging, task_client};
+use super::support::{Routing, build_client, task_client};
 use super::{ProviderCall, openai};
 use crate::server::chat_setup::custom_providers;
 use crate::state::ServerState;
@@ -83,13 +84,23 @@ where
         headers: &provider.headers,
         completion: &provider.completion,
     };
-    let audio = invoke(&completions, target, request, &context, &wire).await?;
+    let leg = Leg {
+        submission: target,
+        logging: provider.logging,
+    };
+    let audio = invoke(&completions, leg, request, &context, &wire).await?;
     Ok(served(audio, deployment, eden))
+}
+
+// a submission target runs the async speech service; both write the call's own logging object
+struct Leg<'call> {
+    submission: Option<&'call str>,
+    logging: &'call Mutex<LoggingState>,
 }
 
 async fn invoke<T>(
     completions: &GeminiCompletions<'_>,
-    target: Option<&str>,
+    leg: Leg<'_>,
     request: SpeechCall,
     context: &ResolutionContext<'_>,
     transport: &T,
@@ -114,12 +125,9 @@ where
         configs: &SpeechProviderConfigs::default(),
         operations: &operations,
     };
-    let model = target.unwrap_or(&request.model);
-    let mut logging = call_logging(state, "speech", model).map_err(|error| {
-        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-    })?;
     let redactor = &state.executor.redactor;
-    if target.is_none() {
+    if leg.submission.is_none() {
+        let mut logging = leg.logging.lock().await;
         let response = dispatch.speech(&request, &mut logging, redactor).await;
         return response.map_err(failure);
     }
@@ -127,7 +135,7 @@ where
         invoker: &SpeechInvocation(&dispatch),
         resolution: context,
     };
-    let result = service.aspeech(request, &Mutex::new(logging)).await;
+    let result = service.aspeech(request, leg.logging).await;
     match result.map_err(|error| provider_failure(&error, redactor))? {
         SpeechReturn::Finished(audio) => Ok(audio),
         SpeechReturn::Coroutine(pending) => pending.await.map_err(client_failure),

@@ -21,6 +21,7 @@ use super::calls::{
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::state::ServerState;
 use betterlite_core::api::speech_call::error::SpeechCallError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::files::error::StatusError;
@@ -38,7 +39,7 @@ use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell};
 const OPENAI_MAX_RETRIES: u32 = 2;
 const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
@@ -65,6 +66,8 @@ pub(crate) struct ProviderCall<'call, Context> {
     pub(crate) completion: OnceCell<Json>,
     pub(crate) index: Option<usize>,
     pub(crate) shared_base: bool,
+    // the call's own logging object; the speech and transcription handlers write their pre-call and post-call logs on it
+    pub(crate) logging: &'call Mutex<LoggingState>,
 }
 
 impl<Context: AudioContext> ProviderCall<'_, Context> {
@@ -212,7 +215,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         let explicit = key.filter(|_| has_slug(&deployment.litellm_model, &["edenai"]));
-        transcription::transcription(server, call, deployment, explicit, &self.headers).await
+        transcription::transcription(server, call, deployment, explicit, self).await
     }
 }
 fn openai_model<'deployment>(

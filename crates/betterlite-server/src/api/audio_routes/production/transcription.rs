@@ -8,7 +8,7 @@ mod watsonx;
 mod speech_providers;
 
 use std::collections::BTreeMap;
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell};
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
@@ -46,23 +46,29 @@ use super::super::calls::{
 };
 use super::super::speech::optional_field;
 use super::super::upload::NoFiles;
+use super::ProviderCall;
 use super::openai::run_transcription;
-use super::support::{Routing, call_logging};
+use super::support::Routing;
 use crate::state::ServerState;
 
-pub(super) async fn transcription(
+pub(super) async fn transcription<Context>(
     state: &ServerState,
     call: TranscriptionCallInput<'_>,
     deployment: &ChatDeployment,
     api_key: Option<&SecretString>,
-    headers: &OnceCell<ResponseHeaders>,
-) -> Result<ServedTranscription, AudioFailure> {
+    provider: &ProviderCall<'_, Context>,
+) -> Result<ServedTranscription, AudioFailure>
+where
+    Context: Sync,
+{
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
     let mappers = SpeechProviderMappers::default();
+    let headers = &provider.headers;
     let dispatch = ServerTranscription {
         state,
         headers,
+        logging: provider.logging,
         mappers: &mappers,
         model: &deployment.litellm_model,
     };
@@ -172,6 +178,8 @@ fn request<'upload>(
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
     headers: &'deps OnceCell<ResponseHeaders>,
+    // the call's own logging object, which each provider's pre-call and post-call logs write
+    logging: &'deps Mutex<LoggingState>,
     mappers: &'deps SpeechProviderMappers,
     model: &'deps str,
 }
@@ -252,13 +260,6 @@ impl ClientSource for ServerTranscription<'_> {
     fn client(&self, _request: ClientRequest<'_>) -> Result<ProxiedClient, ClientError> {
         Ok(self.state.shared.client.clone())
     }
-}
-
-fn logging(server: &ServerTranscription<'_>, model: &str) -> Result<LoggingState, DispatchFailure> {
-    call_logging(server.state, "atranscription", model).map_err(|error| DispatchFailure::Provider {
-        status: None,
-        message: error.to_string(),
-    })
 }
 
 fn encode_failure(error: &serde_json::Error) -> AudioFailure {

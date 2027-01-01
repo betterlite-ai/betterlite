@@ -9,7 +9,7 @@ use std::str;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -28,6 +28,7 @@ use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::hosted_vllm_media::API_KEY_ENV;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
+use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_router::routing_timeouts::plan::RequestTimeouts;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
@@ -673,9 +674,17 @@ async fn speech_route_refuses_ref_audio_before_the_provider() {
 async fn leaves_ignore_startup_values() {
     let model = "hosted_vllm/whisper-1";
     let state = server_state("https://unused.test", model);
+    let logged = logging_state(
+        &state.executor.redactor,
+        "atranscription",
+        model,
+        "",
+        &IndexMap::new(),
+    );
     let server = ServerTranscription {
         headers: &OnceCell::new(),
         state: &state,
+        logging: &AsyncMutex::new(logged.unwrap()),
         mappers: &SpeechProviderMappers::default(),
         model,
     };

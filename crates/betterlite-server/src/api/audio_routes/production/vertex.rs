@@ -7,11 +7,10 @@ use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
 use betterlite_vertex::token_cache::CredentialCache;
 
 use super::ProviderCall;
-use super::support::{call_logging, pre_post_env};
+use super::support::pre_post_env;
 use super::transcription::served;
 use crate::api::audio_routes::calls::{
     AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput, TranscriptionCallInput,
-    generic_failure,
 };
 use crate::state::ServerState;
 use betterlite_provider::api::speech_http::error::SpeechError;
@@ -27,9 +26,7 @@ pub(super) async fn speech<Context>(
 where
     Context: Sync,
 {
-    let mut logging = call_logging(server, "speech", model).map_err(|error| {
-        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-    })?;
+    let mut logging = provider.logging.lock().await;
     let env = pre_post_env(server);
     let mut log = LogContext {
         state: &mut logging,

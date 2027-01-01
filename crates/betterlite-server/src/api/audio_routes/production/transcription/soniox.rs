@@ -59,7 +59,7 @@ async fn transcribe(
         limits: ApiLimits::default(),
         boundaries: || Uuid::new_v4().simple().to_string(),
     };
-    let mut logging = super::logging(server, input.model)?;
+    let mut logging = server.logging.lock().await;
     let env = pre_post_env(server.state);
     let mut log = LogContext {
         state: &mut logging,

@@ -33,7 +33,7 @@ pub(super) async fn riva(
         api_base: api_base.as_deref(),
         api_key: api_key.as_ref(),
     };
-    let mut logging = super::logging(server, input.model)?;
+    let mut logging = server.logging.lock().await;
     let env = pre_post_env(server.state);
     let mut log = LogContext {
         state: &mut logging,

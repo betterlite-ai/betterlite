@@ -15,13 +15,13 @@ use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell};
 
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -131,20 +131,6 @@ fn environment(state: &ServerState) -> BTreeMap<String, String> {
     environment
 }
 
-pub(super) fn call_logging(
-    state: &ServerState,
-    call_type: &str,
-    model: &str,
-) -> Result<LoggingState, LoggingStateError> {
-    logging::logging_state(
-        &state.executor.redactor,
-        call_type,
-        model,
-        "",
-        &IndexMap::new(),
-    )
-}
-
 pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
     PrePostEnv {
         debug: DebugSettings::default(),
@@ -207,23 +193,37 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         Context::server(&self.executor)
     }
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        let (provider, row) = self.standalone(call.model)?;
+        let logging = self.unlogged("aspeech", call.model)?;
+        let (provider, row) = self.standalone(call.model, &logging)?;
         Box::pin(provider.speech(row, call)).await
     }
     async fn transcription(
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        let (provider, row) = self.standalone(call.model)?;
+        let logging = self.unlogged("atranscription", call.model)?;
+        let (provider, row) = self.standalone(call.model, &logging)?;
         provider.transcription(row, call).await
     }
 }
 
 impl<Context: AudioContext> ProductionCalls<Context> {
-    fn standalone(
-        &self,
+    // a call without a server has no logging wiring, so its handlers write a state nothing logs
+    fn unlogged(&self, call_type: &str, model: &str) -> Result<Mutex<LoggingState>, AudioFailure> {
+        let (executor, _) = self.executor.resources();
+        let redactor = &executor.redactor;
+        logging::logging_state(redactor, call_type, model, "", &IndexMap::new())
+            .map(Mutex::new)
+            .map_err(|error| {
+                AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+            })
+    }
+
+    fn standalone<'call>(
+        &'call self,
         model: &str,
-    ) -> Result<(ProviderCall<'_, Context>, &ChatDeployment), AudioFailure> {
+        logging: &'call Mutex<LoggingState>,
+    ) -> Result<(ProviderCall<'call, Context>, &'call ChatDeployment), AudioFailure> {
         let Some((index, row)) = self.executor.bound(model) else {
             let message = format!("no model_list entry is named {model}");
             let field = Some("model".to_owned());
@@ -238,6 +238,7 @@ impl<Context: AudioContext> ProductionCalls<Context> {
             cache: &self.cache,
             headers: OnceCell::new(),
             completion: OnceCell::new(),
+            logging,
         };
         Ok((provider, row))
     }

@@ -1,6 +1,7 @@
+mod binary;
 mod tests;
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_error::error::details::ApiDetails;
@@ -12,14 +13,13 @@ use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_error::parse::extract_facts;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::status::status_error_class;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::decoder::{AudioDecodeLimits, decode_audio_duration};
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
-use betterlite_openai::speech::result::SpeechResponse;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{
     MetadataUpdate, ResponseMetadataUpdater as _, update_answer,
 };
@@ -27,15 +27,16 @@ use betterlite_sdk::call_wrapper::ports::CallTimes;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
-use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
+use self::binary::speech_outcome;
 use super::AudioExecutor;
 use super::handoff::Media;
 use crate::api::audio_routes::calls::{
     AudioFailure, ServedSpeech, ServedTranscription, generic_failure, text_field,
 };
+use crate::app::inference::attempt_logging::own_call::OwnCall;
 use crate::app::inference::google_sdk_call::converted;
 
 pub(super) enum Answer {
@@ -54,6 +55,7 @@ impl Answer {
         executor: &AudioExecutor,
         request: &GenericRequest,
         times: CallTimes,
+        own: Option<OwnCall>,
     ) -> Result<GenericOutcome, GenericError> {
         let update = MetadataUpdate {
             logging: request.logging.as_ref(),
@@ -81,13 +83,13 @@ impl Answer {
         body.insert("_hidden_params".to_owned(), Json::Object(hidden));
         let mut result = Json::Object(body);
         update_answer(&executor.metadata, &mut result, update).await;
-        if let Self::Speech(speech, _, media, _) = self {
-            let Some(slot) = media else {
-                return binary(*speech, executor.limit).await;
-            };
-            *slot.speech.lock().unwrap_or_else(PoisonError::into_inner) = Some(*speech);
-        }
-        Ok(GenericOutcome::Json(result))
+        let Self::Speech(speech, _, media, _) = self else {
+            if let Some(call) = own {
+                call.served(SuccessResult::Typed(result.clone()));
+            }
+            return Ok(GenericOutcome::Json(result));
+        };
+        speech_outcome(*speech, media, result, executor.limit, own).await
     }
 
     fn fields(&self) -> Result<(JsonObject, JsonObject), GenericError> {
@@ -148,21 +150,6 @@ fn transcript_fields(
         // Only a cache hit implies zero cost when the provider omits it.
     }
     Ok(body)
-}
-
-async fn binary(served: ServedSpeech, limit: usize) -> Result<GenericOutcome, GenericError> {
-    let response = SpeechResponse {
-        status: 200,
-        content_type: served.content_type,
-        headers: IndexMap::new(),
-        additional_headers: JsonObject::new(),
-        body: served.body,
-    };
-    let bytes = response
-        .content(limit)
-        .await
-        .map_err(|error| plain_error(&error.to_string()))?;
-    Ok(GenericOutcome::Bytes(bytes))
 }
 
 pub(super) fn failure(

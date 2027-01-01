@@ -76,7 +76,7 @@ pub(super) async fn watsonx(
         supplied: None,
         shared_session: input.shared_session,
     };
-    let mut logging = super::logging(server, input.model)?;
+    let mut logging = server.logging.lock().await;
     let env = pre_post_env(server.state);
     let mut log = LogContext {
         state: &mut logging,
