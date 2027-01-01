@@ -743,7 +743,6 @@ async fn a_configured_endpoint_reads_its_body_within_the_intake() {
         &shared.secrets,
         &shared.environment,
     )
-    .await
     .unwrap();
     let app = pass_through::mount(Router::new(), &state);
     let unending = pending::<Result<Bytes, io::Error>>();

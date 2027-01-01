@@ -1,7 +1,7 @@
-use super::{Arc, Authorized, GrantHttp, Handle, SecretString};
+use super::{Arc, Authorized, GrantHttp, SecretString};
 use crate::redis_cloud_auth::azure_runtime::ProductionClock;
 use betterlite_azure::azure_client_secret::{
-    ClientSecretInput, SecretValues, provider::ProviderCache,
+    ClientSecretInput, SecretResolver, provider::ProviderCache,
 };
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::azure_username_password::{
@@ -16,11 +16,11 @@ use betterlite_foundry::chat::sources::NoSources;
 type Token<'source> = Arc<dyn CallableTokenProvider + 'source>;
 type Source<'source> = Result<Token<'source>, SourceFailure>;
 
-impl SecretValues for Authorized {
+impl SecretResolver for Authorized {
     fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         let secrets = &self.server.shared.live_secrets.lookup;
-        let read = secrets.get_secret_str(&self.environment, reference, None);
-        Handle::current().block_on(read).ok().flatten()
+        let result = secrets.get_secret_str(&self.environment, reference, None);
+        result.ok().flatten()
     }
 }
 struct Issued(SecretString);
