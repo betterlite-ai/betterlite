@@ -706,7 +706,6 @@ async fn a_bridged_chat_stream_keeps_the_usage_frame_only_when_asked() {
     assert_eq!(kept[2], "data: [DONE]");
 }
 
-// the provider adds no usage default on either route: the chat route's include_usage comes from the pre-call step, and a completion sends the caller's own options only
 // only a self-hosted member reads the route marker, so an OpenAI text stream never carries it
 #[tokio::test]
 async fn a_text_stream_names_no_route_for_an_openai_member() {
@@ -719,6 +718,7 @@ async fn a_text_stream_names_no_route_for_an_openai_member() {
     assert!(!sent.contains(TEXT_COMPLETION_ROUTE), "{sent}");
 }
 
+// the provider adds no usage default on either route: the chat route's include_usage comes from the pre-call step, and a completion sends the caller's own options only
 #[tokio::test]
 async fn a_bridged_completion_stream_gets_no_provider_usage_default() {
     let unasked = provider_body(
