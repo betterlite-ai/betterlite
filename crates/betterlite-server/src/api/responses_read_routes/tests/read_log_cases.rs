@@ -221,10 +221,13 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     let events = seen.events();
     let order: Vec<&str> = events.iter().map(|event| event.kind).collect();
     assert_eq!(order, ["failure", "success"]);
-    for event in &events {
-        assert_eq!(event.call_id.as_deref(), Some("read-call"));
-        assert_router_metadata(&event.metadata, "dep-a", "only-group");
-    }
+    assert!(
+        events
+            .iter()
+            .all(|event| event.call_id.as_deref() == Some("read-call"))
+    );
+    assert_router_metadata(&events[0].metadata, "dep-a", "only-group");
+    assert_router_metadata(&events[1].metadata, "dep-a", "only-group");
     assert!(hooks.handed_failures().is_empty());
 }
 

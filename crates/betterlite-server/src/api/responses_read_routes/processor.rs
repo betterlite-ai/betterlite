@@ -244,8 +244,10 @@ impl ServerProcessor {
 
 // the caller's own metadata dictionary, which the logging object keeps apart from the router's litellm_metadata
 pub(super) fn caller_metadata(data: &JsonMap) -> Option<IndexMap<String, Json>> {
-    let value = data.get("metadata").filter(|found| found.is_object());
-    value.and_then(|found| converted(found).ok())
+    match data.get("metadata") {
+        Some(found) if found.is_object() => converted(found).ok(),
+        Some(_) | None => None,
+    }
 }
 
 pub(super) fn text(data: &JsonMap, name: &str) -> Option<String> {
