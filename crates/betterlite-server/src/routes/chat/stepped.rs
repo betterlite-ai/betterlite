@@ -22,9 +22,10 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::request_body_safety::scan_object;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::state::ServerState;
 
+use super::batch::{BatchStep, Batched, batch_chat};
 use super::cached::{Cached, cached_chat};
 use super::call_hooks::error::HookSetupError;
 use super::call_hooks::failure::{exception, exception_response};
@@ -60,6 +61,39 @@ pub(super) async fn stepped_chat(
         Ok(parts) => parts,
         Err(error) => return exception_response(&exception(error.to_string(), 500), None, include),
     };
+    let output = match Box::pin(stepped_pre_call(state, &request, &hooks)).await {
+        Ok(output) => output,
+        Err(response) => return *response,
+    };
+    let (call_id, attached) = hooks.attach(output);
+    let mut stepped_call = CallContext {
+        id: &call_id,
+        include_in_body: include,
+        started,
+        errors: &state.errors,
+    };
+    let batch = BatchStep {
+        request: &request,
+        failure: &failure,
+        call: &stepped_call,
+    };
+    let hooked = match Box::pin(batch_chat(batch, attached)).await {
+        Batched::Answered(response) => return *response,
+        Batched::Passed(kept) => *kept,
+    };
+    match stepped_prepared(request, hooked, failure, &mut stepped_call) {
+        Ok(prepared) => Box::pin(routed_chat(state, prepared, &stepped_call)).await,
+        Err(response) => *response,
+    }
+}
+
+// B8801's pre-call step over the request's data; a rejection is the answer
+async fn stepped_pre_call(
+    state: &ChatRouteState,
+    request: &StepRequest,
+    hooks: &RouteHooks,
+) -> Result<PreCallOutput, Box<Response>> {
+    let server = &request.server;
     let step = state
         .step
         .get_or_init(|| async { pre_call_step(server) })
@@ -73,20 +107,11 @@ pub(super) async fn stepped_chat(
         model: request.path_model.as_deref(),
         skip_guardrails: false,
     };
-    let output = match step.pre_call(input).await {
-        Ok(output) => output,
-        Err(error) => return Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
-    };
-    let (call_id, hooked) = hooks.attach(output);
-    let mut stepped_call = CallContext {
-        id: &call_id,
-        include_in_body: include,
-        started,
-        errors: &state.errors,
-    };
-    match stepped_prepared(request, hooked, failure, &mut stepped_call) {
-        Ok(prepared) => Box::pin(routed_chat(state, prepared, &stepped_call)).await,
-        Err(response) => *response,
+    match step.pre_call(input).await {
+        Ok(output) => Ok(output),
+        Err(error) => Err(Box::new(
+            Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
+        )),
     }
 }
 

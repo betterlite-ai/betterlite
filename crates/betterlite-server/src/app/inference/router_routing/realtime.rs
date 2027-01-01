@@ -15,6 +15,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use bytes::Bytes;
+use futures_util::FutureExt as _;
 use tokio::task::JoinError;
 
 use super::failure::{class_failure, generic_failure};
@@ -142,18 +143,20 @@ pub(crate) async fn send(
     let request = data.clone();
     let proxy_admin = auth_is_proxy_admin(auth);
     let shared_log = Arc::clone(&logging);
+    // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
+    let retry = move || {
+        let routed_server = Arc::clone(&server);
+        let body = request.clone();
+        let attempt_log = Arc::clone(&shared_log);
+        async move { attempt(&routed_server, route_type, &body, proxy_admin, &attempt_log).await }
+    };
     // A read-through can install the first router, so rebuild the steps on the retry.
-    let outcome = route_with_read_through(model, reader, async move || {
-        attempt(&server, route_type, &request, proxy_admin, &shared_log).await
-    })
-    .await;
-    match outcome {
-        Ok(answer) => Ok(answer),
-        Err(error) => {
-            let caught = RouteCallError { route_type, error };
-            Err(failed(state, auth, data, caught, &logging).await)
-        }
-    }
+    let error = match route_with_read_through(model, reader, retry).boxed().await {
+        Ok(answer) => return Ok(answer),
+        Err(error) => error,
+    };
+    let caught = RouteCallError { route_type, error };
+    Err(failed(state, auth, data, caught, &logging).await)
 }
 
 async fn failed(

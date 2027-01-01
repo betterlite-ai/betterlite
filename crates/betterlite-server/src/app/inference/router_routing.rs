@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod batch;
 pub mod completion;
 pub mod failure;
 pub(crate) mod realtime;
