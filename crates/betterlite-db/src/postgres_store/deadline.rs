@@ -42,11 +42,14 @@ pub fn deadline_budget(
     })
 }
 
-pub async fn within_deadline<Work: Future>(
+pub async fn within_deadline<Work>(
     operation: &'static str,
     deadline_seconds: f64,
     work: Work,
-) -> Result<Work::Output, StoreDeadlineError> {
+) -> Result<Work::Output, StoreDeadlineError>
+where
+    Work: Future,
+{
     let limit = deadline_budget(operation, deadline_seconds)?;
     timeout(limit, work)
         .await
