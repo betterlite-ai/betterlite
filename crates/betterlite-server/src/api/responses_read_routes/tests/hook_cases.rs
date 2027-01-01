@@ -1,4 +1,5 @@
 mod queued;
+mod served;
 
 use std::collections::BTreeMap;
 use std::future::{Future, pending};
@@ -37,6 +38,7 @@ use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::timeout;
 
+use self::served::{SEEDED_START, seeded_rig};
 use super::harness::{
     Answer, FakeProcessor, FakeReply, MODEL_BODY, MemoryCache, config, managed_response_id,
     master_config, memory_store, no_cache_store, provider_request, read_state, record_for,
@@ -293,7 +295,7 @@ async fn read_hooks_input_items_during_failure_answers_its_error() {
 #[case::post_call(false)]
 #[tokio::test]
 async fn read_hooks_refusals_answer_the_failure_hooks_replacement_once(#[case] during: bool) {
-    let rig = rig(FakeReply::Get, no_cache_store());
+    let rig = seeded_rig();
     if during {
         rig.test.hooks.set_during(Err(refusal()));
     } else {
@@ -312,10 +314,11 @@ async fn read_hooks_refusals_answer_the_failure_hooks_replacement_once(#[case] d
     assert_eq!(answer.header("x-read-failure").as_deref(), Some("set"));
     drain_tasks(&rig.server).await;
     assert_eq!(rig.test.hooks.calls().failures, 1);
-    // the failure hook got the read's own logging object, with the request's timing on it
+    // the failure hook got the read's own logging object, with the pre-call step's start time on it
     let handed = rig.test.hooks.failure_logging();
     assert_eq!(handed.len(), 1);
-    assert!(handed[0].details().start_time.is_some());
+    let started = JsonValue::String(String::from(SEEDED_START));
+    assert_eq!(handed[0].details().start_time, Some(started));
 }
 
 #[rstest]
@@ -732,14 +735,15 @@ async fn read_until_stalled(rig: &Rig, stall: Stall) -> StalledRead<'_> {
 
 // a client that goes away keeps an answer wrapper_async already logged, and a deferred one once the post-call hook returned Ok
 #[rstest]
-#[case::unguarded_in_post_call(false, Stall::PostCall, 1)]
-#[case::unguarded_in_headers(false, Stall::Headers, 1)]
-#[case::guarded_in_post_call(true, Stall::PostCall, 0)]
-#[case::guarded_in_headers(true, Stall::Headers, 1)]
+#[case::unguarded_in_post_call(false, Stall::PostCall, 0, 1)]
+#[case::unguarded_in_headers(false, Stall::Headers, 1, 1)]
+#[case::guarded_in_post_call(true, Stall::PostCall, 0, 0)]
+#[case::guarded_in_headers(true, Stall::Headers, 1, 1)]
 #[tokio::test]
 async fn read_hooks_a_dropped_request_still_logs_the_answer_it_was_owed(
     #[case] guarded: bool,
     #[case] stall: Stall,
+    #[case] stalled: usize,
     #[case] logged: usize,
 ) {
     let rig = rig(FakeReply::Get, no_cache_store());
@@ -747,8 +751,15 @@ async fn read_hooks_a_dropped_request_still_logs_the_answer_it_was_owed(
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&rig.server, &seen);
     let stalled_request = read_until_stalled(&rig, stall).await;
-    // the route still holds the log while its hook runs
-    assert!(seen.logged().is_empty());
+    // the log waits on the post-call hook, and once it returned Ok the log goes out while the headers callback still runs
+    timeout(Duration::from_secs(10), async {
+        while seen.logged().len() < stalled {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen.logged().len(), stalled);
     drop(stalled_request);
     drain_tasks(&rig.server).await;
     assert_eq!(seen.logged().len(), logged);
@@ -807,6 +818,9 @@ async fn read_hooks_get_headers_read_the_hooks_hidden_header_and_the_logged_depl
         answer.header("x-hooked-model-id").as_deref(),
         Some("dep-read")
     );
+    // the headers callback read the same deployment from the hidden params the client body leaves out
+    let deployment = answer.header("x-headers-model-id");
+    assert_eq!(deployment.as_deref(), Some("dep-read"));
     assert_eq!(
         answer.header("x-litellm-model-name").as_deref(),
         Some("openai/gpt-4o-mini")

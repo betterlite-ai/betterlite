@@ -206,13 +206,20 @@ async fn proxy_hooks_edit_post_call_failure_runs_the_failure_hook_once() {
     assert_eq!((calls.failures, calls.successes, calls.headers), (1, 1, 1));
 }
 
+// openai_error_param turns the text str(None) wrote back into null and keeps a named param
+#[rstest]
+#[case::written_none("None", JsonValue::Null)]
+#[case::named("prompt", JsonValue::String(String::from("prompt")))]
 #[tokio::test]
-async fn proxy_hooks_generation_post_call_proxy_exception_answers_a_null_param() {
+async fn proxy_hooks_generation_post_call_proxy_exception_answers_its_param(
+    #[case] param: &str,
+    #[case] answered: JsonValue,
+) {
     let (app, _state, test, upstream) = gateway("200 OK", ANSWER).await;
     let exception = ProxyException::new(ProxyExceptionInit {
         message: String::from("the image is blocked"),
         error_type: String::from("auth_error"),
-        param: Some(String::from("None")),
+        param: Some(param.to_owned()),
         code: ExceptionCode::Status(403),
         headers: BTreeMap::new(),
         openai_code: None,
@@ -224,7 +231,7 @@ async fn proxy_hooks_generation_post_call_proxy_exception_answers_a_null_param()
     assert_eq!(exchange.status.as_u16(), 403, "{}", exchange.body);
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(body["error"]["type"], "auth_error");
-    assert_eq!(body["error"]["param"], JsonValue::Null);
+    assert_eq!(body["error"].get("param"), Some(&answered));
     assert_eq!(body["error"]["code"], "403");
     assert_eq!(body["error"]["message"], "the image is blocked");
 }
@@ -249,6 +256,12 @@ async fn proxy_hooks_generation_keeps_the_post_call_hooks_data_for_its_headers()
     assert_eq!(applied.as_deref(), Some("image-guard"));
     // the generation handler spreads no additional_headers into its custom headers
     assert_eq!(header_of(&exchange.headers, "x-hooked-model-id"), None);
+    let deployment = header_of(&exchange.headers, "x-headers-model-id");
+    assert!(deployment.is_some());
+    assert_eq!(
+        deployment,
+        header_of(&exchange.headers, "x-litellm-model-id")
+    );
     assert!(
         !exchange.body.contains("_hidden_params"),
         "{}",
@@ -269,6 +282,13 @@ async fn proxy_hooks_edit_answers_the_hooks_hidden_header_and_guardrail_informat
     let hooked = header_of(&exchange.headers, "x-hooked-model-id");
     assert!(hooked.is_some());
     assert_eq!(hooked, header_of(&exchange.headers, "x-litellm-model-id"));
+    // the headers callback read the deployment from the hidden params the client body never carries
+    assert_eq!(header_of(&exchange.headers, "x-headers-model-id"), hooked);
+    let api_base = header_of(&exchange.headers, "x-headers-api-base");
+    assert_eq!(
+        api_base,
+        header_of(&exchange.headers, "x-litellm-model-api-base")
+    );
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(
         body["guardrail_information"][0]["guardrail_name"],

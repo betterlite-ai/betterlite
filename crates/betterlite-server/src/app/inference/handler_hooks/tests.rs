@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -295,6 +296,7 @@ pub(crate) struct PausedFailure {
     pub(crate) entered: Arc<Notify>,
     pub(crate) release: Notify,
     pub(crate) success: Notify,
+    pub(crate) failures: AtomicUsize,
 }
 
 #[async_trait]
@@ -304,6 +306,7 @@ impl CallbackLogger for PausedFailure {
     }
 
     async fn async_log_failure_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.failures.fetch_add(1, Ordering::AcqRel);
         self.entered.notify_one();
         self.release.notified().await;
         Ok(())
@@ -374,11 +377,32 @@ impl ProxyHooks for WritingHooks {
         self.inner.post_call_failure_hook(input)
     }
 
+    // a headers callback's call info, as _build_litellm_call_info reads it from the response's _hidden_params
     fn post_call_response_headers_hook<'call>(
         &'call self,
         call: HeadersCall<'call>,
     ) -> BoxFuture<'call, BTreeMap<String, String>> {
-        self.inner.post_call_response_headers_hook(call)
+        let hidden = call
+            .response
+            .get("_hidden_params")
+            .and_then(JsonValue::as_object);
+        let fields = [
+            ("model_id", "x-headers-model-id"),
+            ("api_base", "x-headers-api-base"),
+        ];
+        let deployment: Vec<(String, String)> = fields
+            .into_iter()
+            .filter_map(|(field, header)| {
+                let value = hidden?.get(field)?.as_str()?;
+                Some((header.to_owned(), value.to_owned()))
+            })
+            .collect();
+        let headers = self.inner.post_call_response_headers_hook(call);
+        Box::pin(async move {
+            let mut answered = headers.await;
+            answered.extend(deployment);
+            answered
+        })
     }
 
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {
