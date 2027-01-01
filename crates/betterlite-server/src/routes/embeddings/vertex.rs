@@ -1,5 +1,4 @@
-use std::time::Duration;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use crate::state::ServerState;
 use axum::http::HeaderMap;
@@ -263,14 +262,13 @@ impl Selected {
         auth: &'call Credentials,
     ) -> Result<Context<'call>, EmbeddingError> {
         let Self(state, server, settings) = self;
-        let chat = &server.executor;
         let client = match settings.verify {
-            Some(verify) if !chat.client.network_mock => {
+            Some(verify) if !server.executor.client.network_mock => {
                 let [disabled, enabled] = state.policies.as_ref();
                 let policy = if verify { enabled } else { disabled };
                 policy.get_or_try_init(|| pooled(server, verify)).await?
             }
-            Some(_) | None => &chat.client,
+            Some(_) | None => &server.executor.client,
         };
         Ok(Context {
             client,
