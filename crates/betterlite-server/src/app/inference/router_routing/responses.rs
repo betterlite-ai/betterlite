@@ -19,10 +19,9 @@ use crate::state::ServerState;
 type Routed = Result<MessagesOutcome, MessagesCallError>;
 
 pub(super) fn scope(call_type: &str) -> Option<AttemptScope> {
-    if call_type == CALL_TYPE {
-        return Context::current().get::<AttemptScope>().cloned();
-    }
-    None
+    (call_type == CALL_TYPE)
+        .then(|| Context::map_current(|context| context.get::<AttemptScope>().cloned()))
+        .flatten()
 }
 
 // MessagesCallSteps returns UserConfig after it checks explicit credentials and validates the request.
@@ -33,16 +32,15 @@ pub(crate) async fn user_responses(server: &Arc<ServerState>, source: &JsonMap) 
         .remove("user_config")
         .ok_or(MessagesCallError::UserConfig)?;
     let config = converted(document).map_err(|class| class_failure(&class))?;
-    let users = UserRouterSource {
+    let user = UserRouterSource {
         state: Arc::clone(server),
-    };
-    let user = users
-        .build_for_call(config)
-        .await
-        .map_err(|error| Refusal {
-            status: error.status(),
-            message: error.to_string(),
-        })?;
+    }
+    .build_for_call(config)
+    .await
+    .map_err(|error| Refusal {
+        status: error.status(),
+        message: error.to_string(),
+    })?;
     let routing = calls_routing(CALL_TYPE, user.router, &user.calls);
     routing.route_call(data, false, None).await
 }
