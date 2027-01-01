@@ -18,12 +18,14 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_router::latency_sample_math::normalized;
 use indexmap::IndexMap;
 use rust_decimal::prelude::ToPrimitive as _;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use super::served::{
     ANSWER, CHAT_PATH, DEPLOYMENT_ID, FLUSH_ROUNDS, HELLO, Served, chat_config, send, served,
 };
-use super::support::{Captured, Webhook, flush, polled, reload_threshold, route_alerts};
+use super::support::{
+    Captured, FIXTURE_WAIT, Webhook, flush, polled, reload_threshold, route_alerts,
+};
 use crate::alerting::deployment_reports::deployment_metrics::{
     DailyReportCache as _, metric_keys, metric_number,
 };
@@ -37,7 +39,7 @@ const RECORDER_NAME: &str = "ParityRecorder";
 const OUTAGE: &str =
     r#"{"error":{"message":"the provider is down","type":"server_error","code":"500"}}"#;
 // the litellm_params the router stamps on a call it sent to the fixture deployment
-const STAMPED: &str = r#"{"acompletion": true, "metadata": {"model_group": "parity-chat", "deployment": "openai/gpt-4o-mini"}, "model_info": {"id": "parity-deployment"}}"#;
+const STAMPED: &str = r#"{"acompletion": true, "metadata": {"model_group": "parity-chat", "deployment": "openai/gpt-4o-mini", "model_info": {"id": "parity-deployment"}}}"#;
 
 // registered after startup, so the one-at-a-time dispatch reaches it once the alert loggers before it returned
 #[derive(Default)]
@@ -156,8 +158,8 @@ async fn provider_failures(served: &Served, total: usize) {
     }
 }
 
-// _handle_logging_proxy_only_error: the request's own logging object logs a ProxyException 500 on the fixture deployment through the server's failure runtime
-async fn proxy_only_failure(served: &Served) {
+// _handle_logging_proxy_only_error: the request's own logging object logs a ProxyException 500 on the fixture deployment through the server's failure runtime, and the recorder's copy of it comes back under one deadline
+async fn proxy_only_failure(served: &Served, recorder: &Recorder) -> Arc<LoggerEvent> {
     let exit = FailureExit::for_server(&served.state).unwrap();
     let state = request_state(&exit, STAMPED);
     let error = ProxyHookError::Proxy(Box::new(ProxyException {
@@ -169,7 +171,12 @@ async fn proxy_only_failure(served: &Served) {
         headers: BTreeMap::new(),
         provider_specific_fields: BTreeMap::new(),
     }));
-    exit.logging(&state).async_failure_handler(&error, "").await;
+    timeout(FIXTURE_WAIT, async {
+        exit.logging(&state).async_failure_handler(&error, "").await;
+        recorded(&recorder.failures, 4_usize).await
+    })
+    .await
+    .unwrap()
 }
 
 // the one post the fifth provider 500 sent, and the record it marked
@@ -227,9 +234,11 @@ async fn the_fifth_provider_500_sends_one_minor_outage_and_a_proxy_500_never_cou
     let counted = outage_record(&served).await.unwrap();
     assert_eq!(counted.alerts, [500_i64; 4_usize]);
     assert!(!counted.minor_alert_sent);
-    proxy_only_failure(&served).await;
-    // the dispatch reached the recorder after the alert loggers, so the outage check already ran
-    let _proxy_only = recorded(&recorder.failures, 4_usize).await;
+    // the fourth provider failure reached the recorder, so the next one it holds is the proxy-only failure
+    let _fourth = recorded(&recorder.failures, 3_usize).await;
+    let proxy_only = proxy_only_failure(&served, &recorder).await;
+    // it names the fixture deployment, so only its ProxyException class keeps it out of the record
+    assert_eq!(proxy_only.payload.model_id.as_deref(), Some(DEPLOYMENT_ID));
     assert_eq!(outage_record(&served).await.unwrap(), counted);
     flush(logging).await;
     assert_eq!(alerts.count(), 0_usize);

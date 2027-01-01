@@ -23,7 +23,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use crate::proxy_logging::state::values::update_values;
 use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingUpdate};
 
-const FIXTURE_WAIT: Duration = Duration::from_secs(5_u64);
+pub(super) const FIXTURE_WAIT: Duration = Duration::from_secs(5_u64);
 // a held provider reply outlasts every wait a test makes for it, and answers 504 if nobody releases it
 const HOLD_WAIT: Duration = Duration::from_secs(15_u64);
 const MAX_WEBHOOK_BODY: usize = 1_048_576_usize;
@@ -55,9 +55,8 @@ struct Script {
 }
 
 // false when nobody opened the gate within HOLD_WAIT
-async fn released(gate: &watch::Receiver<bool>) -> bool {
-    let mut opened = gate.clone();
-    timeout(HOLD_WAIT, opened.wait_for(|open| *open))
+async fn released(mut gate: watch::Receiver<bool>) -> bool {
+    timeout(HOLD_WAIT, gate.wait_for(|open| *open))
         .await
         .is_ok_and(|waited| waited.is_ok())
 }
@@ -88,7 +87,7 @@ async fn record(State(script): State<Script>, request: Request) -> Response {
             text,
             body: bytes.to_vec(),
         });
-    if let Some(gate) = &script.gate
+    if let Some(gate) = script.gate
         && !released(gate).await
     {
         return StatusCode::GATEWAY_TIMEOUT.into_response();
