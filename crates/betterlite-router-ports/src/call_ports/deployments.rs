@@ -1,6 +1,6 @@
 use super::timeouts::{apply_defaults, blocking_timeout, passthrough_timeout};
 use crate::completion_ports::clients::{RequestUpdateMode, update_request};
-use crate::completion_ports::errors::{deployment_spec, object, sdk_deployment, text};
+use crate::completion_ports::errors::{deployment_spec, object, text};
 use crate::router_source::RouterSource;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_clients::credentials::{
@@ -45,7 +45,12 @@ impl GenericDeploymentsAdapter {
             let configured = deployment_spec(deployment)?;
             let per_request = clientside_deployment(&configured, model_group, &credentials)
                 .map_err(|error| RouterError::from(error.to_string()))?;
-            Ok(Some(sdk_deployment(&per_request.deployment)))
+            // An alias contributes to the credential ID but does not rename the selected deployment.
+            Ok(Some(Deployment {
+                model_name: deployment.model_name.clone(),
+                litellm_params: per_request.deployment.litellm_params,
+                model_info: per_request.deployment.model_info,
+            }))
         } else {
             Ok(None)
         }
