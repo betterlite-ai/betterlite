@@ -36,23 +36,20 @@ type Flags<'call> = (
     Option<&'call CompletionExecutor>,
 );
 
-// the OpenAI audio transport reads these once itself; a startup row's skips the deployment's values, another row's keeps its base
-const AUDIO_ROW_READS: &[&str] = &[
+// the OpenAI audio transport reads these once itself, in its own route's order
+const AUDIO_READS: &[&str] = &[
     "OPENAI_BASE_URL",
     "OPENAI_API_BASE",
     "OPENAI_API_KEY",
     OPENAI_ORGANIZATION,
 ];
-const AUDIO_CALL_READS: &[&str] = &["OPENAI_API_KEY", OPENAI_ORGANIZATION];
 
 // the LiteLLM entry whose branch reads the attempt's defaults: completion()'s chat chain, embedding(), text_completion() or the audio calls
 pub(crate) enum AttemptCall<'call> {
     Completion,
     Embedding,
     // transcription() and speech(), whose get_llm_provider reads no OPENAI name
-    Audio {
-        startup_row: bool,
-    },
+    Audio,
     TextCompletion {
         execution: &'call CompletionExecutor,
     },
@@ -68,8 +65,7 @@ pub(crate) async fn attempt_deployment(
     let (own_organization, withheld, bridged, deferred): Flags<'_> = match call {
         AttemptCall::Completion => (true, &[], true, None),
         AttemptCall::Embedding => (false, &[], false, None),
-        AttemptCall::Audio { startup_row: true } => (false, AUDIO_ROW_READS, false, None),
-        AttemptCall::Audio { startup_row: false } => (false, AUDIO_CALL_READS, false, None),
+        AttemptCall::Audio => (false, AUDIO_READS, false, None),
         AttemptCall::TextCompletion { execution } => {
             (true, &[OPENAI_ORGANIZATION], false, Some(execution))
         }

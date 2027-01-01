@@ -10,7 +10,7 @@ use tokio::sync::OnceCell;
 use async_trait::async_trait;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::provider::Provider;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
@@ -100,7 +100,7 @@ impl GenericCallExecutor for AudioExecutor {
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the audio server stopped"))?;
-        let (deployment, shared_base) = self.resolve(&state, &mut request).await?;
+        let (deployment, shared_base) = self.resolve(&mut request).await?;
         let provider = ProviderCall {
             index: startup_index(&state, &deployment.model_id, &request.args),
             shared_base,
@@ -122,30 +122,18 @@ impl GenericCallExecutor for AudioExecutor {
 
 impl AudioExecutor {
     // get_llm_provider runs per transcription() and speech() call, so each attempt reads its defaults live
-    async fn pick(
-        &self,
-        state: &ServerState,
-        params: &RequestMap,
-    ) -> Result<ChatDeployment, GenericError> {
-        let mut startup_row = false;
-        if let Some(Json::Object(info)) = params.get("model_info")
-            && let Some(id) = text_field(info, "id")
-        {
-            startup_row = startup_index(state, id, params).is_some();
-        }
-        let call = AttemptCall::Audio { startup_row };
-        let picked = attempt_deployment(&self.picker, params.clone(), call).await;
+    async fn pick(&self, params: &RequestMap) -> Result<ChatDeployment, GenericError> {
+        let picked = attempt_deployment(&self.picker, params.clone(), AttemptCall::Audio).await;
         let deployment = picked.and_then(|(ready, arguments)| ready.pick(&arguments));
         deployment.map_err(|error| GenericError::from(error.class))
     }
 
     async fn resolve(
         &self,
-        state: &ServerState,
         request: &mut GenericRequest,
     ) -> Result<(ChatDeployment, bool), GenericError> {
         let args = &mut request.args;
-        let mut deployment = self.pick(state, args).await?;
+        let mut deployment = self.pick(args).await?;
         let shared = text_field(args, "api_base").is_some_and(|base| !base.is_empty())
             && !deployment.api_base.is_empty();
         if request.call_type == SPEECH
@@ -164,8 +152,14 @@ impl AudioExecutor {
             args.extend(fields);
             if native {
                 args.insert("_betterlite_startup_index".to_owned(), Json::Null);
-                deployment = self.pick(state, args).await?;
+                deployment = self.pick(args).await?;
             }
+        }
+        // the OpenAI transport reads OPENAI_BASE_URL and OPENAI_API_BASE itself unless the call names its own base
+        if matches!(deployment.provider, DeploymentProvider::OpenAi { .. })
+            && text_field(args, "api_base").is_none_or(str::is_empty)
+        {
+            deployment.api_base.clear();
         }
         if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {
             let mut pins = VertexPins::default();

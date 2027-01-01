@@ -122,7 +122,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             voice: call.named_voice()?,
             options: &call.options,
         };
-        let response = if voxtral {
+        let (response, used) = if voxtral {
             let (executor, state) = self.executor.resources();
             let server = state.ok_or_else(|| unsupported(deployment))?;
             let audio = Audio::bind(
@@ -133,7 +133,10 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
                 &server.shared.live_secrets,
             );
             let reply = audio.speak(request).await;
-            reply.map_err(|error| self.audio_failure(&audio, &error))?
+            (
+                reply.map_err(|error| self.audio_failure(&audio, &error))?,
+                None,
+            )
         } else {
             run_speech(self, request, deployment, self.index, call).await?
         };
@@ -142,7 +145,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             content_type: response.content_type,
             body: response.body,
             model_id: deployment.model_id.clone(),
-            api_base: deployment.api_base.clone(),
+            api_base: used.unwrap_or_else(|| deployment.api_base.clone()),
         })
     }
 

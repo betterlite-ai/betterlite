@@ -528,15 +528,10 @@ async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
     let state = server(params, &[("XAI_API_KEY", "startup")]);
     let reader = install(&state, Some(&["XAI_API_KEY"]), &[("XAI_API_KEY", "first")]);
     let request = attempt("xai/grok-stt", "");
-    let (first, _) = pick(
-        &state,
-        request.clone(),
-        AttemptCall::Audio { startup_row: true },
-    )
-    .await;
+    let (first, _) = pick(&state, request.clone(), AttemptCall::Audio).await;
     assert_eq!(first.api_key.unwrap().expose_secret(), "first");
     *reader.answers.lock().unwrap() = strings(&[("XAI_API_KEY", "second")]);
-    let (second, _) = pick(&state, request, AttemptCall::Audio { startup_row: true }).await;
+    let (second, _) = pick(&state, request, AttemptCall::Audio).await;
     assert_eq!(second.api_key.unwrap().expose_secret(), "second");
     assert_eq!(
         *reader.reads.lock().unwrap(),
@@ -544,16 +539,9 @@ async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
     );
 }
 
-// a startup row's OpenAI transport reads base, key and organization itself, while another row's keeps the attempt's base
-#[rstest]
-#[case::startup_row(true, "https://api.openai.com/v1", &[])]
-#[case::other_row(false, "https://managed.example/v1", &["OPENAI_BASE_URL"])]
+// get_llm_provider reads no OPENAI name, so the attempt leaves base, key and organization to the OpenAI transport
 #[tokio::test]
-async fn default_key_audio_openai_row_leaves_the_transport_reads(
-    #[case] startup_row: bool,
-    #[case] base: &str,
-    #[case] reads: &[&str],
-) {
+async fn default_key_audio_openai_row_leaves_the_transport_reads() {
     let state = server("model: openai/whisper-1", &[]);
     let answers = [
         ("OPENAI_BASE_URL", "https://managed.example/v1"),
@@ -562,12 +550,11 @@ async fn default_key_audio_openai_row_leaves_the_transport_reads(
     ];
     let reader = install(&state, Some(&answers.map(|(name, _)| name)), &answers);
     let request = attempt("openai/whisper-1", r#""organization":"team","#);
-    let call = AttemptCall::Audio { startup_row };
-    let (picked, arguments) = pick(&state, request, call).await;
-    assert_eq!(picked.api_base, base);
+    let (picked, arguments) = pick(&state, request, AttemptCall::Audio).await;
+    assert_eq!(picked.api_base, "https://api.openai.com/v1");
     assert!(picked.api_key.is_none());
     assert!(picked.organization.is_none());
     assert!(!arguments.contains_key("custom_llm_provider"));
     assert!(!arguments.contains_key("api_base"));
-    assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
+    assert!(reader.reads.lock().unwrap().is_empty());
 }

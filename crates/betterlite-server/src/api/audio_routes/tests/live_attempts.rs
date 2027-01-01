@@ -192,3 +192,31 @@ async fn live_attempt_key_miss_reads_the_key_once(#[case] model: &str, #[case] u
     drop(finished(mock).await);
     assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_API_KEY"]);
 }
+
+// a row that names no base sends to the live OPENAI_BASE_URL and reports that base, not the startup copy
+#[rstest]
+#[case::transcription("openai/whisper-1", TRANSCRIPTION)]
+#[case::speech("openai/tts-1", SPEECH)]
+#[tokio::test]
+async fn live_attempt_live_base_is_the_sent_and_reported_base(
+    #[case] model: &str,
+    #[case] uri: &str,
+) {
+    let mock = serve_each(vec![reply("200 OK", &JSON, TEXT)]).unwrap();
+    let base = format!("http://{}/v1", mock.address);
+    let reader = Arc::new(RecordingReader::default());
+    let startup = ("OPENAI_BASE_URL", "http://startup.invalid/v1");
+    let (state, routes) = served(model, None, startup, &[], &reader);
+    let live = &state.shared.live_secrets.environment;
+    live.lock()
+        .await
+        .insert("OPENAI_BASE_URL".to_owned(), base.clone());
+    let request = authenticated_request(uri, AUTH);
+    let response = routes.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["x-litellm-model-api-base"],
+        base.as_str()
+    );
+    assert_eq!(finished(mock).await.unwrap().len(), 1);
+}

@@ -130,7 +130,7 @@ pub(super) async fn run_speech<Context>(
     deployment: &ChatDeployment,
     index: Option<usize>,
     call: &SpeechCallInput<'_>,
-) -> Result<SpeechResponse, AudioFailure>
+) -> Result<(SpeechResponse, Option<String>), AudioFailure>
 where
     Context: AudioContext,
 {
@@ -138,6 +138,7 @@ where
     let key = call.api_key.as_ref();
     let scopes = [call.organization.as_deref(), call.project.as_deref()];
     let base = connection(deployment, state, index, Endpoint::Speech(scopes), key).await?;
+    let used = base.api_base.clone();
     let mut logger = SilentSpeechLogger;
     let observed = Observed(&executor.client, &provider.headers, Mutex::default());
     let future = audio_speech(
@@ -161,7 +162,7 @@ where
         &observed,
     )
     .map_err(speech_failure)?;
-    future.await.map_err(speech_failure)
+    Ok((future.await.map_err(speech_failure)?, used))
 }
 
 fn transcription_request<'model>(
@@ -195,6 +196,7 @@ where
     let request = transcription_request(model, &call);
     let index = provider.index;
     let base = connection(deployment, state, index, Endpoint::Transcription, key).await?;
+    let used = base.api_base.clone();
     let exchange = TranscriptionCall {
         input: call.upload.filename.clone(),
         file: call.upload,
@@ -209,13 +211,15 @@ where
         boundary: Uuid::new_v4(),
     };
     let reply = run_transcription(executor, &exchange, &request, &provider.headers).await?;
-    transcription::served(
+    let mut served = transcription::served(
         TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
             response: reply.response,
             provider_headers: reply.provider_headers,
         })),
         deployment,
-    )
+    )?;
+    served.api_base = used.unwrap_or(served.api_base);
+    Ok(served)
 }
 
 pub(super) async fn run_transcription(
