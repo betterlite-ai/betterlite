@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::super::vertex::Settings;
 use super::embedding_routes;
 use crate::proxy_logging::testing::TestProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
@@ -488,7 +489,8 @@ async fn router_direct_bedrock_base() {
     )]);
     let body = format!(
         r#"{{"model":"bedrock/amazon.titan-embed-text-v2:0","input":"hello","api_base":"http://{}",
-        "aws_region_name":"eu-west-1","aws_access_key_id":"direct-access","aws_secret_access_key":"direct-secret"}}"#,
+        "aws_region_name":"eu-west-1","aws_access_key_id":"direct-access","aws_secret_access_key":"direct-secret",
+        "aws_session_token":"session-token"}}"#,
         upstream.address
     );
     direct_embedding(environment, &body).await;
@@ -499,7 +501,49 @@ async fn router_direct_bedrock_base() {
     );
     assert!(sent.head.contains("Credential=direct-access/"));
     assert!(sent.head.contains("/eu-west-1/bedrock/aws4_request"));
+    assert!(sent.head.contains("x-amz-security-token: session-token"));
     assert!(!sent.body.contains("direct-secret"));
+    assert!(!sent.body.contains("session-token"));
+}
+
+#[rstest]
+#[case::aws("aws_session_token")]
+#[case::azure("azure_ad_token")]
+#[case::api_key("api_key")]
+fn router_direct_invalid_secret(#[case] field: &str) {
+    let raw = format!(r#"{{"model":"azure_ai/embed","{field}":123456789}}"#);
+    let params = serde_json::from_str(&raw).unwrap();
+    let Err(error) = Settings::direct(&params, &BTreeMap::new()) else {
+        panic!("credential must be a string");
+    };
+    assert!(error.to_string().contains(field));
+    assert!(!format!("{error:?}").contains("123456789"));
+}
+
+#[test]
+fn router_direct_typed_credentials() {
+    let params = serde_json::from_str(
+        r#"{
+        "model":"bedrock/amazon.titan-embed-text-v2:0","api_key":"provider-key",
+        "aws_secret_access_key":"request-secret","aws_web_identity_token":"identity-token",
+        "azure_ad_token":"entra-token","aws_session_tags":[{"Key":"team","Value":"support"}]
+    }"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([("AWS_ACCESS_KEY_ID".to_owned(), "env-access".to_owned())]);
+    let settings = Settings::direct(&params, &env).unwrap();
+    let aws = settings.credentials.aws;
+    assert!(settings.configured.key);
+    assert!(aws.access_key_id.is_some());
+    assert!(aws.secret_access_key.is_some());
+    assert!(aws.web_identity_token.is_some());
+    assert!(aws.session_tags.is_some());
+    assert!(settings.row.token.is_some());
+    let debug = format!("{aws:?} {:?}", settings.row.token);
+    assert!(!debug.contains("request-secret"));
+    assert!(!debug.contains("identity-token"));
+    assert!(!debug.contains("env-access"));
+    assert!(!debug.contains("entra-token"));
 }
 
 #[tokio::test]

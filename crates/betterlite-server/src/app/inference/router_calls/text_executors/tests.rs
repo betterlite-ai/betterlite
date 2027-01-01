@@ -11,13 +11,37 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_semantic::{EmbedError, Embedder as _};
 
-use super::text_executors;
+use super::{EMBEDDING, Intake, parameters, text_executors};
 
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::app::inference::router_calls::tests::{
     EMBED_CONFIG, answering_upstream, caller, installed,
 };
 use crate::app::inference::router_calls::{completion_parts, proxy_seam};
+
+#[test]
+fn embedding_secrets_stay_out_of_provider_and_cache_fields() {
+    let raw = r#"{"input":"hi","api_key":"provider-key","azure_ad_token":"entra-token",
+        "aws_access_key_id":"access","aws_secret_access_key":"private","aws_session_token":"session",
+        "aws_web_identity_token":"identity","client_secret":"client","azure_password":"password"}"#;
+    let request = GenericRequest {
+        call_type: EMBEDDING.to_owned(),
+        args: serde_json::from_str(raw).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let intake = Intake {
+        data: serde_json::from_str(raw).unwrap(),
+        id: "call".to_owned(),
+        logging: logging(0.0).state,
+    };
+    let (fields, data) = parameters(&request, Some(&intake)).unwrap();
+    assert_eq!(fields["input"], "hi");
+    assert_eq!(fields.len(), 1);
+    assert_eq!(data.len(), 1);
+    assert_eq!(data["input"], "hi");
+}
 
 pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) {
     let upstream = answering_upstream(response);
