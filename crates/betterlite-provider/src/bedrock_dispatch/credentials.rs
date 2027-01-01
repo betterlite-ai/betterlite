@@ -152,8 +152,7 @@ fn routed_plan(
         return None;
     };
     let mut plan = plan_request(chat, deployment).ok()?;
-    let cost = shared.catalogs.model_cost(&shared.catalog_store.load());
-    super::selection::catalog_entries(&cost.map.entries, &mut plan).ok()?;
+    super::selection::catalog_entries(&shared.map.entries, &mut plan).ok()?;
     let owned = runtime.policy.is_some();
     let selector = ModelRouteSelector::new(&plan.price_map, &plan.converse_models, owned).ok()?;
     let drops = plan.additional_drop_params.as_slice();

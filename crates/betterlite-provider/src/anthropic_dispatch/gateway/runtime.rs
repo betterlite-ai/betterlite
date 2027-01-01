@@ -112,6 +112,8 @@ pub struct AnthropicRuntime {
     // Azure's case-insensitive lookup needs the declaration order of the active catalog.
     pub catalog_keys: KeyCache,
     pub catalogs: Arc<CapabilityCatalogs>,
+    // the Bedrock credentials stage routes on the map the runtime was built with (docs/deviations/B10413.yaml)
+    pub map: Arc<ModelCostMap>,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -166,8 +168,10 @@ impl AnthropicRuntime {
         let media = media_source.media_client(config);
         let sources = RuntimeCatalogs::from(catalog);
         let options = &config.sections.anthropic_option_primitives;
+        let built = sources.model_cost.load();
         Ok(Self {
-            counter: runtime_counter(config, &media.client, &sources.model_cost.load().catalog)?,
+            counter: runtime_counter(config, &media.client, &built.catalog)?,
+            map: Arc::clone(&sources.capabilities.model_cost(&built).map),
             bedrock: None,
             bases: AnthropicBases::new(config),
             beta,
