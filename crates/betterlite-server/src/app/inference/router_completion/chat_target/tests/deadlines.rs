@@ -298,7 +298,7 @@ fn file_timeout_router(address: SocketAddr, wait: &str) -> (Arc<ServerState>, St
     .unwrap();
     let exported = BTreeMap::from([("WAIT".to_owned(), "5".to_owned())]);
     let state = Arc::new(loaded_state(&config, &exported));
-    *state.shared.live_secrets.environment.try_lock().unwrap() = exported.clone();
+    *state.shared.live_secrets.environment.try_lock().unwrap() = exported;
     let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let entry = &mut parts.entries[0];
     entry
