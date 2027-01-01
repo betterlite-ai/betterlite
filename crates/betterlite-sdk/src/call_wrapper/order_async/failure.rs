@@ -52,7 +52,8 @@ where
         .request
         .get("timeout")
         .cloned()
-        .filter(|value| !matches!(value, Json::Null));
+        .filter(|value| !matches!(value, Json::Null))
+        .map(Box::new);
     Err(error)
 }
 

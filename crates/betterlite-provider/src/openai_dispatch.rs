@@ -174,7 +174,7 @@ struct MessageExtras {
 }
 
 pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
-    let mut reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
+    let mut reply = serde_json::from_slice::<ChatResponse>(body)?.restamped(model);
     let extras: ReplyExtras = serde_json::from_slice(body)?;
     if let Some(cost) = extras.usage.and_then(|usage| usage.cost) {
         let value = serde_json::to_value(cost)?;

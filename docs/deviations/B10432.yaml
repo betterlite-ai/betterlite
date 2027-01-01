@@ -1,0 +1,24 @@
+task: B10432
+deviations:
+  - what: The fastest_response winner's x-litellm-model-group is the model_name of the deployment that answered, looked up by its model_id, where LiteLLM's Router.make_call writes the model name the winning call asked for. The two differ only when the asked name reached the deployment through a wildcard or an alias.
+    why: The SDK's router acompletion does not stamp the group on its answer and batch_fastest_response does not say which name won, so the deployment id is the one fact the route can read back.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7885
+  - what: A comma-separated model asking for more than 100 calls (model names, times message lists for abatch_completion, or model names for fastest_response) answers HTTP 400 invalid_request_error with param model before any call, where LiteLLM starts one task per call however many there are.
+    why: A small request body would otherwise start a million provider calls and clone the request for each; 100 is the cap the SDK already puts on a model's deployment list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4227-L4240
+  - what: A cooling group's failed batch item holds the cooldown_time, all_deployments_in_cooldown and type attributes of LiteLLM's RouterRateLimitError, but not its model, enable_pre_call_checks and cooldown_list.
+    why: The router's NoDeployment holds them, but the mapper that turns it into a RouterError keeps only the error type and the cooldown time, and that mapper sits in a crate outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L964-L990
+  - what: A streamed list (stream true) and a streamed fastest_response winner answer only after each upstream stream has ended, where LiteLLM answers on live streams and fails on the list before reading any chunk.
+    why: B5656 buffers every router stream into CallOutcome::ChatStream for all router calls, so the route sees finished streams. No task owns live router streams yet; the 500 and the winner's frames are the same once the streams end.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3790-L3812
+  - what: Failed batch items use the same header projection as successful responses. It excludes Set-Cookie and prefixes provider headers with llm_provider-.
+    why: Copying every upstream header into the list would expose the provider's session cookies to the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2724
+  - what: Failed batch items redact every string in the item's body, param, type and code. The same fields of a direct call's error stay as the provider sent them.
+    why: A provider can echo the deployment's API key in an error. Returning the raw text would disclose that key to the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2724
+kept_bugs:
+  - what: A streaming request with a comma-separated model answers HTTP 500 with error type "None", param "None" and code "500", since LiteLLM hands the answer list to the stream generator, which fails on it before the first chunk.
+    why: A setup that sends stream with a list today gets this answer and nothing else, so betterlite answers the same 500 and drops every stream the list held once it has ended.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9890
