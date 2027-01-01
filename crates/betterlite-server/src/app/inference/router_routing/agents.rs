@@ -20,6 +20,7 @@ use serde_json::value::RawValue;
 use super::failure::class_failure;
 use super::{RouterRouting, RouterTarget, completion::CompletionCall};
 use crate::app::agents::services::AgentServices;
+use crate::app::inference::router_calls::text_executors::COMPLETION;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::registry_read_through::lookup::get_agent_with_read_through;
@@ -54,6 +55,7 @@ impl AgentRoute {
             target: RouterTarget::Generic(generic),
             completion,
             agents: Some(self),
+            single: None,
         }))
     }
 
@@ -75,13 +77,13 @@ impl AgentRoute {
         };
         match Box::pin(route_a2a_model(self, self, self, request)).await {
             Ok(routed) => routed,
-            Err(error) => Some(Err(routing_failure(error))),
+            Err(error) => Some(Err(routing_failure(error, route_type))),
         }
     }
 }
 
 // A2A's ProxyModelNotFoundError keeps its 400, the access refusal is the HTTPException(403) LiteLLM raises, and a failed lookup has no status
-fn routing_failure(error: RoutingError<serde_json::Error>) -> MessagesCallError {
+fn routing_failure(error: RoutingError<serde_json::Error>, route: &str) -> MessagesCallError {
     let status = match error {
         RoutingError::ModelNotFound(missing) => return MessagesCallError::NotFound(missing),
         RoutingError::Forbidden { .. } => Some(FORBIDDEN),
@@ -90,6 +92,10 @@ fn routing_failure(error: RoutingError<serde_json::Error>) -> MessagesCallError 
     let mut failure = class_failure(&plain_error(&error.to_string()));
     if let MessagesCallError::Call(call) = &mut failure {
         call.status = status;
+        if route == COMPLETION && status == Some(FORBIDDEN) {
+            call.error_type = Some("None".to_owned());
+            call.param = Some("None".to_owned());
+        }
     }
     failure
 }
