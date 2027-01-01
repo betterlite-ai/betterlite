@@ -6,10 +6,10 @@ mod reports_workers;
 pub(crate) mod secret_fixtures;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::error::Error as _;
 use std::sync::Arc;
 use std::time::Duration;
-use std::{env, io};
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -36,14 +36,13 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::routing_budget_state::spend_redis::set_local_spend;
 use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
 use chrono::{DateTime, Utc};
-use futures_util::FutureExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
@@ -56,7 +55,6 @@ use super::billing::{LiveBilling, capture_handle};
 use super::estimates::estimates;
 use super::policy::event_policy;
 use super::reports::{handles, logs, report_users};
-use super::secrets::WorkerError;
 use super::{cli_writer_store, mount, mount_public, start, startup_inputs};
 use crate::alerting::budget_alerts::CustomerSpend;
 use crate::alerting::runtime::AlertRuntime;
@@ -70,9 +68,11 @@ use crate::proxy_router::tests::{router_from_config, router_over};
 use crate::routes::tests::{ReplicaPair, empty_config, router, state_for, state_over};
 use crate::routing::prompt_affinity::tests::{event as success_event, payload};
 use crate::routing::routing_budgets::tests::{install_local, shutdown};
+use crate::shared_ports::tests::support::capture_logs;
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
-use crate::spend::capture_rate::credentials::{BillingCredentialError, BillingCredentials as _};
+use crate::spend::capture_rate::credentials::BillingCredentialError;
+use crate::spend::capture_route::handler::CaptureKey as _;
 use crate::spend::runtime::tests::support::{parts_with, pricing};
 use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use crate::spend::startup::tests::{registered_spend, with_runtime};
@@ -236,9 +236,13 @@ fn reports_leave_unmounted_paths_unrecognized(#[case] path: &str) {
 async fn reports_capture_uses_the_shared_billing_secret() {
     let state = with_runtime(&empty_config(), BTreeMap::new(), true);
     let credentials = capture_handle(&state).credentials;
-    LiveBilling::from(state.shared.as_ref())
-        .admin_key()
-        .unwrap_err();
+    assert!(
+        LiveBilling::from(state.shared.as_ref())
+            .admin_key()
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(credentials.admin_key().await.unwrap().is_none());
     install_vault(
         &state.shared,
@@ -318,10 +322,25 @@ router_settings:
 }
 
 #[tokio::test]
-async fn reports_cli_writer_builds_the_configured_pool() {
+async fn reports_cli_writer_reuses_the_startup_store() {
     let config = load("general_settings:\n  database_url: postgresql://localhost/reporting\n");
-    let writer = cli_writer_store(&state_for(&config)).unwrap();
+    let missing = state_over(&config, None);
+    let configured = state_for(&config);
+    let (writer, lines) = capture_logs(|| {
+        assert!(cli_writer_store(&missing).is_none());
+        cli_writer_store(&configured).unwrap()
+    });
+    let warnings = lines.iter().filter(|line| {
+        line.message
+            .contains("the configured database has no startup writer")
+    });
+    assert_eq!(warnings.count(), 1);
     assert!(writer.pool.is_some());
+    assert!(Arc::ptr_eq(&writer, configured.shared.db.as_ref().unwrap()));
+    let database = Arc::new(PostgresStore { pool: None });
+    let stores = RoutedStores::writer_only(Arc::clone(&database));
+    let state = state_over(&config, Some(stores));
+    assert!(Arc::ptr_eq(&cli_writer_store(&state).unwrap(), &database));
 }
 
 #[tokio::test]
@@ -440,7 +459,10 @@ async fn reports_start_without_installed_runtime_keeps_registry_empty() {
     start(&state).await;
     assert!(state.shared.spend_producer.get().is_none());
     let credentials = LiveBilling::from(state.shared.as_ref());
-    credentials.resolve().await.unwrap_err();
+    assert!(matches!(
+        credentials.admin_key().await,
+        Err(BillingCredentialError::Unavailable)
+    ));
     let registry = state.shared.callbacks.read().unwrap();
     assert!(
         !registry
@@ -651,7 +673,8 @@ async fn reports_failures_resolve_key_and_team_from_auth_stores() {
     "#,
     )
     .await;
-    let state = state_over(&empty_config(), Some(db.stores.clone()));
+    let config = empty_config();
+    let state = state_over(&config, db.serving(&config));
     let settings = SpendRuntimeSettings::from_policy(
         &state.config.sections.spend_storage,
         &state.shared.environment,
@@ -883,19 +906,11 @@ async fn reports_mounted_estimates_follow_deployment_prices() {
 }
 
 #[tokio::test]
-async fn reports_failed_billing_worker_marks_credentials_unavailable() {
-    let cause = io::Error::other("no thread resources");
-    let error = BillingCredentialError::from(WorkerError::Start(cause));
-    let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
-    assert_eq!(source.to_string(), "no thread resources");
+async fn reports_closed_billing_slots_preserve_the_cause() {
     let slots = Semaphore::new(0);
     slots.close();
-    let closed = WorkerError::Closed(slots.acquire().await.unwrap_err());
-    assert!(BillingCredentialError::from(closed).source().is_some());
-    let (sender, receiver) = oneshot::channel::<()>();
-    drop(sender);
-    let missing = WorkerError::MissingResult(receiver.await.unwrap_err());
-    assert!(BillingCredentialError::from(missing).source().is_some());
+    let closed = BillingCredentialError::Closed(slots.acquire().await.unwrap_err());
+    assert!(closed.source().is_some());
 }
 
 #[tokio::test]
@@ -910,15 +925,15 @@ async fn reports_cancelled_billing_lookup_drains_with_spend() {
     timeout(WORKER_WAIT, reader.started.notified())
         .await
         .unwrap();
+    assert!(runtime.tasks.len() > accounting);
     request.abort();
     let error = requests.join_next().await.unwrap().unwrap_err();
     assert!(error.is_cancelled());
-    assert!(runtime.tasks.len() > accounting);
+    assert_eq!(runtime.tasks.len(), accounting);
     runtime.sender.lock().unwrap().take();
     runtime.shutdown_signal.cancel();
     runtime.tasks.close();
-    assert!(runtime.tasks.wait().now_or_never().is_none());
-    release.send(()).unwrap();
+    release.send(true).unwrap();
     timeout(WORKER_WAIT, runtime.tasks.wait()).await.unwrap();
 }
 
@@ -955,7 +970,7 @@ async fn reports_stalled_billing_reads_and_exhausted_slots_time_out() {
     let state = with_runtime(&empty_config(), BTreeMap::new(), true);
     let credentials = capture_handle(&state).credentials;
     let runtime = state.shared.spend_runtime.get().unwrap();
-    // Drain accounting so the tracker counts only the billing workers.
+    // Drain accounting so the tracker counts only billing reads.
     runtime.sender.lock().unwrap().take();
     runtime.shutdown_signal.cancel();
     let tasks = &runtime.tasks;

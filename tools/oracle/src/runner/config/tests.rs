@@ -141,6 +141,31 @@ fn defaults_to_no_config_files() {
 }
 
 #[test]
+fn names_the_oracle_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let config = r#"general_settings: {master_key: oracle-master}
+mcp_servers:
+  alpha: {url: "{{upstream}}", spec_path: "{{oracle}}/cases/openapi.json"}
+  beta: {url: "{{upstream}}", spec_path: "{{oracle}}/cases/openapi.json"}
+"#;
+    let input = case(config, BTreeMap::new());
+    let (group_dir, first, second) =
+        prepare_gateway_configs(root.path(), &input, &no_fixtures(), "http://127.0.0.1:9").unwrap();
+    assert_eq!(first, group_dir.join("config.yaml"));
+    assert_eq!(second, first);
+    let rendered = fs::read_to_string(&first).unwrap();
+    let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/cases/openapi.json");
+    let server = format!(r#"{{url: "http://127.0.0.1:9", spec_path: "{spec}"}}"#);
+    assert_eq!(
+        rendered,
+        format!(
+            "general_settings: {{master_key: oracle-master}}\nmcp_servers:\n  alpha: {server}\n  beta: {server}\n"
+        )
+    );
+    assert_eq!(input.config, config);
+}
+
+#[test]
 fn injects_the_database_url_per_root() {
     let case = included_case(BTreeMap::new());
     let first = super::database_document(&case.config, "postgresql://first").unwrap();

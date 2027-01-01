@@ -77,7 +77,7 @@ impl<'call> Resource<'call> {
         let (url, _query) = target.await.map_err(|error| refused(500, &error))?;
         let mut fields = BTreeMap::new();
         let auth = config.validate_environment(&mut fields, self.params.api_key);
-        auth.map_err(|error| refused(500, &error))?;
+        auth.await.map_err(|error| refused(500, &error))?;
         let headers = header_map(&fields).map_err(|error| refused(500, &error))?;
         let body = self.send(&url, headers).await.and_then(checked_body)?;
         decode_deleted_file(&body).map_err(|error| refused(500, &error))

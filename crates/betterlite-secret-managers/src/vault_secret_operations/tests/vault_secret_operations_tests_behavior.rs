@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
+use tokio::runtime::Builder;
 
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -211,8 +212,8 @@ async fn a_second_read_returns_the_cached_body_for_another_data_key() {
     assert_eq!(transport.recorded().len(), 1);
 }
 
-#[tokio::test]
-async fn the_sync_read_caches_the_body_the_async_read_reuses() {
+#[test]
+fn the_sync_read_caches_the_body_the_async_read_reuses() {
     let (manager, transport) = scripted(
         &token_environment(),
         &[(READ_URL, vec![answered(200, SECRET_BODY)])],
@@ -221,14 +222,13 @@ async fn the_sync_read_caches_the_body_the_async_read_reuses() {
         .sync_read_secret("APP_KEY", read_options(None, None))
         .unwrap();
     assert_eq!(synced.unwrap().expose_secret(), "sk-from-vault");
-    let cached = manager
-        .async_read_secret("APP_KEY", read_options(None, None))
-        .await
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let cached = runtime
+        .block_on(manager.async_read_secret("APP_KEY", read_options(None, None)))
         .unwrap();
     assert_eq!(cached.unwrap().expose_secret(), "sk-from-vault");
     let requests = transport.recorded();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].blocking);
 }
 
 #[rstest]

@@ -1859,6 +1859,7 @@ dependencies = [
 name = "betterlite-db"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "aws-config",
  "aws-credential-types",
  "aws-runtime",
@@ -4932,6 +4933,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "betterlite-sdk-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-sdk",
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "betterlite-secret-managers"
 version = "0.1.0"
 dependencies = [
@@ -5033,6 +5042,7 @@ dependencies = [
  "betterlite-bedrock",
  "betterlite-billing",
  "betterlite-cache",
+ "betterlite-compression",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
@@ -5113,9 +5123,11 @@ dependencies = [
  "num-traits",
  "opentelemetry",
  "opentelemetry-http",
+ "opentelemetry-proto",
  "opentelemetry_sdk",
  "percent-encoding",
  "phf",
+ "prost",
  "pyo3",
  "rand 0.10.3",
  "rcgen",
@@ -5236,6 +5248,7 @@ dependencies = [
  "betterlite-server-spend",
  "form_urlencoded",
  "libfuzzer-sys",
+ "percent-encoding",
  "serde",
  "serde_json",
  "thiserror",

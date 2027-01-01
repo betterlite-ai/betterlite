@@ -9,6 +9,7 @@ use betterlite_context::local_ttl_cache::dual::{CacheEvent, Diagnostics, DualLoc
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::error::{ErrorRequest, ErrorResponse};
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -27,16 +28,21 @@ use crate::s3_access::{
 pub(super) struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "no network in tests".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "no network in tests".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 

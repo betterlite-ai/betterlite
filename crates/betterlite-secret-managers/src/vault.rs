@@ -85,18 +85,6 @@ impl<T: VaultTransport> HashicorpSecretManager<T> {
         auth::login_outcome(self, plan.method, self.transport.send(plan.request).await)
     }
 
-    pub fn request_token_blocking(&self) -> Result<SecretString, VaultError<T::Error>> {
-        let plan = match auth::pending_login(self)? {
-            auth::PendingLogin::Ready(token) => return Ok(token),
-            auth::PendingLogin::Send(plan) => plan,
-        };
-        auth::login_outcome(
-            self,
-            plan.method,
-            self.transport.send_blocking(plan.request),
-        )
-    }
-
     pub fn get_url(
         &self,
         secret_name: &str,

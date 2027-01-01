@@ -21,6 +21,7 @@ use betterlite_context::local_ttl_cache::LocalTtlCache;
 use betterlite_context::local_ttl_cache::dual::{CacheEvent, Diagnostics, DualLocalCache};
 use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -686,16 +687,21 @@ fn client_system_clock_tracks_the_wall_clock() {
 struct Ports;
 
 impl OidcHttp for Ports {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the rag fixture has no OIDC transport".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the rag fixture has no OIDC transport".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for Ports {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 

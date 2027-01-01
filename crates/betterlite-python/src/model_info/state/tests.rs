@@ -8,13 +8,11 @@ use betterlite_models::source::{CatalogProvenance, SourceKind};
 use chrono::{SecondsFormat, Utc};
 use http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
-use serde_json::value::RawValue;
 
 use super::{Runtime, catalog_settings};
 use crate::model_info::convert::{self, RuntimeEntries};
 use crate::model_info::error::ModelInfoError;
 use crate::model_info::git_blob_id as native_git_blob_id;
-use crate::model_info::map::finalize;
 use crate::native_api::bundled_model_cost_json;
 
 fn runtime() -> Runtime {
@@ -148,33 +146,6 @@ fn model_info_state_adopt_rejects_malformed_text() {
     let error = runtime.adopt("{not json").unwrap_err();
     assert!(matches!(error, ModelInfoError::Request(_)));
     assert_eq!(runtime.state().generation, 0);
-}
-
-#[test]
-fn model_info_state_finalize_installs_rules_and_expands_aliases() {
-    let entries: IndexMap<String, Box<RawValue>> = serde_json::from_str(
-        r#"{"a":{"litellm_provider":"openai","aliases":["b","d"]},"b":{"litellm_provider":"other"},"c":{"litellm_provider":"openai","aliases":["d"]},"fallback_generalizations":{"rules":[{"name":"acme-ids","pattern":"^acme-","model_info":{"litellm_provider":"acme"}}]}}"#,
-    )
-    .unwrap();
-    let finalized = finalize(entries).unwrap();
-    assert_eq!(finalized.rules.len(), 1);
-    assert!(!finalized.entries.contains_key("fallback_generalizations"));
-    assert_eq!(
-        finalized.entries.get("a").map(|value| value.get()),
-        Some(r#"{"litellm_provider":"openai"}"#)
-    );
-    assert_eq!(
-        finalized.entries.get("b").map(|value| value.get()),
-        Some(r#"{"litellm_provider":"other"}"#)
-    );
-    assert_eq!(
-        finalized.entries.get("d").map(|value| value.get()),
-        Some(r#"{"litellm_provider":"openai"}"#)
-    );
-    assert_eq!(
-        finalized.entries.keys().last().map(String::as_str),
-        Some("d")
-    );
 }
 
 #[test]

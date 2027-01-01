@@ -1,10 +1,12 @@
 #![cfg(test)]
 
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
+use crate::embedding::{EmbeddingError, EmbeddingInput, EmbeddingRequest, EncodingFormat};
 
 #[test]
 fn a_null_disable_fallbacks_leaves_fallbacks_on() {
@@ -447,4 +449,114 @@ fn strips_router_settings_override() {
         ChatRequest::parse(br#"{"messages":[],"router_settings_override":{},"keep":1}"#).unwrap();
     assert_eq!(request.passthrough.len(), 1);
     assert!(request.passthrough.contains_key("keep"));
+}
+
+fn embedding_passthrough(body: &str) -> IndexMap<String, Value> {
+    serde_json::from_str(body).unwrap()
+}
+
+#[test]
+fn an_embedding_passthrough_merges_both_maps_and_the_extra_map_wins() {
+    let passthrough = embedding_passthrough(
+        r#"{"headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","x-extra":"2"},"custom":3}"#,
+    );
+    let headers = super::passthrough_headers(&passthrough, None, [None, None]).unwrap();
+    assert_eq!(headers.get("x-shared").map(String::as_str), Some("extra"));
+    assert_eq!(headers.get("x-base").map(String::as_str), Some("1"));
+    assert_eq!(headers.get("x-extra").map(String::as_str), Some("2"));
+    assert_eq!(headers.len(), 3);
+}
+
+#[rstest]
+#[case::absent(r#"{"custom":3}"#)]
+#[case::both_null(r#"{"headers":null,"extra_headers":null}"#)]
+fn an_embedding_passthrough_without_maps_has_no_headers(#[case] body: &str) {
+    let passthrough = embedding_passthrough(body);
+    assert!(
+        super::passthrough_headers(&passthrough, None, [None, None])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[rstest]
+#[case::not_text(r#"{"extra_headers":{"x":1}}"#)]
+#[case::not_a_map(r#"{"headers":"x"}"#)]
+fn an_embedding_passthrough_refuses_malformed_maps(#[case] body: &str) {
+    let passthrough = embedding_passthrough(body);
+    super::passthrough_headers(&passthrough, None, [None, None]).unwrap_err();
+}
+
+#[test]
+fn an_embedding_passthrough_keeps_the_chat_size_limit() {
+    let entries: IndexMap<String, String> = (0..1025_u32)
+        .map(|index| (format!("x-{index}"), String::from("v")))
+        .collect();
+    let mut passthrough = IndexMap::new();
+    passthrough.insert(
+        String::from("extra_headers"),
+        serde_json::to_value(entries).unwrap(),
+    );
+    super::passthrough_headers(&passthrough, None, [None, None]).unwrap_err();
+}
+
+#[rstest]
+#[case::none(r#""none""#, None, Some("none"))]
+#[case::other_text(r#""uint8""#, None, Some("uint8"))]
+#[case::empty(r#""""#, None, Some(""))]
+#[case::float(r#""float""#, Some(EncodingFormat::Float), None)]
+#[case::base64(r#""base64""#, Some(EncodingFormat::Base64), None)]
+#[case::null("null", None, None)]
+fn a_client_format_other_than_float_or_base64_waits_in_the_passthrough(
+    #[case] format: &str,
+    #[case] typed: Option<EncodingFormat>,
+    #[case] text: Option<&str>,
+) {
+    let body = format!(r#"{{"model":"m","input":"hi","encoding_format":{format}}}"#);
+    let request = super::embedding_request(body.as_bytes()).unwrap();
+    assert_eq!(request.encoding_format, typed);
+    let kept = request.passthrough.get("encoding_format");
+    assert_eq!(kept.and_then(Value::as_str), text);
+    assert_eq!(request.input, EmbeddingInput::Text(String::from("hi")));
+    assert_eq!(request.model.as_deref(), Some("m"));
+}
+
+#[test]
+fn embedding_debug_never_shows_incoming_credentials() {
+    let body = br#"{"input":"a","azure_ad_token":"call-token","headers":{"Authorization":"Bearer client-secret"},"api_key":"key-value"}"#;
+    let request = EmbeddingRequest::parse(body).unwrap();
+    let printed = format!("{request:?}");
+    assert!(printed.contains("headers"));
+    assert!(!printed.contains("client-secret"));
+    assert!(!printed.contains("key-value"));
+    assert!(!printed.contains("call-token"));
+}
+
+#[test]
+fn an_absent_client_format_stays_absent() {
+    let request = super::embedding_request(br#"{"input":"hi","custom":1}"#).unwrap();
+    assert_eq!(request.encoding_format, None);
+    assert_eq!(request.passthrough.keys().collect::<Vec<_>>(), ["custom"]);
+}
+
+#[rstest]
+#[case::number("3")]
+#[case::list(r#"["float"]"#)]
+fn a_client_format_of_the_wrong_type_is_refused(#[case] format: &str) {
+    let body = format!(r#"{{"input":"hi","encoding_format":{format}}}"#);
+    super::embedding_request(body.as_bytes()).unwrap_err();
+}
+
+#[test]
+fn the_embedding_parser_keeps_a_client_format_text_and_its_mock_check() {
+    let parsed = EmbeddingRequest::parse(br#"{"input":"hi","encoding_format":"none"}"#).unwrap();
+    assert_eq!(
+        parsed
+            .passthrough
+            .get("encoding_format")
+            .and_then(Value::as_str),
+        Some("none")
+    );
+    let mocked = EmbeddingRequest::parse(br#"{"input":"hi","mock_delay":1}"#);
+    assert!(matches!(mocked, Err(EmbeddingError::Unsupported { name }) if name == "mock_delay"));
 }

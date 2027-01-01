@@ -14,6 +14,7 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
 
 use super::input::{
     CheckCall, ErrorCall, FlagCall, Input, ParamsCall, PathCall, PathFunction, PreparationCall,
@@ -99,12 +100,14 @@ fn params_answer(call: &ParamsCall) -> Value {
 
 fn resolved_provider(call: &ProviderInfoCall) -> CallAnswer {
     let key = call.api_key.as_deref().map(SecretString::from);
-    let resolved = provider_info(
+    let runtime = Builder::new_current_thread().build().or_value_error()?;
+    let lookup = secrets::lookup();
+    let resolved = runtime.block_on(provider_info(
         call.api_base.as_deref(),
         key.as_ref(),
-        &secrets::lookup(),
+        &lookup,
         &call.environment,
-    );
+    ));
     outcome(resolved.map(|info| {
         json!({
             "api_base": info.api_base,

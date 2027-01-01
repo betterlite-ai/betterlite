@@ -23,7 +23,7 @@ pub struct ManagerState {
     pub writer: Option<Arc<dyn StoredKeyWriter>>,
 }
 
-pub(super) fn read(
+pub(super) async fn read(
     manager: &ManagerState,
     environment: &BTreeMap<String, String>,
     secret_name: &str,
@@ -40,7 +40,8 @@ pub(super) fn read(
         secret_name,
         manager.settings.as_ref(),
         environment,
-    );
+    )
+    .await;
     match read {
         Ok(Some(text)) => Some(literal_value(text)),
         Ok(None) => None,

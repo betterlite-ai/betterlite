@@ -1,8 +1,7 @@
 #![cfg(test)]
 
 use super::assembly;
-use crate::app::spend::cli_writer_store;
-use crate::routes::tests::{state_for, state_over};
+use crate::routes::tests::{ServingDatabase, state_over};
 use crate::state::ServerState;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -10,15 +9,15 @@ use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::database_refresh::handle::PoolTransport;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_management::user_management::fields::Fields;
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
+use deadpool_postgres::Pool;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tokio_postgres::{Config, NoTls, types::ToSql};
+use tokio_postgres::types::ToSql;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -46,11 +45,6 @@ impl Database {
             .resolve()
             .await
             .unwrap();
-        let connection: Config = fixture.options.url.expose_secret().parse().unwrap();
-        let pool = Pool::builder(Manager::new(connection, NoTls))
-            .max_size(4)
-            .build()
-            .unwrap();
         let text = format!(
             "general_settings:\n  master_key: test-user-master\n  database_url: {}\n{settings}",
             fixture.options.url.expose_secret()
@@ -60,8 +54,10 @@ impl Database {
         }
         .load(&text)
         .unwrap();
-        let store = cli_writer_store(&state_for(&config));
-        let state = state_over(&config, store.map(RoutedStores::writer_only));
+        let transport = PoolTransport { max_size: Some(4) };
+        let database = ServingDatabase::configured(&config, Some(&transport)).unwrap();
+        let pool = database.stores.writer.pool.as_ref().unwrap().clone();
+        let state = state_over(&config, database);
         let tasks = TaskTracker::new();
         let router = assembly::creation_test_router(&state)
             .await

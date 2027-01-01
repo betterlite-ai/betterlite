@@ -1,0 +1,49 @@
+name: mcp-gateway-parity-managed-openapi-rest
+# both gateways read the same spec file, and each resolves spec_path from its own working directory
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    alpha:
+      server_id: test-alpha
+      transport: http
+      protocol_version: "2025-03-26"
+      auth_type: none
+      url: "{{upstream}}"
+      spec_path: tools/oracle/cases/http/mcp-gateway-parity/fixtures/openapi.json
+      available_on_public_internet: true
+      allow_all_keys: true
+config_files:
+  litellm.yaml: |-
+    model_list: []
+    general_settings:
+      master_key: sk-mcp-master
+    mcp_servers:
+      alpha:
+        server_id: test-alpha
+        transport: http
+        protocol_version: "2025-03-26"
+        auth_type: none
+        url: "{{upstream}}"
+        spec_path: ../../../tools/oracle/cases/http/mcp-gateway-parity/fixtures/openapi.json
+        available_on_public_internet: true
+        allow_all_keys: true
+env: {ORACLE_CASE_GROUP: mcp-gateway-parity-managed-openapi-rest}
+request:
+  method: POST
+  path: /mcp-rest/tools/call
+  headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+  body:
+    name: echo
+    server_id: test-alpha
+    arguments: {body: {text: orchid}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {echoed: orchid, ok: true}
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
 use crate::cost::settings::SettingsWire;
-use crate::user_secret_manager::session_lookup;
+use crate::user_secret_manager::{ptu_cost_flag, session_lookup};
 
 use super::convert::{
     BooleanValue, ConvertError, FieldValue, NumberValue, OBJECT, ObjectValue, field, object_text,
@@ -104,7 +104,10 @@ fn router_parts(
         search_tools: Vec::new(),
         cache_responses: settings.cache_responses,
         environment: environment.clone(),
-        construction: RouterConstruction::read(&session_lookup(), environment),
+        construction: RouterConstruction::from_snapshot(
+            environment.clone(),
+            ptu_cost_flag(&session_lookup(), environment),
+        ),
         timezones: TimeZoneDatabase::from_env(),
     }
 }

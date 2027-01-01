@@ -24,7 +24,7 @@ use betterlite_secret_managers::secret_read_dispatch::aws_http::AwsHttpTransport
 use betterlite_secret_managers::secret_read_dispatch::conjur_http::ConjurHttpTransport;
 use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerification;
 use betterlite_secret_managers::secret_read_dispatch::protocols::{
-    AwsSecretsManagerClient, SyncSecretReader,
+    AwsSecretsManagerClient, ManagerSecretReader,
 };
 use betterlite_secret_managers::secret_read_dispatch::vault_http::VaultHttpTransport;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
@@ -160,7 +160,7 @@ fn reader_client(
                     step_error("initializing the Vault secret manager", source)
                 })?,
             );
-            let client: Arc<dyn SyncSecretReader> =
+            let client: Arc<dyn ManagerSecretReader> =
                 Arc::<HashicorpSecretManager<VaultHttpTransport>>::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
             Ok((SecretManagerClient::Vault(client), Some(writer)))
@@ -170,7 +170,7 @@ fn reader_client(
             let manager = Arc::new(CyberArkSecretManager::new(env, transport, clock).map_err(
                 |source| step_error("initializing the CyberArk secret manager", source),
             )?);
-            let client: Arc<dyn SyncSecretReader> =
+            let client: Arc<dyn ManagerSecretReader> =
                 Arc::<CyberArkSecretManager<ConjurHttpTransport>>::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
             Ok((SecretManagerClient::CyberArk(client), Some(writer)))

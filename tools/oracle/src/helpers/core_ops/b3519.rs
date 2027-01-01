@@ -62,7 +62,16 @@ fn build_dispatch(http: &FakeHttp, environment: Environment) -> Dispatch {
 fn registry_answer(input: &RegistryInput) -> HelperResult {
     let entries = sandbox_tool_entries(input.tools.clone())
         .map_err(|error| helper_error("SandboxToolEntryError", error))?;
-    let tools = SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &input.environment)
+    let runtime = Builder::new_current_thread()
+        .build()
+        .map_err(|error| helper_error("RuntimeError", error))?;
+    let lookup = secrets();
+    let tools = runtime
+        .block_on(SandboxToolRegistry::resolve_tool_entries(
+            &entries,
+            &lookup,
+            &input.environment,
+        ))
         .map_err(|error| helper_error("SandboxRegistryError", error))?;
     let registry = SandboxToolRegistry { tools };
     let mut resolved = serde_json::Map::new();

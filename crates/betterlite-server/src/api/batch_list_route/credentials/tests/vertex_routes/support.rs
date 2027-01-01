@@ -57,8 +57,10 @@ pub(super) fn boot(case: &Scenario) -> Arc<ServerState> {
     ));
     if !config.model_list.is_empty() {
         let installed = &state.shared;
-        let construction =
-            RouterConstruction::read(&installed.live_secrets.lookup, &installed.environment);
+        let construction = RouterConstruction::from_snapshot(
+            installed.environment.clone(),
+            config.sections.deployment_construction.ptu_cost_attribution,
+        );
         let mut parts = RouterParts::from_config(&config, false, construction);
         let (deployments, _) = parse_view::<Deployments>(&case.config).unwrap();
         parts.entries = deployments.model_list;

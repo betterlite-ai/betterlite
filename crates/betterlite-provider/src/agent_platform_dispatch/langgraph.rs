@@ -9,12 +9,14 @@ use super::error::DispatchError;
 use super::handler::ChatCompletionHandler;
 
 // LiteLLM's _complete_langgraph: the provider info pair, the headers fallback and no provider_config
-pub fn complete_langgraph<R>(
+pub async fn complete_langgraph<R>(
     context: &DispatchContext<'_>,
     handler: &dyn ChatCompletionHandler<Reply = R>,
 ) -> Result<R, DispatchError> {
-    let env_base = environment_secret(context.secrets, context.environment, config::API_BASE_ENV)?;
-    let env_key = environment_secret(context.secrets, context.environment, config::API_KEY_ENV)?;
+    let env_base =
+        environment_secret(context.secrets, context.environment, config::API_BASE_ENV).await?;
+    let env_key =
+        environment_secret(context.secrets, context.environment, config::API_KEY_ENV).await?;
     let base = context
         .api_base
         .filter(|base| !base.is_empty())

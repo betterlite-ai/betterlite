@@ -43,7 +43,7 @@ where
     };
     let (stored, index) = require_endpoint(&entries, &endpoint_id, LookupKind::Update)?;
     let updated = input.merge_into(&stored);
-    let headers = resolve_headers(&state, &updated)?;
+    let headers = resolve_headers(&state, &updated).await?;
     let entry = stored_value(&updated)?;
     let Some(slot) = entries.get_mut(index) else {
         return Err(PassthroughWriteError::MissingIndex {

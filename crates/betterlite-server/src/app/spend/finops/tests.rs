@@ -11,11 +11,10 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_refresh::handle::PoolTransport;
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use betterlite_postgres_fixture::seed::FixtureSeed;
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -25,17 +24,17 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tokio_postgres::NoTls;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app;
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::{ServingDatabase, router, state_for};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
+use crate::server::shared_state::tests::DatabaseFixture as _;
 use crate::state::{ServerState, logging_wiring};
 
 const VANTAGE_INIT: &str = r#"{"api_key":"test-key","integration_token":"local-token"}"#;
@@ -215,11 +214,10 @@ async fn boot(fixture: &PostgresFixture, base: &str, charge: &str, trust: &str) 
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(11)).unwrap();
     let mut startup = StartupOutputs::in_memory(&executor.model_cost).unwrap();
     *startup.live_secrets.environment.lock().await = environment;
-    let pool = Pool::builder(Manager::new(database.parse().unwrap(), NoTls))
-        .max_size(4)
-        .build()
-        .unwrap();
-    startup.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
+    let transport = PoolTransport { max_size: Some(4) };
+    ServingDatabase::configured(&config, Some(&transport))
+        .unwrap()
+        .install(&mut startup);
     let tasks = TaskTracker::new();
     let shared = shared_from_startup(&config, &executor, startup, &tasks, false)
         .await

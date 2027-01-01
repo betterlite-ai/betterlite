@@ -17,8 +17,8 @@ fn a_stored_project_and_location_return_their_credentials() {
     );
 }
 
-#[test]
-fn a_missing_project_location_or_key_returns_the_default() {
+#[tokio::test]
+async fn a_missing_project_location_or_key_returns_the_default() {
     let mut resolver = router(vec![], &[]);
     resolver.add_vertex_credentials("project-one", "us-central1", Some(text("stored")));
     set_vertex_default(
@@ -29,6 +29,7 @@ fn a_missing_project_location_or_key_returns_the_default() {
         ])),
         &[],
     )
+    .await
     .unwrap();
     let missing_key = resolver
         .get_vertex_credentials(Some("unknown"), Some("us-central1"))

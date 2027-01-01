@@ -2,6 +2,7 @@
 
 pub(crate) mod support;
 
+mod agents;
 mod diagnostics;
 mod failure_log;
 mod failure_text;

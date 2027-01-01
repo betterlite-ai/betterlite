@@ -280,6 +280,7 @@ async fn execute_chat(
 }
 
 mod answer;
+mod batch;
 mod cached;
 mod failed_call;
 mod failure;

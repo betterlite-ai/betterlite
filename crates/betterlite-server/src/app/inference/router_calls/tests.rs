@@ -3,19 +3,20 @@
 // the attempt step's tests sit beside its file, under the name the task's check filters on
 #[path = "attempt_executor/tests.rs"]
 mod attempt_executor_logging_in_the_list;
+#[path = "audio_executors/tests.rs"]
+mod audio_executors_tests;
 mod batch;
 mod call_types_vector;
 mod compaction;
 mod containers;
 #[path = "responses_read_executors/tests/read_executors_cases.rs"]
 mod read_executors_cases;
+#[path = "responses_executors/tests.rs"]
+mod responses_executors_create;
 mod video;
 
-use std::collections::BTreeMap;
-use std::future::ready;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::{collections::BTreeMap, future::ready, net::SocketAddr, time::Duration};
 
 use super::assistants::{dispatch_error, stream_outcome};
 use async_trait::async_trait;
@@ -24,8 +25,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_core::routes::CallType;
-use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::error::details::GuardrailDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -44,14 +44,11 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AttemptScope;
-use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
-use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
+use betterlite_sdk::router_generic::{ANTHROPIC_MESSAGES, ports::MessagesStreamSource as _};
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_semantic::{EmbedError, Embedder as _};
-use futures_util::future::BoxFuture;
-use futures_util::{StreamExt as _, stream};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use futures_util::{StreamExt as _, future::BoxFuture, stream};
+use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use serde_json::Number;
 

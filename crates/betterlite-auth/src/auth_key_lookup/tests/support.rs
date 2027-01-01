@@ -18,7 +18,6 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use opentelemetry::trace::SpanContext;
 use rust_decimal::Decimal;
-use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::sleep;
 use tokio_util::task::TaskTracker;
 
@@ -29,7 +28,7 @@ use crate::auth_key_lookup::cache::{KeyCache, KeyCacheWriter};
 use crate::auth_key_lookup::jwt::{JwtError, JwtMappingSource};
 use crate::auth_key_lookup::key_object::KeyRequest;
 use crate::auth_key_lookup::permission::KeyPermissionLookup;
-use crate::auth_key_lookup::reader::{KeyReader, KeySource};
+use crate::auth_key_lookup::reader::{KeyReader, KeySource, ReconnectFactory};
 use crate::auth_key_lookup::session::refresh_session_token_grants;
 use crate::auth_prefetch::permission::lookup::PermissionError;
 use crate::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
@@ -117,6 +116,7 @@ impl KeySource for FakeSource {
 
 pub(super) type ReconnectCalls = Arc<Mutex<Vec<(String, f64, f64)>>>;
 
+#[derive(Clone)]
 pub(super) struct FakeReconnect {
     pub(super) timeout: Option<f64>,
     pub(super) lock: Option<f64>,
@@ -174,10 +174,8 @@ impl DbReconnect for FakeReconnect {
 pub(super) fn reader(source: Arc<FakeSource>, reconnect: Option<FakeReconnect>) -> Arc<KeyReader> {
     Arc::new(KeyReader {
         source,
-        reconnect: reconnect.map(|client| {
-            let reconnect_client: Box<dyn DbReconnect + Send> = Box::new(client);
-            Arc::new(AsyncMutex::new(reconnect_client))
-        }),
+        reconnect: reconnect
+            .map(|client| -> ReconnectFactory { Arc::new(move || Box::new(client.clone())) }),
         gate: Arc::new(LoopBoundSemaphore {
             value: 8,
             slot: Mutex::new(None),
@@ -189,6 +187,23 @@ pub(super) fn reader(source: Arc<FakeSource>, reconnect: Option<FakeReconnect>) 
         tasks: TaskTracker::new(),
         default_deadline_seconds: 5.0,
     })
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_injected_reconnects_run_concurrently_on_one_reader() {
+    let source = FakeSource::new(vec![Err(transport()), Err(transport())]);
+    let (mut client, calls) = fake_reconnect(Ok(true));
+    // Both attempts fit the five-second lookup deadline only if their waits overlap.
+    client.delay = Some(Duration::from_secs(3));
+    let keys = reader(Arc::clone(&source), Some(client));
+    let (first, second) = tokio::join!(
+        keys.fetch("first", false, None),
+        keys.fetch("second", true, None)
+    );
+    assert!(first.unwrap().is_none());
+    assert!(second.unwrap().is_none());
+    assert_eq!(reconnect_calls(&calls).len(), 2);
+    assert_eq!(source.calls().len(), 4);
 }
 
 pub(super) struct FakeCache {

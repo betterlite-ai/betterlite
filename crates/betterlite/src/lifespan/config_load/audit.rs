@@ -109,7 +109,7 @@ fn callback_list(value: &ConfigValue) -> Result<Option<Vec<String>>, ConfigLoadE
         })
 }
 
-fn audit_settings(
+async fn audit_settings(
     inputs: &AuditInputs<'_>,
     configured: bool,
 ) -> Result<AuditSettings, ConfigLoadError> {
@@ -117,6 +117,7 @@ fn audit_settings(
     policy.store_audit_logs_env = inputs
         .secrets
         .get_secret_bool(inputs.environment, LITELLM_STORE_AUDIT_LOGS_ENV, None)
+        .await
         .map_err(|source| ConfigLoadError::SecretLookup(Box::new(source)))?;
     Ok(AuditSettings {
         config: policy,
@@ -196,7 +197,7 @@ fn start_service(
 
 pub async fn start_audit(inputs: AuditInputs<'_>) -> Result<Arc<AuditService>, ConfigLoadError> {
     let configured = configured_audit_callbacks(inputs.config)?;
-    let settings = audit_settings(&inputs, configured.is_some())?;
+    let settings = audit_settings(&inputs, configured.is_some()).await?;
     let delivery = build_delivery(&inputs)?;
     let repository: Arc<dyn AuditLogRepository> = Arc::new(SlotAuditRepository {
         slot: inputs.store_slot,

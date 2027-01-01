@@ -5,7 +5,7 @@ use betterlite_db::identity_rows::Payload;
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::JoinError;
 
 use crate::db_row_decrypt::deployments::decrypt_model_rows;
 use crate::db_row_decrypt::error::DbRowDecryptError;
@@ -18,8 +18,6 @@ pub(super) enum DecryptTaskError {
     Decrypt(#[from] DbRowDecryptError),
     #[error("the decryption task failed: {0}")]
     Task(#[from] JoinError),
-    #[error("the decryption task never ran")]
-    Missing,
 }
 
 // The raw row is scoped before decrypt_model_list_from_db touches any credential in it.
@@ -63,21 +61,15 @@ pub(super) async fn decrypt_batch(
 ) -> Result<Vec<JsonObject>, DecryptTaskError> {
     let tasks = request.tasks.clone();
     let task = tasks.spawn(async move {
-        let mut blocking = JoinSet::new();
-        blocking.spawn_blocking(move || {
-            decrypt_model_rows(
-                &rows,
-                &request.cipher,
-                &request.secrets,
-                &request.environment,
-                &request.warnings,
-            )
-        });
-        match blocking.join_next().await {
-            Some(Ok(decrypted)) => decrypted.map_err(DecryptTaskError::from),
-            Some(Err(error)) => Err(DecryptTaskError::from(error)),
-            None => Err(DecryptTaskError::Missing),
-        }
+        decrypt_model_rows(
+            &rows,
+            &request.cipher,
+            &request.secrets,
+            &request.environment,
+            &request.warnings,
+        )
+        .await
+        .map_err(DecryptTaskError::from)
     });
     task.await.map_err(DecryptTaskError::from)?
 }
