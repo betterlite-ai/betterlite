@@ -408,7 +408,15 @@ async fn the_pre_call_consumes_a_registry_prompt_once() {
     let runtime = PromptRuntime::for_server(&state);
     register(&state, &greeting("Hi")).await;
     let mut data: JsonMap = serde_json::from_str(
-        r#"{"model": "gpt-4o", "messages": [{"role": "user", "content": "and you?"}], "prompt_id": "greeting", "prompt_variables": {"name": "Ada"}}"#,
+        r#"{
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "and you?"}],
+            "prompt_id": "greeting",
+            "prompt_environment": "development",
+            "prompt_version": 1,
+            "prompt_label": "welcome",
+            "prompt_variables": {"name": "Ada"}
+        }"#,
     )
     .unwrap();
     let mut logging = logging_state();
@@ -417,9 +425,11 @@ async fn the_pre_call_consumes_a_registry_prompt_once() {
         .await
         .unwrap();
     assert_eq!(data["model"], "gpt-4");
-    for consumed in ["prompt_id", "prompt_variables", "prompt_environment"] {
-        assert!(!data.contains_key(consumed), "{consumed}");
-    }
+    assert!(!data.contains_key("prompt_id"));
+    assert!(!data.contains_key("prompt_environment"));
+    assert!(!data.contains_key("prompt_version"));
+    assert!(!data.contains_key("prompt_label"));
+    assert!(!data.contains_key("prompt_variables"));
     let rendered = serde_json::to_string(&data["messages"]).unwrap();
     assert!(
         rendered.contains("Hi Ada") && rendered.contains("and you?"),
@@ -655,6 +665,36 @@ async fn sdk_port_borrows_the_active_log(#[case] asynchronous: bool) {
     assert!(!runtime.should_run(Some("builder"), &JsonObject::new(), None));
 }
 
+#[rstest]
+#[case::ordinary(true)]
+#[case::blocking(false)]
+#[tokio::test]
+async fn an_unscoped_sdk_call_keeps_its_inputs(#[case] asynchronous: bool) {
+    let runtime = Runtime {
+        start: Instant::now(),
+    };
+    let request = PromptRequest {
+        model: "litellm_agent/target".to_owned(),
+        messages: serde_json::from_str(r#"[{"role":"user","content":"Unchanged"}]"#).unwrap(),
+        non_default_params: serde_json::from_str(r#"{"temperature":0.2}"#).unwrap(),
+        prompt_id: Some("builder".to_owned()),
+        prompt_variables: None,
+        prompt_label: None,
+        prompt_version: None,
+    };
+    let messages = request.messages.clone();
+    let params = request.non_default_params.clone();
+    let outcome = if asynchronous {
+        runtime.async_completion_prompt(request).await
+    } else {
+        runtime.get_chat_completion_prompt(request).await
+    }
+    .unwrap();
+    assert_eq!(outcome.model, "litellm_agent/target");
+    assert_eq!(outcome.messages, messages);
+    assert_eq!(outcome.non_default_params, params);
+}
+
 async fn serve_prompt(listener: &TcpListener, state: &ServerState) {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
     let (mut connection, _) = listener.accept().await.unwrap();
@@ -700,9 +740,13 @@ async fn remote_fetch_releases_registry_and_reuses_the_cached_template() {
             .unwrap()
             .contains("Hello Ada")
     );
-    drop(listener);
-    let cached = render(runtime, &mut log, &prompt, "Lin").await.unwrap();
+    let second = render(runtime, &mut log, &prompt, "Lin");
+    let cached = timeout(Duration::from_secs(5_u64), second)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(cached.contains("Hello Lin"));
+    assert!(listener.accept().now_or_never().is_none());
 }
 
 #[tokio::test]

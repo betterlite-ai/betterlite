@@ -267,6 +267,22 @@ impl PricingRegistration for Runtime {
     }
 }
 type PromptPort = Arc<dyn PromptManagement + Send>;
+type PromptResult = Result<PromptOutcome, PromptManagementError>;
+enum PromptHook {
+    Blocking,
+    Async,
+}
+async fn dispatch_prompt(request: PromptRequest, hook: PromptHook) -> PromptResult {
+    match (Context::current().get::<PromptPort>(), hook) {
+        (Some(port), PromptHook::Blocking) => port.get_chat_completion_prompt(request).await,
+        (Some(port), PromptHook::Async) => port.async_completion_prompt(request).await,
+        (None, PromptHook::Blocking | PromptHook::Async) => Ok(PromptOutcome {
+            model: request.model,
+            messages: request.messages,
+            non_default_params: request.non_default_params,
+        }),
+    }
+}
 #[async_trait]
 impl PromptManagement for Runtime {
     fn seed_cache_control(&self, _request: &CacheSeedRequest<'_>, _params: &mut JsonObject) {}
@@ -275,26 +291,10 @@ impl PromptManagement for Runtime {
             .get::<PromptPort>()
             .is_some_and(|port| port.should_run(id, params, tools))
     }
-    async fn get_chat_completion_prompt(
-        &self,
-        request: PromptRequest,
-    ) -> Result<PromptOutcome, PromptManagementError> {
-        if let Some(port) = Context::current().get::<PromptPort>() {
-            return port.get_chat_completion_prompt(request).await;
-        }
-        Ok(PromptOutcome {
-            model: request.model,
-            messages: request.messages,
-            non_default_params: request.non_default_params,
-        })
+    async fn get_chat_completion_prompt(&self, request: PromptRequest) -> PromptResult {
+        dispatch_prompt(request, PromptHook::Blocking).await
     }
-    async fn async_completion_prompt(
-        &self,
-        request: PromptRequest,
-    ) -> Result<PromptOutcome, PromptManagementError> {
-        if let Some(port) = Context::current().get::<PromptPort>() {
-            return port.async_completion_prompt(request).await;
-        }
-        self.get_chat_completion_prompt(request).await
+    async fn async_completion_prompt(&self, request: PromptRequest) -> PromptResult {
+        dispatch_prompt(request, PromptHook::Async).await
     }
 }
