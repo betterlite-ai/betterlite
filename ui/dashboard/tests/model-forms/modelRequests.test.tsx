@@ -212,3 +212,33 @@ it.each([{ api_key: "sk-inline-forms-key" }, { litellm_credential_name: "forms-o
     ]);
   },
 );
+
+it("leaves an empty deployment list untouched", async () => {
+  const resetFields = vi.fn();
+  const callback = vi.fn();
+  await handleAddModelSubmit({ model_mappings: [] }, "sk-session", { resetFields }, callback);
+  expect(requests).toHaveLength(0);
+  expect(callback).not.toHaveBeenCalled();
+  expect(resetFields).not.toHaveBeenCalled();
+});
+
+it("stops at a rejected mapping without clearing the form", async () => {
+  const resetFields = vi.fn();
+  const callback = vi.fn();
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response("forbidden", { status: 403 }));
+  await handleAddModelSubmit(
+    {
+      model_mappings: [
+        { public_name: "first", litellm_model: "gpt-4o" },
+        { public_name: "second", litellm_model: "gpt-4o-mini" },
+      ],
+      team_id: "finance",
+    },
+    "sk-session",
+    { resetFields },
+    callback,
+  );
+  expect(globalThis.fetch).toHaveBeenCalledOnce();
+  expect(callback).not.toHaveBeenCalled();
+  expect(resetFields).not.toHaveBeenCalled();
+});

@@ -5,8 +5,10 @@ import { requests } from "./requests";
 
 it("sends classifier parameters only on the chat probe and fixed input on the embedding probe", async () => {
   const params = { reasoning_effort: "low" };
-  await testModelGroupConnection("sk-session", "forms-classifier", "chat", params);
-  await testModelGroupConnection("sk-session", "forms-embed", "embedding", params);
+  const chat = await testModelGroupConnection("sk-session", "forms-classifier", "chat", params);
+  const embedding = await testModelGroupConnection("sk-session", "forms-embed", "embedding", params);
+  expect(chat).toEqual({ status: "success" });
+  expect(embedding).toEqual({ status: "success" });
   expect(requests).toEqual([
     {
       method: "POST",
@@ -44,6 +46,7 @@ const config = {
 
 it("sends the complexity strategy, both default fields, access groups and compression on create", async () => {
   const reset = vi.fn();
+  const callback = vi.fn();
   await handleAddAutoRouterSubmit(
     {
       auto_router_name: "forms-router",
@@ -56,6 +59,7 @@ it("sends the complexity strategy, both default fields, access groups and compre
     },
     "sk-session",
     reset,
+    callback,
   );
   expect(requests).toEqual([
     {
@@ -75,6 +79,7 @@ it("sends the complexity strategy, both default fields, access groups and compre
     },
   ]);
   expect(reset).toHaveBeenCalledOnce();
+  expect(callback).toHaveBeenCalledOnce();
 });
 
 it("omits compression and empty access groups on a member's team router", async () => {
@@ -105,4 +110,31 @@ it("omits compression and empty access groups on a member's team router", async 
       },
     },
   ]);
+});
+
+it("returns a tier probe error to the connection dialog", async () => {
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response("forbidden", { status: 403 }));
+  const result = await testModelGroupConnection("sk-session", "forms-simple", "chat");
+  expect(result).toEqual({ status: "error", error: expect.any(String) });
+});
+
+it("keeps the router draft when the server refuses its creation", async () => {
+  const reset = vi.fn();
+  const callback = vi.fn();
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response("forbidden", { status: 403 }));
+  await handleAddAutoRouterSubmit(
+    {
+      auto_router_name: "finance-router",
+      model_type: "complexity_router",
+      complexity_router_config: config,
+      auto_router_default_model: "forms-simple",
+      team_id: "finance",
+    },
+    "sk-session",
+    reset,
+    callback,
+  );
+  expect(globalThis.fetch).toHaveBeenCalledOnce();
+  expect(reset).not.toHaveBeenCalled();
+  expect(callback).not.toHaveBeenCalled();
 });
