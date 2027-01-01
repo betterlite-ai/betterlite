@@ -1,14 +1,19 @@
 use std::future::Future;
 use std::time::{Duration, TryFromFloatSecsError};
 
+use deadpool_postgres::{Client, Transaction};
 use thiserror::Error;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
+
+use crate::spend_retention::batches::deadline::MAX_TIMEOUT_MS;
 
 mod tests;
 
 #[derive(Debug, Error)]
 pub enum StoreDeadlineError {
+    #[error("{0}")]
+    Transaction(#[from] tokio_postgres::Error),
     #[error("{operation} did not finish within {deadline_seconds}s")]
     Exceeded {
         operation: &'static str,
@@ -57,4 +62,36 @@ where
             deadline_seconds,
             source,
         })
+}
+
+fn statement_timeout_millis(limit: Duration) -> u32 {
+    let ceiling = u128::from(MAX_TIMEOUT_MS);
+    let millis = limit.as_millis().clamp(1_u128, ceiling);
+    u32::try_from(millis).unwrap_or(MAX_TIMEOUT_MS)
+}
+
+pub async fn begin_write<'client>(
+    client: &'client mut Client,
+    operation: &'static str,
+    deadline_seconds: f64,
+) -> Result<Transaction<'client>, StoreDeadlineError> {
+    let limit = deadline_budget(operation, deadline_seconds)?;
+    let timeout_ms = statement_timeout_millis(limit);
+    let transaction = client.transaction().await?;
+    let timeout = format!("{timeout_ms}ms");
+    transaction
+        .query_one(
+            "SELECT \
+                set_config('statement_timeout', CASE \
+                    WHEN current_setting('statement_timeout')::interval = interval '0' \
+                      OR current_setting('statement_timeout')::interval > $1::text::interval \
+                    THEN $1 ELSE current_setting('statement_timeout') END, true), \
+                set_config('lock_timeout', CASE \
+                    WHEN current_setting('lock_timeout')::interval = interval '0' \
+                      OR current_setting('lock_timeout')::interval > $1::text::interval \
+                    THEN $1 ELSE current_setting('lock_timeout') END, true)",
+            &[&timeout],
+        )
+        .await?;
+    Ok(transaction)
 }

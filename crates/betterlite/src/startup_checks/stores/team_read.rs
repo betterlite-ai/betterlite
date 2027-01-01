@@ -1,13 +1,12 @@
 use std::convert::Infallible;
 
 use betterlite_auth::auth_user_lookup::ports::PortError;
-use betterlite_db::postgres_store::deadline::within_deadline;
+use betterlite_db::postgres_store::deadline::{begin_write, within_deadline};
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::startup_checks::stores::deadline::begin_write;
 
 const TEAM_WITH_GRANTS: &str = r#"SELECT (to_jsonb(t) || jsonb_build_object(
     'admins', COALESCE(to_jsonb(t.admins), '[]'::jsonb),
@@ -32,7 +31,9 @@ pub(super) async fn team_with_grants(
     let store = database.store.as_ref();
     let found = within_deadline(operation, deadline_seconds, async {
         let mut client = store.session().await.map_err(PortError::from_error)?;
-        let transaction = begin_write(&mut client, operation, deadline_seconds).await?;
+        let transaction = begin_write(&mut client, operation, deadline_seconds)
+            .await
+            .map_err(PortError::from_error)?;
         let row = transaction
             .query_opt(TEAM_WITH_GRANTS, &[&team_id])
             .await

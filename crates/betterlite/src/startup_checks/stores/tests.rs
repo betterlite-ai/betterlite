@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 mod budget_reset;
-mod deadlines;
 mod proxy;
 mod spend;
 mod support;

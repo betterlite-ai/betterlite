@@ -3,13 +3,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_db::budget_permission_rows::Timestamp;
-use betterlite_db::postgres_store::deadline::within_deadline;
+use betterlite_db::postgres_store::deadline::{begin_write, within_deadline};
 use rust_decimal::Decimal;
 use tokio_postgres::types::ToSql;
 
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::proxy_budget::ProxyBudgetStore;
-use crate::startup_checks::stores::deadline::begin_write;
 
 const UPSERT_PROXY_BUDGET_SQL: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend", "max_budget", "budget_duration", "budget_reset_at", "models")
     VALUES ($1, 0.0, $2::text::double precision, $3, $4::text::timestamp, ARRAY[]::TEXT[])
@@ -38,7 +37,9 @@ impl DatabaseProxyBudget {
         let store = self.database.store.as_ref();
         within_deadline(operation, self.deadline_seconds, async {
             let mut client = store.session().await.map_err(PortError::from_error)?;
-            let transaction = begin_write(&mut client, operation, self.deadline_seconds).await?;
+            let transaction = begin_write(&mut client, operation, self.deadline_seconds)
+                .await
+                .map_err(PortError::from_error)?;
             transaction
                 .execute(sql, parameters)
                 .await

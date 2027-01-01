@@ -1,5 +1,4 @@
 pub mod budget_reset;
-mod deadline;
 pub mod global_spend;
 pub mod proxy_budget;
 mod team_budget_rows;

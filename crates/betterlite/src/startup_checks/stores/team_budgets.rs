@@ -11,7 +11,7 @@ use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::deadline::within_deadline;
+use betterlite_db::postgres_store::deadline::{begin_write, within_deadline};
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -31,7 +31,6 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::startup_checks::stores::deadline::begin_write;
 use crate::startup_checks::stores::team_budget_rows::{
     BudgetChange, BudgetRows, existing_budget_id,
 };
@@ -154,8 +153,9 @@ impl DatabaseTeamBudgets {
                     .session()
                     .await
                     .map_err(PortError::from_error)?;
-                let transaction =
-                    begin_write(&mut client, operation, self.deadline_seconds).await?;
+                let transaction = begin_write(&mut client, operation, self.deadline_seconds)
+                    .await
+                    .map_err(PortError::from_error)?;
                 let groups = reconcile_team_access_groups(&transaction, team_id)
                     .await
                     .map_err(PortError::from_error)?;
@@ -187,7 +187,9 @@ async fn update_team_metadata(
             .session()
             .await
             .map_err(PortError::from_error)?;
-        let transaction = begin_write(&mut client, operation, deadline_seconds).await?;
+        let transaction = begin_write(&mut client, operation, deadline_seconds)
+            .await
+            .map_err(PortError::from_error)?;
         let record = transaction
             .query_opt(sql, &[&team_id, &metadata_text, &now.naive_utc()])
             .await

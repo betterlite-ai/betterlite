@@ -3,7 +3,8 @@
 use std::future::{pending, ready};
 use std::time::Duration;
 
-use super::{StoreDeadlineError, deadline_budget, within_deadline};
+use super::{StoreDeadlineError, deadline_budget, statement_timeout_millis, within_deadline};
+use crate::spend_retention::batches::deadline::MAX_TIMEOUT_MS;
 
 #[test]
 fn deadline_budget_treats_nonpositive_values_as_zero() {
@@ -54,4 +55,15 @@ async fn within_deadline_returns_work_output_and_bounds_pending_work() {
         oversized,
         StoreDeadlineError::Unrepresentable { .. }
     ));
+}
+
+#[test]
+fn statement_timeout_millis_hits_the_database_limit() {
+    assert_eq!(statement_timeout_millis(Duration::ZERO), 1_u32);
+    assert_eq!(statement_timeout_millis(Duration::from_micros(500)), 1_u32);
+    assert_eq!(statement_timeout_millis(Duration::from_millis(50)), 50_u32);
+    assert_eq!(
+        statement_timeout_millis(Duration::from_secs(100_000_000)),
+        MAX_TIMEOUT_MS
+    );
 }
