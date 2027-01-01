@@ -10,9 +10,7 @@ use betterlite_core::cost::realtime::RealtimeBilling;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_logging::dynamic_callbacks::DynamicCallbackLists;
 use betterlite_logging::fields::usage::Usage as LoggedUsage;
-use betterlite_logging::http_analytics_loggers::delivery::PooledDelivery;
 use betterlite_logging::logging_pre_post::hooks::InputCallback;
-use betterlite_logging::supabase::supabase_logging::callback::SupabaseCallback;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::task::JoinHandle;
 
@@ -55,7 +53,7 @@ pub(crate) struct Native<'call> {
     plan: &'call Plan,
     lifecycle: Arc<LoggingLifecycle>,
     pending: Mutex<Pending>,
-    supabase: OnceLock<Option<Arc<SupabaseCallback<PooledDelivery>>>>,
+    supabase: OnceLock<Option<input::Writes>>,
 }
 
 impl<'call> Native<'call> {
