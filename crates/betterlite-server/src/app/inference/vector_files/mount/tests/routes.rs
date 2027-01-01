@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{ConnectInfo, OriginalUri, Path};
+use axum::extract::{ConnectInfo, MatchedPath, OriginalUri, Path};
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
@@ -387,6 +387,33 @@ async fn without_a_master_key_the_admitted_key_reaches_the_file_handlers(
     assert_eq!(sent.line, "GET /vector_stores/vs_a/files HTTP/1.1");
 }
 
+// LiteLLM's auth builder answers a configured public route with an INTERNAL_USER_VIEW_ONLY caller, and the other file routes still need a key
+#[rstest]
+#[case::public("/v1/vector_stores/vs_a/files", StatusCode::OK)]
+#[case::private("/v1/vector_stores/vs_a/files/file_a", StatusCode::UNAUTHORIZED)]
+#[tokio::test]
+async fn a_configured_public_file_route_answers_a_caller_without_a_key(
+    #[case] uri: &str,
+    #[case] status: StatusCode,
+) {
+    let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
+    let settings = format!("{ADMIN}  public_routes:\n    - /v1/vector_stores/vs_a/files\n");
+    let state = server((mock.address, mock.address), "", &settings).await;
+    let app = with_key_auth(
+        vector_search_routes::routes(&state, ProcessorSettings::default()),
+        &state,
+    );
+    let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), status);
+    if status == StatusCode::OK {
+        let sent = finish(mock).await.unwrap();
+        assert_eq!(sent.line, "GET /vector_stores/vs_a/files HTTP/1.1");
+    } else {
+        assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
+    }
+}
+
 #[tokio::test]
 async fn a_file_body_over_two_mib_reaches_the_handler() {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
@@ -401,37 +428,45 @@ async fn a_file_body_over_two_mib_reaches_the_handler() {
     assert_eq!(sent.line, "POST /vector_stores/vs_a/files HTTP/1.1");
 }
 
-async fn echo(Path(store): Path<String>, parts: Parts) -> String {
+#[derive(Clone)]
+struct Marker(&'static str);
+
+async fn echo(Path(store): Path<String>, matched: MatchedPath, parts: Parts) -> String {
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
     let original = parts.extensions.get::<OriginalUri>();
     let tracker = parts.extensions.get::<TaskTracker>();
+    let marker = parts.extensions.get::<Marker>().map(|Marker(text)| *text);
+    let caller = parts.extensions.get::<AuthContext>();
     format!(
-        "{store}|{:?}|{:?}|{}",
+        "{store}|{}|{:?}|{:?}|{}|{marker:?}|{}",
+        matched.as_str(),
         peer.map(|ConnectInfo(address)| address.to_string()),
         original.map(|found| found.0.to_string()),
-        tracker.is_some()
+        tracker.is_some(),
+        caller.is_some()
     )
 }
 
 #[tokio::test]
-async fn the_inner_router_keeps_the_peer_the_original_uri_and_the_task_tracker() {
+async fn the_inner_router_keeps_every_outer_extension_under_its_own_route_match() {
     let mut loading = JoinSet::new();
     loading.spawn_blocking(empty_config);
     let config = loading.join_next().await.unwrap().unwrap();
     let state = state_for(&config);
     let files = Router::new().route("/vector_stores/{vector_store_id}/files", get(echo));
-    let gate = Arc::new(FileGate {
-        server: state,
-        files,
-    });
     let app = Router::new()
         .route("/vector_stores/{*tail}", get(StatusCode::IM_A_TEAPOT))
-        .layer(from_fn_with_state(gate, route_files));
+        .layer(from_fn_with_state(
+            FileGate::new(&state, files),
+            route_files,
+        ));
     let request = Request::builder()
         .uri("/vector_stores/vs_a/files")
         .extension(ConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4040))))
         .extension(OriginalUri(Uri::from_static("/original/path")))
         .extension(TaskTracker::new())
+        .extension(Marker("kept"))
+        .extension(master_caller())
         .body(Body::empty())
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
@@ -440,6 +475,6 @@ async fn the_inner_router_keeps_the_peer_the_original_uri_and_the_task_tracker()
     let text = String::from_utf8_lossy(&bytes);
     assert_eq!(
         text,
-        r#"vs_a|Some("198.51.100.7:4040")|Some("/original/path")|true"#
+        r#"vs_a|/vector_stores/{vector_store_id}/files|Some("198.51.100.7:4040")|Some("/original/path")|true|Some("kept")|true"#
     );
 }

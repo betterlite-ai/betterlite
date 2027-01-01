@@ -1,3 +1,4 @@
+use std::mem::take;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -5,16 +6,16 @@ use axum::Router;
 use axum::extract::{ConnectInfo, OriginalUri, Request, State};
 use axum::http::request::Parts;
 use axum::http::{Extensions, Method};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
+use betterlite_auth::auth_route_patterns::public_routes::check_configured_public_routes;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
-use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::tables::ProviderEndpointTables;
@@ -30,10 +31,12 @@ use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
 use crate::app::inference::vector_files::pipeline::VectorFileProcessor;
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::failures::stage_failure_response;
 use crate::auth::route_match::decoded_route_path;
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::build::GatewayCache;
+use crate::virtual_key_auth::authorize;
 
 // The twelve attached-file routes over one state; the vector store routes' wildcard hands their paths to this router
 pub(crate) fn file_router(
@@ -110,8 +113,17 @@ fn file_store_id(path: &str) -> Option<&str> {
 }
 
 pub(crate) struct FileGate {
-    pub(crate) server: Arc<ServerState>,
-    pub(crate) files: Router,
+    server: Arc<ServerState>,
+    files: Router,
+}
+
+impl FileGate {
+    pub(crate) fn new(server: &Arc<ServerState>, files: Router) -> Arc<Self> {
+        Arc::new(Self {
+            server: Arc::clone(server),
+            files: files.route_layer(from_fn(restore)),
+        })
+    }
 }
 
 // matchit refuses a {vector_store_id} route beside the vector store wildcard, so the wildcard's routes hand file paths to this router
@@ -119,17 +131,22 @@ pub(crate) fn with_files(app: Router, server: &Arc<ServerState>, files: Option<R
     let Some(files) = files else {
         return app;
     };
-    let gate = Arc::new(FileGate {
-        server: Arc::clone(server),
-        files,
-    });
-    app.layer(from_fn_with_state(gate, route_files))
+    app.layer(from_fn_with_state(
+        FileGate::new(server, files),
+        route_files,
+    ))
 }
 
-fn carry<Kept: Clone + Send + Sync + 'static>(from: &mut Extensions, to: &mut Extensions) {
-    if let Some(value) = from.remove::<Kept>() {
-        let _previous = to.insert(value);
+// the outer request's extensions, which the inner router's handlers get back under its own route match
+#[derive(Clone)]
+struct Outer(Extensions);
+
+async fn restore(mut request: Request, next: Next) -> Response {
+    if let Some(Outer(mut outer)) = request.extensions_mut().remove::<Outer>() {
+        outer.extend(take(request.extensions_mut()));
+        *request.extensions_mut() = outer;
     }
+    next.run(request).await
 }
 
 // a proxy without a master key admits its internal user as a key only, and the file handlers read the request's principal
@@ -178,16 +195,33 @@ pub(crate) async fn route_files(
     if request.method() == Method::POST && search_id(&path).is_some() {
         return next.run(request).await;
     }
-    // axum appends the wildcard's own `tail` to the path parameters, which breaks the file handlers' Path extractors, so the inner router starts from what the handlers and the pre-call step read
-    let (mut parts, body) = request.into_parts();
+    // the key auth stage skips a configured public route, and LiteLLM's auth builder answers it with an INTERNAL_USER_VIEW_ONLY caller
+    let anonymous = request.extensions().get::<AuthContext>().is_none()
+        && request.extensions().get::<UserAPIKeyAuth>().is_none();
+    let public_routes = &gate
+        .server
+        .config
+        .sections
+        .auth_route_patterns
+        .public_routes;
+    let admitted = if anonymous && check_configured_public_routes(&path, Ok(public_routes)) {
+        let master = gate.server.config.general_settings.master_key.clone();
+        let server = Arc::clone(&gate.server);
+        match Box::pin(authorize(server, master, request, stage_failure_response)).await {
+            Ok(authorized) => authorized,
+            Err(denied) => return *denied.response,
+        }
+    } else {
+        request
+    };
+    // axum appends every match to the path parameters, so the inner router matches from an empty map and restore puts the outer extensions back under its own
+    let (mut parts, body) = admitted.into_parts();
     with_caller(&gate.server, &mut parts);
-    let mut kept = Extensions::new();
-    carry::<AuthContext>(&mut parts.extensions, &mut kept);
-    carry::<UserAPIKeyAuth>(&mut parts.extensions, &mut kept);
-    carry::<ConnectInfo<SocketAddr>>(&mut parts.extensions, &mut kept);
-    carry::<OriginalUri>(&mut parts.extensions, &mut kept);
-    carry::<TaskTracker>(&mut parts.extensions, &mut kept);
-    parts.extensions = kept;
+    let outer = take(&mut parts.extensions);
+    if let Some(original) = outer.get::<OriginalUri>() {
+        let _routed_uri = parts.extensions.insert(original.clone());
+    }
+    let _stashed = parts.extensions.insert(Outer(outer));
     let routed = gate.files.clone().oneshot(Request::from_parts(parts, body));
     let Ok(response) = with_resolution(&gate.server, store, routed).await;
     response
