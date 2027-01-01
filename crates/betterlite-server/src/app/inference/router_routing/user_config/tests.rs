@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+mod http_uploads;
 mod mirror;
+mod uploads;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -39,6 +41,8 @@ const UNREACHABLE: &str = "127.0.0.1:1";
 const NO_DEPLOYMENT: &str = "There are no healthy deployments for this model";
 const TEXT_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 const IMAGE_ANSWER: &str = r#"{"created":1,"data":[{"url":"https://example.invalid/cat.png"}]}"#;
+const OCR: &str =
+    r#"{"pages":[{"index":0,"markdown":"Answer"}],"usage_info":{"pages_processed":1}}"#;
 const GEMINI_ANSWER: &str = include_str!("../../google_sdk_call/fixtures/gemini_answer.json");
 const EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
@@ -318,7 +322,7 @@ async fn a_generic_call_selects_the_user_row_the_caller_may_use(
     "aocr",
     ("mistral/mistral-ocr-latest", "/v1"),
     r#"{"model":"client-model","document":{"type":"document_url","document_url":"https://example.org/a.pdf"}}"#,
-    r#"{"pages":[{"index":0,"markdown":"Answer"}],"usage_info":{"pages_processed":1}}"#,
+    OCR,
     ("POST /v1/ocr ", "authorization: bearer user-key")
 )]
 #[case::list_skills(

@@ -2,7 +2,7 @@ pub(crate) mod cache;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -11,20 +11,23 @@ use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::types::AttemptScope;
 
 use super::audio::Audio;
 use super::completion::completion_outcome;
-use super::failure::{class_failure, router_failure};
+use super::failure::{class_failure, generic_failure, router_failure};
 use super::single::user_single;
 use super::{RouterRouting, RouterTarget, table_call_type};
 use crate::api::image_routes::provider::GENERATE;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_calls::audio_executors::handoff::Registration;
 use crate::app::inference::router_calls::audio_executors::{MEDIA_KEY, SPEECH, TRANSCRIPTION};
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
-use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
+use crate::app::inference::skill_calls::executors::BLOBS_KEY;
 use crate::app::inference::user_router::{UserRouter, UserRouterSource};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::user_config::UserConfigRouting;
@@ -121,7 +124,7 @@ impl UserConfigRouter {
             agents: None,
             single: None,
         };
-        let _media = self.shared_media(route_type, &data, user);
+        let _media = self.shared_media(route_type, &data, user)?;
         let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         routing.dispatch(request, scope).await
     }
@@ -145,22 +148,69 @@ impl UserConfigRouter {
         }
     }
 
-    // The audio route registered its media on the proxy router's handoff, and the user router's executor reads its own
+    // The route registered these files before routing. Only its own upload key belongs on the request's router.
     fn shared_media<'user>(
         &self,
         route_type: &str,
         data: &JsonMap,
         user: &'user UserRouter,
-    ) -> Option<Registration<'user>> {
-        let field = match route_type {
-            SPEECH => MEDIA_KEY,
-            TRANSCRIPTION => "file",
-            _ => return None,
+    ) -> Result<Option<Registration<'user>>, MessagesCallError> {
+        let Some(proxy) = self.state.shared.router_calls.get() else {
+            return Ok(None);
         };
-        let id = data.get(field).and_then(JsonValue::as_str)?;
-        let media = router_calls(&self.state).ok()?.audio.handoff.get(id)?;
-        Some(user.calls.audio.handoff.share(id, media))
+        let uploads = &user.calls.uploads;
+        match route_type {
+            "aocr" => {
+                if let Some(JsonValue::Object(document)) = data.get("document")
+                    && document.get("type").and_then(JsonValue::as_str) == Some("file")
+                    && let Some(JsonValue::String(key)) = document.get("file")
+                {
+                    share_upload(&proxy.uploads.ocr, &uploads.ocr, key, data)?;
+                }
+            }
+            "acreate_skill" => {
+                if let Some(JsonValue::String(key)) = data.get(BLOBS_KEY) {
+                    share_upload(&proxy.uploads.skills, &uploads.skills, key, data)?;
+                }
+            }
+            SPEECH => return Ok(share_audio(proxy, &user.calls, data.get(MEDIA_KEY))),
+            TRANSCRIPTION => return Ok(share_audio(proxy, &user.calls, data.get("file"))),
+            _ => {}
+        }
+        Ok(None)
     }
+}
+
+fn share_audio<'user>(
+    proxy: &RouterCalls,
+    user: &'user RouterCalls,
+    field: Option<&JsonValue>,
+) -> Option<Registration<'user>> {
+    let id = field?.as_str()?;
+    let media = proxy.audio.handoff.get(id)?;
+    Some(user.audio.handoff.share(id, media))
+}
+
+// The destination lives for just this request, including retries. Keep the route's guard and share the bytes.
+fn share_upload<File>(
+    source: &UploadHandoff<File>,
+    destination: &UploadHandoff<File>,
+    key: &str,
+    data: &JsonMap,
+) -> Result<(), MessagesCallError> {
+    let owner = key.rsplit_once(':').map(|(call, _serial)| call);
+    if owner != data.get("litellm_call_id").and_then(JsonValue::as_str) {
+        return Err(class_failure(&plain_error(
+            "missing upload for the requested file",
+        )));
+    }
+    let upload = source.get(key).map_err(generic_failure)?;
+    let mut files = destination
+        .files
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    files.insert(key.to_owned(), upload);
+    Ok(())
 }
 
 // the builder's refusal in the shape the call steps answer any other call failure with

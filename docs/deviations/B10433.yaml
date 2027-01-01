@@ -1,7 +1,7 @@
 task: B10433
 deviations:
   - what: >-
-      An image edit or audio transcription whose user_config arrives as a multipart form field (always text) answers
+      An image edit, audio transcription or skill creation whose user_config arrives as a text form field answers
       B10467's 400 with param user_config and calls no upstream; LiteLLM's _route_user_config_request calls
       router_config.items() on the string and answers a 500 from the AttributeError.
     why: >-
