@@ -1,0 +1,20 @@
+name: speech-routes-transcribe-sdk-missing-target
+# The SDK route without an X-Amz-Target header answers 400 before the operation is looked up.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /transcribe
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    MaxResults: 5
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
