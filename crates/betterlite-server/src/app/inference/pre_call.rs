@@ -26,7 +26,8 @@ use crate::api::vector_search_routes::registry::Stores;
 use crate::app::inference::pre_call_hooks::compression::RequestGuardrails;
 use crate::app::inference::pre_call_hooks::pre_call_hook_ports;
 use crate::pre_call::failure::PreCallError;
-use crate::pre_call::ports::{PreCallPorts, RequestPreparer, VectorStoreAccess};
+use crate::pre_call::ports::{PreCallPorts, RequestPreparer, RouterView, VectorStoreAccess};
+use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::proxy_router::router::ProxyRouter;
@@ -112,7 +113,7 @@ impl PreCall<UserAPIKeyAuth> for ProductionStep {
             .unwrap_or_default();
         let router = self.router.current().await;
         let step = PreCallStep {
-            ports: self.ports(&key, &tasks, router),
+            ports: self.ports(&key, &tasks, router, input.route_type),
             settings: self.settings.clone(),
             loggers: Arc::clone(&self.loggers),
             redactor: Arc::clone(&self.state.redactor),
@@ -131,12 +132,27 @@ impl PreCall<UserAPIKeyAuth> for ProductionStep {
 }
 
 impl ProductionStep {
+    // the file routes' LiteLLM handler passes llm_router, which is None until a router is installed
+    fn without_router(&self, route_type: RouteType) -> bool {
+        let file_route = matches!(
+            route_type,
+            RouteType::VectorStoreFileCreate
+                | RouteType::VectorStoreFileList
+                | RouteType::VectorStoreFileRetrieve
+                | RouteType::VectorStoreFileContent
+                | RouteType::VectorStoreFileUpdate
+                | RouteType::VectorStoreFileDelete
+        );
+        file_route && self.state.shared.router_views.current().is_none()
+    }
+
     // the runtime guardrail handler is not on the server state, so no compression guardrail is active for arming
     fn ports(
         &self,
         key: &StepKey,
         tasks: &TaskTracker,
         router: Option<Arc<ProxyRouter>>,
+        route_type: RouteType,
     ) -> PreCallPorts<StepKey> {
         let request = RequestGuardrails {
             active: Vec::new(),
@@ -146,6 +162,12 @@ impl ProductionStep {
             },
         };
         let hooks = pre_call_hook_ports::<StepKey>(&self.state, tasks, request);
+        let view: Arc<dyn RouterView<StepKey>> = Arc::new(ProxyRouterView {
+            state: Arc::clone(&self.state),
+            router: router.clone(),
+            tables: Arc::clone(&self.tables),
+            tasks: tasks.clone(),
+        });
         PreCallPorts {
             preparer: Arc::clone(&self.preparer),
             vector_stores: Arc::clone(&self.vector_stores),
@@ -153,12 +175,7 @@ impl ProductionStep {
                 state: Arc::clone(&self.state),
                 tasks: tasks.clone(),
             }),
-            router: Some(Arc::new(ProxyRouterView {
-                state: Arc::clone(&self.state),
-                router: router.clone(),
-                tables: Arc::clone(&self.tables),
-                tasks: tasks.clone(),
-            })),
+            router: (!self.without_router(route_type)).then_some(view),
             stream_options: Arc::new(StreamOptions { router }),
             guardrail_merge: hooks.guardrail_merge,
             compression: hooks.compression,

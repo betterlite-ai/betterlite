@@ -9,6 +9,7 @@ pub mod classifier;
 mod containers;
 pub mod decisions;
 pub mod embedder;
+pub mod encoder;
 pub mod error;
 pub(crate) mod executors;
 pub(crate) mod image_executors;

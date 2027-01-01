@@ -8,6 +8,7 @@ use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::hooks::semantic_filter_proxy::runtime::FilterRuntimeCell;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
 
 use super::super::error::RunError;
@@ -33,6 +34,7 @@ pub(crate) fn inputs(
 ) -> Result<LifespanInputs, RunError> {
     let (startup, shutdown, serve) = lifecycle_parts(launch)?;
     let python_hooks = Arc::new(PythonHooks::new(hooks_path(launch)));
+    let semantic_filter = Arc::new(SemanticFilterSlot::default());
     // The collector skips the database step that loads the proxy's --config.
     let loaded_config_path = if launch.cli.command.is_none() {
         launch.cli.config.clone()
@@ -51,15 +53,14 @@ pub(crate) fn inputs(
         startup_hooks: Some(Arc::new(PyStartupHooks {
             hooks: python_hooks,
         })),
+        semantic_filter_router: Some(Arc::<FilterRuntimeCell>::clone(&semantic_filter.runtime)),
         semantic_filter: Some(Arc::new(SemanticFilterBoot {
-            slot: Arc::new(SemanticFilterSlot::default()),
+            slot: semantic_filter,
             sources: RwLock::new(BlockSources {
                 secrets: Arc::new(SecretLookup::environment_only()),
                 environment: BTreeMap::new(),
             }),
         })),
-        // no SemanticFilterRuntime is built yet, so an enabled block logs both of LiteLLM's no-router warnings
-        semantic_filter_router: None,
         stored_secret_counter: None,
         startup,
         shutdown,
