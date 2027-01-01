@@ -8,7 +8,7 @@ use tokio::time::error::Elapsed;
 use tokio::time::{Instant, timeout_at};
 
 use super::error::SecretLookupError;
-use super::{Environment, ManagerSource, ReadMode, SecretLookup, SecretValue};
+use super::{ManagerSource, ReadMode, SecretLookup, SecretValue};
 use error::SecretTextError;
 
 pub mod error;
@@ -23,26 +23,12 @@ pub struct LiveSecrets {
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
 }
 
-// get_secret_str in the given read mode, with an empty text read as unset
-async fn live_str(
-    lookup: &SecretLookup,
-    environment: &Environment,
-    name: &str,
-    mode: ReadMode,
-) -> Result<Option<SecretString>, SecretLookupError> {
-    let value = lookup
-        .resolve_with_mode(ManagerSource::Live, environment, name, mode)
-        .await?;
-    Ok(value
-        .and_then(SecretValue::into_text)
-        .filter(|text| !text.expose_secret().is_empty()))
-}
-
 impl LiveSecrets {
     // get_secret_str, with an empty text read as unset
     pub async fn secret_str(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
         let environment = self.environment.lock().await.clone();
-        live_str(&self.lookup, &environment, name, ReadMode::Standard).await
+        let secret = self.lookup.get_secret_str(&environment, name, None).await?;
+        Ok(secret.filter(|text| !text.expose_secret().is_empty()))
     }
 
     pub async fn secret_str_until(
@@ -56,7 +42,15 @@ impl LiveSecrets {
             if Instant::now() >= deadline {
                 return pending().await;
             }
-            let result = live_str(&self.lookup, &environment, name, ReadMode::Bounded).await;
+            let result = self
+                .lookup
+                .resolve_with_mode(ManagerSource::Live, &environment, name, ReadMode::Bounded)
+                .await
+                .map(|value| {
+                    value
+                        .and_then(SecretValue::into_text)
+                        .filter(|text| !text.expose_secret().is_empty())
+                });
             if Instant::now() >= deadline {
                 return pending().await;
             }
