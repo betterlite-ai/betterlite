@@ -13,7 +13,6 @@ mod vertex;
 
 use self::cached::Lookup;
 use self::openai::{run_speech, serve_transcription};
-use self::provider_error::client_failure;
 use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput, TranscriptionCallInput,
@@ -21,12 +20,7 @@ use super::calls::{
 };
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::state::ServerState;
-use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::speech_call::error::SpeechCallError;
-use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::{ProxiedClient, base_builder};
-use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::files::error::StatusError;
@@ -42,8 +36,9 @@ use betterlite_provider::xai_mistral::audio::{Audio, AudioError};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::OnceCell;
 const OPENAI_MAX_RETRIES: u32 = 2;
 const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
@@ -66,8 +61,8 @@ pub(crate) struct ProviderCall<'call, Context> {
     pub(crate) executor: &'call Context,
     pub(crate) vertex_mint: &'call CredentialCache,
     pub(crate) cache: &'call CacheStepSlot,
-    pub(crate) headers: OnceLock<ResponseHeaders>,
-    pub(crate) completion: OnceLock<Json>,
+    pub(crate) headers: OnceCell<ResponseHeaders>,
+    pub(crate) completion: OnceCell<Json>,
     pub(crate) index: Option<usize>,
     pub(crate) shared_base: bool,
 }
@@ -75,8 +70,7 @@ pub(crate) struct ProviderCall<'call, Context> {
 impl<Context: AudioContext> ProviderCall<'_, Context> {
     fn audio_failure(&self, audio: &Audio<'_>, error: &AudioError) -> AudioFailure {
         if let AudioError::Operation(OperationError::Provider { response }) = error {
-            self.headers
-                .get_or_init(|| ResponseHeaders::from(&response.headers));
+            let _previous = self.headers.set(ResponseHeaders::from(&response.headers));
         }
         AudioFailure::Other(audio.failure(error))
     }
@@ -86,9 +80,8 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         deployment: &ChatDeployment,
         mut call: SpeechCallInput<'_>,
     ) -> Result<ServedSpeech, AudioFailure> {
-        let (executor, state) = self.executor.resources();
-        let index = self.index;
-        let route = call.route(state, deployment, index, self.shared_base)?;
+        let (_, state) = self.executor.resources();
+        let route = call.route(state, deployment, self.index, self.shared_base)?;
         if route.submission.is_some() {
             let server = state.ok_or_else(|| unsupported(deployment))?;
             return speech::speech(server, call, deployment, self, &route).await;
@@ -108,31 +101,45 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         }
         let voxtral = qualified.strip_prefix("mistral/");
         if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
-            let request = SpeechRequest {
-                model,
-                input: call.input,
-                voice: call.named_voice()?,
-                options: &call.options,
-            };
-            let response = if voxtral.is_some() {
-                let config = &state.ok_or_else(|| unsupported(deployment))?.config;
-                let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
-                let reply = audio.speak(request).await;
-                reply.map_err(|error| self.audio_failure(&audio, &error))?
-            } else {
-                run_speech(self, request, deployment, index, &call).await?
-            };
-            return Ok(ServedSpeech {
-                response_cost: None,
-                content_type: response.content_type,
-                body: response.body,
-                model_id: deployment.model_id.clone(),
-                api_base: deployment.api_base.clone(),
-            });
+            return self
+                .direct_speech(deployment, &call, model, voxtral.is_some())
+                .await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         speech::speech(server, call, deployment, self, &route).await
     }
+
+    async fn direct_speech(
+        &self,
+        deployment: &ChatDeployment,
+        call: &SpeechCallInput<'_>,
+        model: &str,
+        voxtral: bool,
+    ) -> Result<ServedSpeech, AudioFailure> {
+        let request = SpeechRequest {
+            model,
+            input: call.input,
+            voice: call.named_voice()?,
+            options: &call.options,
+        };
+        let response = if voxtral {
+            let (executor, state) = self.executor.resources();
+            let config = &state.ok_or_else(|| unsupported(deployment))?.config;
+            let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+            let reply = audio.speak(request).await;
+            reply.map_err(|error| self.audio_failure(&audio, &error))?
+        } else {
+            run_speech(self, request, deployment, self.index, call).await?
+        };
+        Ok(ServedSpeech {
+            response_cost: None,
+            content_type: response.content_type,
+            body: response.body,
+            model_id: deployment.model_id.clone(),
+            api_base: deployment.api_base.clone(),
+        })
+    }
+
     pub(crate) async fn transcription(
         &self,
         deployment: &ChatDeployment,
@@ -208,28 +215,6 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         transcription::transcription(server, call, deployment, explicit, &self.headers).await
     }
 }
-async fn build_client(
-    state: &ServerState,
-    tls: TlsPolicy,
-    limits: TransportLimits,
-    policy: Arc<ProxyPolicy>,
-) -> Result<ProxiedClient, AudioFailure> {
-    let shared = &state.shared.client;
-    // Applying TLS policy can read SSL_CERT_FILE synchronously.
-    let mut client = shared
-        .tracker
-        .spawn_blocking(move || {
-            let builder = apply_policy(base_builder(), &tls)?;
-            ProxiedClient::build(builder, &policy, limits).map_err(TlsError::Http)
-        })
-        .await
-        .map_err(client_failure)?
-        .map_err(client_failure)?;
-    client.tracker = shared.tracker.clone();
-    client.network_mock = shared.network_mock;
-    Ok(client)
-}
-
 fn openai_model<'deployment>(
     deployment: &'deployment ChatDeployment,
     providers: &[&str],
