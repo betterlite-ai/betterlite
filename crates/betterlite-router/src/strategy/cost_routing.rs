@@ -21,13 +21,15 @@ pub(super) fn select<R>(
 where
     R: Rng,
 {
-    let selected = match context.route.services.cost() {
-        Some(router) => cheapest(router, context),
-        None => cheapest(
-            &CostRouter::new(ColdWindows, Arc::new(SystemTime::now)),
-            context,
-        ),
-    };
+    let selected = context.route.services.cost().map_or_else(
+        || {
+            cheapest(
+                &CostRouter::new(ColdWindows, Arc::new(SystemTime::now)),
+                context,
+            )
+        },
+        |router| cheapest(router, context),
+    );
     ready(selected)
 }
 

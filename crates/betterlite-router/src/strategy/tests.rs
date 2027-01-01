@@ -390,6 +390,24 @@ async fn stateful_usage_v2_picks_the_lowest_usage() {
     assert!(tally(&cold, 0) > 0 && tally(&cold, 1) > 0, "{cold:?}");
 }
 
+// a cheap deployment that allows 500 tokens a minute, and a dear one with no limit
+fn priced_pool() -> [DeploymentSpec; 2] {
+    let price = |cost: &str| Json::Number(cost.parse::<Number>().unwrap());
+    let cheap = [
+        ("input_cost_per_token", price("0.001")),
+        ("output_cost_per_token", price("0.001")),
+        ("tpm", Json::Number(Number::from(500_u64))),
+    ];
+    let dear = [
+        ("input_cost_per_token", price("0.01")),
+        ("output_cost_per_token", price("0.01")),
+    ];
+    [
+        deployment("chat", "a", &cheap),
+        deployment("chat", "b", &dear),
+    ]
+}
+
 #[tokio::test]
 async fn stateful_cost_skips_the_cheapest_past_its_window() {
     let values = Arc::new(in_flight_store());
@@ -405,20 +423,7 @@ async fn stateful_cost_skips_the_cheapest_past_its_window() {
         total_tokens: 1000,
     };
     router.record_success(&used).await;
-    let price = |cost: &str| Json::Number(cost.parse::<Number>().unwrap());
-    let cheap = [
-        ("input_cost_per_token", price("0.001")),
-        ("output_cost_per_token", price("0.001")),
-        ("tpm", Json::Number(Number::from(500_u64))),
-    ];
-    let dear = [
-        ("input_cost_per_token", price("0.01")),
-        ("output_cost_per_token", price("0.01")),
-    ];
-    let deployments = [
-        deployment("chat", "a", &cheap),
-        deployment("chat", "b", &dear),
-    ];
+    let deployments = priced_pool();
     let services = Stateful {
         least_busy: None,
         latency: None,
@@ -426,20 +431,9 @@ async fn stateful_cost_skips_the_cheapest_past_its_window() {
         usage_v2: None,
         cost: Some(router),
     };
-    let priced = arm_picks(
-        RoutingStrategy::CostBasedRouting,
-        &deployments,
-        None,
-        &services,
-    )
-    .await;
+    let cost = RoutingStrategy::CostBasedRouting;
+    let priced = arm_picks(cost, &deployments, None, &services).await;
     assert_eq!(priced, vec![1; PICKS]);
-    let cold = arm_picks(
-        RoutingStrategy::CostBasedRouting,
-        &deployments,
-        None,
-        &NoServices,
-    )
-    .await;
+    let cold = arm_picks(cost, &deployments, None, &NoServices).await;
     assert_eq!(cold, vec![0; PICKS]);
 }
