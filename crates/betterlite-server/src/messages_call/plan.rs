@@ -64,7 +64,10 @@ const MODEL_OPTIONAL_ROUTE_TYPES: [&str; 27] = [
     "aretrieve_container_file_content",
 ];
 
-// A bool in the route input; the newtype keeps struct_excessive_bools off a record that declares six
+const AGENT_REGISTRY_ROUTE_TYPES: [&str; 2] = ["agenerate_content", "agenerate_content_stream"];
+const A2A_MODEL_PREFIX: &str = "a2a/";
+
+// A bool in the route input; the newtype keeps struct_excessive_bools off a record that declares seven
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RouteFlag(pub bool);
 
@@ -80,6 +83,7 @@ pub struct MessagesRouteInput {
     pub skips_model_routing: RouteFlag,
     pub direct_without_model: RouteFlag,
     pub model_optional: RouteFlag,
+    pub agent_model: RouteFlag,
     pub user_model: Option<String>,
 }
 
@@ -133,6 +137,12 @@ pub fn route_input(
         skips_model_routing: RouteFlag(AGENT_ROUTE_TYPES.contains(&route_type)),
         direct_without_model: RouteFlag(no_model && NO_MODEL_ROUTE_TYPES.contains(&route_type)),
         model_optional: RouteFlag(MODEL_OPTIONAL_ROUTE_TYPES.contains(&route_type)),
+        agent_model: RouteFlag(
+            AGENT_REGISTRY_ROUTE_TYPES.contains(&route_type)
+                && model
+                    .and_then(JsonValue::as_str)
+                    .is_some_and(|name| name.starts_with(A2A_MODEL_PREFIX)),
+        ),
         user_model: user_model.map(str::to_owned),
     }
 }
@@ -143,6 +153,9 @@ pub fn plan_messages_route(
     input: &MessagesRouteInput,
     view: Option<&dyn MessagesRouting>,
 ) -> MessagesRoute {
+    if input.agent_model.0 {
+        return MessagesRoute::A2aAgent;
+    }
     if input.has_api_key_or_base.0 {
         return callee(view);
     }
@@ -260,7 +273,7 @@ fn plan_unlisted(
             specific_deployment: false,
         };
     }
-    if model.is_some_and(|name| name.starts_with("a2a/")) {
+    if model.is_some_and(|name| name.starts_with(A2A_MODEL_PREFIX)) {
         return MessagesRoute::A2aAgent;
     }
     MessagesRoute::NotFound
