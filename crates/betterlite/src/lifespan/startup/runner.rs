@@ -72,7 +72,6 @@ impl Booting<'_, '_> {
             worker_prompt,
         };
         let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
-        // one store for the MCP registry built here and the config sync that writes stored rows into it
         let overrides = Arc::new(RuntimeOverrides::default());
         let non_llm = non_llm::load(
             &self.runner.inputs.config,

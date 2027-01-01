@@ -1,17 +1,25 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::public_list::{PublicMcpServers as _, PublicServersSource as _};
 use betterlite_mcp::registry::public_servers::PublicServers as _;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use rstest::rstest;
+use tokio_util::task::TaskTracker;
 
 use super::OverridePublicServers;
 use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use crate::server_registries::mcp::{McpRegistry, McpRegistryInputs};
 
 fn source(startup: &[&str]) -> OverridePublicServers {
     OverridePublicServers {
@@ -75,4 +83,31 @@ fn a_registry_over_the_store_reads_a_stored_row_on_the_next_call() {
     registry.set_public_mcp_servers(Vec::new());
     assert_eq!(overrides.get("public_mcp_servers"), Some(stored("[]")));
     assert!(!registry.is_accessible_from_ip(&record, Some("8.8.8.8")));
+}
+
+#[tokio::test]
+async fn over_store_starts_from_the_config_list_and_shares_the_store() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("litellm_settings:\n  public_mcp_servers: [docs]\n")
+    .unwrap();
+    let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
+    let inputs = McpRegistryInputs {
+        config: &config,
+        db: None,
+        http: Arc::new(
+            ProxiedClient::build(base_builder(), &policy, TransportLimits::DEFAULT).unwrap(),
+        ),
+        environment: &BTreeMap::new(),
+        tasks: TaskTracker::new(),
+    };
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let registry = McpRegistry::over_store(inputs, Arc::clone(&overrides)).unwrap();
+    let servers = &registry.servers;
+    assert_eq!(servers.read().await.public_mcp_servers(), ["docs"]);
+    overrides.set("public_mcp_servers", stored(r#"["github"]"#));
+    assert_eq!(servers.read().await.public_mcp_servers(), ["github"]);
+    servers.write().await.set_public_mcp_servers(Vec::new());
+    assert_eq!(overrides.get("public_mcp_servers"), Some(stored("[]")));
 }
