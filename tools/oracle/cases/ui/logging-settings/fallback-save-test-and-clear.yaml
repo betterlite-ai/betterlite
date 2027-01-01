@@ -201,3 +201,25 @@ steps:
     compare: *saved
   - request: *callbacks
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the add modal saves two groups at once, appended to the empty list the page now holds
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          <<: *copied
+          fallbacks: [{primary-model: [fallback-model]}, {backup-model: [fallback-model]}]
+    compare: *saved
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks
+          reference: [{primary-model: [fallback-model]}, {backup-model: [fallback-model]}]
+          rust: [{primary-model: [fallback-model]}, {backup-model: [fallback-model]}]
+          why: one save stores every group the modal built, in the order it sent them
+          link: *read
