@@ -1,8 +1,7 @@
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment};
-use betterlite_core::mock::chat::response as mock_chat;
-use betterlite_core::mock::embedding::response as mock_embedding;
+use betterlite_core::mock::{chat::response as mock_chat, embedding::response as mock_embedding};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::{ClientChoice, ClientPool, PoolError};
@@ -39,8 +38,7 @@ use self::entry::{EntryInputs, EntrySections, resolve_entry};
 use self::vertex_embedding::VertexEmbeddingSetupError;
 use crate::routes::anthropic_messages::gateway::bridge::clients;
 use crate::routing::router_core::strategy_state::loggers::selectors::usage_ttl;
-use crate::state::azure_runtime;
-use crate::state::shared::Shared;
+use crate::state::{azure_runtime, shared::Shared};
 
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
 pub(crate) use crate::server::error::ChatSetupError;
@@ -51,8 +49,12 @@ pub fn chat_executor(
     environment: &BTreeMap<String, String>,
     random: StdRng,
 ) -> Result<ChatExecutor, ChatSetupError> {
-    let bundled = Arc::new(CatalogStore::bundled());
-    chat_executor_over(config, environment, random, bundled)
+    chat_executor_over(
+        config,
+        environment,
+        random,
+        Arc::new(CatalogStore::bundled()),
+    )
 }
 
 // reads certificate files, so it runs before the async runtime starts; the executor reads the live store it is given
@@ -62,7 +64,6 @@ pub fn chat_executor_over(
     random: StdRng,
     model_cost: Arc<CatalogStore>,
 ) -> Result<ChatExecutor, ChatSetupError> {
-    // Router.__init__ builds each routing group's LowestTPMLoggingHandler, so an unreadable ttl stops startup
     usage_ttl(config, environment)?;
     let mut deployments = chat_deployments(config, environment, &model_cost)?;
     let mock = startup_mocks(config, &mut deployments);

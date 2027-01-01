@@ -24,8 +24,13 @@ pub struct UsageLogger {
 }
 
 impl UsageLogger {
-    // log_success_event and async_log_success_event run the same read-modify-write
-    fn record(&self, event: &LoggerEvent, total_tokens: Option<i64>) {
+    // only a delivery with call details hands over the reply; without it an excluded payload response falls back to the logged total
+    fn record(&self, event: &LoggerEvent, reply: Option<&Json>) {
+        let payload = &event.payload;
+        let total_tokens = match reply.or(payload.response.as_ref()) {
+            Some(response) => reported_tokens(response),
+            None => Some(payload.total_tokens),
+        };
         let params = litellm_params(event);
         let success = SuccessUse {
             call_type: Some(event.payload.call_type.as_str()),
@@ -62,25 +67,13 @@ impl CallbackLogger for UsageLogger {
         USAGE_NAME
     }
 
-    // the sync hook gets no SuccessCall, so a payload whose response was excluded falls back to its logged total
     fn log_success_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        let payload = &event.payload;
-        let logged = Some(payload.total_tokens);
-        self.record(
-            event,
-            payload.response.as_ref().map_or(logged, reported_tokens),
-        );
+        self.record(event, None);
         Ok(())
     }
 
-    // a delivery without call details takes the same reading as the sync hook
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        let payload = &event.payload;
-        let logged = Some(payload.total_tokens);
-        self.record(
-            &event,
-            payload.response.as_ref().map_or(logged, reported_tokens),
-        );
+        self.record(&event, None);
         Ok(())
     }
 
@@ -94,7 +87,7 @@ impl CallbackLogger for UsageLogger {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        self.record(&event, reported_tokens(&call.response));
+        self.record(&event, Some(&call.response));
         Ok(())
     }
 }
