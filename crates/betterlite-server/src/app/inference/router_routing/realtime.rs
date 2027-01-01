@@ -15,6 +15,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use bytes::Bytes;
+use futures_util::FutureExt as _;
 use tokio::task::JoinError;
 
 use super::failure::{class_failure, generic_failure};
@@ -138,22 +139,24 @@ pub(crate) async fn send(
         .map_err(|error| Box::new(error.proxy_exception()))?;
     let logging = Arc::new(Mutex::new(initial));
     let reader = state.model_read_through.read_through.as_deref();
-    let attempt = Attempt {
-        state: Arc::clone(state),
-        route_type,
-        data: data.clone(),
-        proxy_admin: auth_is_proxy_admin(auth),
-        logging: Arc::clone(&logging),
+    let server = Arc::clone(state);
+    let request = data.clone();
+    let proxy_admin = auth_is_proxy_admin(auth);
+    let shared_log = Arc::clone(&logging);
+    // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
+    let retry = move || {
+        let routed_server = Arc::clone(&server);
+        let body = request.clone();
+        let attempt_log = Arc::clone(&shared_log);
+        async move { attempt(&routed_server, route_type, &body, proxy_admin, &attempt_log).await }
     };
-    // Each future owns its inputs so the retry never borrows from the AsyncFn across an await.
-    let outcome = route_with_read_through(model, reader, move || attempt.clone().run()).await;
-    match outcome {
-        Ok(answer) => Ok(answer),
-        Err(error) => {
-            let caught = RouteCallError { route_type, error };
-            Err(failed(state, auth, data, caught, &logging).await)
-        }
-    }
+    // A read-through can install the first router, so rebuild the steps on the retry.
+    let error = match route_with_read_through(model, reader, retry).boxed().await {
+        Ok(answer) => return Ok(answer),
+        Err(error) => error,
+    };
+    let caught = RouteCallError { route_type, error };
+    Err(failed(state, auth, data, caught, &logging).await)
 }
 
 async fn failed(
@@ -194,37 +197,29 @@ async fn failed(
     }
 }
 
-#[derive(Clone)]
-struct Attempt {
-    state: Arc<ServerState>,
+async fn attempt(
+    state: &Arc<ServerState>,
     route_type: &'static str,
-    data: JsonMap,
+    data: &JsonMap,
     proxy_admin: bool,
-    logging: Arc<Mutex<LoggingState>>,
-}
-
-impl Attempt {
-    async fn run(self) -> Result<UpstreamAnswer, MessagesCallError> {
-        // A read-through can install the first router, so rebuild the steps on the retry.
-        let steps = steps(&self.state, self.route_type).await?;
-        let outcome = steps
-            .call(self.data, self.proxy_admin, Some(&self.logging))
-            .await?;
-        let MessagesOutcome::Message { body, .. } = outcome else {
-            return Err(class_failure(&plain_error(
-                "a realtime HTTP request returned a stream",
-            )));
-        };
-        let reply: Reply = converted(body).map_err(|class| class_failure(&class))?;
-        let bytes = STANDARD
-            .decode(reply.body)
-            .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
-        Ok(UpstreamAnswer {
-            status: reply.status,
-            content_type: reply.content_type,
-            body: Bytes::from(bytes),
-        })
-    }
+    logging: &Arc<Mutex<LoggingState>>,
+) -> Result<UpstreamAnswer, MessagesCallError> {
+    let steps = steps(state, route_type).await?;
+    let outcome = steps.call(data.clone(), proxy_admin, Some(logging)).await?;
+    let MessagesOutcome::Message { body, .. } = outcome else {
+        return Err(class_failure(&plain_error(
+            "a realtime HTTP request returned a stream",
+        )));
+    };
+    let reply: Reply = converted(body).map_err(|class| class_failure(&class))?;
+    let bytes = STANDARD
+        .decode(reply.body)
+        .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
+    Ok(UpstreamAnswer {
+        status: reply.status,
+        content_type: reply.content_type,
+        body: Bytes::from(bytes),
+    })
 }
 
 fn token_auth(data: &JsonMap) -> Result<UserAPIKeyAuth, Box<ProxyException>> {

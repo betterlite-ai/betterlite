@@ -150,7 +150,8 @@ async fn exchange(
     *data = pre_call(call.state, call.auth, data, call_type).await?;
     wire::routing_model(data)?;
     let key = call.auth.principal.source_key.0.as_ref();
-    let upstream = Box::pin(realtime::send(&call.state.server, call_type, data, key))
+    let upstream = realtime::send(&call.state.server, call_type, data, key)
+        .boxed()
         .await
         .map_err(Raised::Proxy)?;
     Ok(UpstreamAnswer {

@@ -77,7 +77,7 @@ pub(crate) async fn answer_chat(
     runtimes: Runtimes<'_>,
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
     if !chat_mocks_resolve(executor, deployment, request)? {
-        return provider_chat(executor, request, deployment, control, runtimes).await;
+        return provider_chat(executor, request, deployment, control, (runtimes, None)).await;
     }
     let outcome = executor.send(deployment, request).await?;
     Ok((
@@ -109,13 +109,13 @@ async fn provider_chat(
     request: &ChatRequest,
     deployment: &ChatDeployment,
     control: ControlOptions,
-    runtimes: Runtimes<'_>,
+    (runtimes, attempt): (Runtimes<'_>, Option<&CallAttempt>),
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
         Err(missing) => return handler::chat(runtimes.legacy, missing, deployment, request).await,
     };
-    let mut inputs = runtimes.inputs(deployment);
+    let mut inputs = runtimes.attempt_inputs(deployment, attempt);
     let merged = merged_request(deployment, request);
     let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,
@@ -159,7 +159,7 @@ fn completed_vertex(
     let response: ChatResponse = serde_json::from_slice(&body)
         .map_err(|source| CallError::Route(ChatError::Decode { source }))?;
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-        response.for_client(client_model),
+        response.restamped(client_model),
     ))))
 }
 
@@ -286,5 +286,5 @@ pub(crate) fn chat_error(error: OperationError) -> CallError<ChatError> {
 }
 
 pub(crate) mod embedding;
-mod inputs;
+pub(crate) mod inputs;
 mod tests;
