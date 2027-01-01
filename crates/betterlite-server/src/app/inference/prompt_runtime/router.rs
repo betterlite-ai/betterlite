@@ -2,19 +2,16 @@ use std::mem;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
-use crate::app::inference::sdk_hooks::messages::status_class;
 use async_trait::async_trait;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::PromptCallRequest;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_router::prompt_dispatch::ports::{CompilePromptCall, CompiledPrompt};
 use betterlite_router_ports::completion_ports::prompts::{PromptCompiler, PromptFailure};
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_container::stack::logging_state;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
-use super::error::status;
 use super::{Hook, PromptRuntime, merged_options};
 use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
@@ -60,15 +57,6 @@ fn text(value: Option<&Json>) -> Option<&str> {
     }
 }
 
-fn failure(error: PromptRuntimeError) -> PromptFailure {
-    let message = error.to_string();
-    let class = status_class(status(&error), &message).unwrap_or_else(|| plain_error(&message));
-    PromptFailure {
-        class,
-        source: Box::new(error),
-    }
-}
-
 #[async_trait]
 impl PromptCompiler for PromptRuntime {
     async fn compile(
@@ -76,6 +64,9 @@ impl PromptCompiler for PromptRuntime {
         call: CompilePromptCall<'_>,
         logging: Option<&LoggingHandle>,
     ) -> Result<CompiledPrompt, PromptFailure> {
+        let failure = |source| PromptFailure {
+            source: Box::new(source),
+        };
         let mut log = self.borrow_log(logging).map_err(failure)?;
         let mut kwargs = call.request.clone();
         let request = PromptCallRequest {

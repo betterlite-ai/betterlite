@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::prompt_hook_dispatch::gate::should_run_prompt_hooks;
@@ -12,11 +12,9 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::completion_request::ports::{
     CacheSeedRequest, PromptManagement, PromptManagementError, PromptOutcome, PromptRequest,
 };
-use opentelemetry::Context;
 
-use super::error::status;
 use super::{Hook, PromptRuntime, merged_options};
-use crate::state::ServerState;
+use betterlite_core::api::responses_create_call::deps::prompt_status;
 use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 enum Form<'call> {
@@ -24,32 +22,17 @@ enum Form<'call> {
     Async(Option<&'call [JsonObject]>),
 }
 
-struct SdkPrompts {
-    runtime: Arc<PromptRuntime>,
-    logging: Option<LoggingHandle>,
-    tools: Mutex<Option<Vec<JsonObject>>>,
-}
-
-// The shared SDK target also serves calls outside inference. Scope its prompt port to this attempt.
-pub(in crate::app::inference) fn prompt_context(
-    server: &Weak<ServerState>,
-    logging: Option<&LoggingHandle>,
-) -> Context {
-    let Some(state) = server.upgrade() else {
-        return Context::current();
-    };
-    let port: Arc<dyn PromptManagement + Send> = Arc::new(SdkPrompts {
-        runtime: Arc::clone(PromptRuntime::for_server(&state)),
-        logging: logging.cloned(),
-        tools: Mutex::default(),
-    });
-    Context::current_with_value(port)
+pub(crate) struct SdkPrompts {
+    pub(in crate::app::inference) runtime: Arc<PromptRuntime>,
+    pub(in crate::app::inference) logging: Option<LoggingHandle>,
+    pub(in crate::app::inference) tools: Mutex<Option<Vec<JsonObject>>>,
 }
 
 fn failed(error: PromptRuntimeError) -> PromptManagementError {
     let message = error.to_string();
     PromptManagementError {
-        status_code: status(&error),
+        status_code: prompt_status(&error),
+        source: Some(Box::new(error)),
         message,
     }
 }

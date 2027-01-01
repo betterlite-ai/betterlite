@@ -1,82 +1,12 @@
-use std::sync::{Arc, PoisonError};
-
-use crate::api::anthropic_messages_routes::errors::blocked::decision_json;
-use crate::app::inference::pre_call::pre_call_step;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
-use crate::pre_call::failure::PreCallError;
-use crate::pre_call::step_port::{PreCall as Step, PreCallInput, PreCallOutput};
 use crate::pre_call_step::step::HookLog;
 use crate::proxy_logging::ports::PreCall;
-use crate::state::ServerState;
-use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::prompt_contracts::PromptManagementClient;
-use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
-use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
-use opentelemetry::{Context, context::FutureExt as _};
-use tokio::sync::RwLock;
-
-type Registry = Arc<RwLock<InMemoryPromptRegistry>>;
-
-struct PromptStep {
-    inner: Arc<dyn Step<UserAPIKeyAuth>>,
-    registry: Registry,
-}
-
-#[must_use]
-pub(crate) fn prompt_step(server: &Arc<ServerState>) -> Arc<dyn Step<UserAPIKeyAuth>> {
-    let inner = pre_call_step(server);
-    Arc::new(PromptStep {
-        inner,
-        registry: Arc::clone(&server.shared.prompts),
-    })
-}
-
-#[async_trait]
-impl Step<UserAPIKeyAuth> for PromptStep {
-    async fn pre_call(
-        &self,
-        input: PreCallInput<'_, UserAPIKeyAuth>,
-    ) -> Result<PreCallOutput, PreCallError> {
-        let context = Context::current_with_value(Arc::clone(&self.registry));
-        self.inner.pre_call(input).with_context(context).await
-    }
-}
-
-// B8393 asks synchronously for the spec and its callback separately. Read both after intake, before its hook runs.
-pub(super) struct Selected {
-    pub(super) spec: Option<PromptSpec>,
-    pub(super) callback: Option<PromptManagementClient>,
-}
-
-async fn context_for(data: Option<&JsonMap>) -> Context {
-    let context = Context::current();
-    let Some(registry) = context.get::<Registry>() else {
-        return context;
-    };
-    let Some(fields) = data else {
-        return context;
-    };
-    let Some(id) = fields.get("prompt_id").and_then(JsonValue::as_str) else {
-        return context;
-    };
-    let raw = fields.get("prompt_version").map(decision_json);
-    let environment = fields.get("prompt_environment").and_then(JsonValue::as_str);
-    let live = registry.read().await;
-    let spec = live.resolve_prompt_spec(id, parse_prompt_version(raw.as_ref()), environment);
-    let callback = spec
-        .as_ref()
-        .and_then(|resolved| live.get_prompt_callback_for_prompt(resolved));
-    drop(live);
-    context.with_value(Selected { spec, callback })
-}
-
+use opentelemetry::Context;
+use std::sync::PoisonError;
 struct PreCallLog {
     slot: Option<HookLog>,
     state: Option<LoggingState>,
@@ -106,7 +36,6 @@ pub(crate) async fn run(
     mode: PreCallMode,
 ) -> Result<Option<JsonMap>, ProxyHookError> {
     let mut log = PreCallLog::take();
-    let context = context_for(call.data.as_ref()).await;
     let request = PreCallRequest {
         call_type: call.call_type,
         mode,
@@ -114,6 +43,5 @@ pub(crate) async fn run(
         logging: log.state.as_mut(),
     };
     hook.run(Some(call.key), call.data, call.callbacks, request)
-        .with_context(context)
         .await
 }

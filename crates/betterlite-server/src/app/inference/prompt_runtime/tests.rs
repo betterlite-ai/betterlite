@@ -31,10 +31,10 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::generic_prompt_api::request::{PromptApiRequest, PromptApiTransport as _};
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_prompts::registry::mutation::prompt_registry_mutation::callback_build::build_prompt_callback;
+use betterlite_prompts::registry::mutation::prompt_registry_mutation::methods::PromptRegistryMutation as _;
+use betterlite_prompts::registry::prompt_registry::{Registration, RegistryPromptCallbacks};
 use betterlite_prompts::registry::prompt_registry_helpers::registry_key_for_prompt;
 use betterlite_sdk::completion_request::ports::{PromptManagement as _, PromptRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
@@ -44,26 +44,23 @@ use futures_util::future::join;
 use http::Request;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use indexmap::IndexMap;
-use opentelemetry::context::FutureExt as _;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::PromptRuntime;
-use super::error::status;
-use super::pre_call::prompt_step;
 use super::responses::Responses;
-use super::sdk::prompt_context;
 use super::transport::{GenericPromptTransport, outbound};
 use crate::app;
 use crate::app::inference::chat_stream::tests::logging_state;
+use crate::app::inference::completion_target::Client;
 use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::tests::booted_proxy::{
     ANSWER, CONFIG, HELLO, answering, boot, chat, key, provider_calls, stop,
 };
 use crate::app::tests::started_state;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::prompt::{
     PromptCompile, PromptTemplates as _, process_prompt_template,
 };
@@ -72,6 +69,7 @@ use crate::pre_call::step_port::PreCallInput;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::state::logging_wiring;
+use betterlite_core::api::responses_create_call::deps::prompt_status;
 use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 const NO_PROMPTS: &str = "model_list: []\n";
@@ -83,7 +81,7 @@ async fn first_request(state: &Arc<ServerState>) -> JsonMap {
         .unwrap()
         .into_parts();
     let data = serde_json::from_str(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#).unwrap();
-    let output = prompt_step(state)
+    let output = pre_call_step(state)
         .pre_call(PreCallInput {
             data,
             request: &request,
@@ -116,6 +114,7 @@ async fn startup_installs_registry_before_the_first_request() {
     );
     register(&state, &greeting("Hi")).await;
     // A management write in flight must delay lookup, never bypass it.
+    let slot = registration(runtime, &prompt).await;
     let writer = state.shared.prompts.write().await;
     let mut pending = Box::pin(first_request(&state));
     assert!(pending.as_mut().now_or_never().is_none());
@@ -220,13 +219,28 @@ fn greeting(word: &str) -> PromptSpec {
 }
 
 async fn register(state: &ServerState, prompt: &PromptSpec) {
-    let (registered, callback) = build_prompt_callback(prompt).unwrap();
-    let key = registry_key_for_prompt(&registered);
-    let mut registry = state.shared.prompts.write().await;
-    registry
-        .prompt_id_to_custom_prompt
-        .insert(key.clone(), callback);
-    registry.in_memory_prompts.insert(key, registered);
+    let mut callbacks = RegistryPromptCallbacks {
+        registry: Arc::clone(&state.shared.callbacks),
+    };
+    state
+        .shared
+        .prompts
+        .write()
+        .await
+        .reload_prompt(prompt, &mut callbacks)
+        .unwrap();
+}
+
+async fn registration(runtime: &PromptRuntime, prompt: &PromptSpec) -> Registration {
+    let key = registry_key_for_prompt(prompt);
+    runtime
+        .registry
+        .read()
+        .await
+        .registrations
+        .get(&key)
+        .cloned()
+        .unwrap_or_default()
 }
 
 async fn render(
@@ -234,23 +248,27 @@ async fn render(
     logging: &mut LoggingState,
     prompt: &PromptSpec,
     name: &str,
-) -> Result<String, ProxyHookError> {
+) -> Result<String, PromptManagerError> {
+    let slot = registration(runtime, prompt).await;
+    render_snapshot(runtime, logging, prompt, name, &slot).await
+}
+
+async fn render_snapshot(
+    runtime: &PromptRuntime,
+    logging: &mut LoggingState,
+    prompt: &PromptSpec,
+    name: &str,
+    slot: &Registration,
+) -> Result<String, PromptManagerError> {
     let variables: JsonObject = serde_json::from_str(&format!(r#"{{"name": "{name}"}}"#)).unwrap();
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role": "user", "content": "and you?"}]"#).unwrap();
-    let callback = PromptManagementClient {
-        prompt_id: Some("greeting".to_owned()),
-        prompt_template: Vec::new(),
-        prompt_template_model: None,
-        prompt_optional_params: None,
-        completed_messages: None,
-    };
     let mut request_kwargs = JsonObject::new();
     let compiled = runtime
         .compile(PromptCompile {
             logging,
             spec: prompt,
-            callback: &callback,
+            registration: slot,
             prompt_id: Some("greeting"),
             model: "gpt-4o",
             messages,
@@ -301,21 +319,23 @@ async fn registry_replacement_is_visible_at_once() {
     let state = configured(NO_PROMPTS);
     let runtime = PromptRuntime::for_server(&state);
     let mut logging = logging_state();
-    let lookup = || runtime.resolve_prompt_spec("greeting", None, Some("development"));
-    assert!(lookup().is_none());
+    let lookup = || runtime.resolve_prompt("greeting", None, Some("development"));
+    assert!(lookup().await.is_none());
     register(&state, &greeting("Hi")).await;
-    let first = lookup().unwrap();
-    assert!(runtime.prompt_callback(&first).is_some());
-    let rendered = render(runtime, &mut logging, &first, "Ada").await.unwrap();
+    let first = lookup().await.unwrap();
+    assert!(first.registration.is_some());
+    let rendered = render(runtime, &mut logging, &first.spec, "Ada")
+        .await
+        .unwrap();
     assert!(rendered.contains("Hi Ada"), "{rendered}");
     register(&state, &greeting("Hello")).await;
-    let replaced = lookup().unwrap();
-    let edited = render(runtime, &mut logging, &replaced, "Ada")
+    let replaced = lookup().await.unwrap();
+    let edited = render(runtime, &mut logging, &replaced.spec, "Ada")
         .await
         .unwrap();
     assert!(edited.contains("Hello Ada"), "{edited}");
     state.shared.prompts.write().await.in_memory_prompts.clear();
-    assert!(lookup().is_none());
+    assert!(lookup().await.is_none());
 }
 
 // the write guard stays held for the whole compile, so any registry await inside it would time out
@@ -325,12 +345,12 @@ async fn a_compile_holds_no_registry_lock() {
     let runtime = PromptRuntime::for_server(&state);
     let prompt = greeting("Hi");
     register(&state, &prompt).await;
+    let slot = registration(runtime, &prompt).await;
     let writer = state.shared.prompts.write().await;
-    let lookup = runtime.resolve_prompt_spec("greeting", None, Some("development"));
-    assert!(lookup.is_none());
-    assert!(runtime.prompt_callback(&prompt).is_none());
+    let lookup = runtime.resolve_prompt("greeting", None, Some("development"));
+    assert!(lookup.now_or_never().is_none());
     let mut logging = logging_state();
-    let pending = render(runtime, &mut logging, &prompt, "Ada");
+    let pending = render_snapshot(runtime, &mut logging, &prompt, "Ada", &slot);
     let rendered = timeout(Duration::from_secs(5_u64), pending)
         .await
         .unwrap()
@@ -343,30 +363,28 @@ async fn a_compile_holds_no_registry_lock() {
 async fn one_manager_serves_a_spec_until_it_changes() {
     let state = configured(NO_PROMPTS);
     let runtime = PromptRuntime::for_server(&state);
-    let (managers, registry) = (&runtime.managers, &runtime.registry);
+    let managers = &runtime.managers;
     let original = greeting("Hi");
     register(&state, &original).await;
+    let slot = registration(runtime, &original).await;
     let (left, right) = join(
-        managers.manager_for(&original, registry),
-        managers.manager_for(&original, registry),
+        managers.manager_for(&original, &slot),
+        managers.manager_for(&original, &slot),
     )
     .await;
     let first = left.unwrap();
     assert!(Arc::ptr_eq(&first, &right.unwrap()));
-    let edited = greeting("Hello");
-    register(&state, &edited).await;
-    let rebuilt = managers.manager_for(&edited, registry).await.unwrap();
+    register(&state, &original).await;
+    let new_slot = registration(runtime, &original).await;
+    let rebuilt = managers.manager_for(&original, &new_slot).await.unwrap();
     assert!(!Arc::ptr_eq(&first, &rebuilt));
-    let later = spec("greeting.v2", "dotprompt", "Hi", 2_i64);
-    register(&state, &later).await;
-    let other = managers.manager_for(&later, registry).await.unwrap();
-    assert!(!Arc::ptr_eq(&rebuilt, &other));
-    let kept = managers.manager_for(&edited, registry).await.unwrap();
-    assert!(Arc::ptr_eq(&rebuilt, &kept));
-    state.shared.prompts.write().await.in_memory_prompts.clear();
-    let unregistered = spec("greeting.v3", "dotprompt", "Hi", 3_i64);
-    managers.manager_for(&unregistered, registry).await.unwrap();
-    assert_eq!(managers.built.lock().unwrap().len(), 1);
+    let retained = managers.manager_for(&original, &slot).await.unwrap();
+    assert!(Arc::ptr_eq(&first, &retained));
+    let old = Arc::downgrade(&first);
+    drop(first);
+    drop(retained);
+    drop(slot);
+    assert!(old.upgrade().is_none());
 }
 
 #[tokio::test]
@@ -397,20 +415,20 @@ async fn an_unknown_integration_fails_the_compile() {
     let prompt = spec("greeting", "langfuse", "Hi", 1_i64);
     let built = runtime
         .managers
-        .manager_for(&prompt, &runtime.registry)
+        .manager_for(&prompt, &Registration::default())
         .await;
     let Err(PromptRuntimeError::UnknownIntegration(name)) = built else {
         panic!("langfuse registers no prompt initializer");
     };
     assert_eq!(name, "langfuse");
     let mut logging = logging_state();
-    let Err(ProxyHookError::Provider {
-        status: 500,
-        message,
-    }) = render(runtime, &mut logging, &prompt, "Ada").await
-    else {
-        panic!("an unknown integration has no manager");
-    };
+    let error = render(runtime, &mut logging, &prompt, "Ada")
+        .await
+        .unwrap_err();
+    let cause = error.source.as_deref().unwrap();
+    assert!(matches!(cause, PromptRuntimeError::UnknownIntegration(_)));
+    assert_eq!(prompt_status(cause), 500);
+    let message = error.message;
     assert_eq!(
         message,
         "no prompt initializer is registered for the integration"
@@ -580,6 +598,7 @@ async fn agent_compilation_returns_the_logging_handle() {
 async fn router_failure_keeps_the_cause_and_redacts_the_prompt() {
     use betterlite_router::prompt_dispatch::ports::CompilePromptCall;
     use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
+    use betterlite_sdk::router_completion::types::RouterError;
     use std::error::Error as _;
     let directory = tempfile::tempdir().unwrap();
     fs::write(
@@ -612,8 +631,11 @@ async fn router_failure_keeps_the_cause_and_redacts_the_prompt() {
     assert!(failure.source().is_some());
     let cause = failure.source.as_ref();
     assert!(matches!(cause, PromptRuntimeError::Compile(_)));
-    assert_eq!(status(cause), 400);
+    assert_eq!(prompt_status(cause), 400);
     assert!(!failure.to_string().contains("private-prompt"));
+    let mapped = RouterError::from(failure);
+    assert_eq!(mapped.class.metadata().status_code, 400);
+    assert!(!mapped.to_string().contains("private-prompt"));
 }
 
 async fn response_merge(
@@ -660,6 +682,8 @@ async fn response_merge(
 
 #[tokio::test]
 async fn responses_validation_preserves_the_typed_source() {
+    use betterlite_core::api::responses_create::error::CreateError;
+    use betterlite_core::api::responses_provider_selection::prompting::PromptError;
     let state = configured(NO_PROMPTS);
     let params = serde_json::from_str(r#"{"prompt_variables":"private-value"}"#).unwrap();
     let request = MergeRequest {
@@ -681,6 +705,13 @@ async fn responses_validation_preserves_the_typed_source() {
         Some(PromptRuntimeError::Variables)
     ));
     assert_eq!(error.message, "prompt_variables must be an object");
+    let mapped = CreateError::Prompt(PromptError::Manager(error));
+    assert_eq!(
+        mapped
+            .sdk_failure("openai", "gpt-4", &state.redactor)
+            .status,
+        400
+    );
 }
 
 #[tokio::test]
@@ -734,9 +765,9 @@ async fn responses_keep_client_sources_and_logging() {
 async fn sdk_port_borrows_the_active_log(#[case] asynchronous: bool) {
     let state = configured(NO_PROMPTS);
     let handle = OwnCallLogging::handle(logging_state());
-    let runtime = Runtime {
-        start: Instant::now(),
-    };
+    let client = Client::from_server(&state).unwrap();
+    let (_, _, mut runtime) = client.bridge();
+    runtime.logging = Some(handle.clone());
     let request = PromptRequest {
         model: "litellm_agent/target".to_owned(),
         messages: serde_json::from_str(r#"[{"role":"user","content":"Hi"}]"#).unwrap(),
@@ -746,21 +777,16 @@ async fn sdk_port_borrows_the_active_log(#[case] asynchronous: bool) {
         prompt_label: None,
         prompt_version: None,
     };
-    let context = prompt_context(&Arc::downgrade(&state), Some(&handle));
-    let answer = async {
-        assert!(runtime.should_run(
-            request.prompt_id.as_deref(),
-            &request.non_default_params,
-            Some(&[])
-        ));
-        if asynchronous {
-            runtime.async_completion_prompt(request).await
-        } else {
-            runtime.get_chat_completion_prompt(request).await
-        }
+    assert!(runtime.should_run(
+        request.prompt_id.as_deref(),
+        &request.non_default_params,
+        Some(&[])
+    ));
+    let answer = if asynchronous {
+        runtime.async_completion_prompt(request).await
+    } else {
+        runtime.get_chat_completion_prompt(request).await
     }
-    .with_context(context)
-    .await
     .unwrap();
     assert_eq!(answer.model, "target");
     assert_eq!(answer.messages[0].role, "user");
@@ -768,7 +794,6 @@ async fn sdk_port_borrows_the_active_log(#[case] asynchronous: bool) {
         handle.state.lock().unwrap().model_call_details["prompt_integration"],
         Json::Text("litellm_agent".to_owned())
     );
-    assert!(!runtime.should_run(Some("builder"), &JsonObject::new(), None));
 }
 
 #[rstest]
@@ -788,6 +813,7 @@ async fn an_unscoped_sdk_call_keeps_its_inputs(#[case] asynchronous: bool) {
         prompt_label: None,
         prompt_version: None,
     };
+    assert!(!runtime.should_run(Some("builder"), &JsonObject::new(), None));
     let messages = request.messages.clone();
     let params = request.non_default_params.clone();
     let outcome = if asynchronous {

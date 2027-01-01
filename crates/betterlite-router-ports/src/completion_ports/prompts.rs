@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_core::api::responses_create_call::deps::prompt_status;
 use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
+use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
-use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -27,11 +28,22 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
 #[derive(Debug, Error)]
-#[error("{}", class_message(.class))]
+#[error("{source}")]
 pub struct PromptFailure {
-    pub class: ErrorClass,
     #[source]
     pub source: Box<PromptRuntimeError>,
+}
+
+impl From<PromptFailure> for RouterError {
+    fn from(error: PromptFailure) -> Self {
+        let details = context(error.to_string(), None, None);
+        let class = match prompt_status(&error.source) {
+            400 => ErrorClass::BadRequest(Box::new(ResponseDetails::from(details))),
+            502 => ErrorClass::BadGateway(Box::new(details)),
+            _ => ErrorClass::InternalServer(Box::new(details)),
+        };
+        Self::from(class)
+    }
 }
 
 // The logging object's compile step: what the prompt factory asks the logging object for.
@@ -150,7 +162,7 @@ impl PromptPorts for AdapterPorts<'_> {
             .compiler
             .compile(call, self.calls.1.logging.as_ref())
             .await
-            .map_err(|error| RouterError::from(error.class))
+            .map_err(RouterError::from)
     }
 
     fn has_deployments(&self, model: &str) -> bool {

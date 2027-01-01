@@ -18,8 +18,6 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
-use betterlite_models::prompt_contracts::PromptManagementClient;
-use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
@@ -39,7 +37,7 @@ use crate::guardrails::callback_caps::errors::{
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback, ProxyCallbackSource,
 };
-use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
+use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates, ResolvedPrompt};
 use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
 use crate::proxy_logging::adapters::limiter::shared::CLASS_NAME;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
@@ -54,6 +52,7 @@ use crate::proxy_logging::state::{
     installed_semantic_filter, route_hooks,
 };
 use crate::proxy_logging::testing;
+use betterlite_core::api::responses_provider_selection::prompting::PromptManagerError;
 
 #[tokio::test]
 async fn the_semantic_filter_slot_installs_once_and_keeps_the_first() {
@@ -207,24 +206,23 @@ struct StubTemplates;
 
 #[async_trait]
 impl PromptTemplates for StubTemplates {
-    fn resolve_prompt_spec(
+    async fn resolve_prompt(
         &self,
         _prompt_id: &str,
         _version: Option<i64>,
         _environment: Option<&str>,
-    ) -> Option<PromptSpec> {
-        None
-    }
-
-    fn prompt_callback(&self, _spec: &PromptSpec) -> Option<PromptManagementClient> {
+    ) -> Option<ResolvedPrompt> {
         None
     }
 
     async fn compile(
         &self,
         _request: PromptCompile<'_>,
-    ) -> Result<ChatCompletionPrompt, ProxyHookError> {
-        Err(ProxyHookError::Other("unused".to_owned()))
+    ) -> Result<ChatCompletionPrompt, PromptManagerError> {
+        Err(PromptManagerError {
+            source: None,
+            message: "unused".to_owned(),
+        })
     }
 }
 

@@ -211,6 +211,9 @@ const fn plan_status(error: &ChatMcpPlanError<McpServiceError>) -> Option<u16> {
 fn status_of(error: &CompletionCallError) -> Option<u16> {
     match error {
         CompletionCallError::Request(CompletionRequestError::MockTimeout) => Some(408),
+        CompletionCallError::Request(CompletionRequestError::PromptHook(error)) => {
+            Some(error.status_code)
+        }
         CompletionCallError::Request(_)
         | CompletionCallError::ChatRequest(_)
         | CompletionCallError::Field { .. }

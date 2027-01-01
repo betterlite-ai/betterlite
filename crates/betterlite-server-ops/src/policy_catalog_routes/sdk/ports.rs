@@ -1,6 +1,4 @@
-use opentelemetry::Context;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::SdkSuggestModel;
@@ -212,6 +210,8 @@ impl ModelFacts for SdkSuggestModel {
         serde_json::from_value(serde_json::to_value(info).ok()?).ok()
     }
 }
+
+// Direct calls have no managed prompts, custom prices or callback hooks.
 pub struct Runtime {
     pub start: Instant,
 }
@@ -266,35 +266,26 @@ impl PricingRegistration for Runtime {
         Ok(())
     }
 }
-type PromptPort = Arc<dyn PromptManagement + Send>;
-type PromptResult = Result<PromptOutcome, PromptManagementError>;
-enum PromptHook {
-    Blocking,
-    Async,
-}
-async fn dispatch_prompt(request: PromptRequest, hook: PromptHook) -> PromptResult {
-    match (Context::current().get::<PromptPort>(), hook) {
-        (Some(port), PromptHook::Blocking) => port.get_chat_completion_prompt(request).await,
-        (Some(port), PromptHook::Async) => port.async_completion_prompt(request).await,
-        (None, PromptHook::Blocking | PromptHook::Async) => Ok(PromptOutcome {
-            model: request.model,
-            messages: request.messages,
-            non_default_params: request.non_default_params,
-        }),
-    }
-}
 #[async_trait]
 impl PromptManagement for Runtime {
     fn seed_cache_control(&self, _request: &CacheSeedRequest<'_>, _params: &mut JsonObject) {}
-    fn should_run(&self, id: Option<&str>, params: &JsonObject, tools: Option<&[Json]>) -> bool {
-        Context::current()
-            .get::<PromptPort>()
-            .is_some_and(|port| port.should_run(id, params, tools))
+    fn should_run(&self, _id: Option<&str>, _params: &JsonObject, _tools: Option<&[Json]>) -> bool {
+        false
     }
-    async fn get_chat_completion_prompt(&self, request: PromptRequest) -> PromptResult {
-        dispatch_prompt(request, PromptHook::Blocking).await
+    async fn get_chat_completion_prompt(
+        &self,
+        request: PromptRequest,
+    ) -> Result<PromptOutcome, PromptManagementError> {
+        Ok(PromptOutcome {
+            model: request.model,
+            messages: request.messages,
+            non_default_params: request.non_default_params,
+        })
     }
-    async fn async_completion_prompt(&self, request: PromptRequest) -> PromptResult {
-        dispatch_prompt(request, PromptHook::Async).await
+    async fn async_completion_prompt(
+        &self,
+        request: PromptRequest,
+    ) -> Result<PromptOutcome, PromptManagementError> {
+        self.get_chat_completion_prompt(request).await
     }
 }

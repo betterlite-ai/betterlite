@@ -12,11 +12,9 @@ use super::{Leg, LoggedTarget, sdk};
 use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
-use crate::app::inference::prompt_runtime::sdk::prompt_context;
 use crate::app::inference::router_completion::deadlines::record_deadline;
 use crate::app::inference::router_routing::user_config::cache;
 use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
-use opentelemetry::context::FutureExt as _;
 
 impl LoggedTarget {
     pub(super) async fn attempt(
@@ -31,13 +29,11 @@ impl LoggedTarget {
         } else {
             None
         };
-        let selected = logging.or(own.as_ref().map(|opened| &opened.handle));
-        let context = prompt_context(&self.server, selected);
-        let Some(handle) = selected else {
-            return self
-                .unlogged(request, routed, attempt)
-                .with_context(context)
-                .await;
+        let Some(handle) = logging.or(own.as_ref().map(|opened| &opened.handle)) else {
+            if routed {
+                return Box::pin(self.dispatch(request, None, attempt)).await;
+            }
+            return self.picker.invoke(request, None, attempt).await;
         };
         let runtime = Arc::clone(&self.failure.runtime);
         let clock: Arc<dyn FailureClock> = runtime;
@@ -45,12 +41,9 @@ impl LoggedTarget {
             return self
                 .picker
                 .invoke(request, Some((handle, clock)), attempt)
-                .with_context(context)
                 .await;
         }
-        let outcome = Box::pin(self.logged_attempt(request, handle, attempt, clock))
-            .with_context(context)
-            .await;
+        let outcome = Box::pin(self.logged_attempt(request, handle, attempt, clock)).await;
         if let (Some(opened), Ok(reply)) = (&own, &outcome)
             && !matches!(reply, CallOutcome::ChatStream(chat) if chat.model_response == Json::Null)
         {
@@ -58,18 +51,6 @@ impl LoggedTarget {
             opened.served(replay.as_ref().unwrap_or(reply));
         }
         outcome
-    }
-
-    async fn unlogged(
-        &self,
-        request: RequestMap,
-        routed: bool,
-        attempt: Attempt,
-    ) -> Result<CallOutcome, CallError> {
-        if routed {
-            return Box::pin(self.dispatch(request, None, attempt)).await;
-        }
-        self.picker.invoke(request, None, attempt).await
     }
 
     pub(in crate::app::inference::router_completion) async fn logged_attempt(

@@ -94,6 +94,15 @@ pub struct PromptManagerError {
     pub source: Option<Box<PromptRuntimeError>>,
     pub message: String,
 }
+impl From<PromptRuntimeError> for PromptManagerError {
+    fn from(error: PromptRuntimeError) -> Self {
+        let message = error.to_string();
+        Self {
+            source: Some(Box::new(error)),
+            message,
+        }
+    }
+}
 pub struct HookRequest<'request> {
     pub prompt_id: Option<&'request str>,
     pub non_default_params: &'request ParameterMap,

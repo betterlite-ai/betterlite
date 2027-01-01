@@ -1,6 +1,5 @@
 pub(crate) mod chat;
 mod directory;
-pub mod error;
 mod files;
 pub mod managers;
 pub(crate) mod pre_call;
@@ -11,9 +10,8 @@ pub mod templates;
 mod tests;
 pub mod transport;
 
-use std::collections::BTreeMap;
 use std::slice;
-use std::sync::{Arc, Mutex, PoisonError, RwLock as CallbackLock, Weak};
+use std::sync::{Arc, PoisonError, RwLock as CallbackLock, Weak};
 
 use self::files::{CallFactory, Files};
 use betterlite_core::api::prompt_hook_dispatch::PromptHookDispatch;
@@ -22,11 +20,11 @@ use betterlite_core::api::prompt_hook_dispatch::hook_call::{
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
+use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
-use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_prompts::registry::prompt_registry::{InMemoryPromptRegistry, callback_identity};
 use betterlite_redact::secret::Redactor;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use tokio::sync::{RwLock, Semaphore};
@@ -40,12 +38,12 @@ use betterlite_core::api::responses_provider_selection::prompting::PromptRuntime
 
 // the process's one prompt factory, callback order and registry, over which each call builds its own dispatch
 pub struct PromptRuntime {
-    pub factory: Arc<PromptLoggerFactory>,
+    factory: Arc<PromptLoggerFactory>,
     callbacks: Weak<CallbackLock<CallbackRegistry>>,
     redactor: Arc<Redactor>,
-    pub registry: Arc<RwLock<InMemoryPromptRegistry>>,
-    pub vector_stores: Arc<VectorStores>,
-    pub managers: SpecManagers,
+    registry: Arc<RwLock<InMemoryPromptRegistry>>,
+    vector_stores: Arc<VectorStores>,
+    managers: SpecManagers,
     files: Files,
 }
 
@@ -77,7 +75,6 @@ impl PromptRuntime {
                         .prompt_runtime
                         .global_prompt_directory
                         .clone(),
-                    built: Mutex::new(BTreeMap::new()),
                 },
             })
         })
@@ -114,31 +111,27 @@ impl PromptRuntime {
         &self,
         entry: &CallbackIdentity,
     ) -> Result<Option<FactoryManager>, PromptRuntimeError> {
-        let id = entry.attributes.get("prompt_id");
-        let model = entry.attributes.get("prompt_template_model");
         let live = self.registry.read().await;
         let snapshot = live
             .prompt_id_to_custom_prompt
             .iter()
             .find_map(|(key, callback)| {
-                if callback.prompt_id.clone().map(Attribute::Text).as_ref() == id
-                    && callback
-                        .prompt_template_model
-                        .clone()
-                        .map(Attribute::Text)
-                        .as_ref()
-                        == model
-                {
-                    Some((live.in_memory_prompts.get(key)?.clone(), callback.clone()))
-                } else {
-                    None
+                if callback_identity(callback) != *entry {
+                    return None;
                 }
+                Some((
+                    live.in_memory_prompts.get(key)?.clone(),
+                    live.registrations.get(key)?.clone(),
+                ))
             });
         drop(live);
-        let Some((spec, callback)) = snapshot else {
+        let Some((spec, registration)) = snapshot else {
             return Ok(None);
         };
-        self.explicit_manager(&spec, &callback).await.map(Some)
+        self.managers
+            .manager_for(&spec, &registration)
+            .await
+            .map(Some)
     }
 
     async fn dispatch(

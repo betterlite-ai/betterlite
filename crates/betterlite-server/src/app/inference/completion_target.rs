@@ -33,6 +33,7 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError, SysRng};
 use thiserror::Error;
 
+use super::prompt_runtime::{PromptRuntime, sdk::SdkPrompts};
 use crate::app::mcp::llm_tools::{McpLlmTools, chat::AttemptRunner};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
@@ -97,6 +98,7 @@ impl From<CompletionError> for CallError {
 type AttemptPorts<'call> = (
     ModelBridgeFacts<'call, NoFoundryRules>,
     OnceCell<AttemptRunner<'call>>,
+    SdkPrompts,
 );
 
 pub(crate) struct Client {
@@ -107,6 +109,7 @@ pub(crate) struct Client {
     credentials: Credentials,
     defaults: OpenAiDefaults,
     runtime: Arc<Runtime>,
+    prompts: Arc<PromptRuntime>,
     redactor: Redactor,
 }
 
@@ -140,6 +143,7 @@ impl Client {
             tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             credentials,
             defaults,
+            prompts: Arc::clone(PromptRuntime::for_server(state)),
             runtime: Arc::new(Runtime {
                 start: Instant::now(),
             }),
@@ -202,7 +206,12 @@ impl Client {
             openai: self.credentials.clone(),
             litellm_api_base: None,
         };
-        (bridge, OnceCell::new())
+        let prompts = SdkPrompts {
+            runtime: Arc::clone(&self.prompts),
+            logging: None,
+            tools: Mutex::default(),
+        };
+        (bridge, OnceCell::new(), prompts)
     }
 
     pub(crate) async fn invoke(
@@ -242,7 +251,7 @@ impl Client {
     pub(crate) fn target<'call>(
         &'call self,
         deployment: ChatDeployment,
-        (bridge, mcp): &'call AttemptPorts<'call>,
+        (bridge, mcp, prompts): &'call AttemptPorts<'call>,
         deadline: &'call Deadline,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CompletionTarget<'call>, CompletionError> {
@@ -255,6 +264,7 @@ impl Client {
             deadline,
             stream_bytes: self.calls.executor.client.limits.body_bytes,
         })?;
+        target.ports.prompt = prompts;
         target.mcp = runner;
         Ok(target)
     }

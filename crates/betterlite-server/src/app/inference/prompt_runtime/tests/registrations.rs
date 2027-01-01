@@ -11,22 +11,22 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::{Extension, Router};
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
-use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
-use betterlite_logging::registry::phases::CallbackList;
-use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_prompts::registry::mutation::prompt_registry_mutation::methods::PromptRegistryMutation as _;
+use betterlite_prompts::registry::prompt_registry::RegistryPromptCallbacks;
+use betterlite_prompts::registry::prompt_registry_helpers::registry_key_for_prompt;
 use betterlite_server_base::auth_context::testing::master_caller;
-use chrono::{DateTime, Utc};
 use futures_util::future::join;
-use indexmap::IndexMap;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
-use super::{NO_PROMPTS, add_callback, configured, greeting, register, render, serve_prompt, spec};
+use super::{
+    NO_PROMPTS, add_callback, configured, greeting, register, registration, render, serve_prompt,
+    spec,
+};
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::prompt_runtime::PromptRuntime;
 use crate::guardrails::pre_call_hook::prompt::process_prompt_template;
@@ -36,25 +36,13 @@ async fn registered_objects_keep_their_place_and_detect_the_backend_id() {
     let state = configured(NO_PROMPTS);
     let runtime = PromptRuntime::for_server(&state);
     let prompt = spec("outer", "dotprompt", "Custom", 1_i64);
-    register(&state, &prompt).await;
     add_callback(&state, "anthropic_cache_control_hook");
-    let identity = CallbackIdentity {
-        class_name: "CustomPromptManagement".to_owned(),
-        attributes: IndexMap::from([(
-            "prompt_id".to_owned(),
-            Attribute::Text("greeting".to_owned()),
-        )]),
-    };
-    let _registered = state.shared.callbacks.write().unwrap().register(
-        identity,
-        CallbackSink::Tracing,
-        CallbackList::Callbacks,
-    );
+    register(&state, &prompt).await;
     add_callback(&state, "dotprompt");
     let managers = runtime.configured().await.unwrap();
     let explicit = runtime
         .managers
-        .manager_for(&prompt, &runtime.registry)
+        .manager_for(&prompt, &registration(runtime, &prompt).await)
         .await
         .unwrap();
     assert_eq!(managers.len(), 3);
@@ -158,20 +146,35 @@ async fn metadata_only_patch_refetches_the_generic_template() {
 async fn a_recreated_row_drops_the_old_manager_but_keeps_its_snapshot() {
     let state = configured(NO_PROMPTS);
     let runtime = PromptRuntime::for_server(&state);
-    let mut row = greeting("same");
-    row.created_at = Some(Utc::now());
+    let row = greeting("same");
     register(&state, &row).await;
     let original = runtime
         .managers
-        .manager_for(&row, &runtime.registry)
+        .manager_for(&row, &registration(runtime, &row).await)
         .await
         .unwrap();
-    *runtime.registry.write().await = InMemoryPromptRegistry::default();
-    row.created_at = Some(DateTime::UNIX_EPOCH);
+    let key = registry_key_for_prompt(&row);
+    let mut callbacks = RegistryPromptCallbacks {
+        registry: Arc::clone(&state.shared.callbacks),
+    };
+    runtime
+        .registry
+        .write()
+        .await
+        .remove_prompt(&key, &mut callbacks);
+    assert!(
+        !runtime
+            .registry
+            .read()
+            .await
+            .registrations
+            .contains_key(&key)
+    );
+    assert!(runtime.configured().await.unwrap().is_empty());
     register(&state, &row).await;
     let replacement = runtime
         .managers
-        .manager_for(&row, &runtime.registry)
+        .manager_for(&row, &registration(runtime, &row).await)
         .await
         .unwrap();
     assert!(!Arc::ptr_eq(&original, &replacement));
@@ -206,4 +209,54 @@ async fn directory_load_waits_for_a_permit_without_holding_the_registry() {
     pending.await.unwrap();
     let received = serde_json::to_string(&data["messages"]).unwrap();
     assert!(received.contains("Just in time"), "{received}");
+}
+
+#[tokio::test]
+async fn sdk_maps_the_typed_compile_failure() {
+    use crate::app::inference::completion_target::Client;
+    use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
+    use betterlite_sdk::completion_call::error::{CompletionCallError, into_call_error};
+    use betterlite_sdk::completion_request::error::CompletionRequestError;
+    use betterlite_sdk::completion_request::ports::{PromptManagement as _, PromptRequest};
+    let state = configured(NO_PROMPTS);
+    let mut prompt = greeting("Private");
+    prompt.litellm_params.dotprompt_content =
+        Some("---\ninput:\n  schema:\n    age: integer\n---\nUser: {{age}}".to_owned());
+    register(&state, &prompt).await;
+    let client = Client::from_server(&state).unwrap();
+    let (_, _, port) = client.bridge();
+    let request = PromptRequest {
+        model: "openai/gpt-4".to_owned(),
+        messages: Vec::new(),
+        non_default_params: JsonObject::new(),
+        prompt_id: Some("greeting".to_owned()),
+        prompt_variables: Some(JsonObject::from([("age".to_owned(), Json::Bool(false))])),
+        prompt_version: None,
+        prompt_label: None,
+    };
+    let error = port.async_completion_prompt(request).await.unwrap_err();
+    assert!(matches!(
+        error.source.as_deref(),
+        Some(PromptRuntimeError::Compile(_))
+    ));
+    assert_eq!(error.status_code, 400);
+    let failure = CompletionCallError::Request(CompletionRequestError::PromptHook(error));
+    let mapped = into_call_error(&failure, "gpt-4", "openai", &state.redactor);
+    assert_eq!(mapped.class.metadata().status_code, 400);
+    assert!(!mapped.to_string().contains("greeting"));
+}
+
+#[test]
+fn proxy_maps_a_redacted_initialization_error() {
+    use crate::guardrails::callback_caps::errors::ProxyHookError;
+    use betterlite_core::api::responses_provider_selection::prompting::{
+        PromptManagerError, PromptRuntimeError,
+    };
+    let init = PromptRuntimeError::UnknownIntegration("private".to_owned());
+    let proxy = ProxyHookError::from(PromptManagerError::from(init));
+    assert!(matches!(
+        proxy,
+        ProxyHookError::Provider { status: 500, .. }
+    ));
+    assert!(!proxy.to_string().contains("private"));
 }

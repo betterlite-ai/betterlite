@@ -13,6 +13,7 @@ use crate::api::assistant_records::error::class_name;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
 use crate::api::responses_chat_call::error::AsyncCallError;
 use crate::api::responses_compact_call::error::CompactFailure;
+use crate::api::responses_create_call::deps::prompt_status;
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
 use crate::api::responses_create_http::error::ParamError as HttpParamError;
 use crate::api::responses_mcp_discovery::error::{
@@ -251,6 +252,11 @@ impl CreateError {
         }
         let (error_str, status) = if let Self::Request(HttpCreateError::Provider(error)) = self {
             (error.message.clone(), Some(error.status_code))
+        } else if let Self::Prompt(PromptError::Manager(error)) = self {
+            (
+                error.message.clone(),
+                error.source.as_deref().map(prompt_status),
+            )
         } else {
             (self.to_string(), None)
         };

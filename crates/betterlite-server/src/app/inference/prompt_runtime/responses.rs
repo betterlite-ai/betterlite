@@ -144,10 +144,7 @@ impl AsyncPromptPort for Responses<'_, '_, '_> {
             })?;
         let result = self.runtime.merge_response(request, log.state).await;
         *self.log.lock().unwrap_or_else(PoisonError::into_inner) = Some(log);
-        let answer = result.map_err(|error| PromptManagerError {
-            message: error.to_string(),
-            source: Some(Box::new(error)),
-        })?;
+        let answer = result?;
         let _stored = self.merged.set(answer.clone());
         Ok(answer)
     }

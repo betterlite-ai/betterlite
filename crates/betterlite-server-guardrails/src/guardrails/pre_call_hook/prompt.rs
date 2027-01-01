@@ -6,14 +6,15 @@ use std::mem;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_provider_selection::prompting::PromptManagerError;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
+use betterlite_prompts::registry::prompt_registry::Registration;
 use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 
 use self::apply::apply_compiled;
@@ -40,25 +41,28 @@ const INPUT: &str = "input";
 // B4058's registry and compile call, behind the interface B8399 builds over them
 #[async_trait]
 pub trait PromptTemplates: Send + Sync {
-    fn resolve_prompt_spec(
+    async fn resolve_prompt(
         &self,
         prompt_id: &str,
         version: Option<i64>,
         environment: Option<&str>,
-    ) -> Option<PromptSpec>;
-
-    fn prompt_callback(&self, spec: &PromptSpec) -> Option<PromptManagementClient>;
+    ) -> Option<ResolvedPrompt>;
 
     async fn compile(
         &self,
         request: PromptCompile<'_>,
-    ) -> Result<ChatCompletionPrompt, ProxyHookError>;
+    ) -> Result<ChatCompletionPrompt, PromptManagerError>;
+}
+
+pub struct ResolvedPrompt {
+    pub spec: PromptSpec,
+    pub registration: Option<Registration>,
 }
 
 pub struct PromptCompile<'request> {
     pub logging: &'request mut LoggingState,
     pub spec: &'request PromptSpec,
-    pub callback: &'request PromptManagementClient,
+    pub registration: &'request Registration,
     pub prompt_id: Option<&'request str>,
     pub model: &'request str,
     pub messages: Vec<Json>,
@@ -83,23 +87,23 @@ pub async fn process_prompt_template(
     let raw_version: Option<Json> = data.get(PROMPT_VERSION).map(as_json).transpose()?;
     let version = parse_prompt_version(raw_version.as_ref());
     let environment = data.get(PROMPT_ENVIRONMENT).and_then(JsonValue::as_str);
-    let spec = templates.resolve_prompt_spec(&requested_id, version, environment);
-    let resolved_callback = spec
-        .as_ref()
-        .and_then(|resolved| templates.prompt_callback(resolved));
-    if spec.is_some() {
-        data.remove(PROMPT_ID);
-        data.remove(PROMPT_ENVIRONMENT);
-    }
-    let (Some(resolved_spec), Some(prompt_client)) = (spec, resolved_callback) else {
+    let Some(resolved) = templates
+        .resolve_prompt(&requested_id, version, environment)
+        .await
+    else {
+        return Ok(());
+    };
+    data.remove(PROMPT_ID);
+    data.remove(PROMPT_ENVIRONMENT);
+    let Some(registration) = resolved.registration else {
         return Ok(());
     };
     let mut prepared = prepare_request(data, call_type)?;
     let compiled = run_compile(
         templates,
         logging,
-        &resolved_spec,
-        &prompt_client,
+        &resolved.spec,
+        &registration,
         &mut prepared,
     )
     .await?;
@@ -113,13 +117,13 @@ async fn run_compile(
     templates: &dyn PromptTemplates,
     logging: &mut LoggingState,
     spec: &PromptSpec,
-    callback: &PromptManagementClient,
+    registration: &Registration,
     prepared: &mut PreparedPrompt,
 ) -> Result<ChatCompletionPrompt, ProxyHookError> {
     let request = PromptCompile {
         logging,
         spec,
-        callback,
+        registration,
         prompt_id: spec.litellm_params.prompt_id.as_deref(),
         model: &prepared.model,
         messages: mem::take(&mut prepared.messages),
@@ -129,5 +133,8 @@ async fn run_compile(
         prompt_version: prepared.version,
         request_kwargs: &mut prepared.request_kwargs,
     };
-    templates.compile(request).await
+    templates
+        .compile(request)
+        .await
+        .map_err(ProxyHookError::from)
 }

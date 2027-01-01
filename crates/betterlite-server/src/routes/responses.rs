@@ -7,14 +7,14 @@ use tokio::sync::OnceCell;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::responses_routes::blocked::FailureReporter;
 use crate::api::responses_routes::handler::{CreateState, create};
-use crate::app::inference::prompt_runtime::pre_call::prompt_step;
+use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_ports::responses::ResponsesGenerator;
 use crate::state::ServerState;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let read = ResponsesReadState::from_server(state);
     let services = Arc::new(CreateState {
-        pre_call: prompt_step(state),
+        pre_call: pre_call_step(state),
         server: Arc::clone(state),
         read,
         guardrail: None,
