@@ -51,7 +51,6 @@ pub struct CreateSkillFailureError {
 }
 
 impl CreateSkillError {
-    // the provider's response headers split off the failure, so the error mapping reads the failure as it did before
     fn without_headers(self) -> (Self, BTreeMap<String, String>) {
         match self {
             Self::Call(call) => {

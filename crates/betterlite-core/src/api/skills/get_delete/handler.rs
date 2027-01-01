@@ -25,7 +25,6 @@ pub enum SkillsHandlerError {
     Headed(Box<HeadedError>),
 }
 
-// a provider failure with the headers the provider answered it with, which the class mapping alone does not carry
 #[derive(Debug, Error)]
 #[error("{error}")]
 pub struct HeadedError {

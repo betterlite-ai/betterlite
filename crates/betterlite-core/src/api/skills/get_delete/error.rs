@@ -58,7 +58,6 @@ pub struct SkillsFailureError {
 }
 
 impl SkillsCallError {
-    // the provider's response headers split off the failure, so the error mapping reads the failure as it did before
     #[must_use]
     pub fn without_headers(self) -> (Self, BTreeMap<String, String>) {
         match self {
