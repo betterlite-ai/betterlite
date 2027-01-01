@@ -198,7 +198,7 @@ async fn team_grants_and_connected_apps_use_the_live_registry() {
     let app = router(state, Router::new(), Router::new());
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let rows: Vec<McpServerTable> = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(rows.first().unwrap().server_id, "docs");
     db.close().await;

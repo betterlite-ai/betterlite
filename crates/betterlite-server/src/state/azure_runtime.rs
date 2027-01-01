@@ -138,12 +138,15 @@ pub struct EmbeddingGrants {
     authority: String,
 }
 impl EmbeddingGrants {
-    pub(crate) fn new<Time: Clock + oidc::Clock + 'static>(
+    pub(crate) fn new<Time>(
         server: &ServerState,
         http: Arc<dyn AzureIo>,
         clock: Arc<Time>,
         sdk: Sdk,
-    ) -> Result<Self, OidcExchangeError> {
+    ) -> Result<Self, OidcExchangeError>
+    where
+        Time: Clock + oidc::Clock + 'static,
+    {
         let sections = &server.config.sections;
         let settings = &sections.azure_oidc_exchange;
         let env = server.shared.environment.clone();
@@ -240,13 +243,19 @@ impl CredentialSources for EmbeddingSources {
     }
 }
 
-pub(crate) fn issue<G: Grants>(request: &ProviderRequest<'_, '_, G>) -> Built<'static> {
+pub(crate) fn issue<G>(request: &ProviderRequest<'_, '_, G>) -> Built<'static>
+where
+    G: Grants,
+{
     let provider = get_azure_ad_token_provider(request).map_err(construction)?;
     let token = sdk_token(provider.inner);
     Ok(Arc::new(TokenGrant(move || token.clone())))
 }
 // The SDK chain logs arbitrary endpoint bodies. Isolate that call and report just the failing link.
-pub(crate) fn sdk_token<G: Grant>(provider: ProviderInner<G>) -> Option<SecretString> {
+pub(crate) fn sdk_token<G>(provider: ProviderInner<G>) -> Option<SecretString>
+where
+    G: Grant,
+{
     let chain = match provider {
         ProviderInner::Single(grant) => return Some(grant.token().ok()?.token),
         ProviderInner::Chain(chain) => chain,
