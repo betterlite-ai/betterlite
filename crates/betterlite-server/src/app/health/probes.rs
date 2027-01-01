@@ -214,7 +214,9 @@ fn record_request(
             api_base: Some(call.row.api_base.clone()),
             headers,
             complete_input_dict: Some(RawBody::Object(body)),
-            ..AdditionalArgs::default()
+            request_str: None,
+            openai_sdk: None,
+            passthrough: JsonObject::new(),
         },
     };
     let env = ServerProcessor::env(&call.server.redactor);
