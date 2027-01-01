@@ -15,14 +15,16 @@ use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::custom_interface::CustomParams;
 use betterlite_secret_managers::google_secret_manager::GoogleSecretManagerError;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::ports::{
     OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
 };
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::protocols::{
-    GoogleSecretManagerClient, SyncSecretReader,
+    GoogleSecretManagerClient, ManagerSecretReader,
 };
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
@@ -51,15 +53,20 @@ impl MapReader {
     }
 }
 
-impl SyncSecretReader for MapReader {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        self.reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        self.values
-            .get(secret_name)
-            .map(|value| SecretString::from(value.as_str()))
+impl ManagerSecretReader for MapReader {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            self.reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(secret_name.to_owned());
+            self.values
+                .get(secret_name)
+                .map(|value| SecretString::from(value.as_str()))
+        })
     }
 }
 
@@ -97,7 +104,7 @@ fn lookup_for(
     access_mode: SecretAccessMode,
     hosted_keys: Option<Vec<String>>,
 ) -> SecretLookup {
-    let client: Arc<dyn SyncSecretReader> = Arc::<MapReader>::clone(reader);
+    let client: Arc<dyn ManagerSecretReader> = Arc::<MapReader>::clone(reader);
     lookup_with(
         SecretManagerClient::Vault(client),
         KeyManagementSystem::HashicorpVault,
@@ -109,11 +116,11 @@ fn lookup_for(
 struct MissingGoogleSecret;
 
 impl GoogleSecretManagerClient for MissingGoogleSecret {
-    fn get_secret_from_google_secret_manager(
-        &self,
-        _secret_name: &str,
-    ) -> Result<Option<SecretString>, GoogleSecretManagerError> {
-        Ok(None)
+    fn get_secret_from_google_secret_manager<'borrowed>(
+        &'borrowed self,
+        _secret_name: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, GoogleSecretManagerError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -239,7 +246,7 @@ async fn manager_reference_missing_from_fake_fails_even_when_environment_holds_i
 #[tokio::test]
 async fn manager_reference_cyberark_missing_fails_even_when_environment_holds_it() {
     let fake = reader(&[]);
-    let client: Arc<dyn SyncSecretReader> = Arc::<MapReader>::clone(&fake);
+    let client: Arc<dyn ManagerSecretReader> = Arc::<MapReader>::clone(&fake);
     let lookup = lookup_with(
         SecretManagerClient::CyberArk(client),
         KeyManagementSystem::Cyberark,
@@ -489,10 +496,12 @@ async fn manager_reference_invalid_key_management_system_fails_before_typed_load
 struct FixedOidc;
 
 impl OidcHttp for FixedOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Ok(OidcResponse {
-            status: 200,
-            body: b"google-token".to_vec(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Ok(OidcResponse {
+                status: 200,
+                body: b"google-token".to_vec(),
+            })
         })
     }
 }

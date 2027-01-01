@@ -172,9 +172,9 @@ fn mount(source: &str) -> Mounted {
 }
 
 // the router a config's model list builds, installed on the running server
-fn install(server: &ServerState, source: &str) -> Arc<ProxyRouter> {
+async fn install(server: &ServerState, source: &str) -> Arc<ProxyRouter> {
     let live = &server.shared;
-    let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment);
+    let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment).await;
     let mut parts = RouterParts::from_config(&server.config, false, construction);
     parts.entries = parse_view::<Deployments>(source).unwrap().0.model_list;
     assert!(live.router.install(ProxyRouter::build(parts).unwrap()));
@@ -188,7 +188,7 @@ async fn live_file_metadata() {
         routes,
         asked,
     } = mount(CONFIG);
-    let router = install(&server, CONFIG);
+    let router = install(&server, CONFIG).await;
     point(&router, "new");
     let (_, mismatch) = metadata(
         &routes,
@@ -228,7 +228,7 @@ async fn live_file_private_fields() {
         );
     let Mounted { server, .. } = mount(&source);
     let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
-    let router = install(&server, &source);
+    let router = install(&server, &source).await;
     point(&router, "new");
     let files = read.catalog.unwrap().for_metadata().unwrap();
     let credentials = files
@@ -269,7 +269,7 @@ async fn live_file_late_router() {
     let (absent, refused) = metadata(&routes, NEW_FILE).await;
     assert_eq!(absent, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
     assert!(refused.contains("Router not initialized"), "{refused}");
-    point(&install(&server, CONFIG), "new");
+    point(&install(&server, CONFIG).await, "new");
     let (_, minted) = metadata(&routes, NEW_FILE).await;
     let signed = vec![(Some("new.json".to_owned()), Some("new-project".to_owned()))];
     assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
@@ -282,7 +282,7 @@ async fn live_file_twin_id() {
         routes,
         asked,
     } = mount(CONFIG);
-    let router = install(&server, CONFIG);
+    let router = install(&server, CONFIG).await;
     // another group holds the same explicit id before and after it, so neither the id map nor the first id match names its row
     let live = router.catalog_snapshot();
     let mut twin = live.models[live.id_index["1"]].clone();
@@ -307,7 +307,7 @@ async fn live_file_wildcard_twin() {
         routes,
         asked,
     } = mount(CONFIG);
-    let router = install(&server, CONFIG);
+    let router = install(&server, CONFIG).await;
     let initial = router.catalog_snapshot();
     let twin = &initial.models[initial.id_index["1"]];
     let mut pattern = twin.clone();
@@ -344,7 +344,7 @@ async fn live_file_twin_row() {
         routes,
         asked,
     } = mount(CONFIG);
-    let router = install(&server, CONFIG);
+    let router = install(&server, CONFIG).await;
     // a second row of the same group and id is pushed last, so the explicit id names it and not the first match
     let live = router.catalog_snapshot();
     let mut twin = live.models[live.id_index["1"]].clone();
@@ -366,7 +366,7 @@ async fn live_file_router_handle() {
     let (absent, refused) = metadata(&routes, "file-abc?model=south").await;
     assert_eq!(absent, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
     assert!(refused.contains("Router not initialized"), "{refused}");
-    install(&server, CONFIG);
+    install(&server, CONFIG).await;
     let (missing, unknown) = metadata(&routes, "file-abc?model=nowhere").await;
     assert_eq!(missing, StatusCode::BAD_REQUEST, "{unknown}");
 }
@@ -390,7 +390,7 @@ async fn live_file_active_openai() {
     );
     let source = format!("{CONFIG}{rows}");
     let Mounted { server, routes, .. } = mount(&source);
-    install(&server, &source);
+    install(&server, &source).await;
     let (_, body) = metadata(&routes, "file-abc?model=east").await;
     let seen = finish(active).await.unwrap();
     assert!(
@@ -409,7 +409,7 @@ async fn live_file_active_openai() {
 #[tokio::test]
 async fn live_file_stale_pin() {
     let Mounted { server, .. } = mount(CONFIG);
-    let router = install(&server, CONFIG);
+    let router = install(&server, CONFIG).await;
     // A caller with only a bare id still needs a live row, even when the startup row survives.
     *router.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
     let mut fields = JsonObject::new();
@@ -426,7 +426,7 @@ async fn live_file_stale_pin() {
 #[tokio::test]
 async fn live_file_shifted_deployment() {
     let Mounted { server, .. } = mount(CONFIG);
-    let router = install(&server, CONFIG);
+    let router = install(&server, CONFIG).await;
     let live = router.catalog_snapshot();
     let chosen = &live.models[live.id_index["1"]];
     let mut before = chosen.clone();
@@ -480,7 +480,7 @@ async fn live_file_openai_groups_share_id() {
     );
     let source = format!("{CONFIG}{rows}");
     let Mounted { server, routes, .. } = mount(&source);
-    install(&server, &source);
+    install(&server, &source).await;
     let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
     let files = read.catalog.unwrap().for_metadata().unwrap();
     let public = files
@@ -498,7 +498,7 @@ async fn live_file_openai_groups_share_id() {
 async fn live_file_list_omits_metadata_credentials() {
     let Mounted { server, .. } = mount(CONFIG);
     let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
-    install(&server, CONFIG);
+    install(&server, CONFIG).await;
     let files = read.catalog.unwrap();
     let fields = files
         .credentials_with_provider("north", None)
@@ -523,7 +523,7 @@ async fn live_file_rejects_replaced_openai_transport(#[case] field: &str, #[case
     let Mounted { server, .. } = mount(CONFIG);
     let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
     let files = read.catalog.unwrap().for_metadata().unwrap();
-    let router = install(&server, CONFIG);
+    let router = install(&server, CONFIG).await;
     let live = router.catalog_snapshot();
     let mut changed = live.models[live.name_index["south"][0]].clone();
     match field {
@@ -554,7 +554,7 @@ async fn live_file_invalid_private_fields() {
         "extra_headers: {Authorization: ['Bearer private']}",
     );
     let Mounted { server, routes, .. } = mount(&source);
-    point(&install(&server, &source), "broken");
+    point(&install(&server, &source).await, "broken");
     let (status, error) = metadata(&routes, NEW_FILE).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(error.contains("extra_headers"));
@@ -569,7 +569,7 @@ async fn live_file_routing_debug() {
     );
     let Mounted { server, .. } = mount(&source);
     let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
-    point(&install(&server, &source), "new");
+    point(&install(&server, &source).await, "new");
     let files = read.catalog.unwrap().for_metadata().unwrap();
     let hints = ModelHints {
         body: None,
@@ -608,7 +608,7 @@ async fn live_file_routing_debug() {
 async fn live_file_provider_pins() {
     let source = CONFIG.replace("new-project,", "new-project, api_key: new-key,");
     let Mounted { server, .. } = mount(&source);
-    point(&install(&server, &source), "new");
+    point(&install(&server, &source).await, "new");
     let mut read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
     let sdk = Arc::new(Sdk::default());
     let capture = Arc::clone(&sdk);

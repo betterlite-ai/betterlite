@@ -87,7 +87,7 @@ impl Settings {
     }
 
     // LiteLLM calls get_secret_str only for an os.environ reference; a missing reference leaves DATABASE_URL unset
-    pub fn cli_writer_url(
+    pub async fn cli_writer_url(
         &self,
         environment: &BTreeMap<String, String>,
         secrets: &SecretLookup,
@@ -95,7 +95,7 @@ impl Settings {
         if let Some(raw) = &self.config_url {
             let text = raw.expose_secret();
             if text.starts_with("os.environ/") {
-                return Ok(secrets.get_secret_str(environment, text, None)?);
+                return Ok(secrets.get_secret_str(environment, text, None).await?);
             }
             return Ok(Some(raw.clone()));
         }

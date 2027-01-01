@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroUsize;
 
+use crate::azure_urls::AuthEnvironment;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use thiserror::Error;
@@ -110,7 +112,55 @@ impl ClientSecretError {
     }
 }
 
-pub trait SecretResolver {
+pub trait SecretResolver: Sync {
+    fn get_secret_str(&self, reference: &str) -> impl Future<Output = Option<SecretString>> + Send;
+}
+
+#[derive(Default)]
+pub struct SecretSnapshot(BTreeMap<String, SecretString>);
+
+impl SecretSnapshot {
+    pub async fn prepare<Resolver>(
+        resolver: &Resolver,
+        client: Option<&AuthEnvironment>,
+        token: Option<&SecretString>,
+    ) -> Self
+    where
+        Resolver: SecretResolver,
+    {
+        let fields = client.and_then(|auth| {
+            Some([
+                auth.tenant_id.as_deref()?,
+                auth.client_id.as_deref()?,
+                auth.client_secret.as_ref()?.expose_secret(),
+            ])
+        });
+        let references = fields
+            .filter(|parts| !parts.contains(&""))
+            .into_iter()
+            .flatten()
+            .filter(|name| name.starts_with(OS_ENVIRON_PREFIX));
+        let assertion = token
+            .map(SecretString::expose_secret)
+            .filter(|name| name.starts_with("oidc/"));
+        let mut values = Self::default();
+        for name in references.chain(assertion) {
+            let Some(value) = resolver.get_secret_str(name).await else {
+                break;
+            };
+            values.0.insert(name.to_owned(), value);
+        }
+        values
+    }
+}
+
+impl SecretValues for SecretSnapshot {
+    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
+        self.0.get(reference).cloned()
+    }
+}
+
+pub trait SecretValues {
     fn get_secret_str(&self, reference: &str) -> Option<SecretString>;
 }
 
@@ -133,7 +183,7 @@ pub struct ResolvedCredentials {
 
 pub fn resolve_client_secret(
     input: &ClientSecretInput,
-    resolver: &dyn SecretResolver,
+    resolver: &dyn SecretValues,
 ) -> Result<ResolvedCredentials, ClientSecretError> {
     let tenant_id =
         resolve_text(&input.tenant_id, resolver).ok_or(ClientSecretError::MissingCredentials)?;
@@ -152,7 +202,7 @@ pub fn resolve_client_secret(
     })
 }
 
-fn resolve_text(value: &str, resolver: &dyn SecretResolver) -> Option<String> {
+fn resolve_text(value: &str, resolver: &dyn SecretValues) -> Option<String> {
     if value.starts_with(OS_ENVIRON_PREFIX) {
         resolver
             .get_secret_str(value)
@@ -162,7 +212,7 @@ fn resolve_text(value: &str, resolver: &dyn SecretResolver) -> Option<String> {
     }
 }
 
-fn resolve_secret(value: &SecretString, resolver: &dyn SecretResolver) -> Option<SecretString> {
+fn resolve_secret(value: &SecretString, resolver: &dyn SecretValues) -> Option<SecretString> {
     if value.expose_secret().starts_with(OS_ENVIRON_PREFIX) {
         resolver.get_secret_str(value.expose_secret())
     } else {

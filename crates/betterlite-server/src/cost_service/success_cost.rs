@@ -3,7 +3,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_bedrock::mantle_inputs::cost_region::MantleRegions;
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::cost::completion::lookup::LoadedLookup;
 use betterlite_core::cost::prepare::BillingTokenCounter;
@@ -54,10 +53,7 @@ impl ProxySuccessCost {
             }),
             vertex: sections.vertex_credential_sources.clone(),
             mantle: attempt_mantle(state),
-            ptu_cost_attribution: load_ptu_cost_flag(
-                &state.shared.secrets,
-                &state.shared.environment,
-            ),
+            ptu_cost_attribution: sections.deployment_construction.ptu_cost_attribution,
         }))
     }
 

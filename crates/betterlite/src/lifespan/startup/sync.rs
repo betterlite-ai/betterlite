@@ -193,6 +193,7 @@ async fn install_routes(
         let routes = &pass_through.routes;
         // ast-grep-ignore: no-long-names
         initialize_pass_through_endpoints(routes, &endpoints, config_path, secrets, &current)
+            .await
             .map_err(|error| StepError::new("pass_through_endpoints", error))?;
     }
     Ok(())
