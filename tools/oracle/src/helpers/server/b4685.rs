@@ -170,11 +170,11 @@ fn filter_with(
 }
 
 async fn state_report(filter: &SemanticMCPToolFilter) -> StateReport {
-    let settings = filter.settings.clone();
+    let settings = &filter.settings;
     let status = filter.status().await;
     StateReport {
         enabled: settings.enabled,
-        embedding_model: settings.embedding_model,
+        embedding_model: settings.embedding_model.clone(),
         top_k: settings.top_k,
         similarity_threshold: settings.similarity_threshold,
         has_tool_router: status.router_built,
