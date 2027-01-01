@@ -92,8 +92,8 @@ description: >-
   indexing config.model_list by the row's address. transport::dispatch takes `&Arc<ServerState>`; live.rs already holds
   one. A failed selection keeps each route's answer for an unknown model today: the Responses transport's 400
   ProxyModelNotFoundError, and the realtime session's internal error frame through a new RelayError variant in
-  api/realtime_websocket_route/provider.rs. The retries and fallbacks LiteLLM wraps around the session are not built
-  here (see out_of_scope and the deviation).
+  api/realtime_websocket_route/provider.rs. The router's retries, fallbacks and cooldowns around the
+  session come in B10721 (see out_of_scope).
 
 
   Fallback probe. LiteLLM's is_valid_fallback_model awaits route_request for acompletion with a fixed message and never
@@ -138,11 +138,11 @@ description: >-
   transport serve a model only the live router knows (a model_group_alias or a row added after startup). The old pick
   answered that model as unknown. Two oracle cases pin the router on the moved HTTP routes: queue-chat-router-retry.yaml and
   preview-router-retry.yaml. Each sets router_settings num_retries 1 and an upstream that answers 500 and then 200. The
-  websockets have no oracle harness, so their proof stays in the crate tests.
+  websocket oracle cases stay as they are; B10721 adds router cases for both websockets.
 
 
-  Deviations. docs/deviations/B10422.yaml lists the queue's strip of proxy-owned root keys before Router.acompletion, the
-  bare test router's first startup row, and the websockets running without the generic call's retries and fallbacks.
+  Deviations. docs/deviations/B10422.yaml lists the queue's strip of proxy-owned root keys before Router.acompletion and the
+  bare test router's first startup row.
 scope:
   paths:
   - crates/betterlite-server/src/routing.rs
@@ -268,7 +268,7 @@ out_of_scope:
 - "Moving the other routes onto the router: B10418 (chat), B10419 (completions, embeddings), B10420 (images), B10421 (Responses create), B10429 (audio), B10430 (Responses reads, moderations) and B10577 (realtime HTTP calls, client secrets, token counting). /v1/messages on the router routing: B8804."
 - "Scoped weights in the router: B10425 (merged), so deleting Scope::pick loses nothing on routes with a pre-call step."
 - "The queue route's auth, scheduler, priority, headers and keepalive: B8599 and B8670. This task changes only the call behind the scheduler."
-- "Generic executors for _arealtime and _aresponses_websocket with the router's retries, fallbacks and cooldowns around the handshake: B10721. This task moves only their selection and lists the rest as a deviation."
+- "Generic executors for _arealtime and _aresponses_websocket with the router's retries, fallbacks and cooldowns for errors raised around the dial (LiteLLM answers a refused handshake once and never retries it): B10721. This task moves only their selection."
 - "Pricing a routed stream for a row the router added after startup: B10418's deviation on the routed stream."
 pitfalls:
 - 'Keep router_weights'' parse, parse_request_settings, strip_untrusted_root_controls and deployments; only the pick and the scope resolution it alone reads go.'
