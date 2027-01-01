@@ -12,7 +12,7 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_semantic::{EmbedError, Embedder as _};
 use rstest::rstest;
 
-use super::{EMBEDDING, Intake, parameters, text_executors};
+use super::{EMBEDDING, Intake, intake_fields, parameters, text_executors};
 
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::embedder::router_embedder;
@@ -55,8 +55,13 @@ fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool)
         id: "call".to_owned(),
         logging: logging(0.0).state,
     };
+    let snapshot = intake_fields(&intake.data, EMBEDDING);
     let (fields, data) = parameters(&request, Some(&intake)).unwrap();
-    for map in [&fields, &data] {
+    assert_eq!(
+        intake.data["litellm_trusted_callback_vars"]["langfuse_secret_key"],
+        "team-secret"
+    );
+    for map in [&snapshot, &fields, &data] {
         assert!(!map.contains_key("secret_fields"));
         assert!(!map.contains_key("proxy_server_request"));
         assert!(!map.contains_key("litellm_trusted_callback_vars"));

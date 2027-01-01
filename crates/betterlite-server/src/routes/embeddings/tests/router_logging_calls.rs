@@ -552,6 +552,25 @@ fn router_direct_typed_credentials() {
 }
 
 #[tokio::test]
+async fn router_foundry_token_override() {
+    let upstream = serve(reply("200 OK", &JSON, FOUNDRY), Duration::ZERO).unwrap();
+    let extra = format!(
+        "  - model_name: identity\n    model_info: {{id: foundry}}\n    litellm_params: {{model: azure_ai/embed, api_base: http://{}/v1, azure_ad_token: deployment-token}}",
+        upstream.address
+    );
+    let (app, state, _) = routed_app(EMBEDDING.model, upstream.address, &extra).await;
+    let body = r#"{"model":"identity","input":["hello"],"azure_ad_token":"request-token"}"#;
+    let response = app.oneshot(posted(EMBEDDING.path, body)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "foundry");
+    let sent = upstream.finish().unwrap();
+    assert!(sent.head.contains("Bearer request-token"));
+    assert!(!sent.head.contains("deployment-token"));
+    assert!(!sent.body.contains("request-token"));
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
 async fn router_direct_foundry_key() {
     let upstream = serve(reply("200 OK", &JSON, FOUNDRY), Duration::ZERO).unwrap();
     let environment = BTreeMap::from([("AZURE_AI_API_KEY".to_owned(), "environment".to_owned())]);
