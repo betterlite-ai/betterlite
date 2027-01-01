@@ -40,7 +40,7 @@ use crate::app::inference::google_sdk_call::converted;
 
 pub(super) enum Answer {
     Speech(
-        ServedSpeech,
+        Box<ServedSpeech>,
         Option<ResponseHeaders>,
         Option<Arc<Media>>,
         Option<Json>,
@@ -83,9 +83,9 @@ impl Answer {
         update_answer(&executor.metadata, &mut result, update).await;
         if let Self::Speech(speech, _, media, _) = self {
             let Some(slot) = media else {
-                return binary(speech, executor.limit).await;
+                return binary(*speech, executor.limit).await;
             };
-            *slot.speech.lock().unwrap_or_else(PoisonError::into_inner) = Some(speech);
+            *slot.speech.lock().unwrap_or_else(PoisonError::into_inner) = Some(*speech);
         }
         Ok(GenericOutcome::Json(result))
     }
@@ -135,6 +135,8 @@ fn transcript_fields(
         && let Some(value @ Json::Number(_)) = fields.shift_remove(DURATION)
     {
         hidden.insert(DURATION.to_owned(), value);
+    } else {
+        // An unknown duration must stay absent for pricing.
     }
     if let Some(key) = &served.cache_key {
         hidden.insert("cache_key".to_owned(), Json::Text(key.clone()));
@@ -142,6 +144,8 @@ fn transcript_fields(
     } else if let Some(cost @ Json::Number(_)) = served.additional_headers.get(RESPONSE_COST_HEADER)
     {
         hidden.insert("response_cost".to_owned(), cost.clone());
+    } else {
+        // Only a cache hit implies zero cost when the provider omits it.
     }
     Ok(body)
 }
@@ -178,9 +182,7 @@ pub(super) fn failure(
             Some(ResponseHeaders::from(&http.headers)),
         ),
     };
-    let class = if let Some(Provider::OpenAi { model }) = provider
-        && headers.is_some()
-    {
+    let class = if let (Some(Provider::OpenAi { model }), Some(_)) = (provider, headers) {
         map_openai_exception(&OpenaiExceptionInput {
             model: model.clone(),
             custom_llm_provider: "openai".to_owned(),
@@ -216,7 +218,7 @@ fn classify(exception: ProxyException, headers: Option<&ResponseHeaders>) -> Err
     let mapped = status_error_class(&facts, &exception.message, "audio", None, None);
     let kind = Some(exception.error_type).filter(|name| !matches!(name.as_str(), "" | "None"));
     let param = exception.param.filter(|name| name != "None");
-    let Some(mut class) = mapped.filter(|kind| !matches!(kind, ErrorClass::Api(_))) else {
+    let Some(mut class) = mapped.filter(|error| !matches!(error, ErrorClass::Api(_))) else {
         return ErrorClass::Api(Box::new(ApiDetails {
             status,
             context: ErrorContext {

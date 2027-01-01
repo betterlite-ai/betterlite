@@ -39,7 +39,7 @@ use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
 
-use self::answer::completion_answer;
+use self::answer::{Answered, completion_answer};
 use self::blocked::hook_answer;
 use self::bridge::{text_answer, text_stream};
 use self::cached::{store_completion, storing};
@@ -54,6 +54,7 @@ mod bridge;
 mod cached;
 mod error;
 mod failed;
+mod hidden;
 mod options;
 mod read_through;
 mod stepped;
@@ -230,7 +231,7 @@ async fn execute(
     attempt: Option<Box<CacheAttempt>>,
 ) -> Response {
     let include = call.include_call_id;
-    let asked_model = request.model.clone();
+    let alias = request.model.clone();
     let streaming = request.stream == Some(true);
     let failure = match step_failure(state, &call).await {
         Ok(failure) => failure,
@@ -242,7 +243,7 @@ async fn execute(
     stepped::fill(&mut request.passthrough, deployment, endpoint);
     let operation = dispatch_operation(state, request, deployment, &call, exits.clone());
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
-    let mut result = match outcome {
+    let result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
             return streaming::render(storing(stream, attempt), deployment, &call, exits).await;
@@ -261,11 +262,8 @@ async fn execute(
         }
     };
     store_completion(attempt.as_deref(), &result);
-    // common_request_processing._override_openai_response_model answers the model the client named
-    if let Some(model) = asked_model {
-        result.response.model = Some(model);
-    }
-    Box::pin(completion_answer(result, endpoint, deployment, call)).await
+    let answer = Answered { result, alias };
+    Box::pin(completion_answer(answer, endpoint, deployment, call, state)).await
 }
 
 // the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
