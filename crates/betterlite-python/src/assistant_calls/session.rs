@@ -34,13 +34,12 @@ use betterlite_openai::assistants::records::AssistantObject;
 use betterlite_openai::threads::records::ThreadRecord;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use tokio::sync::Mutex as AsyncMutex;
 
 use super::convert::{self, ModuleSettings, ThreadRequest};
 use super::error::CallError;
 use super::error::family::ThreadOutcome;
+use crate::user_secret_manager::session_secrets;
 
 mod tests;
 
@@ -80,7 +79,7 @@ pub(crate) struct Session {
     environment: BTreeMap<String, String>,
     settings: resource_sdk_settings::Settings,
     resources: ResourceSdkSettings,
-    // the SDK without a configured manager reads get_secret from the session's environment
+    // the SDK reads get_secret through the user's manager, over the session's environment
     secrets: LiveSecrets,
     azure: azure_endpoints::Settings,
     pub(crate) redactor: Redactor,
@@ -116,10 +115,7 @@ impl Session {
             .map_err(|source| SessionError::Redactor { source })?;
         let catalog = BundledCatalog::default().get();
         let resources = ResourceSdkSettings::from(&settings);
-        let secrets = LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(environment.clone())),
-        };
+        let secrets = session_secrets(&environment);
         Ok(Self {
             environment,
             settings,

@@ -20,7 +20,6 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::files::FilesApi;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use pyo3::PyErr;
@@ -36,6 +35,7 @@ use super::convert::{ConvertError, FileCall, PlainAnswer, StreamAnswer, parse_ca
 use super::dispatch::{ContentDispatch, SilentLogging};
 use super::error::failure_for;
 use super::stream::NativeFileStream;
+use crate::user_secret_manager::session_secrets;
 
 mod tests;
 
@@ -103,7 +103,8 @@ impl FileContentCore {
         Ok(Self {
             client,
             settings,
-            environment: environment.clone(),
+            secrets: session_secrets(&environment),
+            environment,
             endpoints,
             catalog: BundledCatalog::default().get(),
             known_models: BTreeSet::new(),
@@ -111,10 +112,6 @@ impl FileContentCore {
             registry: JSONProviderRegistry::load(),
             policies: ProviderPolicies::default(),
             globals,
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(Mutex::new(environment)),
-            },
         })
     }
 
