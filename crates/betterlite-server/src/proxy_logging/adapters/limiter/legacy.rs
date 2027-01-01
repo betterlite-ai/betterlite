@@ -9,7 +9,7 @@ pub(crate) mod slot;
 mod tests;
 
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
@@ -45,6 +45,7 @@ pub const CLASS_NAME: &str = "_PROXY_MaxParallelRequestsHandler";
 
 // LiteLLM's one _PROXY_MaxParallelRequestsHandler instance as proxy hook, success logger and failure logger
 pub struct LegacyLimiter {
+    pub before_hooks: Mutex<Vec<CallbackIdentity>>,
     pub handler: Arc<LegacyHandler>,
     pub proxy_hook: Arc<dyn ProxyCallback>,
     pub success: Arc<dyn CallbackLogger>,
@@ -117,6 +118,7 @@ fn wire_limiter(
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);
     let failure: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);
     LegacyLimiter {
+        before_hooks: Mutex::default(),
         handler: object,
         proxy_hook,
         success,

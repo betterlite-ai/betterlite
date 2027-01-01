@@ -68,7 +68,7 @@ pub struct Slot {
     pub(crate) limiters: Arc<LimiterHandlers>,
     // the prompt managers' one factory, so every inference path reuses the managers it built
     pub(crate) prompt_factory: Arc<PromptLoggerFactory>,
-    pub(crate) startup_prompts: Arc<prompts::StartupPrompts>,
+    startup_prompts: Arc<prompts::StartupPrompts>,
     pub(crate) prompts: Arc<OnceLock<Arc<PromptRuntime>>>,
     server: Arc<ServerLoggers>,
 }
@@ -182,6 +182,7 @@ impl Slot {
 
     #[must_use]
     pub fn resolver(&self) -> Arc<dyn LoggerResolver> {
+        self.startup_prompts.schedule();
         Arc::new(Self {
             management: self.management.as_ref().map(Arc::clone),
             legacy_logger: self.legacy_logger.as_ref().map(Arc::clone),

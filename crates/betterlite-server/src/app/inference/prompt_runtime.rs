@@ -216,10 +216,6 @@ fn merged_options(
 }
 
 pub fn install_prompt_runtime(state: &Arc<ServerState>) {
-    state
-        .callback_loggers
-        .startup_prompts
-        .install(&state.shared);
     set_prompt_templates(
         &state.shared.proxy_logging,
         Arc::<PromptRuntime>::clone(PromptRuntime::for_server(state)),

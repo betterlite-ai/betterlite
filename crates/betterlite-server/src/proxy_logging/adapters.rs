@@ -4,8 +4,9 @@ pub mod prompt_cache;
 pub mod skills;
 
 use crate::app::inference::prompt_runtime::pre_call as logged_hook;
+use betterlite_logging::registry::identity::CallbackIdentity;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -54,6 +55,7 @@ use crate::sse_error_frames::exception_detail_parts;
 use crate::stream_chunks::StreamItem;
 
 pub struct LimiterCallbacks {
+    pub before_hooks: Mutex<Vec<CallbackIdentity>>,
     pub success: Arc<dyn CallbackLogger>,
     pub failure: Arc<dyn CallbackLogger>,
     pub proxy_hook: Arc<dyn ProxyCallback>,

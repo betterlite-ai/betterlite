@@ -20,7 +20,8 @@ mod support_guardrails;
 
 pub(crate) mod tests;
 
-use std::sync::Arc;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::registry::CallbackRegistry;
@@ -70,6 +71,7 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
             shared: Arc::clone(&shared),
         });
         LimiterCallbacks {
+            before_hooks: Mutex::default(),
             success,
             failure,
             proxy_hook,
@@ -85,10 +87,29 @@ pub(crate) enum LimiterLoggers<'loggers> {
     Legacy(&'loggers LegacyLimiter),
 }
 
+impl<'loggers> LimiterLoggers<'loggers> {
+    pub(crate) const fn before_hooks(self) -> &'loggers Mutex<Vec<CallbackIdentity>> {
+        match self {
+            Self::V3(callbacks) => &callbacks.before_hooks,
+            Self::Legacy(limiter) => &limiter.before_hooks,
+        }
+    }
+}
+
 pub(crate) fn register_phased_loggers(
     registry: &mut CallbackRegistry,
     loggers: LimiterLoggers<'_>,
 ) {
+    // Prompt objects follow configured and router callbacks but precede the proxy hooks.
+    let mut pending = loggers
+        .before_hooks()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for identity in pending.drain(..) {
+        let _admission =
+            registry.register(identity, CallbackSink::Tracing, CallbackList::Callbacks);
+    }
+    drop(pending);
     match loggers {
         LimiterLoggers::V3(callbacks) => {
             let list = CallbackList::Callbacks;

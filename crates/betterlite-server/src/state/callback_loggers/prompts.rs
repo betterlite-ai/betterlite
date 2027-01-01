@@ -1,9 +1,9 @@
+use crate::proxy_logging::state::ProxyLogging;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
-use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_prompts::registry::prompt_registry::PROMPT_CALLBACK_CLASS;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use betterlite_config::types::Config;
 use betterlite_logging::registry::catalog::CatalogInputs;
@@ -50,7 +50,10 @@ pub(super) fn prompt_factory(
 }
 
 // Config loading precedes logger construction, but the configured names have first claim on callback capacity.
-pub(crate) struct StartupPrompts(Mutex<Vec<CallbackIdentity>>);
+pub(super) struct StartupPrompts {
+    pending: Mutex<Vec<CallbackIdentity>>,
+    logging: Weak<ProxyLogging>,
+}
 
 impl StartupPrompts {
     pub(super) fn defer(shared: &Shared) -> Self {
@@ -65,19 +68,25 @@ impl StartupPrompts {
             .cloned()
             .collect();
         registry.remove_class_from_list(PROMPT_CALLBACK_CLASS, CallbackList::Callbacks);
-        Self(Mutex::new(pending))
+        Self {
+            pending: Mutex::new(pending),
+            logging: Arc::downgrade(&shared.proxy_logging),
+        }
     }
 
-    pub(crate) fn install(&self, shared: &Shared) {
-        let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut registry = shared
-            .callbacks
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        for identity in pending.drain(..) {
-            let _admission =
-                registry.register(identity, CallbackSink::Tracing, CallbackList::Callbacks);
-        }
+    pub(super) fn schedule(&self) {
+        let Some(logging) = self.logging.upgrade() else {
+            return;
+        };
+        let Some(loggers) = logging.limiter.loggers() else {
+            return;
+        };
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        loggers
+            .before_hooks()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .append(&mut pending);
     }
 }
 

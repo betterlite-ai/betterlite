@@ -1,6 +1,9 @@
+use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
 use std::collections::BTreeMap;
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
@@ -49,7 +52,7 @@ async fn startup_names_precede_inline_registrations() {
         "litellm_settings:\n  callbacks: [dotprompt]\n  global_prompt_directory: '{}'\nprompts:\n  - prompt_id: outer\n    litellm_params:\n      prompt_integration: dotprompt\n      prompt_id: greeting\n      dotprompt_content: 'User: Inline {{{{name}}}}'\n",
         directory.path().display()
     )).unwrap();
-    let state = with_config_prompts(&config).await;
+    let state = with_config_prompts(&config, None).await;
     let runtime = PromptRuntime::for_server(&state);
     assert_eq!(runtime.configured().await.unwrap().len(), 2);
     assert!(
@@ -64,8 +67,50 @@ async fn startup_names_precede_inline_registrations() {
         .await;
 }
 
-async fn with_config_prompts(config: &Config) -> Arc<ServerState> {
-    let (executor, shared) = executor_and_shared(config, BTreeMap::new(), None);
+#[tokio::test]
+async fn startup_prompts_take_the_last_slot_before_proxy_hooks() {
+    let config = ConfigLoader {lookup: BTreeMap::<String, String>::new()}.load(
+        "prompts:\n  - prompt_id: outer\n    litellm_params:\n      prompt_integration: dotprompt\n      prompt_id: greeting\n      dotprompt_content: 'User: Inline {{name}}'\n",
+    ).unwrap();
+    let control = started_state(&config).await;
+    let before_limiter = control
+        .shared
+        .callbacks
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .iter()
+        .position(|identity| identity == &logger_identity("success"))
+        .unwrap();
+    logging_wiring::Slot::wiring(&control)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    let capacity = before_limiter.checked_add(1).unwrap();
+    let state = with_config_prompts(&config, Some(capacity)).await;
+    assert!(auto_detect(&state, "greeting").await.contains("Inline Lin"));
+    let admitted = state
+        .shared
+        .callbacks
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .to_vec();
+    assert_eq!(admitted.len(), capacity);
+    assert!(!admitted.contains(&logger_identity("success")));
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+async fn with_config_prompts(config: &Config, capacity: Option<usize>) -> Arc<ServerState> {
+    let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+    if let Some(limit) = capacity {
+        shared.callbacks = Arc::new(RwLock::new(CallbackRegistry::new(limit)));
+    }
     let mut callbacks = RegistryPromptCallbacks {
         registry: Arc::clone(&shared.callbacks),
     };
