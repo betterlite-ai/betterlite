@@ -100,7 +100,7 @@ pub(super) fn startup_auth(
 impl Settings {
     // Check before the router merges in deployment values, even if the request repeats one verbatim.
     pub(in super::super) fn validate_overrides(args: &JsonObject) -> Result<(), GenericError> {
-        for name in CREDENTIALS.split_whitespace() {
+        for name in CREDENTIALS.split_whitespace().chain(["api_key"]) {
             let _value = Fields(args, None).field::<&str>(name)?;
         }
         Ok(())

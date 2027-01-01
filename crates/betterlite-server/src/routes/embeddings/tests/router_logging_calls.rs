@@ -562,6 +562,7 @@ fn foundry_reference(address: SocketAddr) -> String {
 #[case::scope("azure_scope", "OTHER_SCOPE")]
 #[case::same_reference("azure_ad_token", "EMBED_KEY")]
 #[case::aws("aws_session_token", "OTHER_SESSION")]
+#[case::api_key("api_key", "OTHER_KEY")]
 #[tokio::test]
 async fn router_rejects_env_override(#[case] field: &str, #[case] variable: &str) {
     let upstream = serve(reply("200 OK", &JSON, FOUNDRY), Duration::ZERO).unwrap();
