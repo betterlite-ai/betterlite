@@ -174,6 +174,10 @@ async fn a_model_group_create_runs_on_the_picked_deployment() {
     let body = r#"{"model":"gemini-group","input":"hello"}"#;
     let response = send(&harness, Method::POST, "/v1beta/interactions", body).await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["x-litellm-model-name"],
+        "gemini/gemini-2.5-flash"
+    );
     assert_eq!(response.headers()["x-litellm-call-id"], CALL_ID);
     let answered = text(response).await;
     assert!(answered.contains("answer"), "{answered}");
@@ -494,8 +498,8 @@ async fn bridge_failure_event_never_ends_as_a_completed_interaction(
     assert!(frames[0]["error"].is_null(), "{answered}");
     let error = &frames[1]["error"];
     assert_eq!(error["code"], code, "{answered}");
-    assert_eq!(error["type"], error_type, "{answered}");
-    assert!(error["param"].is_null(), "{answered}");
+    assert_eq!(error.get("type"), Some(&error_type), "{answered}");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null), "{answered}");
     responses.finish().unwrap();
 }
 
@@ -507,7 +511,8 @@ async fn bridge_failure_before_the_first_event_answers_a_json_429() {
     assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
     let answered: JsonValue = serde_json::from_str(&text(response).await).unwrap();
     assert_eq!(answered["error"]["code"], "429");
-    assert!(answered["error"]["type"].is_null(), "{answered}");
+    assert_eq!(answered["error"].get("type"), Some(&JsonValue::Null));
+    assert_eq!(answered["error"].get("param"), Some(&JsonValue::Null));
     responses.finish().unwrap();
 }
 
@@ -592,6 +597,10 @@ async fn a_native_stream_carries_the_model_group_the_client_named() {
     let body = r#"{"model":"gemini-group","input":"hello","stream":true}"#;
     let response = send(&harness, Method::POST, "/interactions", body).await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["x-litellm-model-name"],
+        "gemini/gemini-2.5-flash"
+    );
     let answered = text(response).await;
     let frames = frames(&answered);
     assert_eq!(frames.len(), 2, "{answered}");

@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
 
 use axum::Json as AxumJson;
 use axum::http::{HeaderMap, StatusCode, request::Parts};
@@ -9,7 +7,6 @@ use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
@@ -17,27 +14,19 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::llm_api_exception::LlmApiFailure;
+use crate::api::response_tail::google::GoogleStream;
 use crate::api::response_tail::{finish_body, header_cost, header_view};
-use crate::app::inference::chat_stream::CLIENT_MODEL_KEY;
-use crate::app::inference::chat_stream::logging::{
-    ChatRequestLogging, LoggedRequest, disconnect_cleanup,
-};
 use crate::app::inference::google_interactions::stream::reparsed;
 use crate::app::inference::json_tail::{
     LoggedTail, PipelineError, TailCall, hooked_headers, success_headers,
 };
-use crate::app::inference::stream_generator::stream_generator;
-use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::messages_first_chunk::answer::first_chunk_answer;
 use crate::proxy_logging::state::route_hooks::post_call_success_hook;
 use crate::shared_stream::call::{SharedSource, StreamAbort};
 use crate::shared_stream::sse::Emitted;
-use crate::sse_data_generator::types::StreamSource;
 use crate::sse_error_frames::SseFailure;
 use crate::state::ServerState;
-use crate::state::logging_wiring::Slot;
-use crate::stream_cleanup::ports::RequestLogging;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
 
@@ -105,23 +94,6 @@ pub(super) async fn json_tail(
     Ok(response)
 }
 
-fn request_logging(
-    state: &Arc<ServerState>,
-    logging: &Arc<Mutex<LoggingState>>,
-) -> Result<Arc<dyn RequestLogging>, PipelineError> {
-    let wiring = Slot::wiring(state).map_err(|error| PipelineError::Wiring(Box::new(error)))?;
-    let logged = LoggedRequest {
-        state: Arc::clone(logging),
-        parking: None,
-        success: Arc::clone(&wiring.success),
-    };
-    Ok(Arc::new(ChatRequestLogging {
-        logged: Some(logged),
-        tracker: state.shared.http.tracker.clone(),
-        now: SystemTime::now,
-    }))
-}
-
 async fn first_response(
     state: &ServerState,
     emitted: BoxStream<'static, Result<Emitted, StreamAbort>>,
@@ -151,29 +123,14 @@ pub(super) async fn stream_tail(
     (source, hidden): (SharedSource, JsonMap),
 ) -> Result<Response, LlmApiFailure> {
     let tail = logged_tail(state, call, call_id)?;
-    let cost = hidden.get("response_cost").cloned();
-    let custom = success_headers(&tail, data, &hidden, cost)?;
-    let headers = hooked_headers(&tail.call, data, &JsonValue::Null, custom).await;
-    let logging = request_logging(state, call.logging)?;
-    let cleanup = disconnect_cleanup(state, logging, call_id);
-    let generator = stream_generator(state, Arc::new(cleanup), None).await;
-    let carried = serde_json::from_value::<JsonObject>(JsonValue::Object(hidden))
-        .map_err(PipelineError::from)?;
-    let mut request_data: BTreeMap<String, JsonValue> = data.clone().into_iter().collect();
-    if let Some(model) = call.client_model.filter(|model| !model.is_empty()) {
-        request_data.insert(CLIENT_MODEL_KEY.to_owned(), JsonValue::from(model));
-    }
-    let frames = generator.generate(GeneratorInput {
-        response: StreamSource {
-            items: source.items.map_ok(reparsed).boxed(),
-            hidden: carried,
-            snapshot: source.snapshot,
-        },
-        key: call.key.clone(),
-        request_data,
-        request: Some(call.request.clone()),
-        responses_stream_errors: false,
-    });
+    let mut events = source;
+    events.items = events.items.map_ok(reparsed).boxed();
+    let stream = GoogleStream {
+        state,
+        logging: Some(Arc::clone(call.logging)),
+        client_model: call.client_model,
+    };
+    let (headers, frames) = stream.prepare(&tail, data, events, hidden).await?;
     let emitted = frames
         .map(|item| {
             item.map(Emitted::Frame).map_err(|error| StreamAbort {
