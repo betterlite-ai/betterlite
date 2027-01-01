@@ -152,8 +152,7 @@ impl SearchShortCircuit for WebSearchCallback {
         &self,
         request: &SearchRequest<'_>,
     ) -> Result<Option<Json>, MessagesExecuteError> {
-        self.search
-            .short_circuit(request)
+        Box::pin(self.search.short_circuit(request))
             .await
             .map_err(MessagesExecuteError::from)
     }

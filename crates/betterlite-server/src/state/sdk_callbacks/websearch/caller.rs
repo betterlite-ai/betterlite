@@ -142,8 +142,7 @@ impl SearchMetadataSource for CallerMetadata {
     }
 
     fn logged_api_key(&self, caller: &SearchCaller) -> Option<String> {
-        self.source
-            .as_ref()
-            .and_then(|source| source.logged_api_key(caller))
+        let source = self.source.as_ref()?;
+        source.logged_api_key(caller)
     }
 }
