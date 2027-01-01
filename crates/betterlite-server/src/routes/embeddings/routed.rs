@@ -2,8 +2,6 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::wildcard::{self, Source};
-use super::{EmbeddingState, Ports, embeddings, internal_message, render, setup};
-use crate::api::request_intake::IntakeCaller;
 use crate::routes::completions::{completion_state, completions};
 use crate::state::ServerState;
 use axum::body::Bytes;
@@ -13,11 +11,9 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::operation::embedding::{self, EmbeddingRoute};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::OrderedDeployment;
-use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
 use betterlite_router::deployment_credentials::selection::SelectedDeployment;
 use betterlite_router::deployment_credentials::selection::deployment_usable_by_team;
@@ -27,16 +23,15 @@ use betterlite_sdk::call_setup::RequestMap;
 use opentelemetry::{Context, context::FutureExt as _};
 use serde_json::Number;
 
-use super::cached::Logged;
 use super::failed::StepFailure;
-use super::stepped::{StepRequest, finish};
-use super::vertex::Settings;
-use crate::app::inference::router_calls::text_executors::EMBEDDING;
+use super::{
+    CallFailure, EMBEDDING, EmbeddingRoute, EmbeddingState, Hooked, IntakeCaller, Logged, RaisedAt,
+    Redactor, RouteCall, StepRequest, embeddings, exception_response, hook_exception,
+    internal_message, render, setup, stepped::finish, vertex::Settings,
+};
 use crate::app::inference::router_routing::failure::generic_failure;
 use crate::app::inference::router_routing::single::{self, ModelName};
 use crate::messages_call::{MessagesCallError, outcome::MessagesOutcome};
-use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
-use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteCall};
 
 // Cache hits, partial hits and Foundry's projected headers are local to the HTTP response.
 pub(super) struct EmbeddingStep {
@@ -50,42 +45,28 @@ pub(super) struct Receipt {
     pub(super) failure: Option<(String, f64, EmbeddingRoute)>,
 }
 
-async fn invoke(
-    state: &EmbeddingState,
-    server: &Arc<ServerState>,
-    step: &mut Hooked,
-    id: &str,
-) -> (
-    Result<MessagesOutcome, CallFailure<MessagesCallError>>,
-    Receipt,
-) {
-    let receipt = Arc::new(Mutex::new(Receipt::default()));
-    let context = Context::current_with_value(EmbeddingStep {
-        state: state.clone(),
-        result: Arc::clone(&receipt),
-    });
-    let read = state.read_through.clone();
-    let future = single::invoke(server, EMBEDDING, step, id, read);
-    let outcome = Box::pin(future.with_context(context)).await;
-    let result = mem::take(&mut *receipt.lock().unwrap_or_else(PoisonError::into_inner));
-    (outcome, result)
-}
-
 pub(super) async fn embedding(
     state: &EmbeddingState,
     request: &StepRequest<'_>,
     mut call: RouteCall<'_>,
     failure: StepFailure,
 ) -> Response {
-    let id = call.id;
-    let redactor = &state.executor.redactor;
+    let (id, redactor) = (call.id, &state.executor.redactor);
     let Some(mut step) = call.stepped.take() else {
         return internal_message("embedding hooks missing", id, None, redactor);
     };
-    let (outcome, result) = invoke(state, &request.server, &mut step, id).await;
+    let receipt = Arc::new(Mutex::new(Receipt::default()));
+    let context = Context::current_with_value(EmbeddingStep {
+        state: state.clone(),
+        result: Arc::clone(&receipt),
+    });
+    let server = &request.server;
+    let call_step = single::invoke(server, EMBEDDING, &mut step, id, state.read_through.clone());
+    let outcome = Box::pin(call_step.with_context(context)).await;
+    let result = mem::take(&mut *receipt.lock().unwrap_or_else(PoisonError::into_inner));
     match outcome {
         Ok(MessagesOutcome::Message { body, hidden }) => {
-            let mut headers = match single::headers(&request.server, &step, id, &hidden) {
+            let mut headers = match single::headers(server, &step, id, &hidden) {
                 Ok(headers) => headers,
                 Err(error) => return internal_message(&error.to_string(), id, None, redactor),
             };
@@ -104,7 +85,7 @@ pub(super) async fn embedding(
             exception_response(&raised, Some(id), call.include_call_id)
         }
         Err(CallFailure::Call(mut error)) => {
-            cooldown(&request.server, &step, &mut error).await;
+            cooldown(server, &step, &mut error).await;
             let model_id = restore_provider_error(&mut error, result.failure, redactor);
             Box::pin(failure.routed(error, step, id, model_id.as_deref())).await
         }
@@ -233,7 +214,7 @@ pub(super) fn not_found(
 ) -> Response {
     let redactor = &state.executor.redactor;
     let detail = redactor.redact_internal_details(&missing.detail.error);
-    let mut route = embedding::EmbeddingRoute::internal(detail.clone());
+    let mut route = EmbeddingRoute::internal(detail.clone());
     route.failure.status = ProxyModelNotFoundError::STATUS.as_u16();
     "invalid_request_error".clone_into(&mut route.failure.error_type);
     render(route, id, None, Some(detail))
@@ -258,5 +239,5 @@ pub(super) fn state_for_server(server: &ServerState) -> EmbeddingState {
     let vertex = server.shared.cache_reinit.deps.vertex.clone();
     let read = server.model_read_through.read_through.clone();
     let executor = Arc::clone(&server.executor);
-    setup(executor, Ports(vertex, read), server.embedding_runtimes())
+    setup(executor, vertex, read, server.embedding_runtimes())
 }

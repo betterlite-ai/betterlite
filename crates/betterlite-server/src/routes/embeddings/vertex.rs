@@ -226,8 +226,6 @@ impl EmbeddingCall for Selected {
         if let Some(mock) = &settings.mock {
             return mocked(chat, &call, row, mock);
         }
-        let auth = Credentials::at(0, &settings.aws, &settings.azure, settings.base.clone())
-            .ok_or(EmbeddingError::MissingApiKey)?;
         let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) else {
             let runtimes = server.embedding_runtimes();
             let providers = &server.shared.legacy_providers;
@@ -237,13 +235,15 @@ impl EmbeddingCall for Selected {
             let client = if custom {
                 &chat.client
             } else {
-                self.context(&auth).await?.client
+                self.context().await?.client
             };
             let selected = Source::Catalog(client, settings.configured, Box::new(row));
             let vertex = state.vertex.as_ref();
             return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
         };
-        let mut context = self.context(&auth).await?;
+        let auth = Credentials::at(0, &settings.aws, &settings.azure, settings.base.clone())
+            .ok_or(EmbeddingError::MissingApiKey)?;
+        let mut context = self.context().await?;
         if matches!(adapter, Adapter::Bedrock) {
             wildcard::bedrock(model, call.request, context.defaults)?;
         }
@@ -257,10 +257,7 @@ impl EmbeddingCall for Selected {
 }
 
 impl Selected {
-    async fn context<'call>(
-        &'call self,
-        auth: &'call Credentials,
-    ) -> Result<Context<'call>, EmbeddingError> {
+    async fn context(&self) -> Result<Context<'_>, EmbeddingError> {
         let Self(state, server, settings) = self;
         let chat = &server.executor;
         let client = match settings.verify {
@@ -271,12 +268,13 @@ impl Selected {
             }
             Some(_) | None => &chat.client,
         };
+        let aws = settings.aws.deployments.first();
         Ok(Context {
             client,
             shared: server.anthropic_runtime.runtime.as_deref().ok(),
             azure: &server.azure_runtime.composition,
             workers: &state.workers,
-            settings: &auth.aws,
+            settings: aws.ok_or(EmbeddingError::MissingApiKey)?,
             token: None,
             hub: &server.config.sections.model_hub_credentials.inner,
             defaults: &settings.defaults,

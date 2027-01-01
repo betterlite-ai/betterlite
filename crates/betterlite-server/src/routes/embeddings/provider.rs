@@ -3,11 +3,8 @@ pub(super) mod registration;
 use std::mem;
 use std::sync::{Arc, PoisonError};
 
-use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::embedding::{
-    self, EmbeddingCall, EmbeddingCallInput as Input, WireResponse,
-};
-use betterlite_openai::chat::{deployment::ChatDeployment, provider_error::rendered};
+use betterlite_core::operation::embedding::{EmbeddingCallInput as Input, WireResponse};
+use betterlite_openai::chat::provider_error::rendered;
 use betterlite_provider::provider::{Provider, embedding::Adapter};
 use betterlite_router::router_observations::logged::request_facts;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -20,14 +17,14 @@ use super::stepped::expanded;
 use super::vertex::{Selected, Settings, startup_settings};
 use super::wildcard::WildcardError;
 use super::{
-    EmbeddingError, EmbeddingFailure, EmbeddingState, HttpError, failed_route, parse_request, serve,
+    CallFailure, ChatDeployment, DispatchError, EmbeddingCall, EmbeddingError, EmbeddingFailure,
+    EmbeddingResult, EmbeddingState, HttpError, failed_route, parse_request, resolve_call_id,
+    serve,
 };
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::text_executors::{
     Answer, INVALID_ROW, Output, ProviderCall, failed,
 };
-use crate::pre_call::rewrites::resolve_call_id;
-use crate::routes::chat::call_hooks::CallFailure;
 
 pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
 
@@ -103,16 +100,16 @@ impl ProviderCall<'_> {
         Ok((Output::Message(body), hidden))
     }
 
-    fn settings(&mut self) -> Result<Option<Settings>, GenericError> {
+    fn settings(&mut self) -> Result<Settings, GenericError> {
         let args = &self.request.args;
         let facts = request_facts(args);
+        let direct = || Settings::direct(args, &self.server.shared.environment);
         let Some(id) = facts.deployment_id else {
-            return Ok(None);
+            return direct();
         };
         let Some(router) = self.server.shared.router.get() else {
             return startup_settings(&self.server, &self.row)
-                .map(|settings| settings.routed(args, None))
-                .transpose();
+                .map_or_else(direct, |settings| settings.routed(args, None));
         };
         let snapshot = router.catalog_snapshot();
         let indexes = router.indexes_snapshot();
@@ -133,16 +130,11 @@ impl ProviderCall<'_> {
             })?;
         self.row.provider = deployment.provider;
         self.row.litellm_model = deployment.litellm_model;
-        settings
-            .routed(args, Some(&selected.litellm_params))
-            .map(Some)
+        settings.routed(args, Some(&selected.litellm_params))
     }
 
     fn bind(&mut self, state: &mut EmbeddingState) -> Result<Option<String>, GenericError> {
-        let mut settings = match self.settings()? {
-            Some(selected) => selected,
-            None => Settings::direct(&self.request.args, &self.server.shared.environment)?,
-        };
+        let mut settings = self.settings()?;
         state.dispatch = self.attempt_dispatch();
         let (row, data) = (&self.row, &self.data);
         let value = data.get("mock_response").cloned().unwrap_or_default();
@@ -166,7 +158,7 @@ impl ProviderCall<'_> {
     }
 }
 
-type Outcome = Result<embedding::EmbeddingResult, embedding::EmbeddingFailure>;
+type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
 struct Bedrock(Selected, (bool, bool));
 
 #[async_trait::async_trait]
