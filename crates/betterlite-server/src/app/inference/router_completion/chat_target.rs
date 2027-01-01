@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
+use betterlite_config::types::Config;
 use betterlite_logging::logging_failure::FailureClock;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
@@ -33,6 +34,7 @@ pub(in crate::app::inference) use crate::app::inference::attempt_logging::record
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
@@ -137,6 +139,22 @@ impl DeploymentPick for ChatTarget {
 }
 
 impl ChatTarget {
+    // the deployment picker that reads a routed attempt's row over these calls and the config's rows
+    pub(crate) fn new(state: &ServerState, config: &Config, calls: &Arc<ChatCalls>) -> Self {
+        let runtimes = state.embedding_runtimes();
+        let rows = RowInputs::new(
+            config,
+            state.shared.environment.clone(),
+            Arc::clone(&calls.executor.model_cost),
+            Arc::clone(runtimes.azure),
+        );
+        Self {
+            client: Arc::new(Client::over_calls(state, Arc::clone(calls))),
+            rows: Arc::new(rows),
+            leg: Leg::Async,
+        }
+    }
+
     async fn invoke(
         &self,
         request: RequestMap,

@@ -8,7 +8,7 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_sdk::router_call_types::ports::Answer as Outcome;
 use chrono::{DateTime, Utc};
 
-use super::{CallExecutors, RouterCallsError, chat_target};
+use super::{CallExecutors, RouterCallsError};
 use crate::api::responses_routes::attempt::{self, Answer};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -32,7 +32,7 @@ pub(super) fn responses_executors(
 ) -> Result<CallExecutors, RouterCallsError> {
     let executor = Create {
         server: Arc::downgrade(state),
-        target: chat_target(state, seam),
+        target: ChatTarget::new(state, seam.config, &seam.calls),
         metadata: router_metadata(state)?,
         clock,
     };

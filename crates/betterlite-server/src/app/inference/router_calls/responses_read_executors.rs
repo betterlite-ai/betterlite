@@ -28,8 +28,8 @@ use betterlite_sdk::router_container::stack::init;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use chrono::{DateTime, FixedOffset};
 
+use super::CallExecutors;
 use super::error::RouterCallsError;
-use super::{CallExecutors, chat_target};
 use crate::api::responses_read_routes::processor::calls::{ProviderCallFailure, ProviderCalls};
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderRequest,
@@ -50,7 +50,7 @@ pub(crate) fn responses_read_executors(
     seam: &RouterSeam<'_>,
 ) -> Result<CallExecutors, RouterCallsError> {
     let parts = Arc::new(ExecutorParts {
-        target: chat_target(state, seam),
+        target: ChatTarget::new(state, seam.config, &seam.calls),
         metadata: router_metadata(state)?,
         runtime: SdkRuntime {
             start: Instant::now(),
