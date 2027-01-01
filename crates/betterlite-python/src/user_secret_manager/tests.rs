@@ -17,7 +17,7 @@ use betterlite_secret_managers::secret_read_dispatch::protocols::{
 use pyo3::types::{PyAnyMethods as _, PyBytes, PyModule};
 use pyo3::{Bound, IntoPyObjectExt as _, Py, PyAny, Python};
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::clients::PythonClient;
@@ -274,6 +274,7 @@ async fn user_manager_vault_reads_the_name_with_empty_settings() {
 #[rstest]
 #[case::name_left_out(r#"{"hosted_keys":["OTHER",7]}"#, FROM_ENV, 0)]
 #[case::name_listed(r#"{"hosted_keys":["OTHER","NAME"]}"#, FROM_MANAGER, 1)]
+#[case::read_only(READ_ONLY, FROM_MANAGER, 1)]
 #[case::write_only(r#"{"access_mode":"write_only"}"#, FROM_ENV, 0)]
 #[case::read_and_write(r#"{"access_mode":"read_and_write"}"#, FROM_MANAGER, 1)]
 #[tokio::test]
@@ -584,7 +585,7 @@ async fn user_manager_custom_async_read_runs_the_coroutine(
         .async_read_secret("NAME", Some(&params))
         .await
         .unwrap();
-    assert_eq!(read.as_ref().map(|secret| secret.expose_secret()), expected);
+    assert_eq!(read.as_ref().map(ExposeSecret::expose_secret), expected);
     assert_eq!(
         calls(&client),
         [call(&[
