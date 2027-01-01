@@ -61,7 +61,7 @@ async fn transcribe(
         limits: ApiLimits::default(),
         boundaries: || Uuid::new_v4().simple().to_string(),
     };
-    let mut lent = server.lent()?;
+    let (slot, mut lent) = (server.logging, server.lent()?);
     let env = pre_post_env(server.state);
     let mut log = LogContext {
         state: &mut lent,
@@ -81,10 +81,7 @@ async fn transcribe(
         pipeline.transcribe::<ProxiedClient>(call, target, None)
     };
     let finished = job.await;
-    *server
-        .logging
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = lent;
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = lent;
     finished.map_err(|source| soniox_failure(&source))?;
     Ok(response)
 }

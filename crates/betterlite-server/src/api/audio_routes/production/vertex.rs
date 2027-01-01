@@ -29,7 +29,8 @@ pub(super) async fn speech<Context>(
 where
     Context: Sync,
 {
-    let mut lent = lend(&server.executor.redactor, provider.logging).map_err(|error| {
+    let slot = provider.logging;
+    let mut lent = lend(&server.executor.redactor, slot).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;
     let env = pre_post_env(server);
@@ -51,10 +52,7 @@ where
     let spoken = bind(server, &snapshot.catalog, deployment, provider.vertex_mint)
         .speech(input, &mut log)
         .await;
-    *provider
-        .logging
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = lent;
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = lent;
     let response = spoken.map_err(|error| {
         if let AudioError::Handler(SpeechError::Provider(failure)) = &error {
             let _previous = provider

@@ -93,7 +93,19 @@ impl ModerationExecutor {
         };
         let outcome = send(&self.executor, &deployment, &moderation)
             .await
-            .map_err(|error| self.refused(&error))?;
+            .map_err(|error| {
+                // the openai exception keeps the provider's response headers for the failure hooks
+                let headers = if let ModerationError::Provider { response } = &error {
+                    Some(Box::new(ResponseHeaders::from(&response.headers)))
+                } else {
+                    None
+                };
+                let failure = route_error(&error, &self.executor.redactor);
+                failed(ProviderCallFailure::api(
+                    ProviderFailure::from(failure),
+                    headers,
+                ))
+            })?;
         let answer = Answered {
             request,
             deployment: &deployment,
@@ -102,20 +114,6 @@ impl ModerationExecutor {
             start,
         };
         Ok(self.parts.answered(answer).await)
-    }
-
-    fn refused(&self, error: &ModerationError) -> GenericError {
-        // the openai exception keeps the provider's response headers for the failure hooks
-        let headers = if let ModerationError::Provider { response } = error {
-            Some(Box::new(ResponseHeaders::from(&response.headers)))
-        } else {
-            None
-        };
-        let failure = route_error(error, &self.executor.redactor);
-        failed(ProviderCallFailure::api(
-            ProviderFailure::from(failure),
-            headers,
-        ))
     }
 }
 

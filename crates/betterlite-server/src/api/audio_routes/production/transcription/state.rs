@@ -1,11 +1,6 @@
-use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_context::non_default_params::Params;
-use betterlite_core::api::speech_providers::live_reads::{
-    AudioProvider, CallValues, provider_answers,
-};
-use betterlite_core::api::transcription_call::target::TranscriptionInput;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
@@ -16,25 +11,6 @@ use super::ServerTranscription;
 use super::error::DispatchFailure;
 
 impl ServerTranscription<'_> {
-    pub(super) async fn answers(
-        &self,
-        provider: AudioProvider,
-        input: &TranscriptionInput<'_>,
-    ) -> Result<BTreeMap<String, String>, DispatchFailure> {
-        let call = CallValues {
-            api_key: input.api_key,
-            api_base: input.api_base,
-            settings_keys: [None, None],
-            explicit_region: false,
-        };
-        provider_answers(provider, &call, &self.state.shared.live_secrets)
-            .await
-            .map_err(|error| DispatchFailure::Provider {
-                status: None,
-                message: provider.lookup_failure(&call, &error),
-            })
-    }
-
     // a handler awaits with the call's state borrowed mutably, so the slot holds a blank state until the handler puts it back
     pub(super) fn lent(&self) -> Result<LoggingState, DispatchFailure> {
         lend(&self.state.executor.redactor, self.logging).map_err(|error| {

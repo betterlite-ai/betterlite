@@ -254,17 +254,14 @@ where
         source: server,
         supplied: None,
     };
-    let mut lent = server.lent()?;
+    let (slot, mut lent) = (server.logging, server.lent()?);
     let env = pre_post_env(server.state);
     let mut log = LogContext {
         state: &mut lent,
         env: &env,
     };
     let answered = audio_transcriptions(&deps, &call, &mut log).await;
-    *server
-        .logging
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = lent;
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = lent;
     answered.map_err(http_failure).map(reply_answer)
 }
 

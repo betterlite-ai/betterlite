@@ -76,7 +76,7 @@ pub(super) async fn watsonx(
         supplied: None,
         shared_session: input.shared_session,
     };
-    let mut lent = server.lent()?;
+    let (slot, mut lent) = (server.logging, server.lent()?);
     let env = pre_post_env(server.state);
     let mut log = LogContext {
         state: &mut lent,
@@ -88,10 +88,7 @@ pub(super) async fn watsonx(
         log: &mut log,
     };
     let transcribed = transcription.transcribe(&call).await;
-    *server
-        .logging
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = lent;
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = lent;
     let reply = transcribed.map_err(watsonx_failure)?;
     Ok(http::reply_answer(reply))
 }

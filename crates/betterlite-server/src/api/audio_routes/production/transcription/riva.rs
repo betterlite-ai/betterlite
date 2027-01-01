@@ -34,17 +34,14 @@ pub(super) async fn riva(
         api_base: api_base.as_deref(),
         api_key: api_key.as_ref(),
     };
-    let mut lent = server.lent()?;
+    let (slot, mut lent) = (server.logging, server.lent()?);
     let env = pre_post_env(server.state);
     let mut log = LogContext {
         state: &mut lent,
         env: &env,
     };
     let transcribed = riva_transcribe(&host, &tracker, input.timeout, &call, &mut log).await;
-    *server
-        .logging
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = lent;
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = lent;
     let reply = transcribed.map_err(|source| riva_failure(&source))?;
     let projected = TranscriptionProviderReply {
         response: reply.response,

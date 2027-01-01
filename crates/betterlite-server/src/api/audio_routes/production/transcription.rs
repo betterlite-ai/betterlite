@@ -8,12 +8,16 @@ mod watsonx;
 #[path = "transcription/speech_providers/tests.rs"]
 mod speech_providers;
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tokio::sync::OnceCell;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::speech_providers::live_reads::{
+    AudioProvider, CallValues, provider_answers,
+};
 use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
 use betterlite_core::api::transcription_call::call::TranscriptionCall;
 use betterlite_core::api::transcription_call::dispatch::{
@@ -22,7 +26,7 @@ use betterlite_core::api::transcription_call::dispatch::{
 use betterlite_core::api::transcription_call::error::TranscriptionError;
 use betterlite_core::api::transcription_call::service::{DurationDecoder, Transcriptions};
 use betterlite_core::api::transcription_call::target::{
-    InjectedTranscription, TranscriptionTarget,
+    InjectedTranscription, TranscriptionInput, TranscriptionTarget,
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
@@ -180,6 +184,27 @@ struct ServerTranscription<'deps> {
     logging: &'deps Mutex<LoggingState>,
     mappers: &'deps SpeechProviderMappers,
     model: &'deps str,
+}
+
+impl ServerTranscription<'_> {
+    async fn answers(
+        &self,
+        provider: AudioProvider,
+        input: &TranscriptionInput<'_>,
+    ) -> Result<BTreeMap<String, String>, DispatchFailure> {
+        let call = CallValues {
+            api_key: input.api_key,
+            api_base: input.api_base,
+            settings_keys: [None, None],
+            explicit_region: false,
+        };
+        provider_answers(provider, &call, &self.state.shared.live_secrets)
+            .await
+            .map_err(|error| DispatchFailure::Provider {
+                status: None,
+                message: provider.lookup_failure(&call, &error),
+            })
+    }
 }
 
 impl TranscriptionDispatch for ServerTranscription<'_> {
