@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
 use betterlite_guardrails::generic_guardrail_api::contract::{
     GENERIC_GUARDRAIL_NAME, GenericApiGuardrail,
 };
@@ -9,6 +12,7 @@ use betterlite_guardrails::generic_guardrail_api::{DEFAULT_TIMEOUT, GenericGuard
 use betterlite_guardrails::generic_guardrail_contracts::GenericGuardrailAPISettings;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use tokio::task::JoinSet;
@@ -27,6 +31,8 @@ const ARTIFACT: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"kind":"artifa
 const COMPLETED: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"kind":"status-update","taskId":"task-1","contextId":"ctx-1","status":{"state":"completed"},"final":true}}"#;
 
 fn scanner(address: SocketAddr) -> GenericApiGuardrail {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let outbound = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     GenericApiGuardrail {
         generic: GenericGuardrailAPI {
             api_key: None,
@@ -34,7 +40,7 @@ fn scanner(address: SocketAddr) -> GenericApiGuardrail {
             headers: BTreeMap::new(),
             settings: GenericGuardrailAPISettings::from_optional(None),
             provider_params: BTreeMap::new(),
-            client: reqwest::Client::default(),
+            client: outbound.client,
             timeout: DEFAULT_TIMEOUT,
         },
         extra_headers: Vec::new(),

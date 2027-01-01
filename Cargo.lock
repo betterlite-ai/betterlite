@@ -5296,7 +5296,6 @@ dependencies = [
  "num-traits",
  "opentelemetry",
  "rand 0.10.3",
- "reqwest",
  "rstest",
  "rust_decimal",
  "secrecy",
