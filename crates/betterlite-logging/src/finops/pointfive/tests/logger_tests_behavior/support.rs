@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::sections::pointfive_params::{
     DEFAULT_BATCH_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_MAX_BATCH_BYTES,
     DEFAULT_MAX_UPLOAD_RETRIES, PointFiveInitParams,
@@ -369,7 +370,10 @@ pub(super) fn core_with(
             client,
             calls: Arc::default(),
         }),
-        global_message_redaction,
+        Arc::new(Settings {
+            turn_off_message_logging: global_message_redaction,
+            redact_user_api_key_info: false,
+        }),
     ))
 }
 
@@ -388,7 +392,7 @@ pub(super) fn deps_from(
     PointFiveDeps {
         source,
         given_upload_client,
-        global_message_redaction: false,
+        privacy: Arc::new(Settings::default()),
         start_periodic_flush,
         tasks: TaskTracker::new(),
         shutdown: CancellationToken::new(),

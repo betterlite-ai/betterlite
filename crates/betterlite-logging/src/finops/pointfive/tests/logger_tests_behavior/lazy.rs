@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 use secrecy::ExposeSecret as _;
 
@@ -13,7 +14,12 @@ async fn each_access_rebuilds_the_client_from_the_current_environment() {
     let environment = MutableEnvironment::with(&[("POINTFIVE_API_KEY", "first-key")]);
     let http = FakeHttp::default();
     let source = Arc::new(service(&http, environment.secrets()));
-    let core = PointFiveCore::new(PointFiveInitParams::default(), None, source, false);
+    let core = PointFiveCore::new(
+        PointFiveInitParams::default(),
+        None,
+        source,
+        Arc::new(Settings::default()),
+    );
     let first = core
         .upload_client()
         .await
@@ -41,7 +47,12 @@ async fn a_url_edit_takes_effect_on_the_next_access() {
     ]);
     let http = FakeHttp::default();
     let source = Arc::new(service(&http, environment.secrets()));
-    let core = PointFiveCore::new(PointFiveInitParams::default(), None, source, false);
+    let core = PointFiveCore::new(
+        PointFiveInitParams::default(),
+        None,
+        source,
+        Arc::new(Settings::default()),
+    );
     let first = core
         .upload_client()
         .await
@@ -69,7 +80,7 @@ async fn a_given_client_is_returned_without_asking_the_source() {
         PointFiveInitParams::default(),
         Some(client(&http, 1)),
         source,
-        false,
+        Arc::new(Settings::default()),
     );
     core.upload_client().await.expect("the client is given");
     core.upload_client().await.expect("the client is given");
@@ -84,7 +95,12 @@ async fn a_missing_given_client_asks_the_source_on_every_access() {
         client: client(&http, 1),
         calls: Arc::clone(&calls),
     });
-    let core = PointFiveCore::new(PointFiveInitParams::default(), None, source, false);
+    let core = PointFiveCore::new(
+        PointFiveInitParams::default(),
+        None,
+        source,
+        Arc::new(Settings::default()),
+    );
     core.upload_client().await.expect("the source has a client");
     core.upload_client().await.expect("the source has a client");
     assert_eq!(calls.load(Ordering::SeqCst), 2);

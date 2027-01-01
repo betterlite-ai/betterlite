@@ -6,7 +6,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use super::connected::block_on_init;
 use super::otel::shared::SharedOtel;
-use super::{CatalogError, CatalogInputs};
+use super::{CatalogError, CatalogInputs, CatalogSources};
 use crate::callback_logger::CallbackLogger;
 use crate::finops::pointfive::logger::client::{PointFiveService, UploadClientSource as _};
 use crate::finops::pointfive::logger::{CALLBACK_NAME, PointFiveDeps, PointFiveLogger};
@@ -16,13 +16,16 @@ use crate::otel::logger_runtime::LoggerRuntime;
 mod tests;
 
 // a catalog built without with_pointfive has no reader for the key and url, so the name is unavailable
-pub fn build(
-    inputs: &CatalogInputs,
+pub fn build<'inputs, Sources>(
+    sources: Sources,
     _runtime: Option<&LoggerRuntime>,
     _shared: &SharedOtel,
     in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
     secrets: Option<&LiveSecrets>,
-) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
+) -> Result<Arc<dyn CallbackLogger>, CatalogError>
+where
+    CatalogSources<&'inputs CatalogInputs>: From<Sources>,
+{
     let Some(live) = secrets else {
         return Err(CatalogError::Unavailable {
             name: CALLBACK_NAME.to_owned(),
@@ -35,13 +38,14 @@ pub fn build(
     {
         return Ok(Arc::clone(existing));
     }
-    started(inputs, live)
+    started(CatalogSources::from(sources), live)
 }
 
 fn started(
-    inputs: &CatalogInputs,
+    sources: CatalogSources<&CatalogInputs>,
     live: &LiveSecrets,
 ) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
+    let CatalogSources { inputs, privacy } = sources;
     let params = inputs
         .config
         .sections
@@ -60,11 +64,7 @@ fn started(
         PointFiveDeps {
             source,
             given_upload_client: None,
-            global_message_redaction: inputs
-                .config
-                .sections
-                .logging_privacy
-                .turn_off_message_logging,
+            privacy,
             start_periodic_flush: true,
             tasks: inputs.tracker.clone(),
             shutdown: inputs.shutdown.clone(),

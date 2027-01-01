@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier, PoisonError};
 use std::time::Duration;
 
@@ -23,9 +24,9 @@ use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::event::LoggerEvent;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::finops::pointfive::logger::error::PointFiveError;
-use crate::registry::catalog::connected::ConnectedArms as _;
 use crate::registry::catalog::otel::shared::SharedOtel;
-use crate::registry::catalog::{CatalogError, CatalogInputs, LoggerCatalog};
+use crate::registry::catalog::tests::PrivacyReads;
+use crate::registry::catalog::{CatalogError, CatalogInputs, CatalogSources, LoggerCatalog};
 use crate::registry::error::RegistryError;
 use crate::sqs_logging::health::HEALTH_CHECK_PAYLOAD;
 
@@ -129,16 +130,16 @@ async fn pointfive_init_refuses_a_missing_key() {
         CatalogError::Init { message } if *message == PointFiveError::MissingApiKey.to_string()
     ));
     assert_eq!(inputs.tracker.len(), 0);
-    let catalog = LoggerCatalog::new(inputs).with_pointfive(environment_only(&[]));
+    let catalog = CatalogSources::from(inputs).with_pointfive(environment_only(&[]));
     assert!(catalog.resolve_logger(CALLBACK_NAME).unwrap().is_none());
     assert!(catalog.in_memory_loggers().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pointfive_named_only_by_a_key_runs_the_init_check() {
-    let refused = LoggerCatalog::new(inputs("")).with_pointfive(environment_only(&[]));
+    let refused = CatalogSources::from(inputs("")).with_pointfive(environment_only(&[]));
     assert!(refused.resolve_logger(CALLBACK_NAME).unwrap().is_none());
-    let built = LoggerCatalog::new(inputs(""))
+    let built = CatalogSources::from(inputs(""))
         .with_pointfive(environment_only(&[(KEY_VARIABLE, "pf-key")]));
     let logger = built
         .resolve_logger(CALLBACK_NAME)
@@ -162,7 +163,7 @@ async fn pointfive_resolves_once_and_rereads_per_flush() {
         Arc::default(),
     );
     let extra = format!("    batch_size: 1\n    max_upload_retries: 1\n{LISTED}");
-    let catalog = LoggerCatalog::new(inputs(&extra)).with_pointfive(secrets);
+    let catalog = CatalogSources::from(inputs(&extra)).with_pointfive(secrets);
     let first = catalog
         .resolve_logger(CALLBACK_NAME)
         .unwrap()
@@ -216,7 +217,7 @@ async fn pointfive_hands_back_the_logger_already_in_memory() {
 async fn pointfive_concurrent_first_resolutions_share_one_logger() {
     let inputs = inputs(&format!("    api_key: configured-key\n{LISTED}"));
     let tracker = inputs.tracker.clone();
-    let catalog = Arc::new(LoggerCatalog::new(inputs).with_pointfive(environment_only(&[])));
+    let catalog = Arc::new(CatalogSources::from(inputs).with_pointfive(environment_only(&[])));
     let barrier = Arc::new(Barrier::new(RESOLVERS));
     let resolutions = (0..RESOLVERS)
         .map(|_| {
@@ -277,4 +278,21 @@ async fn pointfive_on_a_current_thread_runtime_answers_init() {
         CatalogError::Init { message } if message.contains("multi-thread tokio runtime")
     ));
     assert_eq!(inputs.tracker.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pointfive_reads_catalog_privacy_for_each_event() {
+    let privacy = Arc::new(PrivacyReads::default());
+    let catalog = CatalogSources {
+        inputs: inputs(LISTED),
+        privacy: Arc::<PrivacyReads>::clone(&privacy),
+    }
+    .with_pointfive(environment_only(&[(KEY_VARIABLE, "pf-key")]));
+    let logger = catalog.resolve_logger(CALLBACK_NAME).unwrap().unwrap();
+    assert_eq!(privacy.0.load(Ordering::SeqCst), 0);
+    logger.async_log_failure_event(event()).await.unwrap();
+    assert_eq!(privacy.0.load(Ordering::SeqCst), 1);
+    logger.async_log_success_event(event()).await.unwrap();
+    assert_eq!(privacy.0.load(Ordering::SeqCst), 2);
+    catalog.inputs.shutdown.cancel();
 }

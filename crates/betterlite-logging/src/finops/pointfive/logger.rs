@@ -23,13 +23,14 @@ use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::LoggerEvent;
 use crate::exporter_options::health::IntegrationHealthStatus;
 use crate::finops::pointfive::upload::PointFiveUploadClient;
+use crate::logging_privacy::PrivacySource;
 
 pub const CALLBACK_NAME: &str = "pointfive";
 
 pub struct PointFiveDeps {
     pub source: Arc<dyn UploadClientSource>,
     pub given_upload_client: Option<PointFiveUploadClient>,
-    pub global_message_redaction: bool,
+    pub privacy: Arc<dyn PrivacySource>,
     pub start_periodic_flush: bool,
     pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
@@ -52,7 +53,7 @@ impl PointFiveLogger {
                 params,
                 deps.given_upload_client,
                 deps.source,
-                deps.global_message_redaction,
+                deps.privacy,
             )),
             tasks: deps.tasks,
             shutdown: deps.shutdown,

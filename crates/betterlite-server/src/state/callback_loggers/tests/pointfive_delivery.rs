@@ -10,6 +10,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::routing::{post, put};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use flate2::read::GzDecoder;
@@ -169,7 +170,7 @@ async fn exchange(app: &Router, recorder: &Recorder, status: StatusCode, uploade
 }
 
 // a success and a provider failure, each uploaded after its response, then the application drained
-async fn delivered(extra: &str) -> (Recorder, Vec<String>) {
+async fn delivered(extra: &str, enable_redaction: bool) -> (Recorder, Vec<String>) {
     let mut servers = JoinSet::new();
     let recorder = recording_server(&mut servers).await;
     let json = [("content-type", "application/json")];
@@ -181,6 +182,13 @@ async fn delivered(extra: &str) -> (Recorder, Vec<String>) {
     let api_url = format!("{}/api", recorder.base);
     let (app, state) = boot(&upstream.address.to_string(), &api_url, extra).await;
     exchange(&app, &recorder, StatusCode::OK, 1).await;
+    if enable_redaction {
+        state
+            .shared
+            .config_sync
+            .runtime_overrides
+            .set("turn_off_message_logging", JsonValue::Bool(true));
+    }
     exchange(&app, &recorder, StatusCode::TOO_MANY_REQUESTS, 2).await;
     let mut finished = JoinSet::new();
     finished.spawn_blocking(move || upstream.finish());
@@ -193,7 +201,7 @@ async fn delivered(extra: &str) -> (Recorder, Vec<String>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pointfive_delivery_uploads_both_records_with_the_live_key() {
-    let (recorder, objects) = delivered("").await;
+    let (recorder, objects) = delivered("", false).await;
     let [success, failure] = objects.as_slice() else {
         panic!("one upload per record, got {objects:?}");
     };
@@ -218,7 +226,7 @@ async fn pointfive_delivery_uploads_both_records_with_the_live_key() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pointfive_delivery_redacts_both_records() {
-    let (_recorder, objects) = delivered("  turn_off_message_logging: true\n").await;
+    let (_recorder, objects) = delivered("  turn_off_message_logging: true\n", false).await;
     let [success, failure] = objects.as_slice() else {
         panic!("one upload per record, got {objects:?}");
     };
@@ -231,4 +239,16 @@ async fn pointfive_delivery_redacts_both_records() {
     assert!(!failure.contains(PROMPT), "{failure}");
     assert!(failure.contains(REDACTED), "{failure}");
     assert!(failure.contains(r#""status":"failure""#), "{failure}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pointfive_delivery_redacts_a_failure_after_a_live_update() {
+    let (_recorder, objects) = delivered("", true).await;
+    let [success, failure] = objects.as_slice() else {
+        panic!("one upload per record, got {objects:?}");
+    };
+    assert!(success.contains(PROMPT), "{success}");
+    assert!(failure.contains(r#""status":"failure""#), "{failure}");
+    assert!(failure.contains(REDACTED), "{failure}");
+    assert!(!failure.contains(PROMPT), "{failure}");
 }
