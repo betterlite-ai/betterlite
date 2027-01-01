@@ -1,11 +1,8 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::http::HeaderMap;
-use betterlite_context::non_default_params::names::{
-    EXTRA_BODY_PROVIDERS, is_openai_compatible_provider,
-};
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
-use betterlite_core::operation::text_completion::TextCompletionCallInput;
+use betterlite_core::operation::text_completion::{ChatCallAnswer, TextCompletionCallInput};
 use betterlite_http::proxy::handoff::RequestObserver;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::masking::{
@@ -14,6 +11,7 @@ use betterlite_logging::logging_pre_post::masking::{
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::files::stream::flatten_headers;
 use betterlite_openai::request::is_credential_header;
 use betterlite_openai::text_completion_execution::http::headers::Headers;
 use betterlite_openai::text_completion_execution::{
@@ -23,15 +21,14 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_openai::text_completion_transport::logging::{
     CompletionLogger, PostCallRecord, PreCallRecord, StreamDefaults,
 };
-use betterlite_provider::provider::Provider;
 use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use betterlite_server_management::health_check_entry::RawRequestRecord;
 use opentelemetry::Context;
 use secrecy::ExposeSecret as _;
 use url::Url;
 
-use crate::app::inference::router_calls::text_executors::ProviderCall;
-use crate::state::ServerState;
+use super::{ProviderCall, ServerState};
+use crate::api::responses_routes::handler::retain_log_headers;
 
 mod arguments;
 
@@ -42,18 +39,15 @@ pub(crate) struct ProbeLog {
     headers: JsonObject,
     extra: JsonObject,
     keep_extra_body: bool,
+    target: Option<Url>,
+    body: Body,
 }
 
+#[derive(Clone)]
 enum Body {
     Sdk(JsonObject),
     Signed,
-    Wire(Vec<(String, Option<Json>)>),
-}
-
-struct Capture {
-    log: ProbeLog,
-    body: Body,
-    target: Option<Url>,
+    Wire,
 }
 
 fn protected(headers: &Headers) -> JsonObject {
@@ -76,32 +70,25 @@ pub(super) fn context(call: &ProviderCall<'_>, endpoint: Option<CompletionEndpoi
     let Some(log) = &call.request.logging else {
         return Context::current();
     };
-    let provider = Provider::slug(&call.row);
-    let drops = &call.row.drop_policy.additional_drop_params;
-    let keep_extra_body = endpoint.is_some()
-        && (EXTRA_BODY_PROVIDERS.contains(&provider) || is_openai_compatible_provider(provider))
-        && !drops.iter().any(|name| name == "extra_body");
     let mut probe = ProbeLog {
         state: Arc::clone(&log.state),
         base: call.row.api_base.clone(),
         headers: JsonObject::new(),
         extra: JsonObject::new(),
-        keep_extra_body,
+        keep_extra_body: endpoint.is_some() && call.fields.contains_key("extra_body"),
+        target: Url::parse(&call.row.api_base).ok(),
+        body: Body::Wire,
     };
     if endpoint == Some(CompletionEndpoint::Text) {
         return Context::current_with_value(probe);
     }
-    let Ok(body) = arguments::resolve(&mut probe, call, provider, endpoint.is_some()) else {
+    let Ok(body) = arguments::resolve(&mut probe, call, endpoint.is_some()) else {
         tracing::warn!("could not resolve health probe diagnostics");
         return Context::current();
     };
     // Only publish the resolved arguments once the provider call reaches the transport.
-    let capture = Capture {
-        target: Url::parse(&call.row.api_base).ok(),
-        log: probe,
-        body,
-    };
-    let observer: Arc<dyn RequestObserver> = Arc::new(capture);
+    probe.body = body;
+    let observer: Arc<dyn RequestObserver> = Arc::new(probe);
     Context::current_with_value(observer)
 }
 
@@ -188,34 +175,31 @@ impl CompletionLogger for ProbeLog {
     }
 }
 
-impl RequestObserver for Capture {
+impl RequestObserver for ProbeLog {
     fn before_send(&self, url: &Url, headers: &HeaderMap, bytes: &[u8]) {
-        let log = &self.log;
         // A credential exchange on another origin must never become the provider record.
         if let Some(base) = &self.target
             && base.origin() != url.origin()
         {
             return;
         }
-        let result = match &self.body {
-            Body::Sdk(body) => log.record(&log.base, body.clone(), &log.headers),
-            Body::Signed => {
-                let Ok(body) = serde_json::from_slice(bytes) else {
+        let body = match &self.body {
+            Body::Sdk(args) => args.clone(),
+            Body::Signed | Body::Wire => {
+                let Ok(fields) = serde_json::from_slice(bytes) else {
                     return;
                 };
-                let signed = headers
-                    .iter()
-                    .map(|(name, value)| visible(name.as_str(), value.to_str().unwrap_or(REDACTED)))
-                    .collect();
-                log.record(url.as_str(), body, &signed)
+                fields
             }
-            Body::Wire(overrides) => {
-                let Ok(mut body) = serde_json::from_slice(bytes) else {
-                    return;
-                };
-                restore_options(&mut body, overrides);
-                log.record(&log.base, body, &log.headers)
-            }
+        };
+        let result = if matches!(self.body, Body::Signed) {
+            let signed = headers
+                .iter()
+                .map(|(name, value)| visible(name.as_str(), value.to_str().unwrap_or(REDACTED)))
+                .collect();
+            self.record(url.as_str(), body, &signed)
+        } else {
+            self.record(&self.base, body, &self.headers)
         };
         if result.is_err() {
             tracing::warn!("could not sanitize health probe request");
@@ -223,17 +207,22 @@ impl RequestObserver for Capture {
     }
 }
 
-fn restore_options(body: &mut JsonObject, overrides: &[(String, Option<Json>)]) {
-    let mut options = JsonObject::new();
-    for (name, initial) in overrides {
-        if let Some(value) = body.shift_remove(name) {
-            options.insert(name.clone(), value);
-            if let Some(original) = initial {
-                body.insert(name.clone(), original.clone());
-            }
-        }
-    }
-    if !options.is_empty() {
-        body.insert("extra_body".to_owned(), Json::Object(options));
+// A direct completion has no HTTP TextStep to keep the chat reply's original headers.
+#[derive(Clone, Default)]
+pub(super) struct ChatHeaders(pub(super) Arc<OnceLock<Json>>);
+
+pub(crate) fn capture_chat(answer: &ChatCallAnswer) {
+    let context = Context::current();
+    if let Some(slot) = context.get::<ChatHeaders>()
+        && let ChatCallAnswer::Buffered(result) = answer
+    {
+        slot.0.get_or_init(|| {
+            let mut raw = flatten_headers(&result.upstream_headers);
+            retain_log_headers(&mut raw);
+            let entries = raw
+                .into_iter()
+                .map(|(name, value)| (name, Json::Text(value)));
+            Json::Object(entries.collect())
+        });
     }
 }

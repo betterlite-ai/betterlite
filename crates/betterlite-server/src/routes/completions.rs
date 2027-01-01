@@ -29,7 +29,7 @@ use betterlite_tokenizer::count::Counter;
 use opentelemetry::Context;
 use tokio::sync::OnceCell;
 
-use crate::app::health::probes::{diagnostics::ProbeLog, headers::capture_chat};
+use crate::app::health::probes::diagnostics::{ProbeLog, capture_chat};
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::response_cache::CacheStepSlot;

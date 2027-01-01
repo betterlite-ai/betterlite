@@ -1,5 +1,4 @@
 pub(crate) mod diagnostics;
-pub(crate) mod headers;
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -12,6 +11,7 @@ use betterlite_context::non_default_params::extra_body::{
 };
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::mock::chat::answer;
+use betterlite_core::mock::timeout::{TimeoutValue, timeout_duration};
 use betterlite_logging::spend_sanitize::REDACTED_BY_LITELM;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
@@ -78,13 +78,10 @@ impl EmbeddingProbeCall for DirectProbes {
                 .map_err(unclassified)?;
             params.insert("model".to_owned(), Json::Text(found.model));
         }
-        let explicit_key = call
-            .api_key
-            .as_ref()
-            .is_some_and(|key| !key.expose_secret().is_empty());
-        let (mut request, row) = self
-            .prepare(EMBEDDING, call, AttemptCall::Embedding)
-            .await?;
+        let key = call.api_key.as_ref();
+        let explicit_key = key.is_some_and(|value| !value.expose_secret().is_empty());
+        let kind = AttemptCall::Embedding;
+        let (mut request, row) = self.prepare(EMBEDDING, call, kind).await?;
         // Settings::direct reads only presence. Dispatch takes the credential from the typed row.
         if explicit_key {
             let marker = Json::Text(REDACTED_BY_LITELM.to_owned());
@@ -106,17 +103,20 @@ impl TextCompletionProbeCall for DirectProbes {
         if matches!(request.args.get("mock_timeout"), Some(Json::Bool(true))) {
             let global = self.target.rows.defaults.request_timeout;
             sleep(mock_delay(&provider.data, global)?).await;
-            return probe_reply(Err(
-                provider.provider_error(408, "This is a mock timeout error")
-            ));
+            let error = provider.provider_error(408, "This is a mock timeout error");
+            return probe_reply(Err(error));
         }
         if let Some(mock) = completion_mock(&provider)? {
             return Ok(mock);
         }
-        provider.fields = completion_fields(provider.fields, &provider.row)?;
+        provider.fields = completion_fields(&provider.fields, &provider.row)?;
         let endpoint = execution.endpoint(&provider.row);
-        let slot = headers::ChatHeaders::default();
+        let slot = diagnostics::ChatHeaders::default();
         let context = diagnostics::context(&provider, Some(endpoint)).with_value(slot.clone());
+        // An empty SDK option must not change the bridge's choice of model policy.
+        provider.fields.retain(|key, value| {
+            key != "extra_body" || value.as_object().is_none_or(|body| !body.is_empty())
+        });
         let mut result = Box::pin(provider.complete()).with_context(context).await;
         if let Ok((_, hidden)) = &mut result
             && let Some(headers) = slot.0.get()
@@ -154,18 +154,16 @@ impl DirectProbes {
             .map_err(unclassified)?;
         let mut row = ready.pick(&args).map_err(unclassified)?;
         row.api_key = call.api_key.or(row.api_key);
-        let logging = call
-            .logging
-            .and_then(|log| log.logging_state())
-            .map(|state| LoggingHandle {
-                state,
-                correlation: Arc::default(),
-                deferred: Arc::default(),
-            });
         let request = GenericRequest {
             call_type: operation.to_owned(),
             args,
-            logging,
+            logging: call.logging.and_then(|log| {
+                Some(LoggingHandle {
+                    state: log.logging_state()?,
+                    correlation: Arc::default(),
+                    deferred: Arc::default(),
+                })
+            }),
             caller: None,
         };
         Ok((request, row))
@@ -180,18 +178,14 @@ impl DirectProbes {
         let server = self.server.upgrade().ok_or_else(|| unclassified(Stopped))?;
         let source = transcode(&request.args).map_err(unclassified)?;
         let mut data = intake_fields(&source, &request.call_type);
-        data.remove("deployment_id");
-        data.remove("azure");
-        for credential in CREDENTIALS.split_whitespace() {
-            data.remove(credential);
+        let credentials = CREDENTIALS.split_whitespace();
+        for key in credentials.chain(["deployment_id", "azure"]) {
+            data.remove(key);
         }
-        let accepted = CUSTOM_PROMPT_PARAMS.into_iter().chain([
-            "base_model",
-            "provider_specific_header",
-            "provider_affinity_header",
-            "session_id",
-            "litellm_session_id",
-        ]);
+        let options = "base_model provider_specific_header provider_affinity_header session_id litellm_session_id";
+        let accepted = CUSTOM_PROMPT_PARAMS
+            .into_iter()
+            .chain(options.split_whitespace());
         let fields = provider_body(&Object::new(), &data, accepted);
         Ok(ProviderCall {
             server,
@@ -205,45 +199,34 @@ impl DirectProbes {
 }
 
 pub(super) fn mock_delay(data: &Object, global: Option<f64>) -> Result<Duration, HealthProbeError> {
-    let seconds = ["timeout", "request_timeout"]
+    let timeout = ["timeout", "request_timeout"]
         .into_iter()
         .find_map(|name| data.get(name).filter(|value| !value.is_null()))
-        .map(|value| match value.as_str() {
-            Some(raw) => raw.parse::<f64>().map_err(unclassified),
-            None => transcode(value).map_err(unclassified),
-        })
-        .transpose()?
-        .or(global)
-        .unwrap_or(600.0);
-    Duration::try_from_secs_f64(seconds).map_err(unclassified)
+        .map(transcode)
+        .transpose()
+        .map_err(unclassified)?
+        .unwrap_or(TimeoutValue::Seconds(global.unwrap_or(600.0)));
+    timeout_duration(&timeout).map_err(unclassified)
 }
 
-fn completion_mock(
-    provider: &ProviderCall<'_>,
-) -> Result<Option<HealthProbeReply>, HealthProbeError> {
-    if !provider.data.contains_key("mock_response")
-        && !provider.data.contains_key("mock_tool_calls")
-    {
+fn completion_mock(call: &ProviderCall<'_>) -> Result<Option<HealthProbeReply>, HealthProbeError> {
+    if !call.data.contains_key("mock_response") && !call.data.contains_key("mock_tool_calls") {
         return Ok(None);
     }
-    // These are operator-supplied health_check_params.
     let permission = MockPermission {
         allow_client_mock_response: true,
     };
-    let fields = transcode(&provider.data).map_err(unclassified)?;
+    let fields = transcode(&call.data).map_err(unclassified)?;
     let (response, tools) = client_mock(&fields, permission).map_err(unclassified)?;
-    let n = transcode(&provider.data.get("n")).map_err(unclassified)?;
+    let n = transcode(&call.data.get("n")).map_err(unclassified)?;
     let Some(plan) = resolve_mock(response.as_ref(), None, tools.as_deref(), n) else {
         return Ok(None);
     };
-    match answer(&plan) {
-        Ok(_) => Ok(Some(HealthProbeReply::default())),
-        Err(error) => {
-            let failure =
-                provider.provider_error(error.status().unwrap_or(500), &error.to_string());
-            probe_reply(Err(failure)).map(Some)
-        }
+    if let Err(error) = answer(&plan) {
+        let failure = call.provider_error(error.status().unwrap_or(500), &error.to_string());
+        return probe_reply(Err(failure)).map(Some);
     }
+    Ok(Some(HealthProbeReply::default()))
 }
 
 pub(super) fn probe_reply(
@@ -258,10 +241,13 @@ pub(super) fn probe_reply(
 }
 
 // A direct SDK call accepts provider extensions that the HTTP completion parser expects under extra_body.
-fn completion_fields(fields: Object, row: &ChatDeployment) -> Result<Object, HealthProbeError> {
-    let params: Params = transcode(&fields).map_err(unclassified)?;
+fn completion_fields(fields: &Object, row: &ChatDeployment) -> Result<Object, HealthProbeError> {
+    let params: Params = transcode(fields).map_err(unclassified)?;
     let (standard, extensions): (Params, Params) = params.into_iter().partition(|(name, _)| {
         let key = name.as_str();
+        if key == "extra_body" {
+            return false;
+        }
         matches!(
             key,
             "prompt" | "mock_response" | "api_version" | "mock_tool_calls" | "ttl"
@@ -271,9 +257,6 @@ fn completion_fields(fields: Object, row: &ChatDeployment) -> Result<Object, Hea
             || EXTRA_BODY_PARAMS.contains(&key)
             || CUSTOM_PROMPT_PARAMS.contains(&key)
     });
-    if extensions.is_empty() {
-        return Ok(fields);
-    }
     let options = ProviderSpecificRequest {
         passed_params: &extensions,
         custom_llm_provider: Provider::slug(row),

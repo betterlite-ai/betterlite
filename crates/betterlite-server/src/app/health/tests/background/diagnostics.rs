@@ -43,12 +43,16 @@ async fn failed_probe(model: &str, mode: &str, options: &str) -> (JsonObject, Js
     (record.clone(), serde_json::from_str(&sent.body).unwrap())
 }
 
+#[rstest]
+#[case::scoped_only("")]
+#[case::override_default("extra_headers: {x-health-source: default}, ")]
 #[tokio::test]
-async fn background_loop_bridge_keeps_only_matching_provider_headers() {
-    let params = "extra_headers: {x-health-source: default}, provider_specific_header: [
+async fn background_loop_bridge_keeps_only_matching_provider_headers(#[case] defaults: &str) {
+    let scoped = "provider_specific_header: [
         {custom_llm_provider: openai, extra_headers: {x-health-source: scoped, x-api-key: header-secret}},
         {custom_llm_provider: azure, extra_headers: {x-health-source: other}}]";
-    let (record, _) = failed_probe("openai/gpt-4o-mini", "completion", params).await;
+    let params = format!("{defaults}{scoped}");
+    let (record, _) = failed_probe("openai/gpt-4o-mini", "completion", &params).await;
     let headers = object(object(&record, "raw_request_body"), "extra_headers");
     assert_eq!(headers["x-health-source"], Json::Text("scoped".to_owned()));
     assert_eq!(headers["x-api-key"], Json::Text(REDACTED.to_owned()));
@@ -105,6 +109,14 @@ async fn background_loop_azure_embedding_logs_only_requested_encoding(
     "additional_drop_params: [extra_body]"
 )]
 #[case::bridge_drop("openai/gpt-4o-mini", "additional_drop_params: [extra_body]")]
+#[case::native_drop_supplied(
+    "openai/gpt-3.5-turbo-instruct",
+    "additional_drop_params: [extra_body], extra_body: {min_tokens: 2}"
+)]
+#[case::bridge_drop_supplied(
+    "openai/gpt-4o-mini",
+    "additional_drop_params: [extra_body], extra_body: {min_tokens: 2}"
+)]
 #[tokio::test]
 async fn background_loop_completion_preserves_empty_sdk_extra_body(
     #[case] model: &str,
