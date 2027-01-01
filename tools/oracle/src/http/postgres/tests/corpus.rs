@@ -17,6 +17,8 @@ use super::replay_genai_seed;
 const SEARCH_LOOP: &str = "interception-chat-provider-openai-search-loop.yaml";
 const SEARCH_TWICE: &str = "interception-chat-provider-openai-search-twice.yaml";
 const FORCED_CHOICE: &str = "interception-chat-provider-openai-forced-choice.yaml";
+const ONE_SEARCH: &[&str] = &["tool_calls", "results", "stop"];
+const TWO_SEARCHES: &[&str] = &["tool_calls", "results", "tool_calls", "results", "stop"];
 
 #[tokio::test]
 async fn replays_the_http_case_corpus() {
@@ -71,9 +73,9 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         "vault-config-probe.yaml" => assert_vault_seed(result.unwrap()),
         "user-banner-corrupt-row.yaml" => assert_banner_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
-        SEARCH_LOOP => assert_chat_seed(result.unwrap(), 3, false),
-        SEARCH_TWICE => assert_chat_seed(result.unwrap(), 5, false),
-        FORCED_CHOICE => assert_chat_seed(result.unwrap(), 3, true),
+        SEARCH_LOOP => assert_chat_seed(result.unwrap(), ONE_SEARCH, false),
+        SEARCH_TWICE => assert_chat_seed(result.unwrap(), TWO_SEARCHES, false),
+        FORCED_CHOICE => assert_chat_seed(result.unwrap(), ONE_SEARCH, true),
         "mcp-auth-parity-session-bearer-forged.yaml" => assert_mcp_auth_seed(result.unwrap()),
         _ if name.starts_with("mcp-gateway-parity-") || name.starts_with("mcp-llm-tools-") => {
             assert!(result.is_ok(), "{name} should decode");
@@ -82,14 +84,41 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
     }
 }
 
-fn assert_chat_seed(case: HttpCase, replies: usize, forced: bool) {
+fn assert_chat_seed(case: HttpCase, expected: &[&str], forced: bool) {
     let steps = case.steps.unwrap();
     assert_eq!(steps.len(), 1);
     let request = &steps[0].request;
     assert_eq!(request.method, "POST");
     assert_eq!(request.path, "/v1/chat/completions");
-    assert_eq!(request.body.get("tool_choice").is_some(), forced);
-    assert_eq!(case.upstream.len(), replies);
+    assert_eq!(
+        request.body.pointer("/tools/0/type").unwrap(),
+        "web_search_20250305"
+    );
+    if forced {
+        assert_eq!(
+            request.body.pointer("/tool_choice/function/name").unwrap(),
+            "litellm_web_search"
+        );
+    } else {
+        assert!(request.body.get("tool_choice").is_none());
+    }
+    let replies: Vec<_> = case
+        .upstream
+        .iter()
+        .map(|reply| {
+            assert_eq!(reply.status, 200);
+            let body = reply.body.as_ref().unwrap();
+            if body.get("results").is_some() {
+                "results"
+            } else {
+                body.pointer("/choices/0/finish_reason")
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+            }
+        })
+        .collect();
+    assert_eq!(replies, expected);
 }
 
 fn assert_redis_seed(result: Result<HttpCase, OracleError>) {
