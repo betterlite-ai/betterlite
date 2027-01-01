@@ -37,8 +37,8 @@ where
     let v2 = server_state.callback_loggers.otel_v2_enabled;
     // B8680 takes ownership of the SERVER span after dispatch returns headers.
     let pending = guard(v2.then(Context::current), |context| {
-        if let Some(server) = context {
-            server.span().end();
+        if let Some(parent) = context {
+            parent.span().end();
         }
     });
     let (parts, body) = request.into_parts();
@@ -83,7 +83,7 @@ fn observe(response: Response, state: &RequestState, live: Context) -> Response 
     match state.rejection.get() {
         Some(failure) => failure.record(&live, status.as_u16()),
         None if status.is_client_error() => {
-            live.span().set_status(Status::error(status.to_string()))
+            live.span().set_status(Status::error(status.to_string()));
         }
         None => (),
     }

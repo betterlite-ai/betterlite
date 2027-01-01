@@ -6,12 +6,14 @@ use crate::guardrails::callback_caps::traits::{
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger, PreCallEvent};
 use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
+use indexmap::IndexMap;
 use opentelemetry::{Context, trace::TraceContextExt as _};
 use std::{collections::BTreeMap, future::ready, sync::Arc};
 pub(super) struct Source(pub(super) Arc<dyn ProxyCallback>);
@@ -29,7 +31,7 @@ impl ProxyCallback for Boundary {
         hooks.headers.response_headers = matches!(&self.0, CallbackHooks::LangfuseContent(_));
         hooks
     }
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "OpenTelemetryV2"
     }
     fn is_base_logger(&self) -> bool {
@@ -97,22 +99,26 @@ fn log_call(
     logger: &dyn ApiCallLogger,
     data: &JsonMap,
     state: &RequestState,
-) -> Result<(), serde_json::Error> {
-    let details = serde_json::json!({
-        "litellm_call_id":data.get("litellm_call_id"),
-        "model":data.get("model"),
-        "standard_callback_dynamic_params":data.get("standard_callback_dynamic_params"),
-        "litellm_params":{
-            "proxy_server_request":{"headers":state.headers},
-            "metadata":data.get("metadata"),
-            "litellm_metadata":data.get("litellm_metadata"),
-            "litellm_session_id":data.get("litellm_session_id")
-        }
-    });
+) -> Result<(), ResponseRewriteError> {
+    let select = |keys: [&str; 3]| {
+        keys.into_iter()
+            .map(|key| transcode(&data.get(key)).map(|value| (key.to_owned(), value)))
+            .collect::<Result<IndexMap<_, _>, _>>()
+    };
+    let headers = BTreeMap::from([("headers", &state.headers)]);
+    let mut params = select(["metadata", "litellm_metadata", "litellm_session_id"])?;
+    params.insert(String::from("proxy_server_request"), transcode(&headers)?);
+    let call_fields = [
+        "litellm_call_id",
+        "model",
+        "standard_callback_dynamic_params",
+    ];
+    let mut details = select(call_fields)?;
+    details.insert(String::from("litellm_params"), Json::Object(params));
     let event = PreCallEvent {
         model: data.get("model").and_then(JsonValue::as_str).unwrap_or(""),
         messages: &Json::Null,
-        details: &serde_json::from_value(details)?,
+        details: &Json::Object(details),
     };
     if let Err(error) = logger.log_pre_api_call(&event) {
         tracing::debug!(%error,"OpenTelemetry pre-call hook failed");

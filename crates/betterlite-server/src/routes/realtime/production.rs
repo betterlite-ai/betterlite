@@ -144,7 +144,6 @@ impl RealtimeCallsDispatch for Routing {
             Json::Text(exchange.routed.litellm_model.clone()),
         );
         data.insert(String::from("sdp_body"), Json::Text(sdp));
-        // Check Send with the concrete SDP borrow before async_trait erases the exchange future.
         realtime::send(&self.state, CALLS, &data, None)
             .boxed()
             .await

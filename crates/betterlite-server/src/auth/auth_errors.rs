@@ -151,10 +151,8 @@ impl FailureContext {
                 invalid_virtual_key: false,
             }
         };
-        let mut trace = Context::current();
-        if matches!(failure, StageFailure::ModelAccess(_)) {
-            trace = trace.with_value(ModelDenial);
-        }
+        let denial = matches!(failure, StageFailure::ModelAccess(_)).then_some(ModelDenial);
+        let trace = denial.map_or_else(Context::current, Context::current_with_value);
         let handling = handler.handle(original, self.request(failure));
         match handling.with_context(trace).await {
             Err(HandlerError::Rejected(raised)) => denial_response(raised.failure.exception()),

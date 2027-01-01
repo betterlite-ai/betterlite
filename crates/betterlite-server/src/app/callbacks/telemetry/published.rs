@@ -29,14 +29,14 @@ impl TracerProvider for Published {
     type Tracer = ProxyTracer;
     fn tracer_with_scope(&self, scope: InstrumentationScope) -> Self::Tracer {
         let tracer = self.provider.tracer_with_scope(scope);
-        ProxyTracer(tracer, self.registry.clone())
+        ProxyTracer(tracer, Weak::clone(&self.registry))
     }
 }
 impl Tracer for ProxyTracer {
     type Span = SharedSpan;
-    fn build_with_context(&self, builder: SpanBuilder, parent: &Context) -> Self::Span {
+    fn build_with_context(&self, builder: SpanBuilder, parent_cx: &Context) -> Self::Span {
         let server = builder.span_kind == Some(SpanKind::Server);
-        let live = LiveSpan::from(self.0.build_with_context(builder, parent));
+        let live = LiveSpan::from(self.0.build_with_context(builder, parent_cx));
         if server
             && let Some(registry) = self.1.upgrade()
             && let Some(callback) = registry.registered_v2_logger()
@@ -60,21 +60,25 @@ impl Span for SharedSpan {
     fn set_status(&mut self, status: Status) {
         self.0.lock().set_status(status);
     }
-    fn update_name<T>(&mut self, name: T)
+    fn update_name<T>(&mut self, new_name: T)
     where
         T: Into<Cow<'static, str>>,
     {
-        self.0.lock().update_name(name);
+        self.0.lock().update_name(new_name);
     }
-    fn add_event_with_timestamp<T>(&mut self, name: T, time: SystemTime, attributes: Vec<KeyValue>)
-    where
+    fn add_event_with_timestamp<T>(
+        &mut self,
+        name: T,
+        timestamp: SystemTime,
+        attributes: Vec<KeyValue>,
+    ) where
         T: Into<Cow<'static, str>>,
     {
         let mut span = self.0.lock();
-        span.add_event_with_timestamp(name, time, attributes);
+        span.add_event_with_timestamp(name, timestamp, attributes);
     }
-    fn add_link(&mut self, context: SpanContext, attributes: Vec<KeyValue>) {
-        self.0.lock().add_link(context, attributes);
+    fn add_link(&mut self, span_context: SpanContext, attributes: Vec<KeyValue>) {
+        self.0.lock().add_link(span_context, attributes);
     }
     fn end_with_timestamp(&mut self, timestamp: SystemTime) {
         self.0.lock().end_with_timestamp(timestamp);

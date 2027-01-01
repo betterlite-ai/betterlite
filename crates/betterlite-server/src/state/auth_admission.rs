@@ -20,7 +20,7 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
-    pub fn new(config: &Config, shared: &Shared, runtime: Option<Arc<LoggerRuntime>>) -> Self {
+    pub fn new(config: &Config, shared: &Shared, telemetry: Option<Arc<LoggerRuntime>>) -> Self {
         let services = AgentServices::new(config, shared);
         Self {
             managed: Some(Arc::new(AgentAdmission {
@@ -29,7 +29,7 @@ impl Slot {
                 read_through: SharedLookup(Arc::clone(&services.agents.read_through)),
                 store: services.store,
             })),
-            destinations: runtime.map(|runtime| -> Arc<dyn TenantDestinations> {
+            destinations: telemetry.map(|runtime| -> Arc<dyn TenantDestinations> {
                 let decrypt = Decrypt(stored_cipher(config.general_settings.cipher.clone()));
                 let adapter = LiveTenantDestinations::new(config, shared, runtime, decrypt);
                 Arc::new(adapter)
