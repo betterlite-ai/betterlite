@@ -18,7 +18,6 @@ use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_dispatch::args::UsageArgs;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
-use chrono::Utc;
 use indexmap::IndexMap;
 
 use self::cost::CostLogger;
@@ -26,6 +25,7 @@ use self::latency::LatencyLogger;
 use self::least_busy::LeastBusyLogger;
 use self::selectors::{registration_order, usage_ttl};
 use self::usage::{UsageLogger, UsageV2Logger};
+use crate::routing::router_core::rpm::Clock;
 use crate::routing::router_core::rpm::windows::CacheWindows;
 use crate::state::ServerState;
 
@@ -52,7 +52,7 @@ pub struct SelectorLoggers {
 }
 
 // Chat setup validates group TTLs before startup. A missing setting uses the selector's default.
-fn usage_logger(state: &ServerState) -> Arc<UsageLogger> {
+fn usage_logger(state: &ServerState, clock: Clock) -> Arc<UsageLogger> {
     let ttl_seconds = usage_ttl(&state.config, &state.shared.environment).unwrap_or_else(|error| {
         tracing::error!(%error, "the usage selector keeps the one minute ttl");
         UsageArgs::default().ttl_seconds
@@ -62,7 +62,7 @@ fn usage_logger(state: &ServerState) -> Arc<UsageLogger> {
             cache: Arc::clone(&state.shared.cache),
         }),
         ttl_seconds,
-        clock: Arc::new(Utc::now),
+        clock,
     })
 }
 
@@ -85,7 +85,9 @@ impl SelectorLoggers {
                     observations: Arc::clone(observations),
                 })
             }),
-            usage: strategies.usage.then(|| usage_logger(state)),
+            usage: strategies
+                .usage
+                .then(|| usage_logger(state, Arc::clone(&strategies.clock))),
             usage_v2: strategies.pre_call.as_ref().map(|check| {
                 Arc::new(UsageV2Logger {
                     check: Arc::clone(check),

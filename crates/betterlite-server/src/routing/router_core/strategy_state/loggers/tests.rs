@@ -300,6 +300,7 @@ async fn latency_success_appends_the_sample(
     let samples = recorded(&logger);
     assert_eq!(samples.latency, vec![expected]);
     assert_eq!(samples.time_to_first_token_seconds, Vec::<f64>::new());
+    assert!(samples.minutes.contains_key("2023-11-14-22-13"));
     assert_eq!(minute_counts(&samples), vec![MinuteUsage { tpm, rpm: 1 }]);
 }
 
@@ -386,6 +387,23 @@ fn usage_counts(windows: &CacheWindows) -> (Option<i64>, Option<i64>) {
             .and_then(|counts| counts.get(DEPLOYMENT).copied())
     };
     (count(&tokens), count(&requests))
+}
+
+#[tokio::test]
+async fn usage_logger_records_in_the_routing_clocks_minute() {
+    let config = strategy_config("usage-based-routing", "");
+    let mut state = loaded_state(&config, &BTreeMap::new());
+    let (strategies, _caches) = built("usage-based-routing");
+    state.token_limits.as_mut().unwrap().strategies = Arc::new(strategies);
+    let logger = SelectorLoggers::of_server(&state).usage.unwrap();
+    assert_eq!((logger.clock)(), fixed_minute());
+    logger
+        .log_success_event(&excluded(&logged("acompletion", DEPLOYMENT, 1)))
+        .unwrap();
+    let windows = CacheWindows {
+        cache: Arc::clone(&state.shared.cache),
+    };
+    assert_eq!(usage_counts(&windows), (Some(5), Some(1)));
 }
 
 #[rstest]
@@ -699,13 +717,9 @@ async fn cost_success_counts_the_minute(
     #[case] sync: bool,
     #[case] tokens: i64,
 ) {
-    let (_state, caches) = built("cost-based-routing");
-    let windows = WindowCounters {
-        counters: Arc::clone(&caches.counters),
-        values: Arc::clone(&caches.local),
-    };
+    let (state, _caches) = built("cost-based-routing");
     let logger = CostLogger {
-        router: Arc::new(CostRouter::new(windows, Arc::new(cost_minute))),
+        router: state.cost.unwrap(),
         tracker: TaskTracker::new(),
     };
     let event = excluded(&logged(call_type, DEPLOYMENT, 1_i64));

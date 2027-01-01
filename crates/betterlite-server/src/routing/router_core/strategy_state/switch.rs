@@ -14,7 +14,6 @@ use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs};
 use betterlite_router::strategy_dispatch::selector::{Selector, SelectorState};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_v2_accounting::UsageV2Accounting;
-use chrono::Utc;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
@@ -23,10 +22,10 @@ use super::loggers::latency::LatencyLogger;
 use super::loggers::least_busy::LeastBusyLogger;
 use super::loggers::usage::{UsageLogger, UsageV2Logger};
 use super::loggers::{SelectorLoggers, lists};
-use super::{StrategyState, UsageV2PreCall, cost_router};
+use super::{StrategyState, UsageV2PreCall, cost_router, latency_observations};
 use crate::routing::io_token_limits::Runtime;
+use crate::routing::router_core::rpm::Clock;
 use crate::routing::router_core::rpm::windows::CacheWindows;
-use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 
 mod tests;
@@ -39,6 +38,7 @@ pub struct LiveSelectors {
     listed: Option<Vec<Selector>>,
     in_flight: Option<Arc<LeastBusyLogger>>,
     windows: Arc<CacheWindows>,
+    clock: Clock,
     counters: Arc<RouterCounters<RoutingStateStore>>,
     local: Arc<RoutingValueStore>,
     tracker: TaskTracker,
@@ -82,13 +82,10 @@ impl StrategyState {
             max_latency_list_size: i64::from(args.max_latency_list_size),
             ttft_percentile: args.ttft_percentile,
         };
-        match LatencyObservations::new(settings, wall_clock()) {
-            Ok(service) => {
-                if self.switched_latency.set(Arc::new(service)).is_err() {
-                    tracing::debug!("another selection installed the latency cache");
-                }
-            }
-            Err(error) => tracing::error!(%error, "the latency sample cache cannot be built"),
+        if let Some(service) = latency_observations(settings, Arc::clone(&self.clock))
+            && self.switched_latency.set(service).is_err()
+        {
+            tracing::debug!("another selection installed the latency cache");
         }
     }
 }
@@ -100,6 +97,7 @@ impl LiveSelectors {
             loggers,
             listed: None,
             in_flight: LeastBusyLogger::of_server(state),
+            clock: Arc::clone(&runtime.strategies.clock),
             windows: Arc::new(CacheWindows {
                 cache: Arc::clone(&state.shared.cache),
             }),
@@ -188,7 +186,7 @@ impl LiveSelectors {
             RoutingStrategy::CostBasedRouting => {
                 self.loggers.cost.get_or_insert_with(|| {
                     Arc::new(CostLogger {
-                        router: cost_router(&self.counters, &self.local),
+                        router: cost_router(&self.counters, &self.local, Arc::clone(&self.clock)),
                         tracker: self.tracker.clone(),
                     })
                 });
@@ -204,7 +202,7 @@ impl LiveSelectors {
             self.loggers.usage = Some(Arc::new(UsageLogger {
                 windows: Arc::<CacheWindows>::clone(&self.windows),
                 ttl_seconds,
-                clock: Arc::new(Utc::now),
+                clock: Arc::clone(&self.clock),
             }));
             return;
         }
@@ -221,7 +219,7 @@ impl LiveSelectors {
         self.loggers.usage_v2 = Some(Arc::new(UsageV2Logger {
             check: Arc::new(UsageV2PreCall {
                 accounting: Arc::new(accounting),
-                clock: Arc::new(Utc::now),
+                clock: Arc::clone(&self.clock),
             }),
         }));
     }

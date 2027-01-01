@@ -8,6 +8,7 @@ use betterlite_router::cost_routing::service::CostRouter;
 use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::latency_observations::LatencyObservations;
+use betterlite_router::latency_observations::settings::Settings;
 use betterlite_router::router_observations::logged::deployment_usage;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_state::counter::RouterCounters;
@@ -19,6 +20,7 @@ use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 use betterlite_router::usage_v2_accounting::deployment::DeploymentFacts;
 use betterlite_router::usage_v2_accounting::error::RpmLimitExceeded;
 use betterlite_router_ports::router_caches::RouterCaches;
+use chrono::DateTime;
 use tokio::sync::OnceCell;
 
 use self::loggers::least_busy::PendingWrites;
@@ -26,7 +28,6 @@ use self::loggers::selectors::registration_order;
 use self::switch::LiveSelectors;
 use super::rpm::Clock;
 use crate::routing::latency_observations::latency_settings;
-use crate::routing::routing_value_store::wall_clock;
 use crate::routing::usage_v2_accounting::resolve;
 
 pub mod loggers;
@@ -35,6 +36,8 @@ mod tests;
 
 // The selectors routing_strategy_init and _init_routing_groups build: one per strategy kind, since every selector keys Router.cache by model group
 pub struct StrategyState {
+    // Startup and replacement selectors must write to the same minute as the router's checks.
+    pub clock: Clock,
     // the server's RoutingState holds the one in-flight store, which pass-through selection reads too
     pub least_busy: bool,
     // Both callback lists and later selector registrations use the same per-counter write order.
@@ -67,7 +70,7 @@ impl StrategyState {
         let pre_call = usage_v2.as_ref().map(|accounting| {
             Arc::new(UsageV2PreCall {
                 accounting: Arc::clone(accounting),
-                clock,
+                clock: Arc::clone(&clock),
             })
         });
         Self {
@@ -75,13 +78,17 @@ impl StrategyState {
             in_flight_writes: Arc::default(),
             latency: kinds
                 .contains(&RoutingStrategy::LatencyBasedRouting)
-                .then(|| latency_observations(config))
+                .then(|| {
+                    let settings = latency_settings(&config.sections.latency_observations);
+                    latency_observations(settings, Arc::clone(&clock))
+                })
                 .flatten(),
             switched_latency: OnceCell::new(),
             usage: kinds.contains(&RoutingStrategy::UsageBasedRouting),
             cost: kinds
                 .contains(&RoutingStrategy::CostBasedRouting)
-                .then(|| cost_router(&caches.counters, &caches.local)),
+                .then(|| cost_router(&caches.counters, &caches.local, Arc::clone(&clock))),
+            clock,
             usage_v2,
             pre_call,
             selector_loggers: OnceCell::new(),
@@ -100,9 +107,13 @@ impl StrategyState {
 }
 
 // a sample cache the settings cannot open leaves the latency strategy reading an empty map, as a router without it does
-fn latency_observations(config: &Config) -> Option<Arc<LatencyObservations>> {
-    let settings = latency_settings(&config.sections.latency_observations);
-    LatencyObservations::new(settings, wall_clock())
+fn latency_observations(settings: Settings, clock: Clock) -> Option<Arc<LatencyObservations>> {
+    let seconds = Arc::new(move || {
+        clock()
+            .signed_duration_since(DateTime::UNIX_EPOCH)
+            .as_seconds_f64()
+    });
+    LatencyObservations::new(settings, seconds)
         .inspect_err(|error| tracing::error!(%error, "the latency sample cache cannot be built"))
         .ok()
         .map(Arc::new)
@@ -112,12 +123,16 @@ fn latency_observations(config: &Config) -> Option<Arc<LatencyObservations>> {
 fn cost_router(
     counters: &Arc<RouterCounters<RoutingStateStore>>,
     values: &Arc<RoutingValueStore>,
+    clock: Clock,
 ) -> Arc<CostRouter<WindowCounters<RoutingStateStore>>> {
     let windows = WindowCounters {
         counters: Arc::clone(counters),
         values: Arc::clone(values),
     };
-    Arc::new(CostRouter::new(windows, Arc::new(SystemTime::now)))
+    Arc::new(CostRouter::new(
+        windows,
+        Arc::new(move || SystemTime::from(clock())),
+    ))
 }
 
 // BaseRoutingStrategy batches the v2 counters through their own sync loop over the router's tiers
