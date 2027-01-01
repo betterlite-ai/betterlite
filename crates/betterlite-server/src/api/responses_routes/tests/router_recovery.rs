@@ -196,9 +196,7 @@ async fn router_create_direct_stream_keeps_provider_headers() {
     let response = direct_app(upstream.address).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response.headers()["x-litellm-model-api-base"]
-            .to_str()
-            .unwrap(),
+        response.headers()["x-litellm-model-api-base"],
         format!("http://{}/v1", upstream.address)
     );
     assert!(!response.headers()["x-litellm-model-id"].is_empty());
