@@ -13,14 +13,8 @@ use super::{RouterRouting, images};
 
 pub(super) enum RouterTarget {
     Generic(Arc<RouterGeneric>),
-    Generation {
-        single: Arc<RouterSingleCalls>,
-        caller: Arc<UserAPIKeyAuth>,
-    },
-    Edit {
-        generic: Arc<RouterGeneric>,
-        caller: Arc<UserAPIKeyAuth>,
-    },
+    Generation(Arc<RouterSingleCalls>, Arc<UserAPIKeyAuth>),
+    Edit(Arc<RouterGeneric>, Arc<UserAPIKeyAuth>),
     Table {
         call_type: &'static str,
         call_types: Arc<RouterCallTypes>,
@@ -30,7 +24,7 @@ pub(super) enum RouterTarget {
 impl RouterTarget {
     pub(super) fn caller(&self) -> Option<Arc<UserAPIKeyAuth>> {
         match self {
-            Self::Generation { caller, .. } | Self::Edit { caller, .. } => Some(Arc::clone(caller)),
+            Self::Generation(_, caller) | Self::Edit(_, caller) => Some(Arc::clone(caller)),
             Self::Generic(_) | Self::Table { .. } => None,
         }
     }
@@ -43,14 +37,12 @@ impl RouterRouting {
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
         match &self.target {
-            RouterTarget::Generic(generic) | RouterTarget::Edit { generic, .. } => {
+            RouterTarget::Generic(generic) | RouterTarget::Edit(generic, _) => {
                 generic
                     .dispatch_generic_call_type(self.route_type, request, scope)
                     .await
             }
-            RouterTarget::Generation { single, .. } => {
-                images::generation(single, request, scope).await
-            }
+            RouterTarget::Generation(single, _) => images::generation(single, request, scope).await,
             RouterTarget::Table {
                 call_type,
                 call_types,

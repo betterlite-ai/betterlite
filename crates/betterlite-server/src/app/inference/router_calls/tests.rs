@@ -121,9 +121,14 @@ pub(super) fn installed(source: &str) -> Arc<ServerState> {
 }
 
 pub(super) fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
-    let executor = Arc::clone(&state.executor);
-    let sdk = GoogleSdkCall::new(state, &state.shared.environment, executor).unwrap();
-    Arc::new(sdk)
+    Arc::new(
+        GoogleSdkCall::new(
+            state,
+            &state.shared.environment,
+            Arc::clone(&state.executor),
+        )
+        .unwrap(),
+    )
 }
 
 // Two groups, the second the fallback of the first, each deployment at its own mock upstream.

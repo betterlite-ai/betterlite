@@ -21,16 +21,14 @@ pub(crate) fn image_routing(
     route_type: &'static str,
     router: &Arc<RouterHandle>,
     calls: &RouterCalls,
-    caller: &UserAPIKeyAuth,
+    auth: &UserAPIKeyAuth,
 ) -> Option<Arc<dyn MessagesRouting>> {
     router.get()?;
-    let caller = Arc::new(caller.clone());
+    let caller = Arc::new(auth.clone());
     let target = if route_type == GENERATE {
-        let single = Arc::clone(&calls.single);
-        RouterTarget::Generation { single, caller }
+        RouterTarget::Generation(Arc::clone(&calls.single), caller)
     } else {
-        let generic = Arc::clone(&calls.generic);
-        RouterTarget::Edit { generic, caller }
+        RouterTarget::Edit(Arc::clone(&calls.generic), caller)
     };
     Some(Arc::new(RouterRouting {
         route_type,
