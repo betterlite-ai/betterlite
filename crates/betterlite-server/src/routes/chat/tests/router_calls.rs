@@ -39,6 +39,8 @@ use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
 
+mod user_cache;
+
 const CHAT: &str = r#"{"model":"primary","messages":[{"role":"user","content":"hi"}]}"#;
 const STREAMED: &str =
     r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"stream":true}"#;

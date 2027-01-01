@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue};
@@ -6,15 +6,20 @@ use axum::response::Response;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_core::operation::chat::{ChatCompletionAnswer, ChatStreamAnswer};
 use betterlite_http::error::StreamReadError;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step, stored_chat};
+use crate::app::inference::success_logging::dispatch::{SuccessEntry, spawn_success_dispatch};
 
 use super::answer::completion_response;
 use super::failure::internal_failure;
@@ -139,5 +144,60 @@ pub(super) fn store_answer(prepared: &PreparedChat, answer: &ChatCompletionAnswe
     match serde_json::from_slice::<JsonObject>(&answer.body) {
         Ok(body) => cache.store(&stored_chat(body)),
         Err(error) => tracing::warn!(%error, "the answer was not stored in the response cache"),
+    }
+}
+
+// The cache recorded the assembled answer before replay. Only the log gets its hidden cache verdict.
+pub(crate) fn cached_reply(logging: &Mutex<LoggingState>, hidden: JsonObject) -> Option<Json> {
+    let original = logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .model_call_details
+        .get("original_response")
+        .cloned();
+    let Some(Json::Object(mut body)) = original else {
+        return None;
+    };
+    body.insert("_hidden_params".to_owned(), Json::Object(hidden));
+    Some(Json::Object(body))
+}
+
+// A replay has no provider stream to finish. Use the complete cached answer, even when the wire omits usage.
+pub(super) async fn finish_chat(end: &StreamEnd, hidden: &JsonObject) {
+    if hidden.get("cache_hit") != Some(&Json::Bool(true)) {
+        return finish_stream(end).await;
+    }
+    let Some(logged) = &end.logging.logged else {
+        return;
+    };
+    let Some(body) = cached_reply(&logged.state, hidden.clone()) else {
+        return finish_stream(end).await;
+    };
+    let parked = logged
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .park_assembled(body.clone(), Some(true));
+    if parked {
+        return;
+    }
+    let request = SuccessRequest {
+        result: SuccessResult::Chat(body),
+        start_time: None,
+        end_time: None,
+        cache_hit: Some(true),
+        prefer_async_handlers: true,
+        standard_logging_object: None,
+        guardrail_snapshot: None,
+    };
+    let state = Arc::clone(&logged.state);
+    if let Err(error) = spawn_success_dispatch(
+        &logged.success,
+        &end.tracker,
+        state,
+        request,
+        SuccessEntry::Dispatch,
+    ) {
+        tracing::warn!(%error, "the replayed chat stream was not logged");
     }
 }

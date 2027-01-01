@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::HeaderMap;
@@ -24,6 +24,7 @@ use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step};
 use crate::app::inference::router_calls::text_executors::{Answer, Output, ProviderCall, failed};
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
+use crate::routes::chat::cached::cached_reply;
 use crate::routes::chat::call_hooks::Hooked;
 use crate::state::ServerState;
 
@@ -81,21 +82,6 @@ async fn completion_attempt(
         data: kwargs,
         logging: Some(Arc::clone(handle)),
     })
-}
-
-// The cache recorded the assembled answer before replay. Only the log gets its hidden cache verdict.
-fn cached_reply(logging: &Mutex<LoggingState>, hidden: JsonObject) -> Option<Json> {
-    let original = logging
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .model_call_details
-        .get("original_response")
-        .cloned();
-    let Some(Json::Object(mut body)) = original else {
-        return None;
-    };
-    body.insert("_hidden_params".to_owned(), Json::Object(hidden));
-    Some(Json::Object(body))
 }
 
 // the caching handler answers a text hit as a TextCompletionResponse and runs update_response_metadata over it before its callbacks

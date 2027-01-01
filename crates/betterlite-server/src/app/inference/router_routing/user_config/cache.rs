@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_cache::replay::CACHED_STREAM_PROVIDER;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -17,23 +19,30 @@ use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts}
 use betterlite_streaming::collected_assembly::{CollectedAssemblyError, assemble_collected};
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use chrono::Utc;
+use opentelemetry::{Context, context::FutureExt as _};
+use rust_decimal::Decimal;
 
+use crate::app::inference::completion_target::targets::Attempt;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::FormedCall;
 use crate::app::inference::response_cache::{Found, cache_step, stored_chat};
+use crate::app::inference::sdk_hooks::chat::GatewayContinuation;
+use crate::routes::chat::cached::cached_reply;
 use crate::state::ServerState;
 
-// the marker a replayed stream carries its key under until its takeover turns it into the hidden cache_key
-const CACHE_KEY: &str = "x-litellm-cache-key";
+// A private object travels with this stream until takeover, separately from any wire header.
+const REPLAY: &str = "_cached_response";
 
-// the client decorator around each litellm.acompletion the user router makes, so it runs on the picked deployment's formed kwargs
+#[derive(Clone)]
+struct UserCache(Arc<ServerState>);
+
+// Each retry and spawned mirror enters the user router's cache scope on its own task.
 struct CachedTarget {
     inner: Arc<dyn CallTarget>,
-    state: Arc<ServerState>,
+    cache: UserCache,
 }
 
-// the handler stamps cache_key on a cached stream's hidden params; the replayed stream carries it to its own takeover
 struct ReplayedStreams {
     inner: Arc<dyn StreamWrappers>,
 }
@@ -46,13 +55,6 @@ enum StreamStoreError {
     Assembly(#[from] CollectedAssemblyError),
 }
 
-#[derive(Clone, Copy)]
-enum Leg<'caller> {
-    Call,
-    For(Option<&'caller UserAPIKeyAuth>),
-    Retry,
-}
-
 // the user router's completion with its attempt target under the cache step; every other part is the router's own
 pub(super) fn cached_completion(
     state: &Arc<ServerState>,
@@ -61,7 +63,7 @@ pub(super) fn cached_completion(
     let parts = &completion.parts;
     let async_target: Arc<dyn CallTarget> = Arc::new(CachedTarget {
         inner: Arc::clone(&parts.async_target),
-        state: Arc::clone(state),
+        cache: UserCache(Arc::clone(state)),
     });
     let streams: Arc<dyn StreamWrappers> = Arc::new(ReplayedStreams {
         inner: Arc::clone(&parts.streams),
@@ -103,7 +105,10 @@ impl CallTarget for CachedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.answered(request, logging, Leg::Call).await
+        self.inner
+            .call(request, logging)
+            .with_context(Context::current_with_value(self.cache.clone()))
+            .await
     }
 
     async fn call_for(
@@ -112,7 +117,10 @@ impl CallTarget for CachedTarget {
         logging: Option<&LoggingHandle>,
         caller: Option<&UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
-        self.answered(request, logging, Leg::For(caller)).await
+        self.inner
+            .call_for(request, logging, caller)
+            .with_context(Context::current_with_value(self.cache.clone()))
+            .await
     }
 
     async fn retry(
@@ -120,63 +128,61 @@ impl CallTarget for CachedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.answered(request, logging, Leg::Retry).await
+        self.inner
+            .retry(request, logging)
+            .with_context(Context::current_with_value(self.cache.clone()))
+            .await
     }
 }
 
-impl CachedTarget {
-    // wrapper_async: the lookup on the kwargs the router formed (its caching flag, then the request's), the call only on a miss, then the store
-    async fn answered(
-        &self,
-        request: RequestMap,
-        logging: Option<&LoggingHandle>,
-        leg: Leg<'_>,
-    ) -> Result<CallOutcome, CallError> {
-        let mut attempt = self.lookup(&request, logging).await;
-        if let Some(lookup) = attempt.as_deref_mut()
-            && let Found::Hit { answer, cache_key } = lookup.found().await
-            && let Some(outcome) = replayed(answer, cache_key)
-        {
-            return Ok(outcome);
-        }
-        let outcome = match leg {
-            Leg::Call => self.inner.call(request, logging).await,
-            Leg::For(caller) => self.inner.call_for(request, logging, caller).await,
-            Leg::Retry => self.inner.retry(request, logging).await,
-        }?;
-        if let Some(stored) = attempt.as_deref() {
-            store(stored, &outcome);
-        }
-        Ok(outcome)
+// wrapper_async keys both lookup and storage on the arguments returned by the deployment hook.
+pub(in crate::app::inference) async fn send(
+    gateway: &GatewayContinuation,
+    request: RequestMap,
+    attempt: Attempt,
+) -> Result<CallOutcome, CallError> {
+    let mut cache = lookup(&request, gateway.logging.as_ref()).await;
+    if let Some(active) = cache.as_deref_mut()
+        && let Found::Hit { answer, cache_key } = active.found().await
+        && let Some(outcome) = replayed(answer, cache_key)
+    {
+        return Ok(outcome);
     }
+    let outcome = Box::pin(gateway.send(request, attempt)).await?;
+    if let Some(stored) = cache.as_deref() {
+        store(stored, &outcome);
+    }
+    Ok(outcome)
+}
 
-    async fn lookup(
-        &self,
-        request: &RequestMap,
-        logging: Option<&LoggingHandle>,
-    ) -> Option<Box<CacheAttempt>> {
-        self.state.shared.response_cache.get()?;
-        let step = cache_step(&self.state.shared.chat_calls.1, &self.state).await?;
-        step.begin_formed(FormedCall {
-            call_type: CachingSupportedCallType::Acompletion,
-            args: request,
-            logging: logging.map(|handle| Arc::clone(&handle.state)),
-        })
-    }
+async fn lookup(
+    request: &RequestMap,
+    logging: Option<&LoggingHandle>,
+) -> Option<Box<CacheAttempt>> {
+    let context = Context::current();
+    let UserCache(state) = context.get::<UserCache>()?;
+    state.shared.response_cache.get()?;
+    let step = cache_step(&state.shared.chat_calls.1, state).await?;
+    step.begin_formed(FormedCall {
+        call_type: CachingSupportedCallType::Acompletion,
+        args: request,
+        logging: logging.map(|handle| Arc::clone(&handle.state)),
+    })
 }
 
 // a stored answer as the provider's own outcome, so the router stamps the picked deployment on it; the body carries the key get_custom_headers reads
 fn replayed(answer: CachedAnswer, cache_key: Option<String>) -> Option<CallOutcome> {
+    let mut hidden = answer.hidden;
+    hidden.extend(cache_key.map(|key| (String::from("cache_key"), Json::Text(key))));
+    hidden.insert("response_cost".to_owned(), decimal_json(Decimal::ZERO));
     match answer.shape {
         AnswerShape::Body(mut body) => {
-            let mut hidden = answer.hidden;
-            hidden.extend(cache_key.map(|key| (String::from("cache_key"), Json::Text(key))));
             body.insert(String::from("_hidden_params"), Json::Object(hidden));
             Some(CallOutcome::Response(Json::Object(body)))
         }
         AnswerShape::Chunks(chunks) => {
-            let mut additional_headers = AdditionalHeaders::new();
-            additional_headers.extend(cache_key.map(|key| (CACHE_KEY.to_owned(), Json::Text(key))));
+            let additional_headers =
+                AdditionalHeaders::from([(REPLAY.to_owned(), Json::Object(hidden))]);
             Some(CallOutcome::ChatStream(ChatStream {
                 model_response: Json::List(chunks.into_iter().map(Json::Object).collect()),
                 json_mode: false,
@@ -189,10 +195,26 @@ fn replayed(answer: CachedAnswer, cache_key: Option<String>) -> Option<CallOutco
     }
 }
 
+// A mirror owns its log and has no HTTP stream consumer to dispatch its cached response.
+pub(in crate::app::inference) fn buffered_hit(
+    outcome: &CallOutcome,
+    handle: &LoggingHandle,
+) -> Option<CallOutcome> {
+    let CallOutcome::ChatStream(stream) = outcome else {
+        return None;
+    };
+    let Json::Object(params) = stream.additional_headers.get(REPLAY)? else {
+        return None;
+    };
+    cached_reply(&handle.state, params.clone()).map(CallOutcome::Response)
+}
+
 impl StreamWrappers for ReplayedStreams {
     fn wrap(&self, mut takeover: Box<StreamTakeover>) -> Box<dyn RouterStream> {
-        if let Some(key) = takeover.stream.additional_headers.shift_remove(CACHE_KEY) {
-            takeover.hidden.insert(String::from("cache_key"), key);
+        if let Some(Json::Object(params)) = takeover.stream.additional_headers.shift_remove(REPLAY)
+        {
+            takeover.provider = Some(CACHED_STREAM_PROVIDER.to_owned());
+            takeover.hidden.extend(params);
         }
         self.inner.wrap(takeover)
     }

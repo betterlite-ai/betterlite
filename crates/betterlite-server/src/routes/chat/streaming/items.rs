@@ -1,4 +1,5 @@
 use super::render::{Batch, close, next_batch, stream_chunk};
+use crate::routes::chat::cached::finish_chat;
 use crate::routes::chat::routed::stream::{RoutedItems, event as routed_event};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
@@ -19,7 +20,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
 use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling as Billing};
-use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream};
 use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::frames::failure_envelope;
@@ -96,7 +97,7 @@ where
                     for item in items {
                         yield item;
                     }
-                    finish_stream(&reader.source.end).await;
+                    finish_chat(&reader.source.end, &reader.source.hidden).await;
                     return;
                 }
                 Read::Failed(failure) => {
