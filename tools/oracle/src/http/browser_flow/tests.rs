@@ -5,7 +5,7 @@ use crate::case::browser_flow::form::{FormCaptureError, parse_form_projection};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Error;
 use std::net::{SocketAddr, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -19,6 +19,7 @@ use betterlite_postgres_fixture::connection::{
     DatabaseNameGenerator, PostgresFixture, RandomDatabaseName,
 };
 use betterlite_postgres_fixture::seed::DatabaseFixture;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -27,7 +28,8 @@ use tokio_postgres::NoTls;
 
 use super::{CapturedValue, run_case_steps};
 use crate::OracleError;
-use crate::case::browser_flow::{Capture, CaptureSource, Step};
+use crate::case::browser_flow::until::Until;
+use crate::case::browser_flow::{Capture, CaptureSource, Step, validate_steps};
 use crate::case::{Case, Compare, Request};
 use crate::cli::Options;
 use crate::http::{Response, client};
@@ -242,6 +244,7 @@ fn step(path: &str, headers: BTreeMap<String, String>, captures: Vec<Capture>, f
         captures,
         form,
         saml_assertion: None,
+        until: None,
     }
 }
 
@@ -281,6 +284,78 @@ fn browser_flow_error_message(error: &OracleError) -> String {
         panic!("expected a browser-flow error, got {error:?}");
     };
     source.to_string()
+}
+
+fn polling_step(pointers: &[&str], timeout_ms: u64) -> Step {
+    let mut read = step("/latest", BTreeMap::new(), Vec::new(), false);
+    read.until = Some(Until {
+        present: pointers
+            .iter()
+            .map(|pointer| (*pointer).to_owned())
+            .collect(),
+        timeout_ms,
+    });
+    read
+}
+
+#[test]
+fn captures_only_the_third_read_when_both_rows_are_present() {
+    let server = StubServer::start(vec![
+        answer(200, vec![], "{}"),
+        answer(200, vec![], r#"{"rows":{"first":null}}"#),
+        answer(200, vec![], r#"{"rows":{"first":null,"second":"saved"}}"#),
+    ]);
+    let mut read = polling_step(&["/rows/first", "/rows/second"], 10_000);
+    read.captures.push(capture(
+        "result",
+        CaptureSource::Body {
+            pointer: "/rows/second".to_owned(),
+        },
+    ));
+    let steps = [read];
+    validate_steps(Path::new("poll.yaml"), &steps).expect("the maximum timeout is valid");
+    let responses = run_case_steps(
+        &client().expect("test client builds"),
+        &server.base_url,
+        &steps,
+    )
+    .expect("the final read supplies the capture");
+    assert_eq!(server.received_count(), 3);
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].body["rows"]["second"], "saved");
+}
+
+#[test]
+fn polling_timeout_names_step_gateway_and_missing_pointer() {
+    let server = StubServer::start(vec![answer(200, vec![], "{}")]);
+    let steps = [polling_step(&["/rows/missing"], 1)];
+    validate_steps(Path::new("poll.yaml"), &steps).expect("the minimum timeout is valid");
+    let error = run_case_steps(
+        &client().expect("test client builds"),
+        &server.base_url,
+        &steps,
+    )
+    .expect_err("the row never appears");
+    let message = browser_flow_error_message(&error);
+    assert!(message.contains("timed out"));
+    assert!(message.contains("step 0"));
+    assert!(message.contains(&server.base_url));
+    assert!(message.contains("/rows/missing"));
+}
+
+#[rstest]
+#[case::empty(&[], 100, "until.present")]
+#[case::relative(&["/valid", "relative"], 100, "until.present")]
+#[case::zero(&["/row"], 0, "until.timeout_ms")]
+#[case::too_long(&["/row"], 10_001, "until.timeout_ms")]
+fn rejects_invalid_polling_conditions(
+    #[case] pointers: &[&str],
+    #[case] timeout_ms: u64,
+    #[case] field: &str,
+) {
+    let steps = [polling_step(pointers, timeout_ms)];
+    let error = validate_steps(Path::new("poll.yaml"), &steps).expect_err("invalid condition");
+    assert!(error.to_string().contains(field));
 }
 
 fn interpolation_start_captures() -> Vec<Capture> {

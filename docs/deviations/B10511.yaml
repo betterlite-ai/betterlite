@@ -1,0 +1,6 @@
+task: B10511
+deviations:
+  - what: A rerank provider lookup whose blocking job panicked or never ran answers a 500 InternalServerError instead of get_llm_provider's 400 BadRequestError.
+    why: LiteLLM runs get_llm_provider inline, so it has no such failure; betterlite runs it on the blocking pool, and a dead job is a server fault, not a bad request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L539-L545
+kept_bugs: []

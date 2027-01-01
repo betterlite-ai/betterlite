@@ -12,6 +12,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::types::AttemptScope;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use self::list::list_answer;
 use self::stream::stream_answer;
@@ -26,6 +27,7 @@ use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::response_tail::{header_input, header_view};
 use crate::app::inference::failure_logging::FailureExit;
+use crate::app::inference::gateway_compaction::GatewayCompaction;
 use crate::app::inference::json_tail::{JsonAnswer, PipelineError, TailCall, finish_json};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::batch::RouterBatch;
@@ -71,7 +73,8 @@ pub(super) async fn batch_chat(step: BatchStep<'_>, mut hooked: Hooked) -> Batch
     let called = match batch_call(ROUTE_TYPE, mock, &hooked.data, routing) {
         // _process_llm_request gathers the during-call hook with the router call
         Ok(Some(planned)) => {
-            let run = Box::pin(planned.run());
+            let scope = Context::current_with_value(GatewayCompaction::from(&step.request.parts));
+            let run = Box::pin(planned.run().with_context(scope));
             Box::pin(hooked.hooks.during(&mut hooked.data, step.call.id, run)).await
         }
         Ok(None) => return Batched::Passed(Box::new(hooked)),
