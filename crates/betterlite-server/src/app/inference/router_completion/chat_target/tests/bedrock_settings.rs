@@ -108,7 +108,7 @@ fn assert_signed(sent: &Request, access: &str, token: Option<&str>, path: &str) 
     assert_eq!(signed.contains("x-amz-security-token"), token.is_some());
 }
 
-// No AWS key reaches the upstream body, its unsigned headers or a stream's recorded handoff.
+// No AWS key reaches the upstream body, its unsigned headers or the request each call handed its provider.
 fn assert_keys_private(sent: &[Request], handed: &Mutex<Vec<ChatRequest>>, group: &str) {
     let keys = ["access", "secret", "token"].map(|part| format!("{group}-{part}"));
     let requests = handed.lock().unwrap();
@@ -192,8 +192,7 @@ async fn drops_session_before_signing(#[case] live: bool, #[case] stream: bool) 
     };
     assert_signed(first, access, None, route_path(stream));
     assert_signed(second, access, Some(token), route_path(stream));
-    let recorded = handed.lock().unwrap().len();
-    assert_eq!(recorded, if stream { 2 } else { 0 });
+    assert_eq!(handed.lock().unwrap().len(), 2);
     assert_keys_private(&sent, &handed, group);
 }
 

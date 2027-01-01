@@ -1,8 +1,10 @@
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_provider::operation::OperationResult;
@@ -64,6 +66,14 @@ pub(crate) async fn answer_attempt(
     let (runtimes, attempt) = route;
     if chat_mocks_resolve(executor, deployment, request)? {
         return answer_chat(executor, request, deployment, control, runtimes).await;
+    }
+    // a test's recorder sees the merged request provider_chat sends, as a stream's handoff does
+    if let Some(handed) = &attempt.handoff {
+        let merged = merged_request(deployment, request);
+        handed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(merged);
     }
     let attempted = (runtimes, Some(attempt));
     provider_chat(executor, request, deployment, control, attempted).await
