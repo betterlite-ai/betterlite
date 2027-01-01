@@ -19,8 +19,8 @@ use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
-use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -420,9 +420,9 @@ async fn load_reports_an_unreadable_credential() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_text_counter_counts_with_the_bundled_vocabulary() {
     let config = load_config(VERTEX);
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let counter = RuntimeTextCounter {
-        counter: runtime_counter(&config, &Arc::new(client()), &catalog).unwrap(),
+        counter: runtime_counter(&config, &Arc::new(client()), &model_cost).unwrap(),
     };
     assert_eq!(
         counter

@@ -78,7 +78,7 @@ impl GatewayPolyfill {
     ) -> Result<Self, GatewaySetupError> {
         let client = Arc::new(executor.client.clone());
         let counter = Arc::new(
-            runtime_counter(config, &client, &executor.model_cost.load().catalog)
+            runtime_counter(config, &client, &executor.model_cost)
                 .map_err(GatewaySetupError::Counter)?,
         );
         Ok(Self {

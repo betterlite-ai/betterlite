@@ -15,12 +15,12 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::endpoints::{
     EndpointRegistry, EndpointSupport, PACKAGED_ASSET, RUNTIME_ASSET, RegistryAsset, parse,
 };
 use betterlite_models::lookup::capabilities::CapabilityFlag;
 use betterlite_models::lookup::info::{ModelId, ModelInfoError, ModelQuery, PtuBounds};
+use betterlite_models::source::CatalogStore;
 use rstest::rstest;
 use tokio::time::Instant;
 
@@ -102,7 +102,10 @@ fn system_clock() -> Arc<Clock> {
 }
 
 fn layer(directory: &Path) -> ModelCapabilities {
-    let catalog = BundledCatalog::default().get();
+    layer_over(directory, Arc::new(CatalogStore::bundled()))
+}
+
+fn layer_over(directory: &Path, model_cost: Arc<CatalogStore>) -> ModelCapabilities {
     let registry = Arc::new(parse(PACKAGED_ASSET, RUNTIME_ASSET).unwrap());
     let settings = Settings {
         disabled: false,
@@ -124,17 +127,17 @@ fn layer(directory: &Path) -> ModelCapabilities {
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         downloader,
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         false,
     ));
     let counter = Arc::new(Counter::new(
         selector,
         service,
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         settings,
     ));
-    ModelCapabilities::new(catalog, counter, registry)
+    ModelCapabilities::new(model_cost, counter, registry)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -296,4 +299,29 @@ fn bedrock_routing_prefixes(layer: &ModelCapabilities) {
         .model_info(&unregioned, None, &PtuBounds::default())
         .unwrap_err();
     assert!(matches!(error, ModelInfoError::Unmapped { .. }));
+}
+
+#[test]
+fn model_capabilities_follows_a_swapped_cost_map() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(CatalogStore::default());
+    let layer = layer_over(directory.path(), Arc::clone(&store));
+    let query = ModelQuery {
+        model: "gpt-4o",
+        provider: Some("openai"),
+    };
+    let unmapped = layer
+        .model_info(&query, None, &PtuBounds::default())
+        .unwrap_err();
+    assert!(matches!(unmapped, ModelInfoError::Unmapped { .. }));
+    assert!(matches!(
+        layer.route_statuses(&query).unwrap_err(),
+        ModelInfoError::Unmapped { .. }
+    ));
+    store.store(CatalogStore::bundled().load());
+    let info = layer
+        .model_info(&query, None, &PtuBounds::default())
+        .unwrap();
+    assert_eq!(info.key, "gpt-4o");
+    assert!(!layer.route_statuses(&query).unwrap().is_empty());
 }

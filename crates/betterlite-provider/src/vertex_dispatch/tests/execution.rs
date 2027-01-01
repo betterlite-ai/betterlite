@@ -17,6 +17,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexFrameFailure,
@@ -56,7 +57,6 @@ use crate::vertex_dispatch::execution::{
 };
 use crate::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
 use crate::vertex_partner_dispatch::ProductionHandlers;
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 
 use super::{CountingExecutor, client, model_catalog};
 
@@ -297,8 +297,10 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     }
     .load("{}")
     .expect("an empty config loads");
+    let snapshot = Arc::new(CatalogSnapshot::from(catalog));
+    let model_cost = Arc::new(CatalogStore::from(snapshot));
     let counter =
-        runtime_counter(&config, &transport_client, &catalog).expect("the token counter builds");
+        runtime_counter(&config, &transport_client, &model_cost).expect("the token counter builds");
     let llm = VertexLlm {
         cache: Arc::clone(&cache),
         refresh: Arc::new(CredentialRefresh::new(cache, TaskTracker::new())),
@@ -306,10 +308,9 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     let credentials =
         CredentialCache::new(Arc::new(SystemClock), Arc::new(CountingExecutor::new()));
     let partner = ProductionHandlers::new(credentials, Arc::default()).unwrap();
-    let snapshot = Arc::new(CatalogSnapshot::from(catalog));
     VertexChatRuntime {
         capabilities: CatalogLookup {
-            catalog: Arc::new(CatalogStore::from(snapshot)),
+            catalog: model_cost,
         },
         llm,
         clients: Clients {

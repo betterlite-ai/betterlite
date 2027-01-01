@@ -1,14 +1,11 @@
 use std::collections::BTreeSet;
-use std::sync::LazyLock;
 
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::params::classification::CHAT_STANDARD_PARAMETER_NAMES;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
 use crate::chat::deployment::{ChatDeployment, Provider};
 use crate::chat::{ChatMessage, ChatRequest, MessageContent, Role};
-use crate::text_completion_execution::catalog::CompletionCatalog;
 use crate::text_completion_execution::failure::CompletionFailure;
 use crate::text_completion_execution::request::LISTS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
@@ -24,10 +21,6 @@ const TEXT_COMPLETION_PREFIXES: [&str; 3] = [
 
 // completion() sends the OpenAI fine-tuned completion models to the text endpoint without a conversion
 const FINE_TUNED_COMPLETIONS: [&str; 2] = ["ft:babbage-002", "ft:davinci-002"];
-
-// get_llm_provider sends a model in open_ai_text_completion_models to the text provider even untagged
-static TEXT_COMPLETION_MODELS: LazyLock<BTreeSet<String>> =
-    LazyLock::new(|| CompletionCatalog::new(&BundledCatalog::default().get()).text_models);
 
 // Chat kwargs LiteLLM reads itself, so a rebuilt text request must not carry them to the provider
 const CONTROL_PARAMS: [&str; 12] = [
@@ -71,13 +64,13 @@ pub enum CompletionEndpoint {
 }
 
 #[must_use]
-pub fn chat_endpoint(deployment: &ChatDeployment) -> ChatEndpoint {
-    // the provider tag itself is the prefix, and an untagged model of the set resolves to text-completion-openai
+pub fn chat_endpoint(deployment: &ChatDeployment, text_models: &BTreeSet<String>) -> ChatEndpoint {
+    // the provider tag itself is the prefix, and get_llm_provider resolves an untagged model of open_ai_text_completion_models to text-completion-openai
     if let Provider::Unsupported { model } = &deployment.provider
         && (TEXT_COMPLETION_PREFIXES
             .iter()
             .any(|prefix| model.starts_with(prefix))
-            || TEXT_COMPLETION_MODELS.contains(model))
+            || text_models.contains(model))
     {
         return ChatEndpoint::Text { convert: true };
     }
@@ -95,8 +88,11 @@ pub fn chat_endpoint(deployment: &ChatDeployment) -> ChatEndpoint {
 }
 
 #[must_use]
-pub fn text_endpoint_model(deployment: &ChatDeployment) -> Option<String> {
-    match chat_endpoint(deployment) {
+pub fn text_endpoint_model(
+    deployment: &ChatDeployment,
+    text_models: &BTreeSet<String>,
+) -> Option<String> {
+    match chat_endpoint(deployment, text_models) {
         ChatEndpoint::Chat => None,
         ChatEndpoint::Text { .. } => Some(match &deployment.provider {
             Provider::Unsupported { model } => TEXT_COMPLETION_PREFIXES
