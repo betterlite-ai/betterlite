@@ -13,6 +13,7 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError, SysRng};
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 use crate::health_access_and_connections::visibility::{HealthRouter, LiveRouter, LookupFailure};
 use crate::health_cycle::ports::ProviderHealth;
@@ -152,20 +153,23 @@ pub struct HealthStatusState {
 pub(crate) struct LiveHealth {
     pub(crate) router: Arc<RouterHandle>,
     pub(crate) identity_field: String,
+    pub(crate) bind: Arc<BindProvider>,
+}
+
+pub(crate) type BindProvider =
+    dyn Fn(String, CycleCatalog) -> Arc<dyn ProviderHealth> + Send + Sync;
+
+fn identify(field: &str, deployment: &mut DeploymentSpec) {
+    if let Some(id) = deployment.id().map(str::to_owned) {
+        deployment
+            .litellm_params
+            .insert(field.to_owned(), Json::Text(id));
+    }
 }
 
 impl LiveHealth {
-    // A mounting-specific key keeps caller fields from choosing a credential slot.
-    fn identify(&self, deployment: &mut DeploymentSpec) {
-        if let Some(id) = deployment.id().map(str::to_owned) {
-            deployment
-                .litellm_params
-                .insert(self.identity_field.clone(), Json::Text(id));
-        }
-    }
-
     // Pin visibility, target resolution and dependency probes to the same request snapshot.
-    pub(super) fn refresh(&self, state: &mut HealthStatusState) -> Result<(), LookupFailure> {
+    pub(crate) fn refresh(&self, state: &mut HealthStatusState) -> Result<(), LookupFailure> {
         let Some(router) = self.router.get() else {
             return Ok(());
         };
@@ -179,10 +183,12 @@ impl LiveHealth {
             inferred_provider: Arc::new(move |model: &str| (router.inferred)(model)),
         };
         let mut rows = catalog.get_model_list(None, None)?;
+        let identity_field = Uuid::new_v4().to_string();
         for row in &mut rows {
-            self.identify(row);
+            identify(&identity_field, row);
         }
         state.deployments = Some(Arc::new(rows));
+        state.cycle.provider = (self.bind)(identity_field, catalog.clone());
         state.cycle.catalog = Some(catalog.clone());
         state.router = Some(Arc::new(catalog));
         Ok(())
@@ -234,7 +240,7 @@ impl HealthRouter for LiveHealth {
         };
         let mut found = router.get_deployment(id)?;
         if let Some(row) = &mut found {
-            self.identify(row);
+            identify(&self.identity_field, row);
         }
         Ok(found)
     }
@@ -248,7 +254,7 @@ impl HealthRouter for LiveHealth {
         };
         let mut rows = router.get_model_list(name, team)?;
         for row in &mut rows {
-            self.identify(row);
+            identify(&self.identity_field, row);
         }
         Ok(rows)
     }

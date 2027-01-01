@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
 use crate::app::pass_through::routes::deps::runtime::ServicePrices;
-use crate::health_status_routes::state::LiveHealth;
+use crate::health_status_routes::state::{CycleCatalog, LiveHealth};
 use crate::state::ServerState;
 
 mod deferred;
@@ -184,20 +184,31 @@ impl ProviderResolver for Resolver {
 pub(super) struct Provider {
     identity_field: String,
     server: Weak<ServerState>,
-    default: Result<Arc<HealthCheckEntry>, BuildError>,
+    default: Arc<Result<Arc<HealthCheckEntry>, BuildError>>,
+    snapshot: Option<CycleCatalog>,
 }
 
 pub(super) fn probes(server: &Arc<ServerState>) -> (Arc<Provider>, LiveHealth) {
+    let provider = Arc::new(Provider {
+        identity_field: Uuid::new_v4().to_string(),
+        server: Arc::downgrade(server),
+        default: Arc::new(entry(server, None)),
+        snapshot: None,
+    });
+    let base = Arc::clone(&provider);
     let live = LiveHealth {
         router: Arc::clone(&server.shared.router),
-        identity_field: Uuid::new_v4().to_string(),
+        identity_field: provider.identity_field.clone(),
+        bind: Arc::new(move |identity_field, catalog| -> Arc<dyn ProviderHealth> {
+            Arc::new(Provider {
+                identity_field,
+                server: Weak::clone(&base.server),
+                default: Arc::clone(&base.default),
+                snapshot: Some(catalog),
+            })
+        }),
     };
-    let provider = Provider {
-        identity_field: live.identity_field.clone(),
-        server: Arc::downgrade(server),
-        default: entry(server, None),
-    };
-    (Arc::new(provider), live)
+    (provider, live)
 }
 
 impl Provider {
@@ -211,12 +222,14 @@ impl Provider {
         if matches!(mode, Some("ocr") | None)
             && let Some(Json::Text(id)) = identity
             && let Some(server) = self.server.upgrade()
-            && let Some(credentials) = ocr::credentials(&server, &id, params)?
+            && let Some(credentials) =
+                ocr::credentials(&server, self.snapshot.as_ref(), &id, params)?
         {
             return entry(&server, Some(credentials))
                 .map_err(|error| ProbeFailure::internal(error.to_string()));
         }
         self.default
+            .as_ref()
             .as_ref()
             .map(Arc::clone)
             .map_err(|error| ProbeFailure::internal(error.to_string()))

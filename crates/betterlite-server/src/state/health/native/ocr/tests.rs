@@ -12,6 +12,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_ocr::ocr_document::OcrDocument;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
+use betterlite_server_management::health_cycle::ports::ProbeRequest;
 use betterlite_server_management::health_probe_modes::calls::OcrCall;
 use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::OcrProbeCall as _;
@@ -22,9 +23,58 @@ use super::{Credentials, OcrProbe, credentials, deployment};
 use crate::app::inference::router_completion::tests::install_router;
 use crate::health_access_and_connections::credential_scope::CONFIG_CONNECTION_FIELDS;
 use crate::health_access_and_connections::visibility::HealthRouter as _;
+use crate::health_shared::results::HealthResultsCache;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::health::health_status;
 use crate::state::health::native::probes;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+
+#[tokio::test]
+async fn textract_uses_credentials_selected_before_catalog_rotation() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        r#"{"DocumentMetadata":{"Pages":1},"Blocks":[]}"#,
+    );
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let yaml = format!(
+        "model_list:\n  - model_name: scan\n    litellm_params: {{model: aws_textract/detect-document-text, api_base: http://{}/, aws_access_key_id: original-id, aws_secret_access_key: original-secret, aws_region_name: us-west-2}}\n    model_info: {{id: scan, mode: ocr}}\n",
+        upstream.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let state = state_for(&config);
+    assert!(install_router(&state, false));
+    let (provider, source) = probes(&state);
+    let mut health = health_status(&state, provider, Arc::new(HealthResultsCache::default()));
+    source.refresh(&mut health).unwrap();
+    let selected = health.deployments.as_ref().unwrap().first().unwrap();
+    let live = state.shared.router.get().unwrap();
+    {
+        let mut catalog = live.catalog.write().unwrap();
+        let row = Arc::make_mut(&mut catalog).models.first_mut().unwrap();
+        row.litellm_params.insert(
+            "aws_access_key_id".to_owned(),
+            Json::Text("rotated-id".to_owned()),
+        );
+    }
+    health
+        .cycle
+        .provider
+        .check(ProbeRequest {
+            params: selected.litellm_params.clone(),
+            mode: Some("ocr".to_owned()),
+            prompt: "health check".to_owned(),
+            input: vec!["health check".to_owned()],
+        })
+        .await
+        .unwrap();
+    let captured = upstream.finish().unwrap();
+    assert!(captured.head.contains("Credential=original-id/"));
+}
 
 #[tokio::test]
 async fn ocr_forwards_request_and_headers() {
@@ -163,10 +213,14 @@ async fn textract_never_borrows_a_live_signer_after_an_override(#[case] name: &s
     );
     assert!(!format!("{selected:?}").contains("configured"));
     assert!(matches!(
-        credentials(&state, "trusted", &trusted).unwrap(),
+        credentials(&state, None, "trusted", &trusted).unwrap(),
         Some(Credentials::Textract(_))
     ));
     let mut params = trusted;
     params.insert(name.to_owned(), Json::Text("other".to_owned()));
-    assert!(credentials(&state, "trusted", &params).unwrap().is_none());
+    assert!(
+        credentials(&state, None, "trusted", &params)
+            .unwrap()
+            .is_none()
+    );
 }

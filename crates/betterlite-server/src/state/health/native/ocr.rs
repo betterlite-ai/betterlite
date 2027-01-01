@@ -5,7 +5,8 @@ use axum::http::HeaderMap;
 use betterlite_models::decisions::Json;
 use betterlite_ocr::ocr_config::connection::OcrInputSource;
 use betterlite_ocr::ocr_error::{OcrError, OcrSecretError};
-use betterlite_ocr::ocr_http::SecretSource;
+use betterlite_ocr::ocr_http::{OcrClient, SecretSource};
+use betterlite_ocr::ocr_input::LiteLLMOcrRequest;
 use betterlite_server_management::health_probe_modes::response::{
     REGION_HEADER, REMAINING_REQUESTS_HEADER, REMAINING_TOKENS_HEADER,
 };
@@ -27,6 +28,7 @@ use betterlite_server_ops::health_native_backend::seams::OcrProbeCall;
 use super::{reply, status_failure, unclassified};
 use crate::api::ocr_wiring::{client, textract_signer};
 use crate::health_access_and_connections::visibility::HealthRouter as _;
+use crate::health_status_routes::state::CycleCatalog;
 use crate::state::ServerState;
 use betterlite_ocr::ocr_auth::AwsRequestSigner;
 use betterlite_router::model_catalog_lookup::fields::text;
@@ -47,6 +49,7 @@ pub(super) enum Credentials {
 
 pub(super) fn credentials(
     server: &Arc<ServerState>,
+    snapshot: Option<&CycleCatalog>,
     id: &str,
     params: &JsonObject,
 ) -> Result<Option<Credentials>, ProbeFailure> {
@@ -55,13 +58,14 @@ pub(super) fn credentials(
     {
         return Ok(deployment(server, id, params).map(Credentials::Startup));
     }
-    let Some(router) = server.shared.router.get() else {
-        return Ok(None);
+    let selected = match snapshot {
+        Some(catalog) => catalog.get_deployment(id),
+        None => match server.shared.router.get() {
+            Some(router) => router.get_deployment(id),
+            None => Ok(None),
+        },
     };
-    let Some(row) = router
-        .get_deployment(id)
-        .map_err(|error| ProbeFailure::internal(error.to_string()))?
-    else {
+    let Some(row) = selected.map_err(|error| ProbeFailure::internal(error.to_string()))? else {
         return Ok(None);
     };
     let health = ModelHealthSettings::parse(&row.model_info)
@@ -79,6 +83,33 @@ pub(super) fn credentials(
     let signer = textract_signer(server, &trusted)
         .map_err(|error| ProbeFailure::internal(error.to_string()))?;
     Ok(Some(Credentials::Textract(signer)))
+}
+
+impl OcrProbe {
+    async fn probe_client(
+        &self,
+        server: &Arc<ServerState>,
+        request: &mut LiteLLMOcrRequest,
+    ) -> Result<OcrClient, OcrError> {
+        if self.credentials.is_none() {
+            if let Some(base) = &mut request.credentials.api_base {
+                base.source = OcrInputSource::Request;
+            }
+            if let Some(key) = &mut request.credentials.api_key {
+                key.source = OcrInputSource::Request;
+            }
+            request.transport.extra_headers_source = OcrInputSource::Request;
+        }
+        let slot = match &self.credentials {
+            Some(Credentials::Startup(slot)) => Some(*slot),
+            Some(Credentials::Textract(_)) | None => None,
+        };
+        let mut ports = client(server, slot, request.config).await?;
+        if let Some(Credentials::Textract(signer)) = &self.credentials {
+            ports.aws = Arc::clone(signer);
+        }
+        Ok(ports)
+    }
 }
 
 struct Exchange {
@@ -114,25 +145,10 @@ impl OcrProbeCall for OcrProbe {
             .ok_or(OcrError::Unsupported("the proxy shut down"))
             .map_err(failure)?;
         let mut request = aocr_request(call)?;
-        if self.credentials.is_none() {
-            if let Some(base) = &mut request.credentials.api_base {
-                base.source = OcrInputSource::Request;
-            }
-            if let Some(key) = &mut request.credentials.api_key {
-                key.source = OcrInputSource::Request;
-            }
-            request.transport.extra_headers_source = OcrInputSource::Request;
-        }
-        let slot = match &self.credentials {
-            Some(Credentials::Startup(slot)) => Some(*slot),
-            Some(Credentials::Textract(_)) | None => None,
-        };
-        let mut ports = client(&server, slot, request.config)
+        let mut ports = self
+            .probe_client(&server, &mut request)
             .await
             .map_err(failure)?;
-        if let Some(Credentials::Textract(signer)) = &self.credentials {
-            ports.aws = Arc::clone(signer);
-        }
         let exchange = Arc::new(Exchange {
             secrets: ports.secrets,
             headers: Mutex::default(),
