@@ -11,12 +11,13 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
 use betterlite_config::types::Config;
+use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -49,6 +50,7 @@ use pins::pinned_deployments;
 #[derive(Debug, Error)]
 #[rustfmt::skip]
 pub enum VertexEmbeddingSetupError {
+    #[error("the Claude candidate patterns are invalid")] Patterns(#[from] CatalogLookupError),
     #[error("model_list entry {model_name} pins a Vertex option that cannot be read: {source}")] Pinned { model_name: String, #[source] source: VertexEmbeddingDispatchError },
     #[error("the token counter limits are invalid: {source}")] Limits { #[source] source: CountError },
     #[error("the image fetcher could not be built: {source}")] Fetch { #[source] source: CacheError },
@@ -74,7 +76,7 @@ pub fn vertex_embedding_calls(
         .map(|(model_id, deployment)| (model_id, deployment.pins))
         .collect();
     Ok(Some(Arc::new(VertexEmbeddingCalls {
-        catalog: mesh.catalog,
+        catalog: mesh.model_cost,
         cache: mesh.cache,
         refresh: mesh.refresh,
         counter: Arc::new(RuntimeTextCounter {
@@ -114,11 +116,11 @@ fn chat_composition(
     let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
     #[rustfmt::skip]
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
-        catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
+        capabilities: CatalogLookup { catalog: mesh.model_cost },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
         transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client, shared)?, counter: Arc::new(mesh.counter),
-        hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
-        legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
+        hooks, partner: ProductionHandlers::new(CredentialCache::new(mesh.clock, mesh.executor), Arc::clone(&shared.anthropic_catalogs))?,
+        legacy: LegacyState::new().map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
         secrets: shared.live_secrets.clone(),
     });
     Ok(runtime)
@@ -126,7 +128,7 @@ fn chat_composition(
 
 // The credential, cache and counter state a Vertex chat or embedding dispatch built at startup shares.
 struct VertexMesh {
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     transport: Arc<ProxiedClient>,
     clock: Arc<dyn CredentialClock>,
     executor: Arc<VertexCredentialExecutor>,
@@ -141,7 +143,6 @@ fn vertex_mesh(
     tasks: &TaskTracker,
     aws: &AwsCredentialChain,
 ) -> Result<VertexMesh, VertexEmbeddingSetupError> {
-    let catalog = Arc::clone(&chat.model_cost.load().catalog);
     let transport = Arc::new(chat.client.clone());
     let (clock, executor) = credential_parts(config, &chat.client, aws);
     let cache = Arc::new(CredentialCache::new(
@@ -152,7 +153,7 @@ fn vertex_mesh(
     let counter = runtime_counter(config, &transport, &chat.model_cost)
         .map_err(|source| VertexEmbeddingSetupError::Limits { source })?;
     #[rustfmt::skip]
-    let mesh = VertexMesh { catalog, transport, clock, executor, cache, refresh, counter };
+    let mesh = VertexMesh { model_cost: Arc::clone(&chat.model_cost), transport, clock, executor, cache, refresh, counter };
     Ok(mesh)
 }
 

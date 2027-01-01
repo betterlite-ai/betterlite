@@ -1,6 +1,5 @@
 use super::convert::{self, ReloadEnvelope, ReloadQuery};
 use super::error::ModelInfoError;
-use super::map::finalize;
 use super::state::{Runtime, catalog_settings, local_provenance};
 use betterlite_config::loader::startup::process_environment;
 use betterlite_core::model_catalog_fetch::TokioSleep;
@@ -11,6 +10,7 @@ use betterlite_models::fetch_policy::outcome::{
     AttemptOutcome, FetchResult, FetchedCatalog, classify_fetch_error, classify_fetch_response,
 };
 use betterlite_models::fetch_policy::retry::{CatalogSleeper, JitterSource, fetch_with_retry};
+use betterlite_models::model_metadata_resolution::finalize::finalize;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::source::{CatalogProvenance, SourceKind};
 use chrono::{DateTime, Utc};

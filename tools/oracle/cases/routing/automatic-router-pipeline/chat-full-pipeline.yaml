@@ -1,0 +1,86 @@
+# A chat call through the quality router stamps one decision and forwards the marker's params.
+kind: probe
+name: automatic-router-pipeline-chat-full-pipeline
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0, 0, 0]
+    operation:
+      automatic_router_pipeline:
+        reload_delay_ms: 61000
+        model_list:
+          - model_name: plain
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+            model_info: {id: plain}
+          - model_name: smart
+            litellm_params:
+              model: auto_router/quality_router
+              aws_region_name: eu-west-1
+              quality_router_config:
+                available_models: [cheap, strong]
+                complexity_to_quality: {SIMPLE: 1, MEDIUM: 1, COMPLEX: 3, REASONING: 3}
+                default_model: strong
+            model_info: {id: quality}
+          - model_name: cheap
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+            model_info:
+              id: cheap
+              litellm_routing_preferences: {quality_tier: 1}
+          - model_name: strong
+            litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+            model_info:
+              id: strong
+              litellm_routing_preferences: {quality_tier: 3}
+        turn: {"model": "smart", "request_kwargs": {"metadata": {}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
+  # The same tier pool with the smallest and largest 53-bit draws chooses opposite members.
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0, 0, 0]
+    operation:
+      automatic_router_pipeline:
+        reload_delay_ms: 61000
+        model_list:
+          - model_name: smart
+            litellm_params:
+              model: auto_router/complexity_router
+              complexity_router_config:
+                tiers: {SIMPLE: [small-a, small-b], MEDIUM: strong}
+            model_info: {id: smart}
+          - model_name: small-a
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+            model_info: {id: a}
+          - model_name: small-b
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+            model_info: {id: b}
+          - model_name: strong
+            litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+            model_info: {id: strong}
+        turn: {"model": "smart", "request_kwargs": {"metadata": {}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [9007199254740991, 9007199254740991, 9007199254740991, 9007199254740991]
+    operation:
+      automatic_router_pipeline:
+        reload_delay_ms: 61000
+        model_list:
+          - model_name: smart
+            litellm_params:
+              model: auto_router/complexity_router
+              complexity_router_config:
+                tiers: {SIMPLE: [small-a, small-b], MEDIUM: strong}
+            model_info: {id: smart}
+          - model_name: small-a
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+            model_info: {id: a}
+          - model_name: small-b
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+            model_info: {id: b}
+          - model_name: strong
+            litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+            model_info: {id: strong}
+        turn: {"model": "smart", "request_kwargs": {"metadata": {}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
+compare:
+  ignore: []
+  expected_difference:
+    - pointer: /output/automatic_router_pipeline/reload_completed
+      reference: true
+      rust: false
+      why: LiteLLM waits for the reconcile to finish after 61 seconds. The server stops waiting at 60 seconds.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L3321-L3323
