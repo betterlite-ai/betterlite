@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 
 use crate::count::messages::message_params;
+use crate::count::runtime::runtime_counter;
 use crate::count::settings::Settings;
 
 use super::support;
@@ -77,4 +80,48 @@ async fn counter_follows_a_swapped_cost_map() {
             .unwrap(),
         10
     );
+}
+
+#[tokio::test]
+async fn runtime_counter_follows_a_swapped_cost_map() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("")
+    .unwrap();
+    let client = support::client();
+    let store = Arc::new(CatalogStore::default());
+    let counter = runtime_counter(&config, &client, &store).unwrap();
+    let request = "{\"model\":\"gpt-4o\",\"text\":\"hello world \u{4e16}\u{754c}\"}";
+    assert_eq!(support::count_request(&counter, request).await.unwrap(), 6);
+    let data = br#"{"gpt-4o":{"litellm_provider":"openai"}}"#;
+    let catalog = Arc::new(ModelCatalog::parse(data, UnknownFields::Reject).unwrap());
+    let fixed = runtime_counter(&config, &client, &catalog).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(catalog)));
+    assert_eq!(support::count_request(&counter, request).await.unwrap(), 3);
+    store.store(Arc::default());
+    assert_eq!(support::count_request(&fixed, request).await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn runtime_honors_disabled_huggingface_selection_after_a_swap() {
+    let mut config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("litellm_settings: {disable_hf_tokenizer_download: true}")
+    .unwrap();
+    let store = Arc::new(CatalogStore::default());
+    let client = support::client();
+    let disabled = runtime_counter(&config, &client, &store).unwrap();
+    config
+        .sections
+        .tokenizer_engines
+        .disable_hf_tokenizer_download = false;
+    let enabled = runtime_counter(&config, &client, &store).unwrap();
+    let data = br#"{"my-claude":{"litellm_provider":"anthropic"}}"#;
+    let catalog = Arc::new(ModelCatalog::parse(data, UnknownFields::Reject).unwrap());
+    store.store(Arc::new(CatalogSnapshot::from(catalog)));
+    let request = r#"{"model":"my-claude","text":"one\ntwo\n\nthree"}"#;
+    assert_eq!(support::count_request(&disabled, request).await.unwrap(), 5);
+    assert_eq!(support::count_request(&enabled, request).await.unwrap(), 6);
 }

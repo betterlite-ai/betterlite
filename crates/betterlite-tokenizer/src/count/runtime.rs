@@ -5,6 +5,7 @@ use betterlite_config::types::Config;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::reload::CatalogInput;
 use betterlite_models::source::CatalogStore;
 use tokio::time::Instant;
 
@@ -20,12 +21,16 @@ use crate::engine::selection::Selector;
 
 const TOKEN_COUNT_CONCURRENCY: usize = 4;
 
-// the chain the tokenizer's own tests build: a bundled vocabulary needs no download, and the hub is reached only for a custom tokenizer
-pub fn runtime_counter(
+// Fixed SDK sessions supply a catalog while the proxy shares its reloadable store.
+pub fn runtime_counter<Source>(
     config: &Config,
     client: &Arc<ProxiedClient>,
-    model_cost: &Arc<CatalogStore>,
-) -> Result<Counter, CountError> {
+    source: &Arc<Source>,
+) -> Result<Counter, CountError>
+where
+    Source: CatalogInput,
+{
+    let model_cost = Arc::clone(source).into_store();
     let settings = CountSettings::from_config(&config.sections.token_counting);
     let limits = settings.encode_limits()?;
     let facility: Arc<dyn BlockingCounter> = Arc::new(InlineCounter);
@@ -34,23 +39,30 @@ pub fn runtime_counter(
         facility,
         limits,
     ));
+    let selector = runtime_selector(config, client, &model_cost, &service);
+    Ok(Counter::new(selector, service, model_cost, settings))
+}
+
+fn runtime_selector(
+    config: &Config,
+    client: &Arc<ProxiedClient>,
+    model_cost: &Arc<CatalogStore>,
+    service: &Arc<CountingService>,
+) -> Arc<Selector> {
     let fetcher = Arc::new(TiktokenFetcher::new(
         Arc::clone(client),
         None,
-        Arc::clone(&service),
+        Arc::clone(service),
     ));
-    let selector = Arc::new(Selector::new(
-        Arc::clone(&fetcher),
+    Arc::new(Selector::new(
+        fetcher,
         hub_downloader(config, client),
         Arc::clone(model_cost),
-        Arc::clone(&service),
-        false,
-    ));
-    Ok(Counter::new(
-        selector,
-        service,
-        Arc::clone(model_cost),
-        settings,
+        Arc::clone(service),
+        config
+            .sections
+            .tokenizer_engines
+            .disable_hf_tokenizer_download,
     ))
 }
 
