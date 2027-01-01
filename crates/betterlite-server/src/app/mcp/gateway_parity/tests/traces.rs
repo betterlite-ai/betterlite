@@ -189,12 +189,6 @@ impl Rig {
 
     // The operator and tenant processors batch independently, even on a single request.
     pub(super) async fn check_call(&self, id: u8, destination: Option<&str>) {
-        let slot = &self.booted.state.callback_loggers;
-        let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
-        let provider = runtime.published.lock().unwrap().clone().unwrap();
-        let mut flushes = JoinSet::new();
-        flushes.spawn_blocking(move || provider.force_flush());
-        flushes.join_next().await.unwrap().unwrap().unwrap();
         let received = async {
             loop {
                 if self.complete(id, destination) {

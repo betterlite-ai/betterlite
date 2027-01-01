@@ -200,7 +200,7 @@ pub(super) async fn boot(
         .await
         .unwrap();
     }
-    let tracker = TaskTracker::new();
+    let tracker = values.audit.tasks.lock().unwrap().clone();
     let (app, state) = application(&config, chat, Arc::new(values), &tracker)
         .await
         .unwrap();
@@ -230,6 +230,10 @@ impl Booted {
         McpState::shared(&self.state).transport.stop();
         self.tracker.close();
         timeout(PATIENCE, self.tracker.wait()).await.unwrap();
+        let discovery = &self.state.shared.mcp_registry.parts.tasks;
+        discovery.close();
+        timeout(PATIENCE, discovery.wait()).await.unwrap();
+        self.state.shared.http.drain(PATIENCE).await.unwrap();
         let wiring = logging_wiring::Slot::wiring(&self.state).unwrap();
         wiring.pipeline.stop().await;
         tasks.shutdown().await;
