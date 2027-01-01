@@ -61,7 +61,7 @@ use super::error::RouterCallsError;
 use super::ports::deployments_config;
 use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
-use super::text_executors::tests::check_rows;
+use super::text_executors::tests::{check_marengo, check_rows};
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, proxy_seam, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
@@ -668,6 +668,7 @@ async fn plain_router_error_has_no_http_status() {
 #[tokio::test]
 async fn text_executors_names_and_rows() {
     check_rows(EMBEDDINGS).await;
+    check_marengo().await;
 }
 
 #[rstest]

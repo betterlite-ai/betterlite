@@ -289,7 +289,7 @@ impl Endpoint {
         &self,
         field: &str,
         original: JsonValue,
-        replacement: JsonValue,
+        replacement: &JsonValue,
         policy: &str,
     ) {
         let context = r#"{"error":{"message":"This model's maximum context length is 4096 tokens.","type":"invalid_request_error","code":"context_length_exceeded","param":"prompt"}}"#;
@@ -316,14 +316,14 @@ impl Endpoint {
         );
         let (app, state, _) = routed_app(self.model, first.address, &extra).await;
         let mut request: JsonValue = serde_json::from_str(self.request).unwrap();
-        request[field] = original.clone();
+        request[field] = original;
         let response = exchanged(app, posted(self.path, &request.to_string()), second).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
         let primary: JsonValue = serde_json::from_str(&first.finish().unwrap().body).unwrap();
         let backup: JsonValue = serde_json::from_str(&response.sent).unwrap();
-        assert_eq!(primary[field], original);
-        assert_eq!(backup[field], replacement);
+        assert_eq!(primary[field], request[field]);
+        assert_eq!(&backup[field], replacement);
         assert!(backup.get("api_key").is_none());
         let body: JsonValue = serde_json::from_str(&response.body).unwrap();
         assert_eq!(body["model"], "provider-revision");
@@ -404,7 +404,7 @@ async fn router_overrides_embedding_dimensions_on_fallback() {
         .fallback(
             "dimensions",
             JsonValue::from(512_i64),
-            JsonValue::from(256_i64),
+            &JsonValue::from(256_i64),
             "fallbacks",
         )
         .await;
@@ -508,7 +508,7 @@ async fn router_content_policy_fallback() {
         .fallback(
             "dimensions",
             JsonValue::from(512_i64),
-            JsonValue::from(256_i64),
+            &JsonValue::from(256_i64),
             "content_policy_fallbacks",
         )
         .await;

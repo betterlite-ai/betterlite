@@ -51,8 +51,11 @@ async fn router_logging_cooldown() {
     TEXT.cooled(false).await;
 }
 
+#[rstest]
+#[case::group(false, "routed")]
+#[case::raw(true, "gpt-3.5-turbo-instruct")]
 #[tokio::test]
-async fn router_streams_text() {
+async fn router_streams_text(#[case] raw: bool, #[case] model: &str) {
     let headers = [("content-type", "text/event-stream")];
     let upstream = serve_each(vec![
         reply(
@@ -69,10 +72,10 @@ async fn router_streams_text() {
         "    model_info: {id: streaming}\nrouter_settings: {num_retries: 1, retry_after: 0}",
     )
     .await;
-    let request = posted(
-        TEXT.path,
-        r#"{"model":"routed","prompt":"hi","stream":true}"#,
+    let data = format!(
+        r#"{{"model":"routed","prompt":"hi","stream":true,"metadata":{{"_complexity_router_return_raw_model_name":{raw}}}}}"#
     );
+    let request = posted(TEXT.path, &data);
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.headers()["x-litellm-attempted-retries"], "1");
     assert_eq!(upstream.finish().unwrap().len(), 2);
@@ -85,6 +88,7 @@ async fn router_streams_text() {
             .to_vec(),
     )
     .unwrap();
+    assert!(body.contains(&format!(r#""model":"{model}""#)), "{body}");
     assert!(body.contains(" hello"));
     assert!(body.contains(" there"));
     assert!(body.ends_with("data: [DONE]\n\n"));
@@ -96,7 +100,7 @@ async fn router_overrides_generation_options_on_fallback() {
     TEXT.fallback(
         "max_tokens",
         JsonValue::from(20_i64),
-        JsonValue::from(4_i64),
+        &JsonValue::from(4_i64),
         "context_window_fallbacks",
     )
     .await;
@@ -167,7 +171,7 @@ async fn router_chat_model_and_context_fallback() {
     chat.fallback(
         "temperature",
         JsonValue::from(0.5_f64),
-        JsonValue::from(0.2_f64),
+        &JsonValue::from(0.2_f64),
         "context_window_fallbacks",
     )
     .await;
@@ -178,7 +182,7 @@ async fn router_replaces_prompt_on_fallback() {
     TEXT.fallback(
         "prompt",
         JsonValue::from(vec!["first", "second"]),
-        JsonValue::from("replacement"),
+        &JsonValue::from("replacement"),
         "fallbacks",
     )
     .await;
