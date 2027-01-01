@@ -8,15 +8,14 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::operation::text_stream::TextStreamResult;
-use betterlite_error::error::class_message;
+use betterlite_error::error::ErrorClass;
 use betterlite_error::parse::extract_facts;
 use betterlite_error::status::status_error_class;
-use betterlite_logging::logging_failure::FailureReport;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_sdk::call_wrapper::error::{class_status, plain_error};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -27,45 +26,39 @@ use opentelemetry::Context;
 use serde_json::Number;
 
 use self::stream::TextChunks;
-use super::error::RouterCallsError;
 use super::{CallExecutors, RouterSeam, chat_target};
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
-use crate::app::inference::failure_logging::{FailureExit, call_exception};
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, record_attempt};
+use crate::app::inference::router_completion::chat_target::ChatTarget;
 use crate::app::inference::router_routing::single::Intake;
-use crate::server::ServerError;
 use crate::state::ServerState;
 
 pub(crate) const COMPLETION: &str = "atext_completion";
 pub(crate) const EMBEDDING: &str = "aembedding";
+pub(crate) const INVALID_ROW: &str = "the embedding deployment could not be decoded";
 
 struct TextExecutor {
     state: Weak<ServerState>,
     target: ChatTarget,
     metadata: Arc<dyn ResponseMetadataUpdater>,
     clock: Arc<dyn WrapperClock>,
-    failure: FailureExit,
 }
 
 pub(super) fn text_executors(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     completion: &RouterCompletion,
-) -> Result<CallExecutors, RouterCallsError> {
-    let failure = FailureExit::for_server(state)
-        .map_err(|error| RouterCallsError::Logging(Box::new(ServerError::from(error))))?;
+) -> CallExecutors {
     let executor: Arc<dyn GenericCallExecutor> = Arc::new(TextExecutor {
         state: Arc::downgrade(state),
         target: chat_target(state, seam),
         clock: Arc::clone(&completion.parts.clock),
         metadata: Arc::clone(&completion.parts.metadata),
-        failure,
     });
-    Ok(vec![
+    vec![
         (COMPLETION.to_owned(), Arc::clone(&executor)),
         (EMBEDDING.to_owned(), executor),
-    ])
+    ]
 }
 
 pub(crate) struct ProviderCall<'call> {
@@ -90,7 +83,14 @@ pub(crate) struct Answer {
 
 pub(crate) fn failed(status: u16, message: &str) -> GenericError {
     let facts = extract_facts(&[], Some(status));
-    let class = status_error_class(&facts, message, "openai", None, None);
+    let mut class = status_error_class(&facts, message, "openai", None, None);
+    // Validation and dispatch errors already have the route's public message.
+    if let Some(ErrorClass::BadRequest(details)) = &mut class {
+        message.clone_into(&mut details.message);
+    }
+    if let Some(ErrorClass::InternalServer(details)) = &mut class {
+        message.clone_into(&mut details.message);
+    }
     GenericError::from(class.unwrap_or_else(|| plain_error(message)))
 }
 
@@ -114,10 +114,13 @@ impl TextExecutor {
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the server has stopped"))?;
-        let row = self
-            .target
-            .pick(&request.args)
-            .map_err(|error| GenericError::from(error.class))?;
+        let row = self.target.pick(&request.args).map_err(|error| {
+            if request.call_type == EMBEDDING && request.args.contains_key("model_info") {
+                failed(500, INVALID_ROW)
+            } else {
+                GenericError::from(error.class)
+            }
+        })?;
         let context = Context::current();
         // An embedding for a nested cache lookup has its own inputs.
         let intake = context.get::<Intake>().filter(|sent| {
@@ -187,33 +190,12 @@ impl TextExecutor {
 impl GenericCallExecutor for TextExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.clock.now();
-        if let Some(handle) = &request.logging {
-            record_attempt(handle, &request.args)
-                .map_err(|error| GenericError::from(error.class))?;
-        }
-        let result = Box::pin(self.dispatch(&request)).await;
+        let (answer, row) = Box::pin(self.dispatch(&request)).await?;
         let times = CallTimes {
             start,
             end: self.clock.now(),
         };
-        match result {
-            Ok((answer, row)) => self.answered(&request, times, answer, row).await,
-            Err(error) => {
-                if let Some(handle) = &request.logging {
-                    let class = error.class();
-                    let exception =
-                        call_exception(&class_message(&class), class_status(&class), &[]);
-                    let report = FailureReport {
-                        exception: Arc::new(exception),
-                        traceback: String::new(),
-                        start_time: Some(start),
-                        end_time: Some(times.end),
-                    };
-                    Box::pin(self.failure.log_call(&handle.state, report)).await;
-                }
-                Err(error)
-            }
-        }
+        self.answered(&request, times, answer, row).await
     }
 }
 

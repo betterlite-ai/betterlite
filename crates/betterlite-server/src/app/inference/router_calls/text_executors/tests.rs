@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http_fixture::reply::reply;
@@ -14,14 +13,18 @@ use betterlite_semantic::{EmbedError, Embedder as _};
 use super::text_executors;
 
 use crate::app::inference::router_calls::embedder::router_embedder;
-use crate::app::inference::router_calls::tests::{EMBED_CONFIG, caller, installed};
+use crate::app::inference::router_calls::tests::{
+    EMBED_CONFIG, answering_upstream, caller, installed,
+};
 use crate::app::inference::router_calls::{completion_parts, proxy_seam};
-use crate::state::ServerState;
 
-pub(in crate::app::inference::router_calls) async fn check_rows(state: &Arc<ServerState>) {
-    let seam = proxy_seam(state).unwrap();
-    let completion = completion_parts(state).unwrap().completion;
-    let registered = text_executors(state, &seam, &completion).unwrap();
+pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) {
+    let upstream = answering_upstream(response);
+    let config = EMBED_CONFIG.replace("127.0.0.1:1", &upstream.address.to_string());
+    let state = installed(&config);
+    let seam = proxy_seam(&state).unwrap();
+    let completion = completion_parts(&state).unwrap().completion;
+    let registered = text_executors(&state, &seam, &completion);
     let names: Vec<_> = registered.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["atext_completion", "aembedding"]);
     let request = GenericRequest {
@@ -45,6 +48,8 @@ pub(in crate::app::inference::router_calls) async fn check_rows(state: &Arc<Serv
     assert!(hidden.contains_key("_response_ms"));
     assert!(hidden.contains_key("additional_headers"));
     assert!(hidden.contains_key("litellm_model_name"));
+    let sent = upstream.finish().unwrap();
+    assert!(sent.head.contains("Bearer deployment-key"));
 }
 
 #[tokio::test]
@@ -76,7 +81,7 @@ async fn embedding_provider_headers() {
     let state = installed(&config);
     let seam = proxy_seam(&state).unwrap();
     let completion = completion_parts(&state).unwrap().completion;
-    let entries = text_executors(&state, &seam, &completion).unwrap();
+    let entries = text_executors(&state, &seam, &completion);
     let args =
         r#"{"model":"openai/text-embedding-3-small","input":"hi","model_info":{"id":"embed-one"}}"#;
     let request = GenericRequest {

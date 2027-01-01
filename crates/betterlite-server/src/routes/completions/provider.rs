@@ -2,6 +2,7 @@ use std::mem;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::app::inference::router_routing::single::unrouted;
 use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
@@ -9,7 +10,7 @@ use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::text_completion::TextCompletionRequest;
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::{HiddenParams, Json};
@@ -21,17 +22,19 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
 
 use super::cached;
-use super::defaults::{fill, with_text_defaults};
 use super::error::{FailureAnswer, failure_answer};
 use super::options::parse_input;
 use super::routed::TextStep;
+use super::stepped::{fill, with_text_defaults};
 use super::{CompletionCalls, CompletionState, StreamExits, completion_state};
 
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
-use crate::app::inference::router_calls::text_executors::{Answer, Output, ProviderCall, failed};
+use crate::app::inference::router_calls::text_executors::{
+    Answer, COMPLETION, Output, ProviderCall, failed,
+};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::{CallFailure, dispatch_call};
 use crate::state::ServerState;
@@ -207,23 +210,11 @@ pub(super) async fn direct(
     state: &ServerState,
     model: Option<&str>,
 ) -> Result<ChatDeployment, FailureAnswer> {
-    if let Some(row) = state
-        .executor
-        .deployments
-        .iter()
-        .find(|row| Some(row.model_group.as_str()) == model)
-    {
-        return Ok(row.clone());
-    }
-    if let Some((name, port)) = model
-        .filter(|name| !name.is_empty())
-        .zip(state.model_read_through.read_through.as_ref())
-    {
-        let _refreshed = port.attempt_model(name).await;
-    }
-    let endpoint = route_endpoint("atext_completion").unwrap_or("atext_completion");
-    let missing = ProxyModelNotFoundError::new(endpoint, model.unwrap_or("None"), true);
-    Err(not_found(state, missing))
+    let read = state.model_read_through.read_through.as_deref();
+    unrouted(&state.executor.deployments, model, read, COMPLETION)
+        .await
+        .cloned()
+        .map_err(|missing| not_found(state, missing))
 }
 
 pub(super) fn not_found(state: &ServerState, missing: ProxyModelNotFoundError) -> FailureAnswer {

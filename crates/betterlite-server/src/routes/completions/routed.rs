@@ -14,8 +14,10 @@ use opentelemetry::{Context, context::FutureExt as _};
 
 use super::error::{FailureAnswer, internal_failure};
 use super::failed::{call_failed, step_failure};
-use super::stepped::{StepRequest, text_fields};
+use super::stepped::StepRequest;
 use super::{CompletionState, StreamExits, answer, hook_answer, provider, stream_exits, streaming};
+use crate::routes::chat::provider_fields::provider_body;
+use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 
 use crate::api::response_tail::header_cost;
 use crate::app::inference::json_tail::{TailCall, success_headers};
@@ -125,7 +127,11 @@ fn exception(state: &CompletionState, error: MessagesCallError) -> FailureAnswer
             error_type: raised.error_type,
             param: raised.param,
         },
-        other => FailureAnswer {
+        other @ (MessagesCallError::Steps(_)
+        | MessagesCallError::Context(_)
+        | MessagesCallError::Blocked
+        | MessagesCallError::MissingModel
+        | MessagesCallError::UserConfig) => FailureAnswer {
             status: other.status(),
             message: other.to_string(),
             error_type: None,
@@ -159,7 +165,12 @@ async fn render(
                 .items
                 .map(|item| match item {
                     Ok(StreamItem::Chunk(chunk)) => Ok(Json::Object(chunk.body)),
-                    _ => Err(TextStreamFailure::from(StreamError::NotAnObject)),
+                    Ok(StreamItem::Bytes(bytes)) => {
+                        serde_json::from_slice(&bytes).map_err(TextStreamFailure::from)
+                    }
+                    Ok(StreamItem::Text(_)) | Err(_) => {
+                        Err(TextStreamFailure::from(StreamError::NotAnObject))
+                    }
                 })
                 .boxed();
             let stream = TextStreamResult {
@@ -171,4 +182,15 @@ async fn render(
             streaming::frames(stream, headers, call.include_call_id, done).await
         }
     }
+}
+
+const TEXT_CONTROLS: &str = "timeout max_retries base_model provider_specific_header \
+    provider_affinity_header session_id litellm_session_id metadata litellm_metadata";
+
+// the provider inputs of the step's data, with the client's model
+pub(super) fn text_fields(client: &JsonMap, data: &JsonMap) -> JsonMap {
+    let controls = CUSTOM_PROMPT_PARAMS
+        .into_iter()
+        .chain(TEXT_CONTROLS.split_whitespace());
+    provider_body(client, data, controls)
 }

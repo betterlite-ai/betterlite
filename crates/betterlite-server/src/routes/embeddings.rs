@@ -6,9 +6,8 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::dispatch::log::TracingCallLog;
-use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingFailure, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult,
     EmbeddingRoute, route_error,
@@ -22,7 +21,6 @@ use betterlite_provider::provider::embedding::Workers;
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::OnceCell;
 
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -41,6 +39,7 @@ use super::chat::headers::failure_headers;
 
 use self::cached::{Logged, Lookup, Served, finished, looked_up};
 use self::failed::{StepFailure, call_failed};
+use self::provider::embedding_state;
 use self::stepped::{StepRequest, answered, stepped_embedding};
 use self::vertex::embedding_mocks_resolve;
 
@@ -48,7 +47,7 @@ mod cached;
 mod failed;
 mod provider;
 mod provider_route;
-mod read_through;
+pub(crate) mod routed;
 mod stepped;
 pub(crate) mod tests;
 pub(crate) mod vertex;
@@ -60,27 +59,12 @@ pub(crate) fn embedding_routes(
     read_through: Option<Arc<dyn ModelReadThrough>>,
     runtimes: Runtimes<'_>,
 ) -> Router {
-    let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
-    let log = Arc::new(TracingCallLog);
-    let rows = executor.deployments.clone();
-    let dispatch = Arc::new(Dispatch::new(rows, Arc::new(NoRules), log));
     let mut router = Router::new();
     router = router.route("/embeddings", post(embeddings));
     router = router.route("/v1/embeddings", post(embeddings));
     router = router.route("/engines/{model}/embeddings", post(embeddings));
     router = router.route("/openai/deployments/{model}/embeddings", post(embeddings));
-    router.with_state(EmbeddingState {
-        executor,
-        calls,
-        vertex,
-        dispatch,
-        workers: Arc::default(),
-        policies: Arc::default(),
-        read_through,
-        step: Arc::new(OnceCell::new()),
-        cache: Arc::new(OnceCell::new()),
-        failure: Arc::new(OnceCell::new()),
-    })
+    router.with_state(embedding_state(executor, vertex, read_through, runtimes))
 }
 
 #[derive(Clone)]
@@ -140,10 +124,9 @@ async fn embeddings(
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
     let model = path_model.or_else(|| request.model.clone());
-    let deployment = match read_through::route(&state, model.as_deref(), &caller, None).await {
-        Ok(Ok((deployment, _))) => deployment,
-        Ok(Err(error)) => return internal_message(&error.message, &call_id, None, redactor),
-        Err(not_found) => return read_through::not_found_response(not_found, &call_id),
+    let deployment = match provider::direct(&state, model.as_deref(), &call_id).await {
+        Ok(row) => row,
+        Err(reply) => return *reply,
     };
     let call = RouteCall {
         id: &call_id,
@@ -152,39 +135,21 @@ async fn embeddings(
         stepped: None,
         exit: None,
     };
-    execute(&state, request, &deployment, call, StepParts::default()).await
+    execute(&state, request, deployment, call, StepParts::default()).await
 }
 
 async fn execute(
     state: &EmbeddingState,
-    mut request: EmbeddingRequest,
+    request: EmbeddingRequest,
     deployment: &ChatDeployment,
     mut call: RouteCall<'_>,
     parts: StepParts,
 ) -> Response {
     let requested = request.model.clone();
     let redactor = &state.executor.redactor;
-    let pending = match Box::pin(looked_up(parts.attempt, &mut request)).await {
-        Lookup::Answered(hit) => {
-            let served = Served {
-                answer: hit,
-                logged: Logged::CacheHit,
-            };
-            return Box::pin(answered(served, requested, deployment, call, redactor)).await;
-        }
-        Lookup::Call(kept) => kept,
-    };
-    let dispatch_request = DispatchEmbeddingRequest {
-        call_id: call.id.to_owned(),
-        model_id: deployment.model_id.clone(),
-        request: Box::new(request),
-        calls: Arc::clone(&state.calls),
-    };
-    match dispatch_embedding(&state.dispatch, dispatch_request, call.stepped.as_mut()).await {
-        Ok(result) => {
-            let served = finished(pending, result);
-            Box::pin(answered(served, requested, deployment, call, redactor)).await
-        }
+    let input = (call.id, call.stepped.as_mut());
+    match serve(state, request, deployment, input, parts.attempt).await {
+        Ok(served) => Box::pin(answered(served, requested, deployment, call, redactor)).await,
         Err(CallFailure::Call(error)) => {
             let failed = call_failed(error, deployment, call, parts.failure, redactor);
             Box::pin(failed).await
@@ -194,6 +159,32 @@ async fn execute(
             exception_response(&raised, Some(call.id), call.include_call_id)
         }
     }
+}
+
+async fn serve(
+    state: &EmbeddingState,
+    mut request: EmbeddingRequest,
+    deployment: &ChatDeployment,
+    (id, hook): (&str, Option<&mut Hooked>),
+    attempt: Option<Box<CacheAttempt>>,
+) -> Result<Served, CallFailure<DispatchError>> {
+    let pending = match Box::pin(looked_up(attempt, &mut request)).await {
+        Lookup::Answered(answer) => {
+            return Ok(Served {
+                answer,
+                logged: Logged::CacheHit,
+            });
+        }
+        Lookup::Call(kept) => kept,
+    };
+    let dispatch_request = DispatchEmbeddingRequest {
+        call_id: id.to_owned(),
+        model_id: deployment.model_id.clone(),
+        request: Box::new(request),
+        calls: Arc::clone(&state.calls),
+    };
+    let result = dispatch_embedding(&state.dispatch, dispatch_request, hook).await?;
+    Ok(finished(pending, result))
 }
 
 pub(crate) async fn dispatch_embedding(

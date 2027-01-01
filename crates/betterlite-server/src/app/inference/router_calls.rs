@@ -128,7 +128,7 @@ pub(crate) fn calls_over(
     .map_err(RouterCallsError::Genai)?;
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
-    executors.extend(text_executors(state, seam, &assembled.completion)?);
+    executors.extend(text_executors(state, seam, &assembled.completion));
     executors.extend(passthrough(state)?);
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
@@ -150,9 +150,9 @@ fn assemble(
     unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
-    let found = executors.iter().find(|(name, _)| name == COMPLETION);
-    let text = found.map(|(_, entry)| Arc::clone(entry));
     let listed = attempt_executors(unwrapped, executors, &attempt_logging(state, seam)?);
+    let found = listed.iter().find(|(name, _)| name == COMPLETION);
+    let text = found.map(|(_, entry)| Arc::clone(entry));
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
         RouterGeneric::new(ports.generic.clone(), listed.clone())

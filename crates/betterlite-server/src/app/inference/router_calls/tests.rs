@@ -159,7 +159,7 @@ fn failing_upstream(body: &str) -> Serving {
     serve(reply("500 fixture", &JSON_HEADERS, body), Duration::ZERO).unwrap()
 }
 
-fn answering_upstream(body: &str) -> Serving {
+pub(super) fn answering_upstream(body: &str) -> Serving {
     serve(reply("200 fixture", &JSON_HEADERS, body), Duration::ZERO).unwrap()
 }
 
@@ -667,12 +667,7 @@ async fn plain_router_error_has_no_http_status() {
 
 #[tokio::test]
 async fn text_executors_names_and_rows() {
-    let upstream = answering_upstream(EMBEDDINGS);
-    let config = EMBED_CONFIG.replace("127.0.0.1:1", &upstream.address.to_string());
-    let state = installed(&config);
-    check_rows(&state).await;
-    let sent = upstream.finish().unwrap();
-    assert!(sent.head.contains("Bearer deployment-key"));
+    check_rows(EMBEDDINGS).await;
 }
 
 #[rstest]

@@ -3,31 +3,30 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::api::batch_create_route::text_of;
+use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, RouterStream};
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
-use futures_util::{StreamExt as _, stream};
 use opentelemetry::{Context, context::FutureExt as _};
 
-use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{
-    RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, SharedSource, StreamItem,
-    converted, routed,
-};
+use super::completion::completion_outcome;
+use super::failure::{class_failure, generic_failure};
+use super::{RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, converted, routed};
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked};
+use crate::routes::embeddings::routed::admit;
 use crate::state::ServerState;
-use crate::stream_chunks::{ChunkKind, StreamChunk};
 
 type Outcome = Result<MessagesOutcome, MessagesCallError>;
 
@@ -40,6 +39,7 @@ pub(crate) struct Intake {
 
 pub(super) struct Single {
     calls: Arc<RouterSingleCalls>,
+    state: Arc<ServerState>,
     scope: AttemptScope,
 }
 
@@ -95,7 +95,7 @@ pub(crate) async fn invoke(
 }
 
 fn parts(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     route: &'static str,
     calls: RouterCalls,
     scope: AttemptScope,
@@ -120,6 +120,7 @@ fn parts(
             agents: None,
             single: Some(Single {
                 calls: calls.single,
+                state: Arc::clone(state),
                 scope,
             }),
         })
@@ -146,17 +147,25 @@ impl Single {
                     Some(Json::Text(text)) => text,
                     Some(Json::List(values)) => serde_json::to_string(&values)
                         .map_err(|error| class_failure(&plain_error(&error.to_string())))?,
-                    _ => return Err(class_failure(&plain_error("a prompt is required"))),
+                    None | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Object(_)) => {
+                        return Err(class_failure(&plain_error("a prompt is required")));
+                    }
                 };
                 AsyncCall::TextCompletion(&prompt)
             }
-            EMBEDDING => AsyncCall::Embedding(args.shift_remove("input").unwrap_or(Json::Null)),
+            EMBEDDING => {
+                admit(&self.state, self.scope.caller.as_deref(), &model, &mut args)?;
+                AsyncCall::Embedding(args.shift_remove("input").unwrap_or(Json::Null))
+            }
             _ => return Err(class_failure(&plain_error("unsupported single call"))),
         };
         let result = Box::pin(self.calls.async_call(&model, call, args, &self.scope)).await;
         match result {
-            Ok(AsyncAnswer::Response(body)) => routed(GenericOutcome::Json(*body)),
-            Ok(AsyncAnswer::Stream(reader)) => streamed(reader),
+            Ok(answer) => completion_outcome(
+                answer,
+                &self.state.shared.http.tracker,
+                &self.state.redactor,
+            ),
             Err(error) => {
                 let mut failure = generic_failure(error);
                 if let MessagesCallError::Call(call) = &mut failure
@@ -170,37 +179,26 @@ impl Single {
     }
 }
 
-fn streamed(reader: Box<dyn RouterStream>) -> Outcome {
-    let hidden = converted(reader.hidden_params()).map_err(|error| class_failure(&error))?;
-    let items = stream::unfold(Some(reader), |pending| async move {
-        let mut current = pending?;
-        match current.next_chunk().await {
-            Ok(Some(Json::Object(body))) => Some((
-                Ok(StreamItem::Chunk(StreamChunk {
-                    body,
-                    kind: ChunkKind::ModelStream,
-                    hidden: RequestMap::new(),
-                })),
-                Some(current),
-            )),
-            Ok(None) => {
-                current.close().await;
-                None
-            }
-            Ok(Some(_)) => Some((
-                Err(stream_failure("expected a completion chunk".to_owned())),
-                None,
-            )),
-            Err(error) => Some((Err(stream_failure(error.to_string())), None)),
-        }
-    })
-    .boxed();
-    Ok(MessagesOutcome::Stream {
-        source: SharedSource {
-            items,
-            snapshot: None,
-            buffered: None,
-        },
-        hidden,
-    })
+// Bare handlers have only a static list, with no live router to run a selection or retry a refresh.
+pub(crate) async fn unrouted<'rows>(
+    rows: &'rows [ChatDeployment],
+    model: Option<&str>,
+    read_through: Option<&dyn ModelReadThrough>,
+    route: &'static str,
+) -> Result<&'rows ChatDeployment, ProxyModelNotFoundError> {
+    if let Some(row) = rows
+        .iter()
+        .find(|row| Some(row.model_group.as_str()) == model)
+    {
+        return Ok(row);
+    }
+    if let Some((name, port)) = model.filter(|v| !v.is_empty()).zip(read_through) {
+        let _refreshed = port.attempt_model(name).await;
+    }
+    let endpoint = route_endpoint(route).unwrap_or(route);
+    Err(ProxyModelNotFoundError::new(
+        endpoint,
+        model.unwrap_or("None"),
+        true,
+    ))
 }

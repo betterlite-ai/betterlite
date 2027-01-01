@@ -53,7 +53,6 @@ mod answer;
 mod blocked;
 mod bridge;
 mod cached;
-mod defaults;
 mod error;
 mod failed;
 mod options;
