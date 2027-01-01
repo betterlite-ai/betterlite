@@ -5,23 +5,25 @@ use rstest::rstest;
 
 use super::{MCPToolSearchSettings, MCPToolSearchSettingsError};
 
-fn from_text(text: &str) -> Result<MCPToolSearchSettings, MCPToolSearchSettingsError> {
-    let value: JsonValue = serde_json::from_str(text).unwrap();
-    MCPToolSearchSettings::from_json(value)
+fn stored(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap()
 }
 
 #[rstest]
 #[case::null("null")]
 #[case::empty("{}")]
 fn from_json_without_fields_takes_the_defaults(#[case] text: &str) {
-    assert_eq!(from_text(text).unwrap(), MCPToolSearchSettings::default());
+    assert_eq!(
+        MCPToolSearchSettings::from_json(stored(text)).unwrap(),
+        MCPToolSearchSettings::default()
+    );
 }
 
 #[test]
 fn from_json_reads_every_field() {
-    let settings = from_text(
+    let settings = MCPToolSearchSettings::from_json(stored(
         r#"{"embedding_model":"embed","top_k":100,"similarity_threshold":1.0,"core_tools":["search"]}"#,
-    )
+    ))
     .unwrap();
     let expected = MCPToolSearchSettings {
         embedding_model: Some(String::from("embed")),
@@ -37,7 +39,7 @@ fn from_json_reads_every_field() {
 #[case::above(r#"{"top_k":101}"#)]
 fn from_json_rejects_top_k_outside_one_to_a_hundred(#[case] text: &str) {
     assert!(matches!(
-        from_text(text),
+        MCPToolSearchSettings::from_json(stored(text)),
         Err(MCPToolSearchSettingsError::TopKOutOfRange)
     ));
 }
@@ -47,7 +49,7 @@ fn from_json_rejects_top_k_outside_one_to_a_hundred(#[case] text: &str) {
 #[case::above(r#"{"similarity_threshold":1.1}"#)]
 fn from_json_rejects_a_threshold_outside_zero_to_one(#[case] text: &str) {
     assert!(matches!(
-        from_text(text),
+        MCPToolSearchSettings::from_json(stored(text)),
         Err(MCPToolSearchSettingsError::SimilarityThresholdOutOfRange)
     ));
 }
@@ -57,7 +59,7 @@ fn from_json_rejects_a_threshold_outside_zero_to_one(#[case] text: &str) {
 #[case::top_k_text(r#"{"top_k":"many"}"#)]
 #[case::not_an_object(r#""settings""#)]
 fn from_json_keeps_the_cause_of_a_wrong_type(#[case] text: &str) {
-    let error = from_text(text).unwrap_err();
+    let error = MCPToolSearchSettings::from_json(stored(text)).unwrap_err();
     assert!(
         matches!(&error, MCPToolSearchSettingsError::Invalid(cause) if cause.is_data()),
         "{error:?}"
