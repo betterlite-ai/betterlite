@@ -14,9 +14,6 @@ use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router::model_group_usage::counters::UsageCounterCache;
 use betterlite_router::model_group_usage::metadata::GroupMetadata;
-use betterlite_router::model_group_usage::response_headers::{
-    ResponseHeadersRequest, set_response_headers,
-};
 use betterlite_router::router_core::headers::{Response, response_total_token_count};
 use betterlite_router::router_observations::RouterObservations;
 use betterlite_router::router_observations::counter::CounterSink;
@@ -24,6 +21,7 @@ use betterlite_router::router_observations::logged::{deployment_usage, model_inf
 use betterlite_router::router_observations::usage::{UsageIncrement, increment_deployment_usage};
 use betterlite_router::routing_state::metadata::{COUNTED_TOKENS_KEY, LITELLM_METADATA_CHANNEL};
 use betterlite_router_ports::proxy_router::deployment_info::deployment_model_info;
+use betterlite_router_ports::proxy_router::usage_headers::{self, StampError, UsagePorts};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
@@ -260,33 +258,21 @@ impl GroupUsage<'_> {
     }
 
     async fn stamp(&self, group: &str, args: &RequestMap, hidden: &mut RequestMap) {
-        let snapshot = self.router.catalog_snapshot();
-        let rows = self
-            .router
-            .catalog_queries(&snapshot, &self.router.indexes_snapshot())
-            .lookup
-            .get_model_list(Some(group), None);
-        let models = match rows {
-            Ok(models) => models,
-            Err(error) => {
-                tracing::debug!(%error, "could not read vector file model group");
-                return;
-            }
-        };
-        let request = ResponseHeadersRequest {
-            response: Response::Attributed(hidden.clone()),
-            model_group: Some(group),
-            request_kwargs: Some(args),
-            model_list: Some(&models),
+        let response = Response::Attributed(hidden.clone());
+        let ports = UsagePorts {
             metadata: self,
             cache: self,
             now: SystemTime::from(self.now),
         };
-        if let Ok(Response::Attributed(stamped)) = set_response_headers(request)
-            .await
-            .inspect_err(|error| tracing::debug!(%error, "could not read vector file usage"))
-        {
-            *hidden = stamped;
+        match usage_headers::stamp(self.router, Some(group), args, response, ports).await {
+            Ok(Response::Attributed(stamped)) => *hidden = stamped,
+            Ok(Response::Absent | Response::Object(_) | Response::Stream | Response::Opaque) => {}
+            Err(StampError::Lookup(error)) => {
+                tracing::debug!(%error, "could not read vector file model group");
+            }
+            Err(StampError::Usage(error)) => {
+                tracing::debug!(%error, "could not read vector file usage");
+            }
         }
     }
 }
