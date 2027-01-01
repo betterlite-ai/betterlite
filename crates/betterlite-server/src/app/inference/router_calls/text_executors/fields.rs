@@ -9,7 +9,7 @@ use betterlite_openai::text_completion_request::{
     CUSTOM_PROMPT_PARAMS, extra_body::EXTRA_BODY_PARAMS,
 };
 
-use super::{CREDENTIALS, EMBEDDING};
+use super::{CREDENTIALS, EMBEDDINGS};
 
 pub(super) fn provider_option(name: &str) -> bool {
     const EMBEDDING_OPTIONS: &str = "task_type truncate output_dimensionality title auto_truncate \
@@ -34,5 +34,5 @@ pub(super) fn excluded(key: &str, route: &str, callback_var: bool) -> bool {
     callback_var
         || key == TRUSTED_CALLBACK_VARS_FIELD
         || CONTROLS.split_whitespace().any(|name| name == key)
-        || (route == EMBEDDING && CREDENTIALS.split_whitespace().any(|name| name == key))
+        || (EMBEDDINGS.contains(&route) && CREDENTIALS.split_whitespace().any(|name| name == key))
 }
