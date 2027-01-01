@@ -37,6 +37,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinSet;
 use tracing::subscriber::{DefaultGuard, set_default};
 
 use super::call::{RerankCall, ReturnDocuments};
@@ -44,7 +45,8 @@ use super::dispatch::{
     Headers, OptionsRequest, Params, RerankOperations, SendRequest, provider_failure, value_failure,
 };
 use super::plan::{
-    CatalogIdentity, IdentityError, RerankException, RerankIdentity, RerankPlan, rerank,
+    CatalogIdentity, IdentityError, RerankException, RerankIdentity, RerankPlan, lookup_failure,
+    rerank,
 };
 use super::selection::{SelectedConfig, selected_config};
 
@@ -933,4 +935,30 @@ fn watsonx_without_credentials_raises_the_key_error() {
         "Error: Watsonx API key not set. Set WATSONX_API_KEY in environment variables or pass in as parameter - 'api_key='."
     );
     assert!(ops.sends().is_empty());
+}
+
+// tokio's JoinError carries the worker's panic text, and a timeout phrase in it still answers the 500
+#[test]
+fn a_panicked_lookup_job_is_a_server_fault_whatever_its_text() {
+    let runtime = Builder::new_current_thread()
+        .build()
+        .expect("the test runtime builds");
+    let mut jobs: JoinSet<()> = JoinSet::new();
+    let joined = runtime.block_on(async {
+        jobs.spawn(async { panic!("Request timed out") });
+        jobs.join_next().await
+    });
+    let Some(Err(source)) = joined else {
+        panic!("the lookup job panicked");
+    };
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the default redactor compiles");
+    let error = IdentityError::Interrupted { source };
+    let failure = lookup_failure(&redactor, &error, "rerank-v1", "cohere");
+    let ErrorClass::InternalServer(context) = failure.class else {
+        panic!("a panicked lookup job is an internal server error");
+    };
+    assert!(context.message.contains("Request timed out"));
+    assert_eq!(context.model.as_deref(), Some("rerank-v1"));
+    assert_eq!(context.provider.as_deref(), Some("cohere"));
+    assert_eq!(failure.message, context.message);
 }

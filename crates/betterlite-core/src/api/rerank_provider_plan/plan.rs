@@ -1,9 +1,9 @@
 use super::call::{GenericParams, RerankCall};
-use super::dispatch::{Headers, Params, RerankOperations, SendRequest, provider_failure};
+use super::dispatch::{Headers, Params, RerankOperations, SendRequest};
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
-use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{
@@ -36,7 +36,7 @@ pub enum IdentityError {
     #[error("the provider lookup never started")]
     Unstarted,
 }
-// get_llm_provider's BadRequestError(llm_provider="") is already a LiteLLM exception, so exception_type returns it before any phrase check
+// get_llm_provider's BadRequestError(llm_provider="") is already classified and a JoinError carries panic text, so neither meets exception_type's phrase checks
 #[must_use]
 pub fn lookup_failure(
     redactor: &Redactor,
@@ -44,23 +44,27 @@ pub fn lookup_failure(
     model: &str,
     provider: &str,
 ) -> RerankException {
-    let text = error.to_string();
+    let text = redactor.redact_string(&error.to_string());
     let class = match error {
-        IdentityError::Rejected(_) => {
-            ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(
-                redactor.redact_string(&text),
-                Some(model.to_owned()),
-                "",
-            )))
-        }
+        IdentityError::Rejected(_) => ErrorClass::BadRequest(Box::new(
+            ResponseDetails::for_provider(text.clone(), Some(model.to_owned()), ""),
+        )),
         IdentityError::Interrupted { .. } | IdentityError::Unstarted => {
-            let failure = provider_failure(500, &text, model, provider, "InternalServerError");
-            dispatch(&DispatchInput::Raw(Box::new(failure)), redactor)
+            ErrorClass::InternalServer(Box::new(ErrorContext {
+                message: text.clone(),
+                model: Some(model.to_owned()),
+                provider: Some(provider.to_owned()),
+                max_retries: None,
+                num_retries: None,
+                body_type: None,
+                body_param: None,
+                body_code: None,
+            }))
         }
     };
     RerankException {
         class,
-        message: redactor.redact_string(&text),
+        message: text,
     }
 }
 pub trait RerankIdentity {
