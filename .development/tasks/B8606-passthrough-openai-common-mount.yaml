@@ -13,6 +13,12 @@ description: >-
   Oracle cases. Take over B3619's 15 cases and the seven HTTP cases of B3628 (the openai-route and nvidia ones) at their paths; do not move or rename the files. Add two cases of your own under tools/oracle/cases/server/pass-through-openai/: `GET /openai/v1/models` with no Authorization header (the auth error through the booted proxy), and `GET /openai_passthrough/v1/models` with the master key and OPENAI_API_KEY unset in the case environment (a plain GET on a path that also serves WebSockets still reaches the HTTP route and answers LiteLLM's 500 with the missing key message).
 scope:
   paths:
+    - "crates/betterlite-server/src/utility_routes/token_count.rs"
+    - "crates/betterlite-server/src/routes/realtime/production.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls.rs"
+    - "crates/betterlite-server/src/api/vector_store_routes/routing.rs"
+    - "crates/betterlite-server/src/api/realtime_secret_routes.rs"
+    - "crates/betterlite-server/src/api/realtime_secret_routes/flow.rs"
     - "crates/betterlite-server/src/routes.rs"
     - "crates/betterlite-server/src/auth/route_match.rs"
     - "crates/betterlite-server/src/app/pass_through.rs"
