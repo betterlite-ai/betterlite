@@ -143,8 +143,11 @@ pub(crate) struct Backend<Auth>(pub(super) Auth);
 impl<Auth: AppAuth> AppAuth for Backend<Auth> {
     type Failure = Auth::Failure;
 
-    async fn resolve(&self, params: &AgentParams) -> Result<Option<HeaderPairs>, Self::Failure> {
-        let headers = self.0.resolve(params).await?;
+    async fn resolve(
+        &self,
+        litellm_params: &AgentParams,
+    ) -> Result<Option<HeaderPairs>, Self::Failure> {
+        let headers = self.0.resolve(litellm_params).await?;
         finished_step();
         Ok(headers)
     }
@@ -155,10 +158,10 @@ impl<Auth: HopAuth> HopAuth for Backend<Auth> {
 
     async fn resolve(
         &self,
-        params: &AgentParams,
-        provider: Option<&str>,
+        litellm_params: &AgentParams,
+        custom_llm_provider: Option<&str>,
     ) -> Result<Option<HeaderPairs>, Self::Failure> {
-        let headers = self.0.resolve(params, provider).await?;
+        let headers = self.0.resolve(litellm_params, custom_llm_provider).await?;
         finished_step();
         Ok(headers)
     }
