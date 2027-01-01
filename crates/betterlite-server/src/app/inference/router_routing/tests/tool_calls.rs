@@ -48,8 +48,6 @@ fn config_for(upstream: SocketAddr) -> Config {
     .unwrap()
 }
 
-// Interactions wraps content in user messages. Replay a Responses tool result against
-// the same caller view the real chat adapter wrote when it handled the create.
 struct RecordingAdapter {
     caller: AuthContext,
     recovered: Vec<String>,
