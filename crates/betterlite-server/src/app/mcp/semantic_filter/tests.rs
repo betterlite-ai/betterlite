@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, Weak};
@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
@@ -27,19 +28,20 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{RoleServer, ServerHandler};
 use serde::Deserialize;
-use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use super::{GatewayFilterRuntime, start};
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_calls::tests::{installed, state_from};
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::mcp::llm_tools::McpLlmTools;
 use crate::app::mcp::state::McpState;
+use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const CONTEXT_ERROR: &str = r#"{"error":{"message":"This model's maximum context length is 8192 tokens, however you requested 9000 tokens. Please reduce your prompt.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}"#;
+const ALPHA_REFERENCE: &str =
+    r#"{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"}"#;
 const SERVER_ERROR: &str = r#"{"error":{"message":"embedding backend unavailable","type":"server_error","param":null,"code":null}}"#;
 
 #[derive(Deserialize)]
@@ -87,17 +89,23 @@ fn routes(upstream: &Arc<Upstream>) -> Router {
     let record = Arc::clone(upstream);
     let embeddings = post(move |Json(body): Json<SentBody>| async move {
         assert_eq!(body.model, "text-embedding-3-small");
-        let data: Vec<JsonValue> = (0_usize..body.input.len())
-            .map(|index| json!({"object":"embedding","index":index,"embedding":[1.0_f64, 0.5_f64]}))
+        let data: Vec<String> = (0_usize..body.input.len())
+            .map(|index| {
+                format!(r#"{{"object":"embedding","index":{index},"embedding":[1.0,0.5]}}"#)
+            })
             .collect();
         record.inputs.lock().unwrap().push(body.input);
-        let answer: JsonValue = if record.status == StatusCode::OK {
-            json!({"object":"list","model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1},"data":data})
+        let text = if record.status == StatusCode::OK {
+            format!(
+                r#"{{"object":"list","model":"text-embedding-3-small","usage":{{"prompt_tokens":1,"total_tokens":1}},"data":[{}]}}"#,
+                data.join(",")
+            )
         } else if record.status == StatusCode::BAD_REQUEST {
-            serde_json::from_str(CONTEXT_ERROR).unwrap()
+            CONTEXT_ERROR.to_owned()
         } else {
-            serde_json::from_str(SERVER_ERROR).unwrap()
+            SERVER_ERROR.to_owned()
         };
+        let answer: JsonValue = serde_json::from_str(&text).unwrap();
         (record.status, Json(answer))
     });
     Router::new()
@@ -109,6 +117,19 @@ fn config(address: SocketAddr) -> String {
     format!(
         "model_list:\n  - model_name: filter-embed\n    model_info:\n      id: filter-embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{address}/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n"
     )
+}
+
+fn state_from(source: &str) -> Arc<ServerState> {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    state_for(&loader.load(source).unwrap())
+}
+
+fn installed(source: &str) -> Arc<ServerState> {
+    let state = state_from(source);
+    assert!(install_router(&state, false));
+    state
 }
 
 async fn register(state: &ServerState, address: SocketAddr) {
@@ -244,8 +265,7 @@ async fn a_runtime_whose_server_is_gone_answers_failures() {
     };
     let settings = filter_config().resolve();
     let built = runtime.build_index(&settings).await;
-    let reference =
-        json!({"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"});
+    let reference: JsonValue = serde_json::from_str(ALPHA_REFERENCE).unwrap();
     let expanded = runtime.expand_mcp_tools(&[reference], &admin()).await;
     let served = runtime.served_mcp_names(names(&["alpha"])).await;
     let routerless = GatewayFilterRuntime {
@@ -287,7 +307,10 @@ async fn context_window_at_build_keeps_the_hook_and_blocks_filtering() {
     ask_for_a_build(&state).await;
     start(&state).await;
     let hook = state.shared.semantic_filter.current().unwrap();
-    let tools = [json!({"type":"function","name":"alpha-forecast","description":"Future weather"})];
+    let tools: [JsonValue; 1] = [serde_json::from_str(
+        r#"{"type":"function","name":"alpha-forecast","description":"Future weather"}"#,
+    )
+    .unwrap()];
     let answer = hook
         .index
         .filter_tool_names("Will it be sunny?", &tools)
@@ -344,8 +367,7 @@ async fn build_reads_a_router_installed_after_start() {
 async fn expand_answers_the_reference_servers_tools() {
     let (state, _upstream, mut tasks) = gateway(StatusCode::OK, installed).await;
     start(&state).await;
-    let reference =
-        json!({"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"});
+    let reference: JsonValue = serde_json::from_str(ALPHA_REFERENCE).unwrap();
     let tools = expanded(&state, reference).await;
     tasks.shutdown().await;
     assert_eq!(
@@ -369,7 +391,10 @@ async fn expand_answers_the_reference_servers_tools() {
 async fn expand_keeps_the_references_allowed_tools() {
     let (state, _upstream, mut tasks) = gateway(StatusCode::OK, installed).await;
     start(&state).await;
-    let reference = json!({"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","allowed_tools":["forecast"]});
+    let reference: JsonValue = serde_json::from_str(
+        r#"{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","allowed_tools":["forecast"]}"#,
+    )
+    .unwrap();
     let tools = expanded(&state, reference).await;
     tasks.shutdown().await;
     assert_eq!(tool_names(&tools), names(&["alpha-forecast"]));
@@ -379,8 +404,10 @@ async fn expand_keeps_the_references_allowed_tools() {
 async fn expand_answers_nothing_without_a_gateway_reference() {
     let (state, _upstream, mut tasks) = gateway(StatusCode::OK, installed).await;
     start(&state).await;
-    let foreign =
-        json!({"type":"mcp","server_label":"alpha","server_url":"https://elsewhere.example/sse"});
+    let foreign: JsonValue = serde_json::from_str(
+        r#"{"type":"mcp","server_label":"alpha","server_url":"https://elsewhere.example/sse"}"#,
+    )
+    .unwrap();
     let tools = expanded(&state, foreign).await;
     tasks.shutdown().await;
     assert!(tools.is_empty());
@@ -391,7 +418,7 @@ async fn expand_refuses_a_tool_that_does_not_decode() {
     let (state, _upstream, mut tasks) = gateway(StatusCode::OK, installed).await;
     start(&state).await;
     let cell = &state.shared.semantic_filter.runtime;
-    let broken = json!({"type":"mcp","server_url":42_i64});
+    let broken: JsonValue = serde_json::from_str(r#"{"type":"mcp","server_url":42}"#).unwrap();
     let answer = cell.expand_mcp_tools(&[broken], &admin()).await;
     tasks.shutdown().await;
     assert!(matches!(answer, Err(SemanticFilterError::Failed(_))));

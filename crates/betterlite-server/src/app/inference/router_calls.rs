@@ -20,7 +20,7 @@ pub(crate) mod responses_read_executors;
 pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
-pub(crate) mod tests;
+mod tests;
 pub(crate) mod text_executors;
 pub(crate) mod upload_handoff;
 mod vector;
@@ -76,8 +76,6 @@ use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
 use crate::state::ServerState;
-
-const BLOCKING_EMBEDDING: &str = "embedding";
 
 type Executor = Arc<dyn GenericCallExecutor>;
 pub(crate) type CallExecutors = Vec<(String, Executor)>;
@@ -141,11 +139,6 @@ pub(crate) fn calls_over(
     executors.extend(vector_store_executors(state)?);
     executors.extend(vector_file_executors(state)?);
     executors.extend(responses_read_executors(state, seam)?);
-    // Router.embedding, which the semantic tool filter's blocking encoder calls, runs the provider call the semantic cache runs
-    executors.push((
-        String::from(BLOCKING_EMBEDDING),
-        cache_executor(state, seam).0,
-    ));
     assemble(state, seam, assembled, executors, sdk_call)
 }
 

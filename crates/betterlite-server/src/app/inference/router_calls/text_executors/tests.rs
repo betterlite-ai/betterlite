@@ -12,7 +12,9 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_semantic::{EmbedError, Embedder as _};
 use rstest::rstest;
 
-use super::{EMBEDDING, Intake, intake_fields, parameters, text_executors};
+use super::{
+    BLOCKING_EMBEDDING, EMBEDDING, INVALID_ROW, Intake, intake_fields, parameters, text_executors,
+};
 
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::embedder::router_embedder;
@@ -36,9 +38,12 @@ const INTAKE: &str = r#"{"model":"embed","input":"hi","api_key":"provider-key","
 #[rstest]
 #[case::direct(false)]
 #[case::routed(true)]
-fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool) {
+fn embedding_secrets_stay_out_of_provider_and_cache_fields(
+    #[case] routed: bool,
+    #[values(EMBEDDING, BLOCKING_EMBEDDING)] call_type: &str,
+) {
     let mut request = GenericRequest {
-        call_type: EMBEDDING.to_owned(),
+        call_type: call_type.to_owned(),
         args: serde_json::from_str(INTAKE).unwrap(),
         logging: None,
         caller: None,
@@ -54,7 +59,7 @@ fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool)
         id: "call".to_owned(),
         logging: logging(0.0).state,
     };
-    let snapshot = intake_fields(&intake.data, EMBEDDING);
+    let snapshot = intake_fields(&intake.data, call_type);
     let (fields, data) = parameters(&request, Some(&intake)).unwrap();
     let callbacks = &intake.data["litellm_trusted_callback_vars"];
     assert_eq!(callbacks["langfuse_secret_key"], "team-secret");
@@ -124,7 +129,7 @@ pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) 
     let completion = completion_parts(&state).unwrap().completion;
     let registered = text_executors(&state, &seam, &completion);
     let names: Vec<_> = registered.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["atext_completion", "aembedding"]);
+    assert_eq!(names, ["atext_completion", "aembedding", "embedding"]);
     let request = GenericRequest {
         call_type: String::from("aembedding"),
         args: serde_json::from_str(r#"{"model":"openai/text-embedding-3-small","input":["first","second"],"api_key":"forwarded-key","dimensions":256,"model_info":{"id":"embed-one"}}"#).unwrap(),
@@ -150,6 +155,39 @@ pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) 
     assert!(sent.head.contains("Bearer forwarded-key"));
     assert!(sent.body.contains(r#""dimensions":256"#));
     assert!(!sent.body.contains("forwarded-key"));
+}
+
+// Router.embedding runs the same provider call, so a row that fails to decode answers the same 500
+#[rstest]
+#[case::aembedding(EMBEDDING)]
+#[case::embedding(BLOCKING_EMBEDDING)]
+#[tokio::test]
+async fn an_undecodable_embedding_row_is_a_500(#[case] call_type: &str) {
+    let config = EMBED_CONFIG.replace(
+        "text-embedding-3-small\n",
+        "text-embedding-3-small\n      timeout: private-value\n",
+    );
+    let state = installed(&config);
+    let seam = proxy_seam(&state).unwrap();
+    let completion = completion_parts(&state).unwrap().completion;
+    let registered = text_executors(&state, &seam, &completion);
+    let (_name, executor) = registered
+        .iter()
+        .find(|(name, _)| name == call_type)
+        .unwrap();
+    let args =
+        r#"{"model":"openai/text-embedding-3-small","input":"hi","model_info":{"id":"embed-one"}}"#;
+    let request = GenericRequest {
+        call_type: call_type.to_owned(),
+        args: serde_json::from_str(args).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let Err(GenericError::Failed(error)) = executor.call(request).await else {
+        panic!("an undecodable row reached the provider");
+    };
+    assert_eq!(class_status(&error.cause.class()), Some(500));
+    assert!(error.to_string().contains(INVALID_ROW), "{error}");
 }
 
 #[tokio::test]

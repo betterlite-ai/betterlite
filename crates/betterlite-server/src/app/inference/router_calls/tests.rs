@@ -94,7 +94,7 @@ fn environment() -> BTreeMap<String, String> {
     ])
 }
 
-pub(crate) fn state_from(source: &str) -> Arc<ServerState> {
+fn state_from(source: &str) -> Arc<ServerState> {
     let variables = environment();
     let config = ConfigLoader {
         lookup: variables.clone(),
@@ -112,7 +112,7 @@ pub(crate) fn state_from(source: &str) -> Arc<ServerState> {
     Arc::new(server)
 }
 
-pub(crate) fn installed(source: &str) -> Arc<ServerState> {
+pub(super) fn installed(source: &str) -> Arc<ServerState> {
     let state = state_from(source);
     assert!(install_router(&state, false));
     state

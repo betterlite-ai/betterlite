@@ -17,9 +17,9 @@ use serde::Deserialize;
 
 use super::{EncoderCall, RouterEncoder, router_failure};
 use crate::app::inference::router_calls::tests::{installed, sdk_call};
+use crate::app::inference::router_calls::text_executors::text_executors;
 use crate::app::inference::router_calls::{
-    CallExecutors, RouterCalls, assemble, cache_executor, completion_parts, proxy_seam,
-    router_calls,
+    RouterCalls, assemble, completion_parts, proxy_seam, router_calls,
 };
 use crate::state::ServerState;
 
@@ -32,11 +32,12 @@ const FAILURE: &str =
 struct SentBody {
     model: String,
     input: Vec<String>,
+    dimensions: u32,
 }
 
 fn config(address: SocketAddr) -> String {
     format!(
-        "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{address}/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n"
+        "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{address}/v1\n      api_key: deployment-key\n      dimensions: 512\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n"
     )
 }
 
@@ -44,16 +45,17 @@ fn upstream(status: &str, body: &str) -> Serving<Vec<Request>> {
     serve_each(vec![reply(status, &JSON_HEADERS, body)]).unwrap()
 }
 
-// the production calls, whose blocking embedding executor this task registers
+// the production calls, where the shared text executor serves both embedding call types
 fn production(state: &Arc<ServerState>) -> RouterCalls {
     router_calls(state).unwrap()
 }
 
-// calls with one embedding executor under the given call type, over the provider call the cache uses; B10419 owns the production aembedding one
+// calls with only the production executor registered under the given call type
 fn only(state: &Arc<ServerState>, call_type: &str) -> RouterCalls {
     let seam = proxy_seam(state).unwrap();
-    let executors: CallExecutors = vec![(String::from(call_type), cache_executor(state, &seam))];
     let parts = completion_parts(state).unwrap();
+    let mut executors = text_executors(state, &seam, &parts.completion);
+    executors.retain(|(name, _)| name == call_type);
     assemble(state, &seam, parts, executors, sdk_call(state)).unwrap()
 }
 
@@ -69,14 +71,17 @@ fn sent(served: Serving<Vec<Request>>) -> SentBody {
     serde_json::from_str(&request.body).unwrap()
 }
 
+#[rstest]
+#[case::embedding(EncoderCall::Embedding)]
+#[case::aembedding(EncoderCall::Aembedding)]
 #[tokio::test]
-async fn encoder_embedding_sends_the_list_through_the_blocking_call() {
+async fn encoder_sends_the_list_with_the_deployment_dimensions(#[case] call: EncoderCall) {
     let served = upstream("200 OK", EMBEDDINGS);
     let state = installed(&config(served.address));
     let calls = production(&state);
     let encoder = RouterEncoder {
         single: Arc::downgrade(&calls.single),
-        call: EncoderCall::Embedding,
+        call,
     };
     let vectors = encoder.embedder("embed").embed(&texts()).await.unwrap();
     assert_eq!(
@@ -86,25 +91,7 @@ async fn encoder_embedding_sends_the_list_through_the_blocking_call() {
     let body = sent(served);
     assert_eq!(body.model, "text-embedding-3-small");
     assert_eq!(body.input, texts());
-}
-
-#[tokio::test]
-async fn encoder_aembedding_sends_the_list_through_the_async_call() {
-    let served = upstream("200 OK", EMBEDDINGS);
-    let state = installed(&config(served.address));
-    let calls = only(&state, "aembedding");
-    let encoder = RouterEncoder {
-        single: Arc::downgrade(&calls.single),
-        call: EncoderCall::Aembedding,
-    };
-    let vectors = encoder.embedder("embed").embed(&texts()).await.unwrap();
-    assert_eq!(
-        vectors,
-        vec![vec![0.5_f64, 1.0_f64], vec![2.0_f64, -1.5_f64]]
-    );
-    let body = sent(served);
-    assert_eq!(body.model, "text-embedding-3-small");
-    assert_eq!(body.input, texts());
+    assert_eq!(body.dimensions, 512_u32);
 }
 
 #[tokio::test]
@@ -140,16 +127,13 @@ async fn encoder_embedding_never_reaches_the_async_executor() {
 
 // the encoder raises the router's exception, so a provider 500 keeps its status on both legs, unlike router_embedder's catch
 #[rstest]
-#[case::embedding(EncoderCall::Embedding, "embedding")]
-#[case::aembedding(EncoderCall::Aembedding, "aembedding")]
+#[case::embedding(EncoderCall::Embedding)]
+#[case::aembedding(EncoderCall::Aembedding)]
 #[tokio::test]
-async fn encoder_keeps_a_provider_500_as_an_http_error(
-    #[case] call: EncoderCall,
-    #[case] call_type: &str,
-) {
+async fn encoder_keeps_a_provider_500_as_an_http_error(#[case] call: EncoderCall) {
     let served = upstream("500 Internal Server Error", FAILURE);
     let state = installed(&config(served.address));
-    let calls = only(&state, call_type);
+    let calls = production(&state);
     let encoder = RouterEncoder {
         single: Arc::downgrade(&calls.single),
         call,
@@ -161,6 +145,7 @@ async fn encoder_keeps_a_provider_500_as_an_http_error(
     assert_eq!(status_code, 500_u16);
     let body = sent(served);
     assert_eq!(body.input, texts());
+    assert_eq!(body.dimensions, 512_u32);
 }
 
 #[tokio::test]
