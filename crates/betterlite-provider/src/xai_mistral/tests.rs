@@ -362,11 +362,6 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
         }),
     });
     assert_eq!(provider.failure(&error).code, "429");
-    check_audio_reply(&provider, model, speech).await;
-    check_audio_request(server, model, path, speech).await;
-}
-
-async fn check_audio_reply(provider: &Audio<'_>, model: &str, speech: bool) {
     if speech {
         let options = SpeechOptions {
             response_format: None,
@@ -404,9 +399,6 @@ async fn check_audio_reply(provider: &Audio<'_>, model: &str, speech: bool) {
         assert_eq!(answer.response.text.as_deref(), Some("hello"));
         assert!(answer.response.extra.get("usage").unwrap().is_null());
     }
-}
-
-async fn check_audio_request(server: Serving, model: &str, path: &str, speech: bool) {
     let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer audio-key"));
     assert!(sent.line.starts_with(&format!("POST {path} ")));
