@@ -198,7 +198,7 @@ pub(super) async fn edit(
 ) -> Result<(ImageEditResult, ImageMetadata), ImageRouteFailure> {
     let setup = &calls.generation;
     let (entry, azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
-    let call = edit_call(deployment, prompt, &files, options, entry)?;
+    let mut call = edit_call(deployment, prompt, &files, options, entry)?;
     let snapshot = calls.executor.model_cost.load();
     let context = setup.context(&snapshot.catalog);
     let catalog = EditCatalog {
@@ -217,8 +217,12 @@ pub(super) async fn edit(
     };
     let redactor = &calls.executor.redactor;
     let model = &deployment.litellm_model;
-    // a direct edit hands image_edit the request's own object; a routed attempt updates one of its own
+    // the request's object and its litellm_call_id reach image_edit as the router's kwargs carry them
     let state = if let Some(handle) = &client.logging {
+        let held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = Json::Text(held.litellm_call_id.clone());
+        call.kwargs.insert(String::from("litellm_call_id"), id);
+        drop(held);
         Arc::clone(&handle.state)
     } else {
         let own = logging_state(redactor, "aimage_edit", model, "", &call.kwargs)

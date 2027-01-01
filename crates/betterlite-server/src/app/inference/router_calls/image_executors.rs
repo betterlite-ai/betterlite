@@ -151,7 +151,7 @@ impl ImageExecutor {
         let files = self.edit_files(request)?;
         let provider = direct.unwrap_or(&self.provider);
         let mut client = RecordingClient::from(provider.calls.as_ref());
-        client.logging = direct_logging.cloned();
+        client.logging.clone_from(&request.logging);
         let record = Arc::clone(&client.record);
         let start = self.clock.now();
         let call = provider.send(&deployment, &request.args, files.as_deref(), client);
