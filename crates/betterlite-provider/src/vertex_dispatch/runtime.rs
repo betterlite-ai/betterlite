@@ -12,6 +12,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Extra;
+use betterlite_models::model_capability_predicates::CapabilityRequest;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
     VertexChatRequest, VertexEntry, VertexRejection,
@@ -27,7 +29,9 @@ use betterlite_vertex::model_policy::capabilities::{
 };
 
 use crate::adapters::vertex_agent_stream::transport::StreamTransport;
+use crate::anthropic_dispatch::gateway::runtime::LiveCostMap;
 use crate::vertex_partner_dispatch::ProductionHandlers;
+use crate::vertex_partner_dispatch::claude::request::Runtime;
 
 use super::convert;
 use super::error::warn_rejection;
@@ -35,8 +39,8 @@ use super::execution::LegacyState;
 use super::{execution, gemini, live_reads, partner, route};
 
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
-pub struct CatalogLookup {
-    pub catalog: Arc<ModelCatalog>,
+pub struct CatalogLookup<Source = ModelCatalog> {
+    pub catalog: Arc<Source>,
 }
 
 impl ModelCapabilityLookup for CatalogLookup {
@@ -62,10 +66,39 @@ impl ModelCapabilityLookup for CatalogLookup {
     }
 }
 
+// One call's snapshot beside the alias-expanded map derived from it
+pub struct LiveLookup {
+    pub snapshot: Arc<CatalogSnapshot>,
+    pub cost: Arc<LiveCostMap>,
+}
+
+impl LiveLookup {
+    pub(super) fn load<Fetch>(runtime: &VertexChatRuntime<Fetch>) -> Self {
+        let snapshot = runtime.capabilities.catalog.load();
+        let cost = runtime.partner.catalogs.model_cost(&snapshot);
+        Self { snapshot, cost }
+    }
+}
+
+// supports_system_messages and supports_response_schema over one call's snapshot, through B2221's _supports_factory port
+impl ModelCapabilityLookup for LiveLookup {
+    fn supports(
+        &self,
+        kind: CapabilityKind,
+        model: &str,
+        provider: &str,
+    ) -> Result<bool, CapabilityLookupError> {
+        let request = CapabilityRequest {
+            model,
+            custom_llm_provider: Some(provider),
+        };
+        Ok(Runtime::new(&self.snapshot, &self.cost).supports(&request, kind))
+    }
+}
+
 // Everything the vertex_ai chat composition reaches, built once at startup beside the credential state.
 pub struct VertexChatRuntime<Fetch> {
-    pub catalog: Arc<ModelCatalog>,
-    pub capabilities: CatalogLookup,
+    pub capabilities: CatalogLookup<CatalogStore>,
     pub llm: VertexLlm,
     pub clients: Clients,
     pub transport: ProxiedClient,

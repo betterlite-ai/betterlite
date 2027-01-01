@@ -1,0 +1,50 @@
+task: B10328
+deviations:
+  - what: >-
+      With message logging off, Arize, Phoenix and Weave omit user and export numbers, booleans
+      and null from model_parameters and optional_params, plus string tool_choice, reasoning_effort,
+      service_tier and only the string type within response_format.
+    why: >-
+      LiteLLM serializes the full invocation parameters, exposing instructions, prediction.content,
+      rerank queries and documents, tool definitions and response schemas.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/arize/_utils.py#L553-L561
+  - what: >-
+      With message logging off, Arize, Phoenix and Weave omit user.id and llm.user when the
+      request supplies a user. The API key owner remains in metadata.
+    why: >-
+      The request user may contain private text. Hiding it must preserve LiteLLM's decision
+      to skip the API key owner fallback so the span cannot be attributed to a different person.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/arize/_utils.py#L864-L873
+  - what: >-
+      With message logging off, Arize, Phoenix and Weave export only selected scalar metadata
+      for IDs, API key hashes, model group, deployment, api_base, token counts, timing, cache hits and status.
+      MCP calls retain their tool identifier in the separate tool.name attribute.
+    why: >-
+      LiteLLM serializes all metadata, exposing mcp_tool_call_metadata arguments and results,
+      prompt_management_metadata.prompt_variables, vector_store_request_metadata queries and
+      results, and arbitrary caller content.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/arize/_utils.py#L495-L497
+  - what: >-
+      When a Langfuse OTel event is redacted, betterlite removes model_parameters.instructions
+      before the shared Arize writer sets llm.invocation_parameters.
+    why: >-
+      The shared writer serializes the parameters even when the instructions contain the prompt.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/arize/_utils.py#L553-L561
+  - what: >-
+      When a Langfuse OTel event is redacted, betterlite removes mcp_tool_call_metadata.arguments
+      before the shared Arize writer serializes metadata.
+    why: >-
+      LiteLLM skips the dedicated MCP input attribute but the metadata can still contain the tool input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/arize/_utils.py#L495-L497
+  - what: >-
+      With message logging off, Arize, Phoenix and Weave receive only id, object, created, model,
+      usage counts and cost, and system_fingerprint from the reply. Usage retains numeric and null
+      counters including per-modality and cache duration breakdowns. Choices retain index and
+      finish_reason. Responses API output items retain type, id and status.
+    why: >-
+      LiteLLM exports the entire reply to Weave. It can expose echoed instructions, logprobs,
+      reasoning and summaries, images, refusals, custom tool inputs, provider_specific_fields
+      including reasoningContentBlocks and citationsContent, and content from image_generation_call,
+      code_interpreter_call, mcp_call, web_search_call and file_search_call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/weave/weave_otel.py#L98-L106
+kept_bugs: []

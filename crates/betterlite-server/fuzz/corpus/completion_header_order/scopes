@@ -1,0 +1,1 @@
+{"prompt":"hi","provider_specific_header":[{"custom_llm_provider":"mistral","extra_headers":{"X-Scope":"a","x-scope":"b"}},{"custom_llm_provider":"openai","extra_headers":{"x-scope":"first","X-Scope":"second"}}]}

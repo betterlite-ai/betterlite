@@ -4,8 +4,8 @@ use super::take_router;
 use crate::app::mcp::oauth_flows::tests::Refuse;
 use crate::app::mcp::state::McpState;
 use crate::auth::failures::stage_failure_response;
-use crate::routes::tests::{empty_config, state_for, state_over};
-use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
+use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
+use crate::shared_ports::tests::support::refused_port;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
 use crate::state::jwt_provisioning::build::build;
@@ -32,7 +32,7 @@ use betterlite_auth::source_auth::source_identity;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::deadline::{DbLookupDeadlineExceeded, DbLookupError};
-use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::database_refresh::handle::PoolHandle as _;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
@@ -196,7 +196,7 @@ enum TeamCase {
 fn configure_exchange(config: &mut Config, jwks_url: String, teams: TeamCase) {
     let sections = &mut config.sections;
     sections.auth_backend_dispatch.enable_jwt_auth.0 = true;
-    // The configuration enables database-backed dispatch. state_over supplies the actual pool.
+    // The configuration enables database-backed dispatch. The exchange fixture supplies the seeded pool.
     sections.database_urls.config_url = Some(SecretString::from("postgresql://localhost:1/test"));
     sections.jwt_verification.audience = Some("litellm-proxy".to_owned());
     sections.jwt_keys.public_key_url = Some(jwks_url);
@@ -219,7 +219,7 @@ fn configure_exchange(config: &mut Config, jwks_url: String, teams: TeamCase) {
 }
 
 fn exchange_app(
-    db: &AgentDatabase,
+    db: &CatalogDatabase,
     jwks_url: String,
     teams: TeamCase,
 ) -> (Arc<ServerState>, Router, String) {
@@ -227,8 +227,7 @@ fn exchange_app(
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     config.general_settings.cipher.signing_key = Some(SecretString::from("signing"));
     configure_exchange(&mut config, jwks_url, teams);
-    let stores = RoutedStores::writer_only(Arc::new(db.store()));
-    let state = state_over(&config, Some(stores));
+    let state = db.state(&config);
     assert!(!state.shared.proxy_logging.premium_user());
     let area = McpState::shared(&state);
     assert!(area.oauth.token_exchange_available);
@@ -308,7 +307,7 @@ impl TeamStore for AliasTimeout {
 
 #[tokio::test]
 async fn cached_alias_keeps_the_required_team_id_timeout() {
-    let db = AgentDatabase::start().await;
+    let db = CatalogDatabase::open(2).await;
     let jwks = signing_keys();
     let url = format!("http://{}/jwks", jwks.address);
     let (state, router, id) = exchange_app(&db, url, TeamCase::Standard);
@@ -347,8 +346,8 @@ async fn cached_alias_keeps_the_required_team_id_timeout() {
 
 #[tokio::test]
 async fn signed_jwt_exchanges_select_the_requested_teams_behind_a_trusted_ingress() {
-    let db = AgentDatabase::start().await;
-    db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,models) VALUES ('red','Red','{}'),('blue','Blue','{}'),('other','Other','{}');
+    let db = CatalogDatabase::open(2).await;
+    db.execute(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,models) VALUES ('red','Red','{}'),('blue','Blue','{}'),('other','Other','{}');
         INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('user-1','internal_user','{red,blue}')"#).await;
     let jwks = signing_keys();
     let (state, router, id) = exchange_app(
@@ -397,7 +396,7 @@ async fn assert_refusal(response: Response, expected: &str) {
 
 #[tokio::test]
 async fn jwks_outage_is_a_sanitized_temporary_failure() {
-    let db = AgentDatabase::start().await;
+    let db = CatalogDatabase::open(2).await;
     let refused = refused_port();
     let (state, router, id) = exchange_app(
         &db,
@@ -481,8 +480,8 @@ async fn introspection_keeps_the_no_database_exception(#[case] custom: bool) {
 
 #[tokio::test]
 async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
-    let db = AgentDatabase::start().await;
-    db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,models) VALUES
+    let db = CatalogDatabase::open(2).await;
+    db.execute(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,models) VALUES
         ('red',chr(195)||chr(169),'{}'),('other',chr(233),'{}');
         INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('user-1','internal_user','{red}')"#).await;
     let jwks = signing_keys();
@@ -497,7 +496,7 @@ async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
     assert_eq!(issued_team(allowed).await, "red");
     let denied = exchange(&router, &id, "other", resource).await;
     assert_refusal(denied, "invalid_request").await;
-    db.store().pool.unwrap().close();
+    db.pool.close();
     let outage = exchange(&router, &id, "unseen", resource).await;
     assert_eq!(outage.status(), StatusCode::SERVICE_UNAVAILABLE);
     let bytes = to_bytes(outage.into_body(), 8192).await.unwrap();
@@ -512,22 +511,21 @@ async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
 
 #[tokio::test]
 async fn skipped_claim_team_outage_does_not_replace_an_unknown_organization_alias() {
-    let db = AgentDatabase::start().await;
-    db.run(
+    let db = CatalogDatabase::open(2).await;
+    db.execute(
         r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('user-1','internal_user')"#,
     )
     .await;
     let jwks = signing_keys();
     let url = format!("http://{}/jwks", jwks.address);
     let (state, router, id) = exchange_app(&db, url, TeamCase::Fallback);
-    let offline = AgentDatabase::start().await;
-    let stores = RoutedStores::writer_only(Arc::new(offline.store()));
-    let source = state_over(&empty_config(), Some(stores));
+    let offline = CatalogDatabase::open(2).await;
+    let source = offline.state(&empty_config());
     let mut live = build(&state).unwrap();
     live.teams = build(&source).unwrap().teams;
     // Keep organization lookup online while the claim's team database is unavailable.
     let team = state.jwt_team_authorization.compose(&state, &live);
-    offline.store().pool.unwrap().close();
+    offline.pool.close();
     let resource = "https://public.test:4443";
     let skipped = exchange(&router, &id, "", resource).await;
     assert_refusal(skipped, "invalid_request").await;
@@ -722,7 +720,7 @@ async fn introspection_buffers_only_the_allowed_bytes(
 
 #[tokio::test]
 async fn skipped_team_outage_does_not_replace_the_final_membership_denial() {
-    let db = AgentDatabase::start().await;
+    let db = CatalogDatabase::open(2).await;
     let jwks = signing_keys();
     let (state, router, id) = exchange_app(
         &db,
@@ -737,7 +735,7 @@ async fn skipped_team_outage_does_not_replace_the_final_membership_denial() {
     .unwrap();
     services.cache.write("user-1", &user, 60.0).await.unwrap();
     drop(services);
-    db.store().pool.unwrap().close();
+    db.pool.close();
     let resource = "https://public.test:4443";
     let skipped = exchange(&router, &id, "", resource).await;
     assert_refusal(skipped, "invalid_request").await;

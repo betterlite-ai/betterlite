@@ -1,0 +1,32 @@
+# A client_secret without tenant_id and client_id marks an Entra hop that resolves to no token: LiteLLM's ValueError
+# with its credential help is answered as -32603 with status 500, and the agent is never called.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure_ai/common_utils.py#L73-L111
+name: a2a-invoke-entra-unresolved
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        name: oracle-agent
+        url: "{{upstream}}"
+      litellm_params:
+        client_secret: oracle-entra-secret
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: oracle-get
+    method: tasks/get
+    params: {id: task-1}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: errors-match-litellm keeps the status and the JSON-RPC code and lets betterlite word the message, and the Rust tests assert the text

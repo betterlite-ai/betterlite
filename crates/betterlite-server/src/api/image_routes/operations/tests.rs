@@ -9,6 +9,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::Config;
 use betterlite_config::types::ProxyTrust;
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper as _;
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall as GenerationPort, ImageGenerationResult, ImageRouteFailure,
 };
@@ -27,14 +29,21 @@ use serde_json::Number;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::api::image_routes::ImageCalls;
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::api::image_routes::provider::Attempt;
+use crate::api::image_routes::transport::RecordingClient;
 use crate::server::chat_setup::chat_executor;
 
 use super::GenerationSetup;
+use super::mapper::RouteMapper;
 
 const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.example/1.png"}]}"#;
-// the SDK's model_dump of OPENAI_REPLY, which the route answers: every declared field the reply left out is null
-const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"url":"https://images.example/1.png","b64_json":null,"revised_prompt":null}],"background":null,"output_format":null,"quality":null,"size":null,"usage":null}"#;
+const OPENAI_ANSWER: &str = r#"{
+            "created": 7, "background": null, "output_format": null, "quality": null, "size": null,
+            "data": [{"url": "https://images.example/1.png", "b64_json": null,
+                      "revised_prompt": null, "provider_specific_fields": null}],
+            "usage": {"input_tokens": 0, "input_tokens_details": {"image_tokens": 0, "text_tokens": 0},
+                      "output_tokens": 0, "total_tokens": 0}
+        }"#;
 const DASHSCOPE_REPLY: &str = r#"{"output":{"choices":[{"message":{"content":[{"image":"https://images.example/2.png"}]}}]}}"#;
 const DASHSCOPE_PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
 pub(crate) const STABILITY_REPLY: &str =
@@ -132,7 +141,10 @@ async fn generated(
     calls: &ImageCalls,
     optional: &IndexMap<String, Json>,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-    let deployment = pick_deployment(&calls.executor, "image-model")
+    let deployment = calls
+        .executor
+        .deployments
+        .first()
         .expect("the deployment")
         .clone();
     GenerationPort::generate(calls, deployment, "a lighthouse", optional).await
@@ -432,6 +444,28 @@ async fn route_azure_deployment_posts_to_the_dated_deployment_path() {
     assert!(!entries.contains_key("model"), "{entries:?}");
 }
 
+#[rstest]
+#[case::titan(
+    "amazon.titan-image-generator-v1",
+    r#"{"imageGenerationConfig":{"width":512,"height":768,"numberOfImages":2}}"#
+)]
+#[case::nova(
+    "amazon.nova-canvas-v1:0",
+    r#"{"width":512,"height":768,"numberOfImages":2}"#
+)]
+#[case::stability_one("stability.stable-diffusion-xl", r#"{"width":512,"height":768}"#)]
+#[case::stability_three("stability.sd3-large-v1:0", "{}")]
+fn bedrock_family_preserves_provider_options(#[case] model: &str, #[case] expected: &str) {
+    let given = serde_json::from_str(r#"{"size":"512x768","n":2}"#).unwrap();
+    let options: Params = serde_json::from_str(r#"{"seed":7}"#).unwrap();
+    let mut wanted: Params = serde_json::from_str(expected).unwrap();
+    wanted.extend(options.clone());
+    let mapped = RouteMapper::Bedrock
+        .map_openai_params(&given, options, model, false)
+        .unwrap();
+    assert_eq!(mapped, wanted);
+}
+
 // a bearer key skips SigV4: the Titan body goes to the base's invoke path with Bearer the deployment key
 #[tokio::test]
 async fn route_bedrock_deployment_invokes_the_model_with_its_bearer_key() {
@@ -557,6 +591,30 @@ async fn route_recraft_deployment_without_a_key_raises_before_the_base_read() {
         failure.message
     );
     assert_eq!(reads(&reader), ["RECRAFT_API_KEY"]);
+}
+
+#[tokio::test]
+async fn bfl_submit_failure_keeps_headers_for_the_executor() {
+    let headers = [("x-request-id", "submit-failure")];
+    let response = http_reply("400 Bad Request", &headers, "bad image");
+    let serving = serve(response, Duration::ZERO).unwrap();
+    let base = format!("http://{}", serving.address);
+    let config = loaded("black_forest_labs/flux-dev", None, None);
+    let answers = [("BFL_API_KEY", "bfl-key"), ("BFL_API_BASE", base.as_str())];
+    let (route, _reader) = recorded(&config, &answers);
+    let attempt = Attempt {
+        calls: &route,
+        client: RecordingClient::from(&route),
+    };
+    let row = route.executor.deployments[0].clone();
+    let result = attempt.generate(row, "paint", &IndexMap::new()).await;
+    assert!(result.is_err());
+    let record = attempt.client.record.lock().unwrap();
+    let received = record.headers.as_ref().unwrap();
+    assert_eq!(received.get("x-request-id"), Some("submit-failure"));
+    assert!(record.additional.is_empty());
+    drop(record);
+    serving.finish().unwrap();
 }
 
 // the deployment's own key and base never reach the BFL handler, so it posts with BFL_API_KEY to BFL_API_BASE and refuses a polling URL outside bfl.ai
@@ -712,16 +770,7 @@ async fn route_cometapi_deployment_posts_the_sdk_body() {
     let mut optional = sized("1024x1024");
     optional.insert(String::from("style"), Json::Text(String::from("vivid")));
     let answer = generated(&route, &optional).await.expect("the generation");
-    let expected = body(
-        r#"{
-            "created": 7, "background": null, "output_format": null, "quality": null, "size": null,
-            "data": [{"url": "https://images.example/1.png", "b64_json": null,
-                      "revised_prompt": null, "provider_specific_fields": null}],
-            "usage": {"input_tokens": 0, "input_tokens_details": {"image_tokens": 0, "text_tokens": 0},
-                      "output_tokens": 0, "total_tokens": 0}
-        }"#,
-    );
-    assert_eq!(answer.body, expected);
+    assert_eq!(answer.body, body(OPENAI_ANSWER));
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
     let head = sent.head.to_lowercase();

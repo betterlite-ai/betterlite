@@ -84,11 +84,11 @@ impl PassThroughRelay for MultipartRelay {
     async fn relay(
         &self,
         args: &PassThroughArgs,
-        request: &IncomingRequest,
+        req: &IncomingRequest,
         auth: &UserAPIKeyAuth,
     ) -> Result<PassThroughReply, Box<ProxyException>> {
         // Only the shared upstream sender should choose a boundary and encode the approved parts.
-        let mut incoming = request.clone();
+        let mut incoming = req.clone();
         incoming.body.form = Some(self.form.clone());
         self.handler.handle(args, &incoming, auth).await
     }

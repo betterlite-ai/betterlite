@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
 use aws_smithy_async::time::{SharedTimeSource, TimeSource};
 use aws_smithy_runtime_api::client::http::{
@@ -231,8 +232,9 @@ impl RecordingSecrets {
     }
 }
 
+#[async_trait]
 impl RdsSecrets for RecordingSecrets {
-    fn get_secret(&self, name: &str) -> Result<Option<SecretValue>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<SecretValue>, SecretLookupError> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

@@ -1,0 +1,18 @@
+# Shared checks switched on with no Redis answer redis_available false.
+name: health-routes-shared-status-no-redis
+config: |
+  general_settings:
+    master_key: oracle-master
+    use_shared_health_check: true
+env: {}
+request:
+  method: GET
+  path: /health/shared-status
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -981,3 +981,5 @@ async fn serve_reply(listener: TcpListener, content_type: &str, reply: &str) -> 
     socket.shutdown().await.expect("the close");
     request
 }
+
+mod text_headers;

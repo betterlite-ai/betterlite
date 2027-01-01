@@ -99,8 +99,7 @@ const fn init_tag(error: &VaultInitError) -> &'static str {
 
 async fn run_step(manager: &HashicorpSecretManager<Script>, step: &Step) -> Value {
     match step {
-        Step::Token => login(manager.request_token().await),
-        Step::TokenBlocking => login(manager.request_token_blocking()),
+        Step::Token | Step::TokenBlocking => login(manager.request_token().await),
         Step::Namespaces => json!({
             "login": manager.vault_login_namespace(),
             "secret": manager.vault_secret_namespace(),

@@ -232,4 +232,4 @@ impl Upstream {
 pub(crate) mod body;
 pub mod deployment;
 
-mod tests;
+pub(crate) mod tests;

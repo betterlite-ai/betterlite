@@ -922,14 +922,17 @@ fn text_map(model: &str) -> Arc<CatalogSnapshot> {
 fn completion_executor_follows_a_swapped_cost_map() {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("client");
-    let store = Arc::new(CatalogStore::from(text_map("first-text-model")));
-    let executor = CompletionExecutor::new(client, Arc::clone(&store));
     let first = unsupported("first-text-model");
     let second = unsupported("second-text-model");
+    let transient = unsupported("transient-text-model");
+    let store = Arc::new(CatalogStore::from(text_map(&first.litellm_model)));
+    let executor = CompletionExecutor::new(client, Arc::clone(&store));
     assert_eq!(executor.endpoint(&first), CompletionEndpoint::Text);
     assert_eq!(executor.endpoint(&second), CompletionEndpoint::Chat);
-    store.store(text_map("second-text-model"));
+    store.store(text_map(&transient.litellm_model));
+    store.store(text_map(&second.litellm_model));
     assert_eq!(executor.endpoint(&second), CompletionEndpoint::Text);
+    assert_eq!(executor.endpoint(&transient), CompletionEndpoint::Text);
     assert_eq!(executor.endpoint(&first), CompletionEndpoint::Text);
 }
 

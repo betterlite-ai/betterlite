@@ -24,18 +24,15 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::read_request;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::{reply::reply, request::read_request, server::serve};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::speech::request::SpeechOptions;
-use futures_util::Stream;
-use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use futures_util::{Stream, StreamExt as _};
 use rcgen::{Certificate, generate_simple_self_signed};
 use rstest::rstest;
 use rustls::{
@@ -61,9 +58,9 @@ use crate::api::audio_routes::calls::{
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
 use crate::api::request_setup::RoutePreparation;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::tests::router as server_router;
-use crate::routes::tests::{state_for, state_in};
+use crate::routes::tests::{router as server_router, state_for, state_in};
 
 pub(super) const SPEECH_BODY: &str = r#"{"model":"tts","input":"hello","voice":"alloy"}"#;
 
@@ -822,6 +819,7 @@ pub(super) fn transcription_form(model: &str) -> (String, Vec<u8>) {
 
 pub(super) fn full_router(config: &Config) -> Router {
     let server_state = state_for(config);
+    assert!(install_router(&server_state, false));
     server_router(server_state, Router::new(), Router::new())
 }
 
@@ -908,7 +906,7 @@ pub(super) fn json_list(items: &[&str]) -> Json {
 
 fn eden_audio_router(alias: &str, model: &str, base: &str) -> Router {
     let source = format!(
-        "general_settings: {{master_key: sk-test}}\nmodel_list:\n  - model_name: {alias}\n    litellm_params: {{model: edenai/{model}}}\n",
+        "general_settings: {{master_key: sk-test}}\nrouter_settings: {{num_retries: 0}}\nmodel_list:\n  - model_name: {alias}\n    litellm_params: {{model: edenai/{model}}}\n",
     );
     let pairs = [
         ("EDENAI_API_BASE", base),
@@ -916,6 +914,7 @@ fn eden_audio_router(alias: &str, model: &str, base: &str) -> Router {
     ];
     let environment = pairs.map(|(key, value)| (key.to_owned(), value.to_owned()));
     let state = state_in(&config_with(&source, &pairs), BTreeMap::from(environment));
+    assert!(install_router(&state, false));
     server_router(state, Router::new(), Router::new())
 }
 

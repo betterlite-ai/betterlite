@@ -52,6 +52,7 @@ use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -63,7 +64,7 @@ use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::{CleanupSchedulerSlot, DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::ports::{Env, TracingSession};
+use crate::lifespan::ports::{Env, TraceStart};
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::proxy_state::ProxyState;
@@ -97,6 +98,7 @@ pub struct Started {
     pub router: Arc<RouterHandle>,
     pub strategies: StrategiesSlot,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
+    pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_guardrails: Arc<Vec<RouterGuardrail>>,
@@ -145,7 +147,7 @@ pub struct StopParts {
     pub(crate) scheduler: Option<Arc<AsyncMutex<ProxyScheduler>>>,
     pub(crate) heartbeat: Option<Arc<dyn WorkerHeartbeat>>,
     pub(crate) model_info: Option<ModelInfoRefresh>,
-    pub(crate) tracing: Option<Box<dyn TracingSession>>,
+    pub(crate) tracing: Option<TraceStart>,
     pub(crate) jwt_handler: JwtHandler,
     pub(crate) health_cancel: CancellationToken,
     pub(crate) deployment_sync: Option<Arc<DeploymentSync>>,

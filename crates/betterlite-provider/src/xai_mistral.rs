@@ -84,6 +84,19 @@ fn prepare_embedding(
     model: &str,
     catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
+    let embedding = mapped_embedding(input, deployment, model)?;
+    OpenAi.prepare(
+        &OperationRequest::Embedding(Box::new(embedding)),
+        deployment,
+        catalog,
+    )
+}
+
+fn mapped_embedding(
+    input: &EmbeddingOperation,
+    deployment: &Deployment,
+    model: &str,
+) -> Result<EmbeddingOperation, OperationError> {
     let fields = request_fields(&input.request, "embeddings")?;
     let (policy, _) = parameter_policy(&fields, deployment)?;
     let dropped = |name: &str| policy.additional_drop_params.iter().any(|key| key == name);
@@ -107,24 +120,36 @@ fn prepare_embedding(
     let mut embedding = input.clone();
     model.clone_into(&mut embedding.model);
     let mut mapped = Object::new();
-    MistralEmbeddingConfig::map_openai_params(&convert(fields)?, &mut mapped);
-    embedding.request.encoding_format = if dropped("encoding_format") {
-        None
-    } else {
-        mapped.remove("encoding_format").map(convert).transpose()?
-    };
+    MistralEmbeddingConfig::map_openai_params(&convert(&fields)?, &mut mapped);
+    embedding.request.encoding_format = None;
     embedding.request.user = None;
     embedding.request.dimensions = None;
     embedding.request.passthrough.clear();
-    OpenAi.prepare(
-        &OperationRequest::Embedding(Box::new(embedding)),
-        deployment,
-        catalog,
-    )
+    // main.py's Mistral arm sends the mapped text as given, none included, so it rides in extra_body past OpenAI's none filter
+    if dropped("encoding_format") {
+        mapped.remove("encoding_format");
+    }
+    if let Some(JsonValue::Object(extra)) = fields.get("extra_body") {
+        mapped.extend(convert::<_, Object>(extra)?);
+    }
+    if !mapped.is_empty() {
+        let name = String::from("extra_body");
+        embedding.request.passthrough.insert(name, convert(mapped)?);
+    }
+    Ok(embedding)
 }
 
 impl Adapter for XaiMistral {
     const NAME: &'static str = "xai_mistral";
+
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        target::fill_live(request, deployment).await
+    }
+
     fn prepare(
         &self,
         request: &OperationRequest,

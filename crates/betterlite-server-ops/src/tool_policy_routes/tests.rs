@@ -2,6 +2,7 @@
 
 use std::fs::read;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_state
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_policy_store::deadline::TlsCanceller;
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
+use betterlite_db::tool_records::records::{ToolInputPolicy, ToolOutputPolicy};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::AuthContext;
@@ -528,6 +530,8 @@ async fn tool_policy_refresh_retries_through_the_state_reconnect() {
         .expect("the failing view installs");
     harness.registry.lock().expect("the registry").initialized = true;
     let (pool, reconnect) = harness.serving();
+    let unavailable = &reconnect.policy.engine().availability.writer_unavailable;
+    unavailable.store(true, Ordering::SeqCst);
     let router = routes(policy_state(
         Some(Arc::new(pool.store())),
         Arc::clone(&harness.registry),
@@ -546,19 +550,105 @@ async fn tool_policy_refresh_retries_through_the_state_reconnect() {
         .scope_permission(TEAM_PERMISSION_SQL, "team-retry")
         .await
         .expect("the team carries a permission");
-    // a block, so the registry guard is gone before the next await
-    let (blocked, seeded) = {
-        let registry = harness.registry.lock().expect("the registry");
-        let listed = registry.blocked_tools_by_permission.get(&attached).cloned();
-        (listed, registry.input_policies.contains_key("seeded_tool"))
-    };
-    assert_eq!(blocked, Some(vec![String::from("get_weather")]));
-    assert!(seeded);
+    assert_refreshed(&harness.registry.lock().unwrap(), &attached);
     let reads = client.query_one(TOOL_READS_SQL, &[]).await.unwrap();
     assert_eq!(reads.get::<_, i64>(0), 2);
+    assert!(!unavailable.load(Ordering::SeqCst));
     assert_eq!(reconnect.policy.snapshot().consecutive_failures, 0);
     drop(client);
     pool.close();
+    harness.close().await;
+}
+
+// A global update leaves permissions untouched until the second phase of the refresh.
+const FAIL_PERMISSION_READ: &str = r#"
+INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, blocked_tools)
+    VALUES ('existing', ARRAY['private']);
+CREATE SEQUENCE permission_reads;
+CREATE FUNCTION read_permission() RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    IF nextval('permission_reads') = 1 THEN
+        RAISE EXCEPTION 'transient database failure' USING ERRCODE = '08006';
+    END IF;
+    RETURN true;
+END;
+$$;
+ALTER TABLE "LiteLLM_ObjectPermissionTable" RENAME TO original_permissions;
+CREATE VIEW "LiteLLM_ObjectPermissionTable" AS SELECT * FROM original_permissions WHERE read_permission();
+"#;
+
+#[tokio::test]
+async fn global_update_retries_the_permission_read_after_loading_tools() {
+    let harness = Harness::start().await;
+    let client = harness.pool.get().await.unwrap();
+    client.batch_execute(FAIL_PERMISSION_READ).await.unwrap();
+    harness.registry.lock().unwrap().initialized = true;
+    let (pool, reconnect) = harness.serving();
+    let router = routes(policy_state(
+        Some(Arc::new(pool.store())),
+        Arc::clone(&harness.registry),
+        Some(reconnect),
+    ));
+    let reply = send(
+        router,
+        Method::POST,
+        "/v1/tool/policy",
+        Some(r#"{"tool_name":"lookup","output_policy":"trusted"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body_text());
+    let reads = client
+        .query_one("SELECT last_value FROM permission_reads", &[])
+        .await
+        .unwrap();
+    assert_eq!(reads.get::<_, i64>(0), 2);
+    let (output_policy, blocked) = {
+        let registry = harness.registry.lock().unwrap();
+        (
+            registry.output_policies["lookup"],
+            registry.blocked_tools_by_permission["existing"].clone(),
+        )
+    };
+    assert_eq!(output_policy, ToolOutputPolicy::Trusted);
+    assert_eq!(blocked, ["private"]);
+    drop(client);
+    pool.close();
+    harness.close().await;
+}
+
+fn assert_refreshed(registry: &ToolPolicyRegistry, permission: &str) {
+    assert_eq!(
+        registry.blocked_tools_by_permission[permission],
+        ["get_weather"]
+    );
+    assert_eq!(
+        registry.input_policies["seeded_tool"],
+        ToolInputPolicy::Untrusted
+    );
+    assert_eq!(
+        registry.output_policies["seeded_tool"],
+        ToolOutputPolicy::Untrusted
+    );
+}
+
+#[tokio::test]
+async fn uninitialized_registry_skips_both_reads() {
+    let harness = Harness::start().await;
+    harness.execute(HIDE_PERMISSION_TABLE_SQL, &[]).await;
+    let reply = send(
+        harness.router(),
+        Method::POST,
+        "/v1/tool/policy",
+        Some(r#"{"tool_name":"get_weather","input_policy":"blocked"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body_text());
+    assert_eq!(
+        *harness.registry.lock().unwrap(),
+        ToolPolicyRegistry::default()
+    );
     harness.close().await;
 }
 

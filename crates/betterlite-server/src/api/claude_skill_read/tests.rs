@@ -13,6 +13,7 @@ use axum::response::IntoResponse as _;
 use axum::{Extension, Router};
 use betterlite_anthropic::skills::wire::{ListSkillsResponse, Skill};
 use betterlite_config::loader::{ConfigLoader, EnvironmentLookup as _};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::schema_identity_history::SCHEMA_UPDATE;
 use betterlite_http_fixture::reply::reply;
@@ -25,9 +26,10 @@ use secrecy::SecretString;
 use tower::ServiceExt as _;
 
 use super::{
-    Field, ReadEnvironment, SkillCalls, SkillSearch, caller_metadata, decode_claude_skill_read,
+    Field, ReadEnvironment, SkillSearch, caller_metadata, decode_claude_skill_read,
     mount as mount_reads, query::Parameters, resolve,
 };
+use crate::app::inference::skill_calls::pipeline::SkillProcessor;
 use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -60,20 +62,33 @@ struct Environment {
 
 fn server(settings: &str, database: Option<&PostgresFixture>) -> Arc<ServerState> {
     let lookup = BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "configured".to_owned())]);
+    // route_request answers a skill call without a model only while a router is installed
+    let models = if settings.contains("model_list") {
+        ""
+    } else {
+        "model_list: [{model_name: unused, litellm_params: {model: openai/gpt-4o, api_key: sk-unused}}]\n"
+    };
     let mut config = ConfigLoader { lookup }
         .load(&format!(
-            "general_settings: {{master_key: sk-read-master}}\n{settings}"
+            "{models}general_settings: {{master_key: sk-read-master}}\n{settings}"
         ))
         .unwrap();
     config.sections.database_urls.config_url = database.map(|db| db.options.url.clone());
-    state_for(&config)
+    let state = state_for(&config);
+    let construction = RouterConstruction::default();
+    state
+        .shared
+        .router
+        .install_from_config(&state.config, false, construction)
+        .unwrap();
+    state
 }
 
 fn mount(state: &Arc<ServerState>, limits: ApiLimits) -> Router {
     mount_reads(
         state,
         limits,
-        SkillCalls::new(state),
+        SkillProcessor::new(state),
         SkillSearch::new(state),
     )
 }

@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::future::Future;
 
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use futures_util::stream::BoxStream;
 
 use crate::api::responses_chat_output::records::ChatCompletionResponse;
@@ -9,7 +9,7 @@ use crate::api::responses_chat_output::records::ChatCompletionResponse;
 use super::records::CompletionArguments;
 
 // B014's streamed body, which the source parses as provider-sent SSE frames
-pub struct CompletionBody(pub BoxStream<'static, Result<Vec<u8>, HttpError>>);
+pub struct CompletionBody(pub BoxStream<'static, Result<Vec<u8>, StreamReadError>>);
 
 // The three answers litellm.completion can hand the handler; the provider's ModelResponse and its CustomStreamWrapper are the first two
 pub enum CompletionOutput {

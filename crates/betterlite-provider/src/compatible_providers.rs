@@ -1,3 +1,6 @@
+use std::fmt;
+
+use crate::compatible_embedding_call::openai_like_embedding;
 use crate::compatible_providers_m_z;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{OperationError, OperationRequest, OperationResult, RequestKind};
@@ -42,10 +45,19 @@ pub struct CompatibleResult {
     pub result: Box<OperationResult>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CompatiblePrepared {
     provider: ProviderId,
     inner: Box<PreparedRequest>,
+}
+
+// The openai_like embedding body can contain credentials under extra_headers.
+impl fmt::Debug for CompatiblePrepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompatiblePrepared")
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
 }
 
 // B039 can override this trait default with an inherent EXTENDED_SLUGS constant in its own module.
@@ -105,7 +117,7 @@ impl Adapter for Compatible {
             return Ok(prepared);
         }
         let effective = execution::effective_deployment(*self, deployment)?;
-        let mut inner = match request.kind() {
+        let inner = match request.kind() {
             RequestKind::Embedding(embedding) if self.provider == ProviderId::Cometapi => {
                 cometapi_embedding(embedding, &effective)?
             }
@@ -119,6 +131,9 @@ impl Adapter for Compatible {
             RequestKind::Chat(chat) | RequestKind::Stream(chat) => {
                 chat::prepare(self.provider, chat, &effective, catalog)?
             }
+            RequestKind::Embedding(embedding) if self.provider == ProviderId::OpenaiLike => {
+                openai_like_embedding(embedding, deployment)?
+            }
             RequestKind::Embedding(_) => OpenAi.prepare(request, &effective, catalog)?,
             RequestKind::Other => {
                 return Err(OperationError::UnsupportedOperation {
@@ -127,15 +142,7 @@ impl Adapter for Compatible {
                 });
             }
         };
-        if let PreparedRequest::Embedding(embedding) = &mut inner
-            && let Some(value) = embedding.http.headers.get_mut("authorization")
-        {
-            value.set_sensitive(true);
-        }
-        Ok(PreparedRequest::Compatible(CompatiblePrepared {
-            provider: self.provider,
-            inner: Box::new(inner),
-        }))
+        Ok(bind(self.provider, inner))
     }
 
     // GDC, Bytez, CometAPI, Compactifai and the m_z hosts with their own main.py arm read their provider variables here; with no gateway runtime nothing is read
@@ -194,4 +201,16 @@ fn compatible_prepared(
         });
     }
     Ok(&inner.inner)
+}
+
+fn bind(provider: ProviderId, mut inner: PreparedRequest) -> PreparedRequest {
+    if let PreparedRequest::Embedding(embedding) = &mut inner
+        && let Some(value) = embedding.http.headers.get_mut("authorization")
+    {
+        value.set_sensitive(true);
+    }
+    PreparedRequest::Compatible(CompatiblePrepared {
+        provider,
+        inner: Box::new(inner),
+    })
 }

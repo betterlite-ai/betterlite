@@ -1,0 +1,15 @@
+task: B10424
+deviations:
+  - what: A pass-through selection under latency, usage, usage v2 or cost routing still reads cold state. Only least-busy reads the same in-flight counts the completions write.
+    why: The pass-through lookup builds its route services from the server's RoutingState, which holds the one in-flight store and none of the other selectors' state. That lookup is outside this task's scope. LiteLLM asks the same selector the completions use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13523-L13531
+  - what: The usage-based-routing-v2 strategy reads its minute counters from the router counters' in-memory tier; the shared Redis values reach that tier through the counters' sync loop instead of a read through on a missing key.
+    why: The arm runs inside the synchronous selection step and the counters expose only their local read; the v2 counters start their sync loop with the routing runtime, so a multi-instance router converges on the same counts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_tpm_rpm_v2.py#L494-L496
+  - what: The usage-based-routing strategy reads its tpm and rpm windows from the router cache's in-memory tier only.
+    why: The windows are the same view the rpm pre-call check reads with local_only=True, so the strategy and the check see the same counts; LiteLLM's get_cache also falls back to Redis.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_tpm_rpm.py#L168-L169
+  - what: A synchronous completion's selection still reads cold latency, usage and cost state; only least-busy reaches it.
+    why: The router ports' synchronous route services forward a fixed list of reads that names least_busy and none of the new accessors, and that file is outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1338-L1380
+kept_bugs: []

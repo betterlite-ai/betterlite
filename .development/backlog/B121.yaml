@@ -1,7 +1,7 @@
 id: B121
 milestone: M8 platform
 title: Proxy CLI flags, startup, workers and bug reports
-status: todo
+status: done
 depends_on: [B9550, B8374, B8375, B4177]
 file: tasks/B121-listener-flags.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/start.sh"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5029

@@ -1,0 +1,27 @@
+# A push notification url in params that is not a string is a 400 HTTPException before anything reaches the agent.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L936-L956
+name: a2a-invoke-push-url-not-string
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        name: oracle-agent
+        url: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: oracle-push
+    method: tasks/pushNotificationConfig/set
+    params: {taskId: task-1, url: 42}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

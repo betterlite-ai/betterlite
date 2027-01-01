@@ -48,7 +48,8 @@ async fn bulk_user_reads_follow_the_replica_and_billable_count_only_needs_the_wr
            VALUES ('SIDE-user', 'SIDE@example.com')"#,
     )
     .await;
-    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let config = empty_config();
+    let state = state_over(&config, pair.serving(&config));
     Slot::install(&state).await.unwrap();
     let composed = Slot::composed(&state.auth_key_lookup).unwrap();
     let backend = Backend {

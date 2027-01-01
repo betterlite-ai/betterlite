@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
 
@@ -169,24 +170,32 @@ fn resolve_call(
     stream: bool,
 ) -> Result<CompletionCall, OperationError> {
     let runtime = runtime_for(platform, deployment)?;
+    let snapshot = runtime.model_cost.load();
+    let models = if snapshot.catalog.entries.is_empty() {
+        &runtime.hosted.catalog
+    } else {
+        &snapshot.catalog
+    };
     let optional = params::optional_params(
         platform,
         &operation.request,
         params::Context {
             catalog,
             hosted: &runtime.hosted,
+            models,
             deployment,
         },
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let request_headers = operation.request.supplied_headers();
+    let request_headers = operation.request.caller_headers();
     let headers = request_headers.map_err(supplied_error)?;
     chat_call::completion_call(
         platform,
         deployment,
         runtime,
         chat_call::Input {
+            models,
             optional: &optional,
             messages: &messages,
             headers: headers.as_ref(),

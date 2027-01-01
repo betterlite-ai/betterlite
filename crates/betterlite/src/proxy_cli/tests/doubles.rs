@@ -16,6 +16,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -23,6 +24,7 @@ use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::inputs::StartupOutputs;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
@@ -33,6 +35,7 @@ use betterlite_server_ops::worker_options::LaunchPlan;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rust_decimal::Decimal;
+use std::sync::RwLock;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::background_jobs::ports::WorkerHeartbeat;
@@ -41,19 +44,19 @@ use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::diagnostic_commands::ProcessLauncher;
 use crate::job_scheduler::{BoxFuture, ProxyScheduler};
-use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ProxyServe, ServeAddress,
-    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TracingSession,
-    UsageRedisInputs,
+    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TraceStep, UsageRedisInputs,
 };
+use crate::lifespan::{LifespanInputs, ProxyLifespanInputs};
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
     PortError, TokenAuthApplier, XaiLogin,
 };
+use crate::proxy_cli::error::RunError;
 use crate::startup_checks::database_steps::OpenDatabase;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 use crate::startup_input::PortProber;
@@ -73,9 +76,14 @@ macro_rules! no_redis_startup_method {
 #[derive(Clone, Default)]
 pub(crate) struct Recorder {
     entries: Arc<Mutex<Vec<String>>>,
+    listeners: Arc<Mutex<Vec<ListenerOptions>>>,
 }
 
 impl Recorder {
+    pub(crate) fn listeners(&self) -> Vec<ListenerOptions> {
+        self.listeners.lock().unwrap().clone()
+    }
+
     pub(crate) fn push(&self, entry: String) {
         self.entries.lock().unwrap().push(entry);
     }
@@ -247,7 +255,12 @@ pub(crate) struct RecordingBackends {
 }
 
 impl BackendLauncher for RecordingBackends {
-    fn launch(&self, plan: LaunchPlan) -> BoxFuture<'_, Result<(), PortError>> {
+    fn launch(
+        &self,
+        plan: LaunchPlan,
+        inputs: ProxyLifespanInputs,
+        runner: Arc<dyn LifespanRunner>,
+    ) -> BoxFuture<'_, Result<(), RunError>> {
         let backend = plan.backend;
         let bind = plan.bind;
         let workers = plan.workers;
@@ -258,7 +271,7 @@ impl BackendLauncher for RecordingBackends {
         self.recorder.push(format!(
             "backend {backend:?} bind={bind} workers={workers} tls={tls} metrics={metrics:?} runtime={runtime:?} requests={requests:?}"
         ));
-        Box::pin(async { Ok(()) })
+        Box::pin(async move { runner.run(inputs).await.map_err(RunError::from) })
     }
 }
 
@@ -291,7 +304,8 @@ fn lifespan_line(inputs: &LifespanInputs) -> String {
 }
 
 impl LifespanRunner for RecordingRunner {
-    fn run(&self, inputs: LifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>> {
+    fn run(&self, request: ProxyLifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>> {
+        let inputs = request.lifecycle;
         self.recorder.push(lifespan_line(&inputs));
         let startup = Arc::clone(&inputs.startup);
         let shutdown = Arc::clone(&inputs.shutdown);
@@ -304,6 +318,7 @@ impl LifespanRunner for RecordingRunner {
             let mut outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
             outputs.python_hooks = Arc::clone(&inputs.python_hooks);
             let app = ServeApp {
+                listener: request.listener,
                 config: inputs.config,
                 chat,
                 startup: outputs,
@@ -503,7 +518,11 @@ impl StartupSteps for RecordingStartup {
         self.record_step("RoiScheduledSync")
     }
 
-    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
+    fn start_tracing<'run>(
+        &'run self,
+        _config: &'run Config,
+        _callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> TraceStep<'run> {
         self.recorder.push("start_tracing".to_owned());
         Box::pin(async { Ok(None) })
     }
@@ -666,6 +685,7 @@ impl ProxyServe for RecordingServe {
         address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let ServeAddress { host, port } = address;
+        self.recorder.listeners.lock().unwrap().push(app.listener);
         self.recorder.push(format!(
             "serve {host}:{port} models={}",
             app.config.model_list.len()

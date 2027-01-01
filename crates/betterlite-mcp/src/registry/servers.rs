@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
 use std::fmt::{self, Debug, Formatter};
-use std::sync::Arc;
+use std::mem;
+use std::sync::{Arc, RwLock as StdRwLock};
 
 use indexmap::IndexMap;
 use tokio::sync::RwLock;
 
+use crate::registry::public_list::{HeldPublicServers, PublicServersSource};
 use crate::server_record::MCPServer;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,7 +19,9 @@ pub struct RegistrySettings {
 pub struct ServerRegistry {
     pub(crate) config_servers: IndexMap<String, MCPServer>,
     pub(crate) db_servers: IndexMap<String, MCPServer>,
+    // public_mcp_servers moves into the public source, so no reader sees a startup copy
     pub(crate) settings: RegistrySettings,
+    pub(crate) public: Arc<dyn PublicServersSource>,
 }
 
 pub type SharedRegistry = Arc<RwLock<ServerRegistry>>;
@@ -25,15 +29,25 @@ pub type SharedRegistry = Arc<RwLock<ServerRegistry>>;
 impl ServerRegistry {
     #[must_use]
     pub fn new(
-        settings: RegistrySettings,
+        mut settings: RegistrySettings,
         config_servers: Vec<MCPServer>,
         db_servers: Vec<MCPServer>,
     ) -> Self {
+        let ids = mem::take(&mut settings.public_mcp_servers);
         Self {
             config_servers: index_by_server_id(config_servers),
             db_servers: index_by_server_id(db_servers),
             settings,
+            public: Arc::new(HeldPublicServers {
+                ids: StdRwLock::new(ids),
+            }),
         }
+    }
+
+    #[must_use]
+    pub fn with_public_source(mut self, public: Arc<dyn PublicServersSource>) -> Self {
+        self.public = public;
+        self
     }
 
     #[must_use]
@@ -88,6 +102,7 @@ impl Debug for ServerRegistry {
             .field("config_servers", &self.config_servers)
             .field("db_servers", &self.db_servers)
             .field("settings", &self.settings)
+            .field("public_mcp_servers", &self.public.current())
             .finish()
     }
 }

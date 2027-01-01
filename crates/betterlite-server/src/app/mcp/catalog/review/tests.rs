@@ -242,7 +242,7 @@ async fn review(app: &Router, method: &str, suffix: &str, body: &str) -> Bytes {
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(status.is_success(), "{method} {suffix} {status} {bytes:?}");
     bytes
 }

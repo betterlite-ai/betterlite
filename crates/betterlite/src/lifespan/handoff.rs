@@ -5,7 +5,6 @@ use std::sync::Arc;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{AuditServiceSlot, ServerInputs, StartupOutputs};
-use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
 use crate::db_object_sync::DbObjectSync;
@@ -72,6 +71,7 @@ impl Started {
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
             callbacks: Arc::clone(&self.callbacks),
+            trace_receiver: self.trace_receiver.clone(),
             guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             router: Arc::clone(&self.router),
@@ -110,7 +110,7 @@ impl ServeApp {
             host: address.host.to_owned(),
             port: address.port,
             startup: self.startup,
-            listener: ListenerOptions::default(),
+            listener: self.listener,
         }
     }
 }

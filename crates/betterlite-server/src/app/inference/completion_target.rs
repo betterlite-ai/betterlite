@@ -131,6 +131,7 @@ impl Client {
         let metadata = SdkSuggestModel::new(
             state.shared.client.clone(),
             state.shared.environment.clone(),
+            &state.shared.model_cost,
         );
         Self {
             calls,

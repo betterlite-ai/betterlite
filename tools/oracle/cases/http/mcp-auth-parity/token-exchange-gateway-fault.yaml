@@ -1,0 +1,34 @@
+# B4665 treats invalid_client as a gateway fault, so B4667 maps the error without issuing a challenge.
+name: mcp-auth-parity-token-exchange-gateway-fault
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    obo:
+      server_id: test-obo
+      transport: http
+      url: "{{upstream}}/mcp"
+      available_on_public_internet: true
+      auth_type: oauth2_token_exchange
+      token_exchange_endpoint: "{{upstream}}/token"
+      client_id: obo-client
+      client_secret: obo-secret
+      audience: api://oracle-upstream
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-token-exchange-gateway-fault, PROXY_BASE_URL: "https://gateway.example.test"}
+request:
+  method: POST
+  path: /mcp/obo
+  headers:
+    x-litellm-api-key: oracle-master
+    authorization: Bearer subject-token-1
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body: {jsonrpc: "2.0", id: 1, method: initialize, params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: oracle-client, version: "1"}}}
+upstream:
+  - {status: 400, headers: {content-type: application/json}, body: {error: invalid_client}}
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: []
+  upstream_headers: [accept, authorization, content-type]
+  ignore: []

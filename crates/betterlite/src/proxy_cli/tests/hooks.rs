@@ -7,7 +7,7 @@ use betterlite_pyhost::json_values::{JsonObject, JsonValue};
 use betterlite_server_management::python_hooks::slots::HookSlot;
 
 use crate::job_scheduler::BoxFuture;
-use crate::lifespan::LifespanInputs;
+use crate::lifespan::ProxyLifespanInputs;
 use crate::lifespan::error::LifespanError;
 use crate::proxy_cli::deps::CliParts;
 use crate::proxy_cli::deps::ports::LifespanRunner;
@@ -23,9 +23,9 @@ struct HookLoadingRunner {
 }
 
 impl LifespanRunner for HookLoadingRunner {
-    fn run(&self, inputs: LifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>> {
-        let hooks = inputs.python_hooks;
-        let startup_hooks = inputs.startup_hooks;
+    fn run(&self, inputs: ProxyLifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>> {
+        let hooks = inputs.lifecycle.python_hooks;
+        let startup_hooks = inputs.lifecycle.startup_hooks;
         let recorder = self.recorder.clone();
         let module = self.module;
         let expected = self.expected.clone();

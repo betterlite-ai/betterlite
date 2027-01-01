@@ -12,7 +12,8 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::hub_oauth::clock::SystemHubClock;
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::settings::Settings;
 use betterlite_tokenizer::engine::Engine;
@@ -61,15 +62,16 @@ pub(crate) fn counting_pieces() -> Result<(Counter, Arc<ModelCatalog>), Operatio
         None,
         Arc::clone(&service),
     ));
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
+    let catalog = Arc::clone(&model_cost.load().catalog);
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         downloader(client),
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         true,
     ));
-    let counter = Counter::new(selector, service, Arc::clone(&catalog), settings);
+    let counter = Counter::new(selector, service, model_cost, settings);
     Ok((counter, catalog))
 }
 

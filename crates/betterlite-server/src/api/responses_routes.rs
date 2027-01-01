@@ -1,5 +1,6 @@
 mod admission;
 mod answer;
+pub(crate) mod attempt;
 pub mod blocked;
 mod cached;
 mod chat;

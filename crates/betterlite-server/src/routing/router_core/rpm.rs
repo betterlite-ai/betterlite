@@ -15,7 +15,8 @@ pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 pub struct RpmReads {
     skipped: bool,
     counters: Option<Arc<dyn CounterSink>>,
-    windows: Option<Arc<dyn UsageWindows + Send + Sync>>,
+    // the router cache's usage windows, which the usage-based strategy reads too
+    pub(super) windows: Option<Arc<dyn UsageWindows + Send + Sync>>,
     clock: Clock,
 }
 

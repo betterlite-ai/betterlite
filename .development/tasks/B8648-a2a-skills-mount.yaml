@@ -18,6 +18,10 @@ description: >-
   Playground A2A calls. The playground's agent chat posts JSON-RPC {jsonrpc:"2.0", id, method:"message/send", params:{message:{role: "user", parts:[{kind:"text", text}], messageId}, metadata:{guardrails}?}} to POST /a2a/<agent_id>/message/send; Compare streams with method "message/stream" to POST /a2a/<agent_id> and reads the SSE frames. The agent picker reads GET /v1/agents (B4784, mounted by B8647). Add tools/oracle/cases/ui/playground/a2a-send-and-stream.yaml with one send and one stream against a mock A2A server, using B860's Postgres fixture with B9942's bootstrap and one stored agent.
 scope:
   paths:
+    - "crates/betterlite-proxy/src/agent_endpoints/a2a_stream/error.rs"
+    - "crates/betterlite-proxy/src/agent_endpoints/a2a_stream/ports.rs"
+    - "crates/betterlite-server-mcp/src/agent_endpoints/a2a_routes/stream_hooks.rs"
+    - "crates/betterlite-server/src/app/inference/shared_stream_ports.rs"
     - crates/betterlite-server/src/app/agents/a2a.rs
     - crates/betterlite-server/src/app/agents/a2a/**
     - crates/betterlite-server/src/app/agents.rs

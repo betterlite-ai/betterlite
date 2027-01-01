@@ -1,6 +1,4 @@
-use std::sync::{Arc, PoisonError, RwLock};
-
-use tokio::runtime::Handle;
+use std::sync::{PoisonError, RwLock};
 
 use super::VertexLiveArgs;
 use super::error::VertexLiveError;
@@ -32,12 +30,8 @@ pub async fn resolve_live_credentials(
         reader.secrets.clone()
     };
     let environment = secrets.environment.lock().await.clone();
-    let lookup = Arc::clone(&secrets.lookup);
-    // set_default_vertex_config() with no argument reads the DEFAULT_VERTEXAI_* secrets, which may block
-    let defaults = Handle::current()
-        .spawn_blocking(move || vertex_config_from(None, &environment, &lookup))
+    let defaults = vertex_config_from(None, &environment, &secrets.lookup)
         .await
-        .map_err(|source| VertexLiveError::DefaultTask(Box::new(source)))?
         .map_err(|source| VertexLiveError::DefaultConfig(Box::new(source)))?;
     let mut writer = router.write().unwrap_or_else(PoisonError::into_inner);
     writer.set_default_vertex_config(defaults);

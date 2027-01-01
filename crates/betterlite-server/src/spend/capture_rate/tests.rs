@@ -18,6 +18,7 @@ use betterlite_models::capture_rate::settings::{
 use betterlite_provider::billing::{
     BillingHttpGet, BillingHttpRequest, BillingHttpResponse, BillingTransportError,
 };
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -111,8 +112,9 @@ struct FakeCredentials {
     key: Option<SecretString>,
 }
 
+#[async_trait]
 impl BillingCredentials for FakeCredentials {
-    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
         Ok(self.key.clone())
     }
 }
@@ -398,16 +400,21 @@ fn pod_lock_manager(cache: Option<Arc<FakeLeaseCache>>) -> PodLockManager<FakeLe
 struct NoPorts;
 
 impl OidcHttp for NoPorts {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the test has no OIDC transport".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the test has no OIDC transport".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoPorts {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 

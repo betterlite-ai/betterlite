@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::ports::{
     OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
 };
@@ -12,33 +13,35 @@ use tokio::time::timeout;
 
 use super::support::{fixture, model_row, sealed, secrets, text};
 
-// The OIDC read tells the test it reached the blocking pool and waits there until the test releases it.
+// The OIDC read tells the test it started and waits until the test releases it.
 struct BlockingOidc {
     started: Mutex<Option<oneshot::Sender<()>>>,
     release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl OidcHttp for BlockingOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        let notify = self
-            .started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        // a dropped receiver means the test already failed, and the fake has nothing left to wait for
-        if let Some(sender) = notify {
-            sender.send(()).unwrap_or_default();
-        }
-        let release = self
-            .release
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(waiting) = release {
-            waiting.blocking_recv().unwrap_or_default();
-        }
-        Err(OidcHttpError::Request {
-            message: "the test released the decryption".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            let notify = self
+                .started
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            // a dropped receiver means the test already failed, and the fake has nothing left to wait for
+            if let Some(sender) = notify {
+                sender.send(()).unwrap_or_default();
+            }
+            let release = self
+                .release
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(waiting) = release {
+                waiting.await.unwrap_or_default();
+            }
+            Err(OidcHttpError::Request {
+                message: "the test released the decryption".to_owned(),
+            })
         })
     }
 }

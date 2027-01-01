@@ -1,7 +1,7 @@
 use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
 use betterlite_context::resource_config_selection::vector_stores::VectorStoreFilesConfigTag;
 use betterlite_openai::credentials::LiteLlmGlobals;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::VectorStoreFilesConfigs;
 use crate::api::vector_file_http_create_list::config::OpenAiFilesConfig;
@@ -17,6 +17,20 @@ pub struct FileConfigs {
 }
 
 impl FileConfigs {
+    // Scope the selected key to provider preparation so it never enters SDK logging kwargs.
+    #[must_use]
+    pub fn with_key(&self, key: Option<SecretString>) -> Self {
+        let mut settings = globals(&self.globals);
+        settings.api_key = key
+            .filter(|value| !value.expose_secret().is_empty())
+            .or(settings.api_key);
+        Self {
+            credentials: self.credentials.clone(),
+            globals: settings,
+            env_api_key: self.env_api_key.clone(),
+        }
+    }
+
     #[must_use]
     pub fn files_config(&self) -> OpenAiFilesConfig<'_> {
         OpenAiFilesConfig::new(

@@ -1,0 +1,52 @@
+name: session_delete_requires_full_admin
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-sessions-master
+env: {ORACLE_CASE_GROUP: session_delete_requires_full_admin}
+upstream: []
+database:
+  seed:
+    users:
+      - user_id: sessions-user
+      - user_id: sessions-viewer
+    keys:
+      - token: sk-sessions-user
+        user_id: sessions-user
+        role: internal_user
+      - token: sk-sessions-viewer
+        user_id: sessions-viewer
+        role: proxy_admin_viewer
+steps:
+  - request:
+      method: DELETE
+      path: /v1/mcp/sessions?user_id=sessions-user
+      headers: {authorization: Bearer sk-sessions-user}
+      body: null
+    captures:
+      - {name: denied, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: DELETE
+      path: /v1/mcp/sessions?user_id=sessions-user
+      headers: {authorization: Bearer sk-sessions-viewer}
+      body: null
+    captures:
+      - {name: viewer_denied, source: {body: {pointer: /error/type}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own admin viewer authorization message}
+  - request:
+      method: DELETE
+      path: /v1/mcp/sessions?user_id=sessions-user
+      headers: {authorization: Bearer sk-sessions-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker_pid, why: each proxy reports its own process ID}

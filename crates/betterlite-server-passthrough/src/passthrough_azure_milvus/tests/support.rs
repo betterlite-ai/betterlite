@@ -329,6 +329,7 @@ impl Default for FakeProvider {
     }
 }
 
+#[async_trait]
 impl VectorProviderPort for FakeProvider {
     fn has_config(&self, provider: VectorProvider) -> bool {
         self.configured.contains(&provider)
@@ -345,7 +346,7 @@ impl VectorProviderPort for FakeProvider {
         }
     }
 
-    fn complete_url(
+    async fn complete_url(
         &self,
         _provider: VectorProvider,
         _litellm_params: &VectorStoreParams,

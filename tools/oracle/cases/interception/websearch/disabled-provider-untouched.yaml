@@ -1,0 +1,72 @@
+kind: http_scenario
+name: interception-websearch-disabled-provider-untouched
+# A provider outside enabled_providers gets the client's native web_search tool as sent.
+config: |-
+  model_list:
+    - model_name: claude-search
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: gpt-search
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  search_tools:
+    - search_tool_name: oracle-search
+      litellm_params:
+        search_provider: perplexity
+        api_key: oracle-search-key
+        api_base: "{{upstream}}"
+  litellm_settings:
+    callbacks: ["websearch_interception"]
+    websearch_interception_params:
+      enabled_providers: ["bedrock"]
+      search_tool_name: oracle-search
+  router_settings:
+    num_retries: 0
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: native-tool-reaches-the-provider-as-sent
+    request:
+      method: POST
+      path: /v1/messages
+      headers:
+        x-api-key: oracle-master
+        anthropic-version: "2023-06-01"
+        content-type: application/json
+      body:
+        model: claude-search
+        max_tokens: 256
+        messages:
+          - role: user
+            content: Say hello.
+        tools:
+          - type: web_search_20250305
+            name: web_search
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: msg_ws_disabled
+          type: message
+          role: assistant
+          model: claude-sonnet-4-20250514
+          content:
+            - type: text
+              text: Hello.
+          stop_reason: end_turn
+          stop_sequence: null
+          usage:
+            input_tokens: 30
+            output_tokens: 3
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore: []

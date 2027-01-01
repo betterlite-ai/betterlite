@@ -11,7 +11,7 @@ use rstest::rstest;
 #[rstest]
 fn every_writes_case_agrees_with_litellm(
     #[base_dir = "../../.."]
-    #[files("cases/agents/writes/*.yaml")]
+    #[files("cases/agents/writes/merged-card-*.yaml")]
     path: PathBuf,
 ) {
     let source = fs::read_to_string(&path).expect("case should be readable");

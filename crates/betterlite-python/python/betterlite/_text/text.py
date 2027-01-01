@@ -7,7 +7,7 @@ from typing_extensions import NotRequired, TypedDict, override
 
 from betterlite._completion import CustomStreamWrapper, errors
 from betterlite._completion.completion import completion_from_arguments, settle_outcome
-from betterlite._completion.errors import _build_error, _response, _text_value
+from betterlite._completion.errors import ErrorPayload, _build_error, _response, _text_value
 from betterlite._completion.stream import ChunkSource, CompletionOutcome, usage_from_wire
 from betterlite._completion.wire import WireUsage
 from betterlite._cost.objects import hidden_params
@@ -63,7 +63,7 @@ class ChatWire(BaseModel):
     kind: Literal["chat"]
     messages: list[JsonValue]
 
-class StreamPayload(errors.ErrorPayload):
+class StreamPayload(ErrorPayload):
     provider_headers: NotRequired[list[tuple[str, str]]]
     response_content: NotRequired[list[int]]
 PAYLOAD: Final[TypeAdapter[StreamPayload]] = TypeAdapter(StreamPayload)

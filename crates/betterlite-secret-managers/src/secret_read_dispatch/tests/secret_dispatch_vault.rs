@@ -6,11 +6,11 @@ mod reader;
 mod socket;
 mod tls;
 
-use super::support::{assert_secret, empty_environment, sync_reader_fake, vault_client};
+use super::support::{assert_secret, empty_environment, reader_fake, vault_client};
 
-#[test]
-fn vault_returns_the_secret() {
-    let fake = sync_reader_fake(Some("vault-value"));
+#[tokio::test]
+async fn vault_returns_the_secret() {
+    let fake = reader_fake(Some("vault-value"));
     let client = vault_client(&fake);
     let result = get_secret_from_manager(
         &client,
@@ -18,7 +18,8 @@ fn vault_returns_the_secret() {
         "kv/myapp/config",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert_secret(result, "vault-value");
     assert_eq!(fake.names(), ["kv/myapp/config"]);
 }

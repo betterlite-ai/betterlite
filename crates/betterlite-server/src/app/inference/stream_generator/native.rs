@@ -51,7 +51,7 @@ impl NativeLog {
         data: &Data,
     ) -> Option<ArmedStream>
     where
-        Data: Serialize,
+        Data: Serialize + Sync,
     {
         // Startup supplies both ports. Standalone generators can run without the server's logging runtime.
         let runtime = server.shared.pass_through_logging.get()?;

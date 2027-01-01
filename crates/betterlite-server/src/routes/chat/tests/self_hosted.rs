@@ -6,6 +6,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request};
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -66,6 +67,12 @@ fn booted(config: &Config, environment: BTreeMap<String, String>) -> (Router, Ar
         Arc::new(executor),
         Arc::new(shared_state),
     ));
+    // startup installs the router the route answers through
+    state
+        .shared
+        .router
+        .install_from_config(config, false, RouterConstruction::default())
+        .expect("the router installs");
     let calls = ChatCalls::new(config, Arc::clone(&state.executor), &state).expect("calls");
     // The proxy adds stream usage during pre-call, which the route skips without the server extension.
     let router = chat_routes_with_call_id(Arc::new(calls), false)

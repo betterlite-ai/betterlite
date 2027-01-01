@@ -14,8 +14,8 @@ use tokio::task::JoinSet;
 
 use super::support::{Harness, dual_cache, sealed};
 
-#[test]
-fn vault_reload_reaches_a_lookup_cloned_before_it() {
+#[tokio::test]
+async fn vault_reload_reaches_a_lookup_cloned_before_it() {
     let runtime = Runtime::new().unwrap();
     let harness = runtime.block_on(Harness::start(None));
     let lookup = harness.lookup.clone();
@@ -24,11 +24,11 @@ fn vault_reload_reaches_a_lookup_cloned_before_it() {
     let mut servers = JoinSet::new();
     runtime.block_on(install_vault(&harness, &mut servers, "managed"));
     runtime.block_on(reloads.reload_vault_config());
-    check_managed_lookup(&lookup, "managed");
+    check_managed_lookup(&lookup, "managed").await;
 
     runtime.block_on(install_vault(&harness, &mut servers, "replacement"));
     runtime.block_on(reloads.reload_vault_config());
-    check_managed_lookup(&lookup, "replacement");
+    check_managed_lookup(&lookup, "replacement").await;
 
     runtime.block_on(async {
         harness
@@ -46,6 +46,7 @@ fn vault_reload_reaches_a_lookup_cloned_before_it() {
     let env = BTreeMap::from([("REMOTE".to_owned(), "fallback".to_owned())]);
     let local = lookup
         .get_secret_str(&env, "REMOTE", None)
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(local.expose_secret(), "fallback");
@@ -71,7 +72,7 @@ async fn install_vault(harness: &Harness, servers: &mut JoinSet<()>, secret: &'s
     servers.spawn(async move { axum::serve(listener, app).await.unwrap() });
 }
 
-fn check_managed_lookup(lookup: &SecretLookup, expected: &str) {
+async fn check_managed_lookup(lookup: &SecretLookup, expected: &str) {
     let current = lookup
         .manager
         .read()
@@ -83,9 +84,14 @@ fn check_managed_lookup(lookup: &SecretLookup, expected: &str) {
     let env = BTreeMap::from([("LOCAL".to_owned(), "local".to_owned())]);
     let remote = lookup
         .get_secret_str(&env, "REMOTE", None)
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(remote.expose_secret(), expected);
-    let local = lookup.get_secret_str(&env, "LOCAL", None).unwrap().unwrap();
+    let local = lookup
+        .get_secret_str(&env, "LOCAL", None)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(local.expose_secret(), "local");
 }

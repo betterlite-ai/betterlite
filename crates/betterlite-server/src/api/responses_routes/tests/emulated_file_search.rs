@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, response::Parts};
 use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -69,8 +69,8 @@ async fn exchange(
     answers: Vec<Vec<u8>>,
     registry: Option<VectorStoreRegistry>,
 ) -> (JsonValue, Vec<Captured>) {
-    let (status, body, calls) = post(path, payload, answers, registry, "openai/gpt-4o").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let (parts, body, calls) = post(path, payload, answers, registry, "openai/gpt-4o").await;
+    assert_eq!(parts.status, StatusCode::OK, "{body}");
     (body, calls)
 }
 
@@ -80,7 +80,7 @@ async fn post(
     answers: Vec<Vec<u8>>,
     registry: Option<VectorStoreRegistry>,
     model: &str,
-) -> (StatusCode, JsonValue, Vec<Captured>) {
+) -> (Parts, JsonValue, Vec<Captured>) {
     let upstream = serve_each(answers).unwrap();
     let base = format!("http://{}/v1", upstream.address);
     let lookup = BTreeMap::from([
@@ -88,9 +88,10 @@ async fn post(
         ("OPENAI_API_BASE".to_owned(), base.clone()),
     ]);
     let config = ConfigLoader { lookup: lookup.clone() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: {model}, api_base: '{base}', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n"
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: {model}, api_base: '{base}', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n"
     )).unwrap();
     let server = state_in(&config, lookup);
+    super::install(&server);
     *server.shared.vector_stores.stores.write().unwrap() = registry;
     let app = router(server, Router::new(), Router::new());
     let request = Request::post(path)
@@ -98,11 +99,10 @@ async fn post(
         .header("content-type", "application/json")
         .body(Body::from(payload.to_owned()))
         .unwrap();
-    let response = app.oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let (parts, response) = app.oneshot(request).await.unwrap().into_parts();
+    let bytes = to_bytes(response, 0x0001_0000).await.unwrap();
     let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    (status, body, upstream.finish().unwrap())
+    (parts, body, upstream.finish().unwrap())
 }
 
 fn script(page: Vec<u8>) -> Vec<Vec<u8>> {
@@ -347,15 +347,25 @@ async fn queries_search_only_the_requested_stores_in_order() {
 }
 
 async fn fireworks_rejection(mut answers: Vec<Vec<u8>>) -> Vec<Captured> {
+    let rejected = [
+        JSON[0],
+        ("x-request-id", "fireworks-rejected"),
+        ("x-ratelimit-remaining-requests", "0"),
+    ];
     answers.push(reply(
         "429 Too Many Requests",
-        JSON,
+        &rejected,
         r#"{"error":{"message":"slow down"}}"#,
     ));
     let model = "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct";
     let payload = REQUEST.replace("true", "false");
-    let (status, body, calls) = post("/v1/responses", &payload, answers, None, model).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let (parts, body, calls) = post("/v1/responses", &payload, answers, None, model).await;
+    assert_eq!(parts.status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(
+        parts.headers["llm_provider-x-request-id"],
+        "fireworks-rejected"
+    );
+    assert_eq!(parts.headers["x-ratelimit-remaining-requests"], "0");
     let error = &body["error"];
     assert_eq!(error["type"], "rate_limit_error");
     assert_eq!(error["code"], "429");
@@ -385,8 +395,13 @@ async fn rejected_follow_up_model_round() {
         "parallel_tool_calls":true,"tools":[],"tool_choice":"auto",
         "usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}
     }"#;
+    let accepted = [
+        JSON[0],
+        ("x-request-id", "fireworks-accepted"),
+        ("x-ratelimit-remaining-requests", "1"),
+    ];
     let calls = fireworks_rejection(vec![
-        reply("200 OK", JSON, initial),
+        reply("200 OK", &accepted, initial),
         reply("200 OK", JSON, PAGE),
     ])
     .await;

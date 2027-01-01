@@ -34,6 +34,7 @@ pub(super) fn fill_user(data: &mut JsonObject, caller: Option<&AuthContext>) {
     }
 }
 pub(super) struct ServedTarget<'served> {
+    pub(super) hidden: JsonMap,
     pub(super) call_id: &'served str,
     pub(super) model_id: &'served str,
     pub(super) api_base: &'served str,
@@ -42,12 +43,17 @@ pub(super) struct ServedTarget<'served> {
 pub(super) fn success_headers(
     timing: DetailedTiming,
     key: KeyHeaderView,
-    target: &ServedTarget<'_>,
+    target: ServedTarget<'_>,
     data: &JsonObject,
-    extra: Vec<(String, JsonValue)>,
+    mut extra: Vec<(String, JsonValue)>,
 ) -> HeaderMap {
     let model_region = key.allowed_model_region.clone();
-    let mut hidden_params = JsonMap::new();
+    let mut hidden_params = target.hidden;
+    if let Some(JsonValue::Object(headers)) = hidden_params.remove("additional_headers") {
+        extra.extend(headers.into_iter().filter(|(name, _)| {
+            name.starts_with("x-litellm-attempted-") || name == "x-litellm-max-retries"
+        }));
+    }
     hidden_params.insert(
         String::from("litellm_call_id"),
         JsonValue::String(target.call_id.to_owned()),
@@ -56,9 +62,11 @@ pub(super) fn success_headers(
         .ok()
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default();
-    let response_cost = extra.iter().find_map(|(name, value)| {
+    let fallback = extra.iter().find_map(|(name, value)| {
         (name == RESPONSE_COST_HEADER && value.is_number()).then(|| value.clone())
     });
+    let cost = hidden_params.get("response_cost");
+    let response_cost = cost.filter(|value| value.is_number()).cloned().or(fallback);
     custom_headers(
         &CustomHeadersInput {
             key,

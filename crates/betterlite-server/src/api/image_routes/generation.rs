@@ -1,3 +1,6 @@
+use super::provider::Attempt;
+use super::transport::RecordingClient;
+use std::borrow::Borrow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -11,10 +14,8 @@ use betterlite_core::api::request_destination::destination::{
 use betterlite_core::api::request_destination::model::{
     InferenceModelKind, resolve_inference_model,
 };
-use betterlite_core::operation::Operation;
 use betterlite_core::operation::image_generation::{
-    ImageGenerationCall as GenerationPort, ImageGenerationRequest, ImageGenerationResult,
-    ImageRouteFailure,
+    ImageGenerationCall as GenerationPort, ImageGenerationResult, ImageRouteFailure,
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -28,10 +29,9 @@ use tokio_util::task::TaskTracker;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
+use crate::state::ServerState;
 
-use super::success::{
-    Answer, deployment_or_failure, execute, failure_response, now_seconds, optional_fields,
-};
+use super::success::{execute, failure_response, now_seconds};
 use super::{ImageCalls, ImageState, Incoming, error, operations, read};
 
 pub(super) async fn handle(
@@ -53,13 +53,10 @@ pub(super) async fn handle(
         Ok(checked) => checked,
         Err(response) => return *response,
     };
-    let prompt = match prompt_after_messages(&mut resolved) {
-        Ok(prompt) => prompt,
-        Err(failure) => {
-            return failure_response(state, &resolved, &failure, &incoming.call_id).await;
-        }
-    };
-    finish(state, resolved, prompt, incoming).await
+    if let Err(failure) = prompt_after_messages(&mut resolved) {
+        return failure_response(state, &resolved, &failure, &incoming.call_id).await;
+    }
+    execute(state, resolved, &incoming, None).await
 }
 
 async fn payload(
@@ -92,7 +89,11 @@ async fn payload(
     let resolved = resolve_inference_model(
         payload.get("model").and_then(JsonValue::as_str),
         &state.model_defaults,
-        None,
+        incoming
+            .parts
+            .extensions
+            .get::<Arc<ServerState>>()
+            .and_then(|server| server.shared.cli.user_model.as_deref()),
         path_model,
         InferenceModelKind::ImageGeneration,
     );
@@ -149,33 +150,8 @@ async fn run_pre_call(
     }
 }
 
-async fn finish(state: &ImageState, data: JsonMap, prompt: Json, incoming: Incoming) -> Response {
-    let deployment = match deployment_or_failure(state, &data, &incoming.call_id).await {
-        Ok(deployment) => deployment,
-        Err(response) => return *response,
-    };
-    let (prompt_text, optional_params) = prompt_parts(&data, prompt);
-    let calls: Arc<dyn GenerationPort> = Arc::<ImageCalls>::clone(&state.calls);
-    let operation = Operation::ImageGeneration(ImageGenerationRequest {
-        call_id: incoming.call_id.clone(),
-        model_id: deployment.model_id.clone(),
-        prompt: prompt_text,
-        optional_params,
-        dispatch: Arc::clone(&state.dispatch),
-        calls,
-    });
-    let answer = Answer {
-        incoming: &incoming,
-        deployment,
-        data,
-        call_id: incoming.call_id.as_str(),
-        entry: "image_generation",
-    };
-    execute(state, operation, &answer).await
-}
-
 // a nonempty messages list becomes the prompt through get_str_from_messages; messages always leave the data
-fn prompt_after_messages(data: &mut JsonMap) -> Result<Json, ImageRouteFailure> {
+fn prompt_after_messages(data: &mut JsonMap) -> Result<(), ImageRouteFailure> {
     if let Some(JsonValue::Array(items)) = data.get("messages").cloned()
         && !items.is_empty()
     {
@@ -187,38 +163,25 @@ fn prompt_after_messages(data: &mut JsonMap) -> Result<Json, ImageRouteFailure> 
         );
     }
     data.remove("messages");
-    let Some(value) = data.get("prompt") else {
+    if !data.contains_key("prompt") {
         return Err(ImageRouteFailure::plain(
             500,
             Some("internal_server_error"),
             "Router.aimage_generation() missing 1 required positional argument: 'prompt'",
         ));
-    };
-    Ok(serde_json::from_value(value.clone()).unwrap_or(Json::Null))
-}
-
-// the prompt the SDK call forwards: text as its own field, anything else through optional_params
-fn prompt_parts(data: &JsonMap, prompt: Json) -> (String, IndexMap<String, Json>) {
-    let mut optional = optional_fields(data);
-    match prompt {
-        Json::Text(text) => (text, optional),
-        // a null or non-string prompt travels through the SDK's optional params, which override its own field
-        other
-        @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            optional.insert(String::from("prompt"), other);
-            (String::new(), optional)
-        }
     }
+    Ok(())
 }
 
 #[async_trait]
-impl GenerationPort for ImageCalls {
+impl<C: Borrow<ImageCalls> + Send + Sync> GenerationPort for Attempt<C> {
     async fn generate(
         &self,
         deployment: ChatDeployment,
         prompt: &str,
         optional_params: &IndexMap<String, Json>,
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
+        let calls = self.calls.borrow();
         match deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             Some(model) => {
                 let input = media::StudioImageInput {
@@ -231,19 +194,23 @@ impl GenerationPort for ImageCalls {
                     created: now_seconds(),
                     timeout: deployment.timeout,
                 };
-                studio_image(self, &input).await
+                studio_image(calls, &self.client, &input).await
             }
-            None => operations::generate(self, &deployment, prompt, optional_params).await,
+            None => {
+                operations::generate(calls, &deployment, prompt, optional_params, &self.client)
+                    .await
+            }
         }
     }
 }
 
 async fn studio_image(
     calls: &ImageCalls,
+    client: &RecordingClient,
     input: &media::StudioImageInput<'_>,
 ) -> Result<ImageGenerationResult, ImageRouteFailure> {
     let (reply, body) = media::image_answer(
-        &calls.executor.client,
+        client,
         &calls.executor.vertex_dispatch_settings,
         input,
         input.timeout,

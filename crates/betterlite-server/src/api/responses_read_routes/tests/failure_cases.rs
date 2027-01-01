@@ -25,7 +25,6 @@ use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes::tests::state_for;
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
 
 const MOCK_MODEL_CONFIG: &str = "model_list:\n  - model_name: mock-model\n    litellm_params: {model: openai/mock-model, api_base: 'http://127.0.0.1:9/v1', api_key: sk-upstream}\n";
@@ -65,8 +64,12 @@ fn status_mapping() {
 }
 
 fn provider_label_is_openai(server: &Arc<ServerState>) {
-    let deployment =
-        pick_deployment(server.executor.as_ref(), "mock-model").expect("the mock deployment");
+    let deployment = server
+        .executor
+        .deployments
+        .iter()
+        .find(|row| row.model_group == "mock-model")
+        .expect("the mock deployment");
     assert_eq!(provider_label(deployment), "openai");
 }
 

@@ -282,6 +282,7 @@ async fn a_chat_hook_error_that_is_no_block_answers_through_the_handler() {
         exchange.body
     );
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert!(exchange.headers.contains_key("x-litellm-model-id"));
     assert_eq!(body["error"]["message"], "broken");
     assert_eq!(body["error"]["type"], "internal_server_error");
 }

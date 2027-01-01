@@ -6,7 +6,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::azure_oidc_exchange::Settings;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::azure_client_secret::SecretResolver;
+use crate::azure_client_secret::SecretValues;
 use crate::oidc_exchange::transport::{Clock, HttpReply, Transport};
 use crate::oidc_exchange::{AzureOidcExchange, OidcExchangeError, OidcExchangeInput};
 
@@ -99,7 +99,7 @@ pub(super) struct FixtureResolver {
 }
 
 // the fixture models B8500's get_secret_str only as far as an os.environ/ reference reads the map
-impl SecretResolver for FixtureResolver {
+impl SecretValues for FixtureResolver {
     fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         let name = reference.strip_prefix("os.environ/")?;
         self.environment

@@ -146,7 +146,8 @@ async fn read_into(
     read: &mut BTreeSet<String>,
     name: String,
 ) -> Result<(), RedisSettingsError> {
-    let answer = match secrets.secret(&name).await {
+    let snapshot = secrets.environment.lock().await.clone();
+    let answer = match secrets.lookup.get_secret(&snapshot, &name, None).await {
         Ok(answer) => answer,
         Err(source) => return Err(RedisSettingsError::SecretRead { name, source }),
     };

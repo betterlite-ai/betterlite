@@ -5,11 +5,12 @@ use std::time::Instant;
 
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::bedrock_embedding_io::credentials::{
-    CredentialRequest as LoadRequest, ManagedRegionWorker, load_credentials,
+    CredentialRequest as LoadRequest, load_credentials,
 };
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_config::sections::bedrock_settings::{AwsSettings, SessionTagValue};
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -29,7 +30,6 @@ pub(crate) fn run(case: &Case) -> Result<Value, Failure> {
     let bearer = case.bearer_token.as_deref().map(SecretString::from);
     let source = Source::new(&case.credentials);
     let secrets = secrets();
-    let region_worker = ManagedRegionWorker::new()?;
     let loaded = runtime::block_on(load_credentials(
         LoadRequest {
             optional_params: &mut parameters,
@@ -37,7 +37,6 @@ pub(crate) fn run(case: &Case) -> Result<Value, Failure> {
             bearer_token: bearer.as_ref(),
         },
         &secrets,
-        &region_worker,
         |settings: &AwsSettings, region: &str| {
             source.record(settings, region);
             ready(Ok::<Credentials, CredentialError>(
@@ -188,18 +187,18 @@ impl Source {
 struct NoPorts;
 
 impl OidcHttp for NoPorts {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(ready(Err(OidcHttpError::Request {
             message: "the fixture has no OIDC transport".to_owned(),
-        })
+        })))
     }
 }
 
 impl AzureOidcTokens for NoPorts {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Err(AzureOidcError::Provider {
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Err(AzureOidcError::Provider {
             message: "the fixture has no Azure token provider".to_owned(),
-        })
+        })))
     }
 }
 

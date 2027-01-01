@@ -13,5 +13,5 @@ pub enum StoredKeyError {
     #[error("the custom secret manager call failed")]
     Custom(#[source] CustomSecretError),
     #[error("stored key writes need the async path")]
-    SyncRead,
+    RequiresAsyncWrite,
 }

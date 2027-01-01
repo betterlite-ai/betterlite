@@ -1,0 +1,28 @@
+# The links form saves the whole map, an indexed object link and a plain one, and the public page's next info read shows both without a restart.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2870-L2911
+name: ui-model-hub-useful-links-then-info
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: hub-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key}
+      model_info: {id: hub-chat-id, mode: chat, max_input_tokens: 64000, max_output_tokens: 4096}
+env: {ORACLE_CASE_GROUP: ui-model-hub-useful-links-then-info, STORE_MODEL_IN_DB: "True"}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /model_hub/update_useful_links
+      headers: {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body: {useful_links: {Status: {url: "https://status.example.test", index: 0}, Docs: "https://docs.example.test"}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /public/model_hub/info, headers: {content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /litellm_version, why: betterlite reports its own version under LiteLLM's field name (docs/deviations/B077.yaml)}]

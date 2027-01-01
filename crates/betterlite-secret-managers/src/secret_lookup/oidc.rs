@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::from_utf8;
 use std::sync::PoisonError;
 use std::time::Duration;
 
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::fs;
+use tokio::task::JoinSet;
 
 use super::SecretLookup;
 use super::SecretValue;
@@ -21,7 +22,7 @@ const GOOGLE_IDENTITY_URL: &str =
 const GOOGLE_MAX_TTL_SECONDS: i64 = 3540;
 const GITHUB_CACHE_SECONDS: i64 = 295;
 
-pub(super) fn read(
+pub(super) async fn read(
     lookup: &SecretLookup,
     environment: &BTreeMap<String, String>,
     secret_name: &str,
@@ -30,11 +31,11 @@ pub(super) fn read(
     let (provider, audience) = oidc_name
         .split_once('/')
         .ok_or(SecretLookupError::MissingOidcAudience)?;
-    let token = provider_token(lookup, environment, provider, audience, secret_name)?;
+    let token = provider_token(lookup, environment, provider, audience, secret_name).await?;
     Ok(token.map(SecretValue::Text))
 }
 
-fn provider_token(
+async fn provider_token(
     lookup: &SecretLookup,
     environment: &BTreeMap<String, String>,
     provider: &str,
@@ -42,9 +43,9 @@ fn provider_token(
     secret_name: &str,
 ) -> Result<Option<SecretString>, SecretLookupError> {
     match provider {
-        "google" => google(lookup, audience, secret_name).map(Some),
-        "github" => github(lookup, environment, audience, secret_name),
-        "azure" => azure(lookup, environment, audience).map(Some),
+        "google" => google(lookup, audience, secret_name).await.map(Some),
+        "github" => github(lookup, environment, audience, secret_name).await,
+        "azure" => azure(lookup, environment, audience).await.map(Some),
         "circleci" => environment_token(
             environment,
             "CIRCLE_OIDC_TOKEN",
@@ -57,7 +58,10 @@ fn provider_token(
             SecretLookupError::CircleCiTokenV2Missing,
         )
         .map(Some),
-        "file" => read_oidc_file(&resolve_oidc_file_path(audience, environment)?).map(Some),
+        "file" => {
+            let path = validated_file_path(audience, environment).await?;
+            read_oidc_file(&path).await.map(Some)
+        }
         "env" => environment_token(
             environment,
             audience,
@@ -66,7 +70,7 @@ fn provider_token(
             },
         )
         .map(Some),
-        "env_path" => env_path_token(environment, audience).map(Some),
+        "env_path" => env_path_token(environment, audience).await.map(Some),
         _ => Err(SecretLookupError::UnsupportedOidcProvider),
     }
 }
@@ -82,8 +86,9 @@ fn environment_token(
     )
 }
 
-fn read_oidc_file(path: &Path) -> Result<SecretString, SecretLookupError> {
+async fn read_oidc_file(path: &Path) -> Result<SecretString, SecretLookupError> {
     fs::read_to_string(path)
+        .await
         .map(SecretString::from)
         .map_err(|source| SecretLookupError::TokenFileRead {
             path: path.to_path_buf(),
@@ -91,7 +96,7 @@ fn read_oidc_file(path: &Path) -> Result<SecretString, SecretLookupError> {
         })
 }
 
-fn env_path_token(
+async fn env_path_token(
     environment: &BTreeMap<String, String>,
     audience: &str,
 ) -> Result<SecretString, SecretLookupError> {
@@ -100,10 +105,10 @@ fn env_path_token(
             name: audience.to_owned(),
         });
     };
-    read_oidc_file(Path::new(path))
+    read_oidc_file(Path::new(path)).await
 }
 
-fn google(
+async fn google(
     lookup: &SecretLookup,
     audience: &str,
     secret_name: &str,
@@ -117,7 +122,7 @@ fn google(
         headers: vec![("Metadata-Flavor".to_owned(), "Google".to_owned())],
         timeouts: OidcHttpTimeouts::DEFAULT,
     });
-    let response = outcome.map_err(|source| SecretLookupError::OidcRequest { source })?;
+    let response = outcome.await?;
     if response.status != 200 {
         return Err(SecretLookupError::GoogleOidcFailed);
     }
@@ -134,7 +139,7 @@ fn google(
     Ok(SecretString::from(token))
 }
 
-fn github(
+async fn github(
     lookup: &SecretLookup,
     environment: &BTreeMap<String, String>,
     audience: &str,
@@ -164,7 +169,7 @@ fn github(
         ],
         timeouts: OidcHttpTimeouts::DEFAULT,
     });
-    let response = outcome.map_err(|source| SecretLookupError::OidcRequest { source })?;
+    let response = outcome.await?;
     if response.status != 200 {
         return Err(SecretLookupError::GithubOidcFailed);
     }
@@ -180,13 +185,13 @@ fn github(
     Ok(token)
 }
 
-fn azure(
+async fn azure(
     lookup: &SecretLookup,
     environment: &BTreeMap<String, String>,
     audience: &str,
 ) -> Result<SecretString, SecretLookupError> {
     if let Some(path) = environment.get("AZURE_FEDERATED_TOKEN_FILE") {
-        return read_oidc_file(Path::new(path));
+        return read_oidc_file(Path::new(path)).await;
     }
     tracing::warn!(
         "AZURE_FEDERATED_TOKEN_FILE not found in environment will use Azure AD token provider"
@@ -194,6 +199,7 @@ fn azure(
     let token = lookup
         .azure_tokens
         .token(audience)
+        .await
         .map_err(|source| SecretLookupError::AzureProvider { source })
         .and_then(|token| token.ok_or(SecretLookupError::AzureProviderReturnedNone));
     token.inspect_err(|error| tracing::error!("{error}"))
@@ -231,4 +237,24 @@ fn store_token(lookup: &SecretLookup, secret_name: &str, token: &str, ttl_second
         secret_name.to_owned(),
         (SecretString::from(token), expires_at),
     );
+}
+
+// Both the file and each allowed directory follow symlinks during validation.
+pub async fn validated_file_path(
+    requested: &str,
+    environment: &BTreeMap<String, String>,
+) -> Result<PathBuf, SecretLookupError> {
+    let path = requested.to_owned();
+    let dirs = environment
+        .get_key_value("LITELLM_OIDC_ALLOWED_CREDENTIAL_DIRS")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .into_iter()
+        .collect();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || resolve_oidc_file_path(&path, &dirs));
+    tasks
+        .join_next()
+        .await
+        .ok_or(SecretLookupError::PathTaskMissing)??
+        .map_err(SecretLookupError::from)
 }

@@ -4,6 +4,8 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
+use super::RouterLive;
+
 #[derive(Debug, Serialize)]
 pub(super) struct RoutersBody {
     pub(super) routers: Vec<SnapshotWire>,
@@ -11,6 +13,12 @@ pub(super) struct RoutersBody {
 
 #[derive(Debug, Serialize)]
 pub(super) struct SnapshotWire {
+    feedback_contexts_live: usize,
+    feedback_attributed_total: u64,
+    feedback_without_context_total: u64,
+    cross_model_feedback_total: u64,
+    response_signal_updates_total: u64,
+    queue: QueueWire,
     router_name: String,
     available_models: Vec<String>,
     weights: WeightsWire,
@@ -31,6 +39,14 @@ struct WeightsWire {
 struct CostWire(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal);
 
 #[derive(Debug, Serialize)]
+struct QueueWire {
+    state_pending: usize,
+    session_pending: usize,
+    max_state_seen: usize,
+    max_session_seen: usize,
+}
+
+#[derive(Debug, Serialize)]
 struct CellWire {
     request_type: RequestType,
     model: String,
@@ -40,8 +56,8 @@ struct CellWire {
     quality_mean: f64,
 }
 
-impl From<StateSnapshot> for SnapshotWire {
-    fn from(snapshot: StateSnapshot) -> Self {
+impl From<(StateSnapshot, RouterLive)> for SnapshotWire {
+    fn from((snapshot, live): (StateSnapshot, RouterLive)) -> Self {
         let StateSnapshot {
             router_name,
             available_models,
@@ -50,6 +66,17 @@ impl From<StateSnapshot> for SnapshotWire {
             cells,
         } = snapshot;
         Self {
+            feedback_contexts_live: live.feedback_contexts_live,
+            feedback_attributed_total: live.feedback.attributed,
+            feedback_without_context_total: live.feedback.without_context,
+            cross_model_feedback_total: live.feedback.cross_model,
+            response_signal_updates_total: live.feedback.response_updates,
+            queue: QueueWire {
+                state_pending: live.queue.state_pending,
+                session_pending: live.queue.session_pending,
+                max_state_seen: live.queue.max_state_seen,
+                max_session_seen: live.queue.max_session_seen,
+            },
             router_name,
             available_models,
             weights: WeightsWire {

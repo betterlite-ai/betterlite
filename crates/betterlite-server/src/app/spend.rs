@@ -7,7 +7,7 @@ mod billing;
 mod estimates;
 pub(crate) mod policy;
 mod reports;
-mod secrets;
+pub mod shadow_eval;
 pub(crate) mod tests;
 mod writer;
 
@@ -18,22 +18,17 @@ use axum::routing::get_service;
 use axum::{Extension, Router};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
-use betterlite_config::loader::startup::process_environment;
-use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::payload::deps::SystemPayloadClock;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_spend::daily_activity_router;
 use betterlite_server_spend::user_agent_analytics;
 use betterlite_server_spend::user_agent_analytics::state::UserAgentAnalyticsState;
 use betterlite_server_spend::user_agent_analytics::store::{
     PostgresAnalyticsStore, UserAgentAnalyticsStore,
 };
-use deadpool_postgres::{Manager, Pool};
-use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use self::accounts::{ServedModels, SpendAccounts, accounts, auth_cache};
@@ -41,6 +36,7 @@ use self::billing::capture_handle;
 use self::estimates::estimates;
 use self::policy::event_policy;
 use self::reports::{handles, logs, report_users};
+use self::shadow_eval::shadow_eval_startup;
 use self::writer::SpendWriter;
 use crate::app::callbacks::alerting::spend::SpendSender;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
@@ -55,7 +51,9 @@ use crate::routes::{agent_daily_activity, with_request_timeout};
 use crate::spend::estimates::ports::SystemClock;
 use crate::spend::runtime::SpendRuntime;
 use crate::spend::spend_routes;
-use crate::spend::startup::{self, SpendSettings, SpendStartup, SpendTrackerParts};
+use crate::spend::startup::{
+    self, ShadowEvalStartup, SpendSettings, SpendStartup, SpendTrackerParts,
+};
 use crate::spend::totals;
 use crate::spend::totals::prometheus::daily_spend_source;
 use crate::spend::totals::state::TotalsState;
@@ -153,10 +151,15 @@ pub async fn start(state: &Arc<ServerState>) {
         tracing::error!("the lifespan has not installed spend accounting");
         return;
     };
+    // the shadow router's first build registers its check loggers, so it runs before the registry lock is taken
+    let shadow_eval = shadow_eval_startup(state, &runtime.tasks)
+        .inspect_err(|error| tracing::error!("the shadow eval logger cannot start: {error}"))
+        .ok()
+        .flatten();
     let started = {
         let lock = shared.callbacks.write();
         let mut registry = lock.unwrap_or_else(PoisonError::into_inner);
-        startup::start(startup_inputs(state, runtime, &mut registry))
+        startup::start(startup_inputs(state, runtime, &mut registry, shadow_eval))
     };
     if let Some(producer) = started.await {
         shared.spend_producer.get_or_init(|| producer);
@@ -167,6 +170,7 @@ fn startup_inputs<'settings>(
     state: &'settings Arc<ServerState>,
     runtime: &Arc<SpendRuntime>,
     registry: &'settings mut CallbackRegistry,
+    shadow_eval: Option<ShadowEvalStartup>,
 ) -> SpendStartup<'settings> {
     let shared = &state.shared;
     let policy = &state.config.sections.spend_storage;
@@ -188,7 +192,7 @@ fn startup_inputs<'settings>(
         database: shared.db.clone(),
         settlement: shared.budget.settlement(),
         shadow_spend: budget::shadow_spend(shared),
-        shadow_eval: None,
+        shadow_eval,
         parts: db.map(|store| tracker(state, store, runtime, &picker)),
         picker,
     }
@@ -235,40 +239,9 @@ fn tracker(
     }
 }
 
-// The proxy reads the URL the CLI wrote before Prisma starts: general_settings.database_url, else DATABASE_URL, else the DATABASE_* parts.
 pub(crate) fn cli_writer_store(state: &Arc<ServerState>) -> Option<Arc<PostgresStore>> {
-    let secrets = SecretLookup::environment_only();
-    let resolved = state
-        .config
-        .sections
-        .database_urls
-        .cli_writer_url(&process_environment(), &secrets);
-    let url = match resolved {
-        Ok(Some(url)) => url,
-        Ok(None) => return None,
-        Err(error) => {
-            tracing::error!(%error, "the configured database URL cannot be resolved");
-            return None;
-        }
-    };
-    let pool = postgres_pool(url.expose_secret())?;
-    Some(Arc::new(PostgresStore { pool: Some(pool) }))
-}
-
-fn postgres_pool(database_url: &str) -> Option<Pool> {
-    let options = match native_connection_options(database_url) {
-        Ok(options) => options,
-        Err(error) => {
-            tracing::error!(%error, "the database URL cannot open the proxy pool");
-            return None;
-        }
-    };
-    let manager = Manager::new(options.config, options.tls);
-    match Pool::builder(manager).build() {
-        Ok(pool) => Some(pool),
-        Err(error) => {
-            tracing::error!(%error, "the proxy pool cannot be built");
-            None
-        }
+    if state.shared.db.is_none() && state.config.sections.database_urls.config_url.is_some() {
+        tracing::warn!("the configured database has no startup writer");
     }
+    state.shared.db.clone()
 }

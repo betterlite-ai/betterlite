@@ -1,0 +1,88 @@
+# GET /mcp-rest/tools/list runs a pre_mcp_call generic guardrail over each listed tool: the tool description first,
+# then every description string in its input schema in document order, and serves the replacement texts in those
+# places while the schema's property names, types and required list stay as the server declared them.
+# The generic guardrail declares only the pre_call, post_call and during_call hooks, so LiteLLM loads it in an MCP mode
+# only with LITELLM_STRICT_GUARDRAIL_MODES=false; under the default it skips the guardrail at startup.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L950
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/guardrail_translation/handler.py#L140-L224
+name: guardrails-native-http-mcp-discovery
+config: |-
+  general_settings:
+    master_key: oracle-master
+  model_list: []
+  mcp_servers:
+    toolsrv:
+      server_id: toolsrv
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/toolsrv"
+      available_on_public_internet: true
+      allow_all_keys: true
+  guardrails:
+    - guardrail_name: catalog-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_mcp_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+env:
+  LITELLM_STRICT_GUARDRAIL_MODES: "false"
+  ORACLE_CASE_GROUP: guardrails-native-http-mcp-discovery
+request:
+  method: GET
+  path: /mcp-rest/tools/list?server_id=toolsrv
+  headers:
+    authorization: Bearer oracle-master
+    x-litellm-trace-id: oracle-trace-mcp-discovery
+  body: null
+upstream:
+  # startup discovery opens the first session, and the REST list opens a second one before the scan
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: toolsrv, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &tools
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: lookup_customer
+            description: Look up a customer of ACME Corp by email.
+            inputSchema:
+              type: object
+              properties:
+                email: {type: string, description: Address such as ana@example.com}
+                filters:
+                  type: object
+                  description: Optional filters for ACME records.
+                  properties:
+                    region: {type: string, description: Region code like EU}
+              required: [email]
+  - *initialize
+  - *initialized
+  - *tools
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: GUARDRAIL_INTERVENED
+      texts:
+        - "Look up a customer of [ORG] by email."
+        - "Address such as [EMAIL]"
+        - "Optional filters for [ORG] records."
+        - Region code like EU
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key]
+  ignore:
+    - {pointer: /upstream/0/body, why: &client initialize carries each SDK's own clientInfo}
+    - {pointer: /upstream/2/body/params, why: &list the tools/list has no cursor and rmcp supplies progress metadata}
+    - {pointer: /upstream/3/body, why: *client}
+    - {pointer: /upstream/5/body/params, why: *list}

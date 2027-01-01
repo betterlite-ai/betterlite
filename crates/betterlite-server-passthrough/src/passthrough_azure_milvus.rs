@@ -87,6 +87,7 @@ pub struct VectorStoreParams {
     pub azure_search_service_name: Option<String>,
 }
 
+#[async_trait]
 pub trait VectorProviderPort: Send + Sync {
     fn has_config(&self, provider: VectorProvider) -> bool;
     fn auth_headers(
@@ -94,7 +95,7 @@ pub trait VectorProviderPort: Send + Sync {
         provider: VectorProvider,
         litellm_params: &VectorStoreParams,
     ) -> Result<IndexMap<String, String>, ProviderError>;
-    fn complete_url(
+    async fn complete_url(
         &self,
         provider: VectorProvider,
         litellm_params: &VectorStoreParams,

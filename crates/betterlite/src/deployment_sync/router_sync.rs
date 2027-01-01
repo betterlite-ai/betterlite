@@ -53,8 +53,8 @@ pub(super) async fn update_llm_router(
         }
     };
     let environment = sync.data.environment.lock().await.clone();
-    let search_tools = config.as_ref().and_then(|loaded| {
-        match parse_search_tools(&loaded.values, &sync.data.secrets, &environment) {
+    let search_tools = if let Some(loaded) = &config {
+        match parse_search_tools(&loaded.values, &sync.data.secrets, &environment).await {
             Ok(tools) => tools,
             Err(error) => {
                 tracing::warn!(
@@ -63,7 +63,9 @@ pub(super) async fn update_llm_router(
                 None
             }
         }
-    });
+    } else {
+        None
+    };
     let Some(found) = rows else {
         tracing::warn!(
             "_update_llm_router: DB model fetch returned None (transient failure). Skipping router update to preserve existing deployments."
@@ -108,23 +110,25 @@ async fn try_change_router(
             &sync.data.secrets,
             environment,
             sync.data.warnings.as_ref(),
-        )?;
+        )
+        .await?;
         let has_tools = search_tools.as_ref().is_some_and(|tools| !tools.is_empty());
         if deployments.is_empty() && !has_tools {
             return Ok(());
         }
-        sync.ports.router.build(RouterBuild {
+        let build = RouterBuild {
             deployments,
             search_tools,
             fallback_budget_check: &ROUTER_FALLBACK_BUDGET_CHECK,
-        });
+        };
+        sync.ports.router.build(build).await;
         return Ok(());
     }
     if let (true, Some(tools)) = (sync.ports.router.exists(), search_tools) {
         sync.ports.router.set_search_tools(tools);
     }
     *still_desired = delete_deployments(sync, rows, environment).await?;
-    add_deployments(sync, rows, environment)
+    add_deployments(sync, rows, environment).await
 }
 
 // _delete_deployment: the ids the database and the config want, minus the ones the router holds that neither names
@@ -152,7 +156,7 @@ async fn delete_deployments(
         None | Some(JsonValue::Null) => keep_config_deployments(sync, &router_ids),
         Some(JsonValue::Array(entries)) => {
             for (index, entry) in entries.iter().enumerate() {
-                let id = config_model_id(entry, index, &sync.data.secrets, environment)?;
+                let id = config_model_id(entry, index, &sync.data.secrets, environment).await?;
                 combined.insert(id);
             }
             BTreeSet::new()
@@ -193,7 +197,7 @@ fn keep_config_deployments(
 }
 
 // _add_deployment: each row decrypted, validated and upserted; an invalid row is logged and skipped by B8382's reader
-pub(super) fn add_deployments(
+pub(super) async fn add_deployments(
     sync: &DeploymentSync,
     rows: &[ProxyModelTable],
     environment: &BTreeMap<String, String>,
@@ -207,7 +211,8 @@ pub(super) fn add_deployments(
         &sync.data.secrets,
         environment,
         sync.data.warnings.as_ref(),
-    )?;
+    )
+    .await?;
     for deployment in deployments {
         let _added = sync.ports.router.upsert_deployment(deployment);
     }
@@ -215,7 +220,7 @@ pub(super) fn add_deployments(
 }
 
 // one config model_list entry and its id: model_info.id as written, or the stable id over the resolved params
-fn config_model_id(
+async fn config_model_id(
     entry: &JsonValue,
     index: usize,
     secrets: &SecretLookup,
@@ -232,7 +237,7 @@ fn config_model_id(
     for (key, value) in params {
         resolved.insert(
             key.clone(),
-            resolve_config_param(value, secrets, environment)?,
+            resolve_config_param(value, secrets, environment).await?,
         );
     }
     let info = match model.get(MODEL_INFO) {
@@ -252,7 +257,7 @@ fn config_model_id(
 }
 
 // _delete_deployment's os.environ/ pass: a config param that names a secret is replaced before the id is hashed
-fn resolve_config_param(
+async fn resolve_config_param(
     value: &Json,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
@@ -263,7 +268,7 @@ fn resolve_config_param(
     if !text.starts_with("os.environ/") {
         return Ok(value.clone());
     }
-    let resolved = secrets.get_secret_str(environment, text, None)?;
+    let resolved = secrets.get_secret_str(environment, text, None).await?;
     Ok(resolved.map_or(Json::Null, |secret| {
         Json::Text(secret.expose_secret().to_owned())
     }))

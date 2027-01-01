@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_context::agentic_callback::error::AgenticHookError;
@@ -19,15 +19,16 @@ use betterlite_openai::code_interpreter_plans::records::CodeExecutionToolCalls;
 use betterlite_openai::code_interpreter_plans::request::PlanRequest;
 use betterlite_openai::sandbox_lifecycle::cache_operations::{SandboxCache, SystemClock};
 use betterlite_openai::sandbox_lifecycle::hooks::{PlanMetadata, SandboxHooks as _};
-use betterlite_openai::sandbox_lifecycle::lifecycle::SandboxProvider;
+use betterlite_openai::sandbox_lifecycle::lifecycle::{SandboxProvider, SandboxRegistry as _};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::hooks::{DeploymentHook, HookError};
+use futures_util::FutureExt as _;
 use serde_json::value::{RawValue, to_raw_value};
 use tokio::sync::Mutex;
 
 use super::BuildInputs;
 use super::list::SdkCallbackEntry;
-use sandbox::{DispatchRegistry, NoSandboxConfig, ToolRegistry};
+use sandbox::{DispatchRegistry, NoSandboxConfig, ResolvedTools, ToolRegistry};
 
 pub mod sandbox;
 mod tests;
@@ -77,17 +78,59 @@ pub fn build(inputs: &BuildInputs<'_>) -> Result<SdkCallbackEntry, RegistryError
 }
 
 impl CodeInterpreterCallback {
+    async fn finish_sandbox(
+        &self,
+        plan: &AgenticLoopPlan,
+        response: Option<&mut Box<RawValue>>,
+    ) -> Result<(), AgenticHookError> {
+        let metadata = plan_metadata(plan)?;
+        let pending = response
+            .map(|body| serde_json::from_str(body.get()).map(|parsed| (body, parsed)))
+            .transpose()
+            .map_err(|error| agentic_error(error.to_string()))?;
+        let tools = self.tools.resolved().await;
+
+        let cleanup = self.registry.defer_delete();
+        let mut logger = self.logger.lock().await;
+        let (provider, cache) = Self::sandbox(&cleanup, &mut logger, &tools);
+        let suspended = || agentic_error("sandbox cache cleanup suspended".to_owned());
+        let merged = if let Some((body, parsed)) = pending {
+            let hook = provider.post_response_hook(cache, &metadata, parsed);
+            Some((body, hook.now_or_never().ok_or_else(suspended)?))
+        } else {
+            provider
+                .cleanup_hook(cache, &metadata)
+                .now_or_never()
+                .ok_or_else(suspended)?;
+            None
+        };
+        drop(logger);
+        let deferred = cleanup
+            .deletion
+            .and_then(|slot| slot.into_inner().unwrap_or_else(PoisonError::into_inner));
+        if let Some((params, container)) = deferred
+            && let Err(error) = self.registry.delete(&params, &container).await
+        {
+            tracing::error!(%error, "CodeInterpreterInterception: failed to delete sandbox container");
+        }
+        if let Some((body, value)) = merged {
+            *body = to_raw_value(&value).map_err(|error| agentic_error(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     fn sandbox<'call>(
-        &'call self,
+        registry: &'call DispatchRegistry,
         logger: &'call mut InterceptionLogger<NoSandboxConfig>,
+        tools: &'call ResolvedTools,
     ) -> (
-        SandboxProvider<'call, NoSandboxConfig, DispatchRegistry, ToolRegistry>,
+        SandboxProvider<'call, NoSandboxConfig, DispatchRegistry, ResolvedTools>,
         &'call mut SandboxCache,
     ) {
         let provider = SandboxProvider {
             sandbox_config: logger.sandbox_config.as_ref(),
-            registry: &self.registry,
-            tool_registry: &self.tools,
+            registry,
+            tool_registry: tools,
             sandbox_tool_name: logger.sandbox_tool_name.as_deref(),
         };
         (provider, &mut logger.cache)
@@ -200,11 +243,12 @@ impl AgenticCallback for CodeInterpreterCallback {
             tool_calls: &tool_calls,
             kwargs: &kwargs,
         };
+        let resolved = self.tools.resolved().await;
         let mut logger = self.logger.lock().await;
         build_agentic_loop_plan(
             &mut *logger,
             &self.registry,
-            &self.tools,
+            &resolved,
             &self.clock,
             &request,
         )
@@ -214,18 +258,12 @@ impl AgenticCallback for CodeInterpreterCallback {
 
     async fn post_agentic_loop_response(
         &self,
-        response: Box<RawValue>,
+        mut response: Box<RawValue>,
         plan: &AgenticLoopPlan,
         _kwargs: &JsonMap,
     ) -> Result<Box<RawValue>, AgenticHookError> {
-        let metadata = plan_metadata(plan)?;
-        let parsed = serde_json::from_str(response.get())
-            .map_err(|error| agentic_error(error.to_string()))?;
-        let mut logger = self.logger.lock().await;
-        let (provider, cache) = self.sandbox(&mut logger);
-        let merged = provider.post_response_hook(cache, &metadata, parsed).await;
-        drop(logger);
-        to_raw_value(&merged).map_err(|error| agentic_error(error.to_string()))
+        self.finish_sandbox(plan, Some(&mut response)).await?;
+        Ok(response)
     }
 
     async fn agentic_loop_cleanup(
@@ -233,11 +271,7 @@ impl AgenticCallback for CodeInterpreterCallback {
         plan: &AgenticLoopPlan,
         _kwargs: &JsonMap,
     ) -> Result<(), AgenticHookError> {
-        let metadata = plan_metadata(plan)?;
-        let mut logger = self.logger.lock().await;
-        let (provider, cache) = self.sandbox(&mut logger);
-        provider.cleanup_hook(cache, &metadata).await;
-        Ok(())
+        self.finish_sandbox(plan, None).await
     }
 }
 

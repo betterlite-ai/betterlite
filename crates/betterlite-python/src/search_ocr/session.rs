@@ -21,10 +21,8 @@ use betterlite_ocr::ocr_input::wire::{OcrWireRequest, decode_request_input};
 use betterlite_ocr::ocr_route::aocr;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde::Serialize;
-use tokio::sync::Mutex as AsyncMutex;
 
 use self::logging::{class_failure, logging_state, pre_post_env, provider_of};
 use super::convert::{
@@ -35,6 +33,7 @@ use super::error::{NativeFailure, SessionError};
 use super::pricing::CatalogPricing;
 use crate::completion::setup::runtime_config;
 use crate::search_ocr::ocr_client;
+use crate::user_secret_manager::session_secrets;
 
 mod logging;
 mod ocr;
@@ -46,7 +45,7 @@ const PARALLEL_AI_PROVIDER: &str = "parallel_ai";
 // Everything one Python session owns: the environment snapshot, the TLS policy and the HTTP clients every call goes through.
 pub(crate) struct SessionCore {
     environment: BTreeMap<String, String>,
-    // the SDK reads its search names through get_secret_str with no manager, over this session's environment
+    // the SDK reads its search names through get_secret_str and the user's manager, over this session's environment
     secrets: LiveSecrets,
     tls: TlsPolicy,
     proxy: Arc<ProxyPolicy>,
@@ -77,17 +76,15 @@ impl SessionCore {
         let chain_client = pool
             .client(&tls, &proxy)
             .map_err(|source| SessionError::Client { source })?;
+        let secrets = session_secrets(&environment);
         let aws = AwsCredentialChain::from_environment(
             environment.clone(),
             &chain_client,
-            Arc::new(SecretLookup::environment_only()),
+            Arc::clone(&secrets.lookup),
         )
         .map_err(|source| SessionError::AwsCredentials { source })?;
         Ok(Self {
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(environment.clone())),
-            },
+            secrets,
             environment,
             tls,
             proxy,

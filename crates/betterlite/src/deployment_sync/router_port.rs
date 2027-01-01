@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Arguments;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -131,6 +132,7 @@ impl HandleRouter {
 }
 
 #[rustfmt::skip]
+#[async_trait]
 impl DeploymentRouter for HandleRouter {
     fn exists(&self) -> bool {
         self.handle.get().is_some()
@@ -150,9 +152,9 @@ impl DeploymentRouter for HandleRouter {
         Some(matches!(deployment.model_info.get("db_model"), Some(Json::Bool(true))))
     }
 
-    fn build(&self, build: RouterBuild) {
+    async fn build(&self, build: RouterBuild) {
         let Some(environment) = self.environment_snapshot(format_args!("build router")) else { return };
-        build::build_router(&self.handle, build, &environment, &self.secrets, &self.lookups);
+        build::build_router(&self.handle, build, &environment, &self.secrets, &self.lookups).await;
     }
 
     fn set_search_tools(&self, tools: Vec<ConfigSearchTool>) {

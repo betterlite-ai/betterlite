@@ -84,8 +84,10 @@ impl LegacyLakeraModeration {
         client: reqwest::Client,
     ) -> Result<Self, LakeraBaseError> {
         if params.api_base.is_none() {
+            let snapshot = secrets.environment.lock().await.clone();
             let answer = secrets
-                .secret(LAKERA_API_BASE)
+                .lookup
+                .get_secret(&snapshot, LAKERA_API_BASE, None)
                 .await
                 .map_err(|source| LakeraBaseError::Secret { source })?;
             params.api_base = Some(match answer {

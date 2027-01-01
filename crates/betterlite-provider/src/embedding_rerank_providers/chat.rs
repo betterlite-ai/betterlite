@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -74,14 +75,14 @@ pub fn prepare(
 }
 
 fn chat_headers(common: &Common<'_>, request: &ChatRequest) -> Result<HeaderMap, FamilyError> {
-    let supplied = request.supplied_headers().map_err(supplied_error)?;
+    let supplied = request.caller_headers().map_err(supplied_error)?;
     let mut headers = common
         .settings
         .resolve_headers(supplied.as_ref().or(common.headers), common.extra_headers);
     let key = common.settings.resolve_api_key(common.api_key);
     cohere_streams::validate_environment(&mut headers, &key.unwrap_or_default());
     let mut wire_headers = HeaderMap::new();
-    let mut ordered = request.supplied_header_entries().map_err(supplied_error)?;
+    let mut ordered = request.caller_entries().map_err(supplied_error)?;
     ordered.extend(headers);
     insert_sources(&mut wire_headers, merged_sources(Headers::new(), &ordered))?;
     Ok(wire_headers)

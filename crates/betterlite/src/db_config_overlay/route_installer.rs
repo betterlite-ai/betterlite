@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, TokenScope};
 use betterlite_server_ops::endpoints::passthrough_config_reads::caller::CallerAccess;
 use betterlite_server_ops::endpoints::passthrough_config_reads::ports::{
     ConfigEndpointsSource, GeneralSettingsReader, SettingsReadError,
@@ -66,7 +66,9 @@ impl PassThroughInstaller for RouteInstaller {
             None,
             &self.secrets,
             &environment,
-        ) {
+        )
+        .await
+        {
             Ok(()) => Ok(()),
             Err(error) => {
                 log_registration_failure(&error);
@@ -87,13 +89,11 @@ impl PassThroughLoad {
         let (settings, startup, secrets) = {
             let held = self.overlay.lock().await;
             let live = held.live_config();
-            let config = live.lock().await;
-            let store = config.general_settings.clone();
-            drop(config);
-            let settings = StoreGeneralSettings { store };
             let startup = held.startup_pass_through.clone();
-            let secrets = held.secrets.lookup.clone();
+            let secrets = held.secrets.lookup.with_tokens(TokenScope::Shared);
             drop(held);
+            let store = live.lock().await.general_settings.clone();
+            let settings = StoreGeneralSettings { store };
             (settings, startup, secrets)
         };
         let mapped = |error: serde_json::Error| DbObjectStoreError {

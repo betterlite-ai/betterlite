@@ -4,7 +4,6 @@ use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -15,6 +14,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::rows::RowError;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::ports::{
     OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
 };
@@ -38,7 +38,7 @@ use crate::cleanup_schedule::ports::{CacheMaxSize, CleanupScheduler};
 use crate::cleanup_schedule::trigger::ScheduleContext;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
-use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers, restore_oidc_tokens};
+use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
 use crate::db_config_overlay::error::{EndpointInstallError, OverlayError};
 use crate::db_config_overlay::general::{
     CleanupInputs, CleanupTarget, EffectPorts, apply_general_settings_row,
@@ -390,11 +390,9 @@ pub(super) async fn reload_config(
     let mut staged = live.settings_snapshot().await;
     reload_stores(&mut staged, &file_config)?;
     let _written = apply_db_rows(overlay, &mut staged, stored, env);
-    let pending = prepare_reload(overlay, &staged, &file_config, source, env)?;
-    let resolved = resolve_reload(pending, env.clone(), &workers).await?;
+    let pending = prepare_reload(&mut overlay.secrets, &staged, &file_config, source, env).await?;
+    let resolved_config = resolve_reload(pending, &overlay.secrets.lookup, env).await?;
     workers.shutdown().await?;
-    let (resolved_config, oidc_cache) = resolved;
-    restore_oidc_tokens(&overlay.secrets.lookup, oidc_cache);
     let finished = finish_reload(&mut staged, resolved_config);
     *live.lock().await = staged;
     Ok(finished)
@@ -438,15 +436,17 @@ pub(super) struct OnceOidc {
 }
 
 impl OidcHttp for OnceOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        if self.calls.fetch_add(1, Ordering::Relaxed) > 0 {
-            return Err(OidcHttpError::Request {
-                message: "the token endpoint is down".to_owned(),
-            });
-        }
-        Ok(OidcResponse {
-            status: 200,
-            body: b"google-token".to_vec(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            if self.calls.fetch_add(1, Ordering::Relaxed) > 0 {
+                return Err(OidcHttpError::Request {
+                    message: "the token endpoint is down".to_owned(),
+                });
+            }
+            Ok(OidcResponse {
+                status: 200,
+                body: b"google-token".to_vec(),
+            })
         })
     }
 }
@@ -454,11 +454,11 @@ impl OidcHttp for OnceOidc {
 // a Google OIDC endpoint that reports its first lookup and waits for the test to release it
 pub(super) struct BlockingOidc {
     started: Mutex<Option<oneshot::Sender<()>>>,
-    release: Mutex<Option<Receiver<()>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
-impl OidcHttp for BlockingOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
+impl BlockingOidc {
+    async fn answer(&self) -> Result<OidcResponse, OidcHttpError> {
         let started = self
             .started
             .lock()
@@ -473,7 +473,7 @@ impl OidcHttp for BlockingOidc {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(receiver) = release {
-            let _released = receiver.recv();
+            let _released = receiver.await;
         }
         Ok(OidcResponse {
             status: 200,
@@ -482,9 +482,19 @@ impl OidcHttp for BlockingOidc {
     }
 }
 
-pub(super) fn blocking_oidc() -> (Arc<BlockingOidc>, oneshot::Receiver<()>, SyncSender<()>) {
+impl OidcHttp for BlockingOidc {
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(self.answer())
+    }
+}
+
+pub(super) fn blocking_oidc() -> (
+    Arc<BlockingOidc>,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+) {
     let (started, started_rx) = oneshot::channel();
-    let (release, released) = mpsc::sync_channel(1);
+    let (release, released) = oneshot::channel();
     let oidc = Arc::new(BlockingOidc {
         started: Mutex::new(Some(started)),
         release: Mutex::new(Some(released)),

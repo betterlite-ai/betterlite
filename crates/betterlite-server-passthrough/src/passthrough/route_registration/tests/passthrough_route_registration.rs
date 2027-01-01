@@ -14,105 +14,107 @@ use super::super::*;
 use super::support::*;
 
 mod missing_target;
+mod preparation;
 mod stale_removal;
 mod trailing_slash;
 
-#[test]
-fn resolve_os_environ_in_headers_replaces_a_whole_value() {
-    let custom = raw_headers(r#"{"Authorization":"os.environ/ANTHROPIC_API_KEY"}"#);
-    let environment = environment(&[("ANTHROPIC_API_KEY", "sk-from-env")]);
-    let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
+async fn set_headers(custom: &JsonObject, pairs: &[(&str, &str)]) -> JsonObject {
+    set_env_variables_in_header(&secrets(), &environment(pairs), Some(custom))
+        .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn resolve_os_environ_in_headers_replaces_a_whole_value() {
+    let custom = raw_headers(r#"{"Authorization":"os.environ/ANTHROPIC_API_KEY"}"#);
+    let resolved = set_headers(&custom, &[("ANTHROPIC_API_KEY", "sk-from-env")]).await;
     assert_eq!(
         resolved.get("Authorization"),
         Some(&Json::Text("sk-from-env".to_owned()))
     );
 }
 
-#[test]
-fn resolve_os_environ_in_headers_replaces_an_embedded_reference() {
+#[tokio::test]
+async fn resolve_os_environ_in_headers_replaces_an_embedded_reference() {
     let custom = raw_headers(r#"{"Authorization":"Bearer os.environ/COHERE_API_KEY"}"#);
-    let environment = environment(&[("COHERE_API_KEY", "sk-cohere")]);
-    let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
-        .unwrap()
-        .unwrap();
+    let resolved = set_headers(&custom, &[("COHERE_API_KEY", "sk-cohere")]).await;
     assert_eq!(
         resolved.get("Authorization"),
         Some(&Json::Text("Bearer sk-cohere".to_owned()))
     );
 }
 
-#[test]
-fn resolve_os_environ_in_headers_keeps_a_missing_variable() {
+#[tokio::test]
+async fn resolve_os_environ_in_headers_keeps_a_missing_variable() {
     let custom = raw_headers(r#"{"Authorization":"os.environ/NOT_SET"}"#);
-    let resolved =
-        set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom)).unwrap();
+    let resolved = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
+        .unwrap();
     assert_eq!(resolved, Some(custom));
 }
 
-#[test]
-fn resolve_os_environ_in_headers_keeps_a_boolean_environment_value() {
+#[tokio::test]
+async fn resolve_os_environ_in_headers_keeps_a_boolean_environment_value() {
     let custom = raw_headers(r#"{"X-Feature":"os.environ/FEATURE_FLAG"}"#);
-    let environment = environment(&[("FEATURE_FLAG", "true")]);
-    let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
-        .unwrap()
-        .unwrap();
+    let resolved = set_headers(&custom, &[("FEATURE_FLAG", "true")]).await;
     assert_eq!(resolved, custom);
 }
 
-#[test]
-fn resolve_os_environ_in_headers_keeps_non_text_values() {
+#[tokio::test]
+async fn resolve_os_environ_in_headers_keeps_non_text_values() {
     let custom = raw_headers(
         r#"{"X-Count":3,"X-Flag":true,"X-List":[1,2],"X-Object":{"a":1},"X-Null":null}"#,
     );
-    let resolved =
-        set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom)).unwrap();
+    let resolved = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
+        .unwrap();
     assert_eq!(resolved, Some(custom));
 }
 
-#[test]
-fn resolve_os_environ_in_headers_returns_none_without_headers() {
-    let resolved = set_env_variables_in_header(&secrets(), &BTreeMap::new(), None).unwrap();
+#[tokio::test]
+async fn resolve_os_environ_in_headers_returns_none_without_headers() {
+    let resolved = set_env_variables_in_header(&secrets(), &BTreeMap::new(), None)
+        .await
+        .unwrap();
     assert_eq!(resolved, None);
 }
 
-#[test]
-fn resolve_os_environ_in_headers_returns_an_empty_map_for_empty_headers() {
+#[tokio::test]
+async fn resolve_os_environ_in_headers_returns_an_empty_map_for_empty_headers() {
     let resolved =
         set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&JsonObject::new()))
+            .await
             .unwrap();
     assert_eq!(resolved, Some(JsonObject::new()));
 }
 
-#[test]
-fn resolve_os_environ_in_headers_takes_the_reference_to_the_end_of_the_value() {
+#[tokio::test]
+async fn resolve_os_environ_in_headers_takes_the_reference_to_the_end_of_the_value() {
     let custom = raw_headers(r#"{"X-Token":"prefix os.environ/NAME suffix"}"#);
-    let environment = environment(&[("NAME suffix", "TAIL")]);
-    let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
-        .unwrap()
-        .unwrap();
+    let resolved = set_headers(&custom, &[("NAME suffix", "TAIL")]).await;
     assert_eq!(
         resolved.get("X-Token"),
         Some(&Json::Text("prefix TAIL".to_owned()))
     );
 }
 
-#[test]
-fn resolve_os_environ_in_headers_surfaces_a_lookup_error() {
+#[tokio::test]
+async fn resolve_os_environ_in_headers_surfaces_a_lookup_error() {
     let custom = raw_headers(r#"{"Authorization":"os.environ/oidc/env/MISSING_TOKEN"}"#);
-    let error =
-        set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom)).unwrap_err();
+    let error = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
+        .unwrap_err();
     assert!(matches!(error, RouteRegistrationError::Secrets(_)));
 }
 
-#[test]
-fn resolve_os_environ_in_headers_reaches_the_registered_entry() {
+#[tokio::test]
+async fn resolve_os_environ_in_headers_reaches_the_registered_entry() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","headers":{"Authorization":"Bearer os.environ/UP_KEY"}}"#,
     );
-    register_with(&routes, &[endpoint], None, &[("UP_KEY", "sk-up")]);
+    register_with(&routes, &[endpoint], None, &[("UP_KEY", "sk-up")]).await;
     let stored =
         lock_state(&routes).endpoints["e1:exact:/custom:DELETE,GET,PATCH,POST,PUT"].clone();
     assert_eq!(
@@ -121,11 +123,12 @@ fn resolve_os_environ_in_headers_reaches_the_registered_entry() {
     );
 }
 
-#[test]
-fn langfuse_keys_become_one_basic_authorization_header() {
+#[tokio::test]
+async fn langfuse_keys_become_one_basic_authorization_header() {
     let custom = raw_headers(r#"{"LANGFUSE_PUBLIC_KEY":"pk-lf","LANGFUSE_SECRET_KEY":"sk-lf"}"#);
-    let resolved =
-        set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom)).unwrap();
+    let resolved = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
+        .unwrap();
     assert_eq!(
         resolved,
         Some(raw_headers(&format!(
@@ -135,13 +138,14 @@ fn langfuse_keys_become_one_basic_authorization_header() {
     );
 }
 
-#[test]
-fn langfuse_keys_resolve_environment_references() {
+#[tokio::test]
+async fn langfuse_keys_resolve_environment_references() {
     let custom = raw_headers(
         r#"{"LANGFUSE_PUBLIC_KEY":"os.environ/LANGFUSE_PUB","LANGFUSE_SECRET_KEY":"os.environ/LANGFUSE_SEC"}"#,
     );
     let environment = environment(&[("LANGFUSE_PUB", "pk-lf"), ("LANGFUSE_SEC", "sk-lf")]);
     let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -150,13 +154,14 @@ fn langfuse_keys_resolve_environment_references() {
     );
 }
 
-#[test]
-fn langfuse_embedded_reference_is_used_as_given() {
+#[tokio::test]
+async fn langfuse_embedded_reference_is_used_as_given() {
     let custom = raw_headers(
         r#"{"LANGFUSE_PUBLIC_KEY":"Bearer os.environ/LANGFUSE_PUB","LANGFUSE_SECRET_KEY":"sk-lf"}"#,
     );
     let environment = environment(&[("LANGFUSE_PUB", "pk-lf")]);
     let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -165,71 +170,78 @@ fn langfuse_embedded_reference_is_used_as_given() {
     );
 }
 
-#[test]
-fn langfuse_public_key_without_secret_key_is_an_error() {
+#[tokio::test]
+async fn langfuse_public_key_without_secret_key_is_an_error() {
     let custom = raw_headers(r#"{"LANGFUSE_PUBLIC_KEY":"pk-lf"}"#);
-    let error =
-        set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom)).unwrap_err();
+    let error = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "pass-through headers must set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY together; missing LANGFUSE_SECRET_KEY"
     );
 }
 
-#[test]
-fn langfuse_secret_key_without_public_key_is_an_error() {
+#[tokio::test]
+async fn langfuse_secret_key_without_public_key_is_an_error() {
     let custom = raw_headers(r#"{"LANGFUSE_SECRET_KEY":"sk-lf"}"#);
-    let error =
-        set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom)).unwrap_err();
+    let error = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "pass-through headers must set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY together; missing LANGFUSE_PUBLIC_KEY"
     );
 }
 
-#[test]
-fn langfuse_unresolved_environment_reference_is_an_error() {
+#[tokio::test]
+async fn langfuse_unresolved_environment_reference_is_an_error() {
     let custom = raw_headers(
         r#"{"LANGFUSE_PUBLIC_KEY":"os.environ/NO_SUCH_PUBLIC","LANGFUSE_SECRET_KEY":"sk-lf"}"#,
     );
-    let error =
-        set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom)).unwrap_err();
+    let error = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "pass-through header LANGFUSE_PUBLIC_KEY references an environment variable that is not set"
     );
 }
 
-#[test]
-fn langfuse_boolean_environment_value_is_not_text() {
+#[tokio::test]
+async fn langfuse_boolean_environment_value_is_not_text() {
     let custom = raw_headers(
         r#"{"LANGFUSE_PUBLIC_KEY":"os.environ/FEATURE_FLAG","LANGFUSE_SECRET_KEY":"sk-lf"}"#,
     );
     let environment = environment(&[("FEATURE_FLAG", "true")]);
-    let error = set_env_variables_in_header(&secrets(), &environment, Some(&custom)).unwrap_err();
+    let error = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
+        .await
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "pass-through header LANGFUSE_PUBLIC_KEY references an environment variable that is not set"
     );
 }
 
-#[test]
-fn langfuse_non_text_value_is_an_error() {
+#[tokio::test]
+async fn langfuse_non_text_value_is_an_error() {
     let custom = raw_headers(r#"{"LANGFUSE_PUBLIC_KEY":3,"LANGFUSE_SECRET_KEY":"sk-lf"}"#);
-    let error =
-        set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom)).unwrap_err();
+    let error = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "pass-through header LANGFUSE_PUBLIC_KEY must be a string"
     );
 }
 
-#[test]
-fn langfuse_authorization_takes_the_first_key_position() {
+#[tokio::test]
+async fn langfuse_authorization_takes_the_first_key_position() {
     let custom = raw_headers(
         r#"{"X-First":"1","LANGFUSE_PUBLIC_KEY":"pk-lf","X-Last":"2","LANGFUSE_SECRET_KEY":"sk-lf"}"#,
     );
     let resolved = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
         .unwrap()
         .unwrap();
     let keys: Vec<&str> = resolved.keys().map(String::as_str).collect();
@@ -238,12 +250,13 @@ fn langfuse_authorization_takes_the_first_key_position() {
     assert_eq!(resolved.get("X-Last"), Some(&Json::Text("2".to_owned())));
 }
 
-#[test]
-fn langfuse_authorization_replaces_an_existing_header() {
+#[tokio::test]
+async fn langfuse_authorization_replaces_an_existing_header() {
     let custom = raw_headers(
         r#"{"Authorization":"Bearer old","LANGFUSE_PUBLIC_KEY":"pk-lf","LANGFUSE_SECRET_KEY":"sk-lf"}"#,
     );
     let resolved = set_env_variables_in_header(&secrets(), &BTreeMap::new(), Some(&custom))
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(resolved.len(), 1);
@@ -253,13 +266,13 @@ fn langfuse_authorization_replaces_an_existing_header() {
     );
 }
 
-#[test]
-fn exact_route_registers_every_configured_method() {
+#[tokio::test]
+async fn exact_route_registers_every_configured_method() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET","POST"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     let state = lock_state(&routes);
     let (key, metadata) = state
         .registry
@@ -280,11 +293,11 @@ fn exact_route_registers_every_configured_method() {
     drop(state);
 }
 
-#[test]
-fn exact_route_defaults_to_all_five_methods() {
+#[tokio::test]
+async fn exact_route_defaults_to_all_five_methods() {
     let routes = shared();
     let endpoint = parse_endpoint(r#"{"id":"e1","path":"/custom","target":"https://upstream"}"#);
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(
         registry_keys(&routes),
         ["e1:exact:/custom:DELETE,GET,PATCH,POST,PUT".to_owned()]
@@ -304,25 +317,25 @@ fn exact_route_defaults_to_all_five_methods() {
     drop(state);
 }
 
-#[test]
-fn exact_route_defaults_when_methods_are_empty() {
+#[tokio::test]
+async fn exact_route_defaults_when_methods_are_empty() {
     let routes = shared();
     let endpoint =
         parse_endpoint(r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":[]}"#);
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(
         registry_keys(&routes),
         ["e1:exact:/custom:DELETE,GET,PATCH,POST,PUT".to_owned()]
     );
 }
 
-#[test]
-fn exact_route_keeps_configured_method_text() {
+#[tokio::test]
+async fn exact_route_keeps_configured_method_text() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["get"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     let state = lock_state(&routes);
     assert_eq!(
         state
@@ -335,8 +348,8 @@ fn exact_route_keeps_configured_method_text() {
     drop(state);
 }
 
-#[test]
-fn exact_route_registers_another_method_set_on_the_same_path() {
+#[tokio::test]
+async fn exact_route_registers_another_method_set_on_the_same_path() {
     let routes = shared();
     let get = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
@@ -344,7 +357,7 @@ fn exact_route_registers_another_method_set_on_the_same_path() {
     let post = parse_endpoint(
         r#"{"id":"e2","path":"/custom","target":"https://upstream","methods":["POST"]}"#,
     );
-    register_with(&routes, &[get, post], None, &[]);
+    register_with(&routes, &[get, post], None, &[]).await;
     assert_eq!(
         registry_keys(&routes),
         [
@@ -362,13 +375,13 @@ fn exact_route_registers_another_method_set_on_the_same_path() {
     );
 }
 
-#[test]
-fn exact_route_skips_a_path_a_static_route_holds() {
+#[tokio::test]
+async fn exact_route_skips_a_path_a_static_route_holds() {
     let routes = shared_with_route("/custom", &["GET"]);
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     let state = lock_state(&routes);
     assert_eq!(
         state
@@ -390,13 +403,13 @@ fn exact_route_skips_a_path_a_static_route_holds() {
     drop(state);
 }
 
-#[test]
-fn subpath_route_registers_the_wildcard_template() {
+#[tokio::test]
+async fn subpath_route_registers_the_wildcard_template() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","include_subpath":true,"methods":["GET","POST"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     let state = lock_state(&routes);
     let (_, metadata) = state
         .registry
@@ -415,11 +428,11 @@ fn subpath_route_registers_the_wildcard_template() {
     );
 }
 
-#[test]
-fn subpath_route_is_absent_without_include_subpath() {
+#[tokio::test]
+async fn subpath_route_is_absent_without_include_subpath() {
     let routes = shared();
     let endpoint = parse_endpoint(r#"{"id":"e1","path":"/custom","target":"https://upstream"}"#);
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     let state = lock_state(&routes);
     assert_eq!(state.registry.registrations.len(), 1);
     assert!(
@@ -431,157 +444,157 @@ fn subpath_route_is_absent_without_include_subpath() {
     drop(state);
 }
 
-#[test]
-fn subpath_route_ignores_a_string_true() {
+#[tokio::test]
+async fn subpath_route_ignores_a_string_true() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","include_subpath":"true"}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(
         registry_keys(&routes),
         ["e1:exact:/custom:DELETE,GET,PATCH,POST,PUT".to_owned()]
     );
 }
 
-#[test]
-fn subpath_route_ignores_a_null_include_subpath() {
+#[tokio::test]
+async fn subpath_route_ignores_a_null_include_subpath() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","include_subpath":null}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(
         registry_keys(&routes),
         ["e1:exact:/custom:DELETE,GET,PATCH,POST,PUT".to_owned()]
     );
 }
 
-#[test]
-fn auth_endpoint_adds_its_path_to_openai_routes() {
+#[tokio::test]
+async fn auth_endpoint_adds_its_path_to_openai_routes() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","auth":true,"methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 1);
 }
 
-#[test]
-fn auth_adds_the_path_once_across_reloads() {
+#[tokio::test]
+async fn auth_adds_the_path_once_across_reloads() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","auth":true,"methods":["GET"]}"#,
     );
-    register_with(&routes, from_ref(&endpoint), None, &[]);
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, from_ref(&endpoint), None, &[]).await;
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 1);
 }
 
-#[test]
-fn auth_subpath_adds_the_wildcard_to_openai_routes() {
+#[tokio::test]
+async fn auth_subpath_adds_the_wildcard_to_openai_routes() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","auth":true,"include_subpath":true,"methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 1);
     assert_eq!(route_count(&routes, "/custom/*"), 1);
 }
 
-#[test]
-fn auth_subpath_without_auth_adds_no_routes() {
+#[tokio::test]
+async fn auth_subpath_without_auth_adds_no_routes() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","include_subpath":true,"methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 0);
     assert_eq!(route_count(&routes, "/custom/*"), 0);
 }
 
-#[test]
-fn auth_string_true_is_enforced() {
+#[tokio::test]
+async fn auth_string_true_is_enforced() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","auth":"True","methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 1);
     assert_eq!(metadata_auth(&routes, "e1:exact:/custom:GET"), Some(true));
 }
 
-#[test]
-fn auth_string_false_is_not_enforced() {
+#[tokio::test]
+async fn auth_string_false_is_not_enforced() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","auth":"false","methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 0);
     assert_eq!(metadata_auth(&routes, "e1:exact:/custom:GET"), Some(false));
 }
 
-#[test]
-fn auth_boolean_false_is_not_enforced() {
+#[tokio::test]
+async fn auth_boolean_false_is_not_enforced() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","auth":false,"methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 0);
 }
 
-#[test]
-fn auth_wrong_type_is_an_error() {
+#[tokio::test]
+async fn auth_wrong_type_is_an_error() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","auth":1,"methods":["GET"]}"#,
     );
-    let error = registration_error(&routes, &[endpoint], &[]);
+    let error = registration_error(&routes, &[endpoint], &[]).await;
     assert_eq!(error.to_string(), "auth must be a boolean or a string");
 }
 
-#[test]
-fn auth_base_path_is_not_duplicated() {
+#[tokio::test]
+async fn auth_base_path_is_not_duplicated() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/v1/chat/completions","target":"https://upstream","auth":true,"methods":["POST"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/v1/chat/completions"), 1);
 }
 
-#[test]
-fn id_generation_fills_a_missing_id_with_a_uuid() {
+#[tokio::test]
+async fn id_generation_fills_a_missing_id_with_a_uuid() {
     let routes = shared();
     let endpoint =
         parse_endpoint(r#"{"path":"/custom","target":"https://upstream","methods":["GET"]}"#);
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     let keys = registry_keys(&routes);
     let id = keys[0].split(':').next().unwrap();
     assert_eq!(Uuid::parse_str(id).unwrap().get_version_num(), 4);
 }
 
-#[test]
-fn id_generation_keeps_a_given_id() {
+#[tokio::test]
+async fn id_generation_keeps_a_given_id() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"given-id","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(
         registry_keys(&routes),
         ["given-id:exact:/custom:GET".to_owned()]
     );
 }
 
-#[test]
-fn id_generation_differs_for_two_endpoints_without_ids() {
+#[tokio::test]
+async fn id_generation_differs_for_two_endpoints_without_ids() {
     let routes = shared();
     let endpoint =
         parse_endpoint(r#"{"path":"/custom","target":"https://upstream","methods":["GET"]}"#);
-    register_with(&routes, &[endpoint.clone(), endpoint], None, &[]);
+    register_with(&routes, &[endpoint.clone(), endpoint], None, &[]).await;
     let keys = registry_keys(&routes);
     assert_eq!(keys.len(), 2);
     assert_ne!(
@@ -590,15 +603,15 @@ fn id_generation_differs_for_two_endpoints_without_ids() {
     );
 }
 
-#[test]
-fn order_preserves_the_supplied_endpoint_order() {
+#[tokio::test]
+async fn order_preserves_the_supplied_endpoint_order() {
     let routes = shared();
     let endpoints = [
         parse_endpoint(r#"{"id":"a","path":"/a","target":"https://upstream","methods":["GET"]}"#),
         parse_endpoint(r#"{"id":"b","path":"/b","target":"https://upstream","methods":["GET"]}"#),
         parse_endpoint(r#"{"id":"c","path":"/c","target":"https://upstream","methods":["GET"]}"#),
     ];
-    register_with(&routes, &endpoints, None, &[]);
+    register_with(&routes, &endpoints, None, &[]).await;
     assert_eq!(
         registry_keys(&routes),
         [
@@ -609,8 +622,8 @@ fn order_preserves_the_supplied_endpoint_order() {
     );
 }
 
-#[test]
-fn order_replaces_a_duplicate_key_in_place() {
+#[tokio::test]
+async fn order_replaces_a_duplicate_key_in_place() {
     let routes = shared();
     let first =
         parse_endpoint(r#"{"id":"a","path":"/a","target":"https://first","methods":["GET"]}"#);
@@ -618,7 +631,7 @@ fn order_replaces_a_duplicate_key_in_place() {
         parse_endpoint(r#"{"id":"b","path":"/b","target":"https://upstream","methods":["GET"]}"#);
     let update =
         parse_endpoint(r#"{"id":"a","path":"/a","target":"https://second","methods":["GET"]}"#);
-    register_with(&routes, &[first, second, update], None, &[]);
+    register_with(&routes, &[first, second, update], None, &[]).await;
     assert_eq!(
         registry_keys(&routes),
         ["a:exact:/a:GET".to_owned(), "b:exact:/b:GET".to_owned()]
@@ -627,8 +640,8 @@ fn order_replaces_a_duplicate_key_in_place() {
     assert_eq!(state.endpoints["a:exact:/a:GET"].target, "https://second");
 }
 
-#[test]
-fn order_places_routes_ahead_of_lazy_routes_in_supplied_order() {
+#[tokio::test]
+async fn order_places_routes_ahead_of_lazy_routes_in_supplied_order() {
     let mut state = PassThroughRoutes::default();
     let lazy_a = state
         .table
@@ -641,31 +654,31 @@ fn order_places_routes_ahead_of_lazy_routes_in_supplied_order() {
         parse_endpoint(r#"{"id":"a","path":"/a","target":"https://upstream","methods":["GET"]}"#),
         parse_endpoint(r#"{"id":"b","path":"/b","target":"https://upstream","methods":["GET"]}"#),
     ];
-    register_with(&routes, &endpoints, None, &[]);
+    register_with(&routes, &endpoints, None, &[]).await;
     let order = lock_state(&routes).table.order();
     assert_eq!(order.len(), 4);
     assert_eq!(order.iter().position(|id| *id == lazy_a), Some(1));
     assert_eq!(order.iter().position(|id| *id == lazy_b), Some(3));
 }
 
-#[test]
-fn missing_path_returns_the_value_error() {
+#[tokio::test]
+async fn missing_path_returns_the_value_error() {
     let routes = shared();
     let endpoint = parse_endpoint(r#"{"target":"https://upstream"}"#);
-    let error = registration_error(&routes, &[endpoint], &[]);
+    let error = registration_error(&routes, &[endpoint], &[]).await;
     assert_eq!(
         error.to_string(),
         "Path is required for pass-through endpoint"
     );
 }
 
-#[test]
-fn missing_path_registers_nothing_for_that_endpoint() {
+#[tokio::test]
+async fn missing_path_registers_nothing_for_that_endpoint() {
     let routes = shared();
     let good =
         parse_endpoint(r#"{"id":"e1","path":"/a","target":"https://upstream","methods":["GET"]}"#);
     let missing = parse_endpoint(r#"{"id":"e2","target":"https://upstream"}"#);
-    let error = registration_error(&routes, &[good, missing], &[]);
+    let error = registration_error(&routes, &[good, missing], &[]).await;
     assert_eq!(
         error.to_string(),
         "Path is required for pass-through endpoint"
@@ -682,13 +695,13 @@ fn missing_path_registers_nothing_for_that_endpoint() {
     drop(state);
 }
 
-#[test]
-fn missing_path_stops_later_endpoints() {
+#[tokio::test]
+async fn missing_path_stops_later_endpoints() {
     let routes = shared();
     let missing = parse_endpoint(r#"{"id":"e1","target":"https://upstream"}"#);
     let good =
         parse_endpoint(r#"{"id":"e2","path":"/b","target":"https://upstream","methods":["GET"]}"#);
-    let error = registration_error(&routes, &[missing, good], &[]);
+    let error = registration_error(&routes, &[missing, good], &[]).await;
     assert_eq!(
         error.to_string(),
         "Path is required for pass-through endpoint"
@@ -705,22 +718,22 @@ fn missing_path_stops_later_endpoints() {
     drop(state);
 }
 
-#[test]
-fn missing_path_treats_null_as_absent() {
+#[tokio::test]
+async fn missing_path_treats_null_as_absent() {
     let routes = shared();
     let endpoint = parse_endpoint(r#"{"id":"e1","path":null,"target":"https://upstream"}"#);
-    let error = registration_error(&routes, &[endpoint], &[]);
+    let error = registration_error(&routes, &[endpoint], &[]).await;
     assert_eq!(
         error.to_string(),
         "Path is required for pass-through endpoint"
     );
 }
 
-#[test]
-fn missing_target_keeps_the_openai_path_and_registers_no_route() {
+#[tokio::test]
+async fn missing_target_keeps_the_openai_path_and_registers_no_route() {
     let routes = shared();
     let endpoint = parse_endpoint(r#"{"id":"e1","path":"/custom","auth":true,"methods":["GET"]}"#);
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 1);
     assert!(registry_keys(&routes).is_empty());
     let state = lock_state(&routes);
@@ -734,13 +747,13 @@ fn missing_target_keeps_the_openai_path_and_registers_no_route() {
     drop(state);
 }
 
-#[test]
-fn missing_target_registers_no_subpath_route() {
+#[tokio::test]
+async fn missing_target_registers_no_subpath_route() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","auth":true,"include_subpath":true,"methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 1);
     assert_eq!(route_count(&routes, "/custom/*"), 0);
     let state = lock_state(&routes);
@@ -754,45 +767,45 @@ fn missing_target_registers_no_subpath_route() {
     drop(state);
 }
 
-#[test]
-fn missing_target_leaves_earlier_endpoints_registered() {
+#[tokio::test]
+async fn missing_target_leaves_earlier_endpoints_registered() {
     let routes = shared();
     let good =
         parse_endpoint(r#"{"id":"e1","path":"/a","target":"https://upstream","methods":["GET"]}"#);
     let no_target = parse_endpoint(r#"{"id":"e2","path":"/b","methods":["GET"]}"#);
-    register_with(&routes, &[good, no_target], None, &[]);
+    register_with(&routes, &[good, no_target], None, &[]).await;
     assert_eq!(registry_keys(&routes), ["e1:exact:/a:GET".to_owned()]);
 }
 
-#[test]
-fn auth_default_is_unauthenticated_without_the_field() {
+#[tokio::test]
+async fn auth_default_is_unauthenticated_without_the_field() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 0);
     assert_eq!(metadata_auth(&routes, "e1:exact:/custom:GET"), Some(false));
 }
 
-#[test]
-fn auth_default_is_unauthenticated_when_null() {
+#[tokio::test]
+async fn auth_default_is_unauthenticated_when_null() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","auth":null,"methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(route_count(&routes, "/custom"), 0);
     assert_eq!(metadata_auth(&routes, "e1:exact:/custom:GET"), Some(false));
 }
 
-#[test]
-fn config_file_path_is_stored_on_the_exact_and_subpath_entries() {
+#[tokio::test]
+async fn config_file_path_is_stored_on_the_exact_and_subpath_entries() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","include_subpath":true,"methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], Some("/etc/config.yaml"), &[]);
+    register_with(&routes, &[endpoint], Some("/etc/config.yaml"), &[]).await;
     assert_eq!(
         config_path(&routes, "e1:exact:/custom:GET").as_deref(),
         Some("/etc/config.yaml")
@@ -803,61 +816,61 @@ fn config_file_path_is_stored_on_the_exact_and_subpath_entries() {
     );
 }
 
-#[test]
-fn config_file_path_is_none_without_a_config_file() {
+#[tokio::test]
+async fn config_file_path_is_none_without_a_config_file() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(config_path(&routes, "e1:exact:/custom:GET"), None);
 }
 
-#[test]
-fn config_file_path_stays_from_the_first_install_on_a_later_none_call() {
+#[tokio::test]
+async fn config_file_path_stays_from_the_first_install_on_a_later_none_call() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
     );
-    register_with(&routes, from_ref(&endpoint), Some("/etc/config.yaml"), &[]);
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, from_ref(&endpoint), Some("/etc/config.yaml"), &[]).await;
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(
         config_path(&routes, "e1:exact:/custom:GET").as_deref(),
         Some("/etc/config.yaml")
     );
 }
 
-#[test]
-fn config_file_path_keeps_the_first_install_value() {
+#[tokio::test]
+async fn config_file_path_keeps_the_first_install_value() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
     );
-    register_with(&routes, from_ref(&endpoint), Some("/first.yaml"), &[]);
-    register_with(&routes, &[endpoint], Some("/second.yaml"), &[]);
+    register_with(&routes, from_ref(&endpoint), Some("/first.yaml"), &[]).await;
+    register_with(&routes, &[endpoint], Some("/second.yaml"), &[]).await;
     assert_eq!(
         config_path(&routes, "e1:exact:/custom:GET").as_deref(),
         Some("/first.yaml")
     );
 }
 
-#[test]
-fn config_file_path_uses_the_calls_value_when_a_static_route_holds_the_path() {
+#[tokio::test]
+async fn config_file_path_uses_the_calls_value_when_a_static_route_holds_the_path() {
     let routes = shared_with_route("/custom", &["GET"]);
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
     );
-    register_with(&routes, from_ref(&endpoint), Some("/cfg.yaml"), &[]);
+    register_with(&routes, from_ref(&endpoint), Some("/cfg.yaml"), &[]).await;
     assert_eq!(
         config_path(&routes, "e1:exact:/custom:GET").as_deref(),
         Some("/cfg.yaml")
     );
-    register_with(&routes, &[endpoint], None, &[]);
+    register_with(&routes, &[endpoint], None, &[]).await;
     assert_eq!(config_path(&routes, "e1:exact:/custom:GET"), None);
 }
 
-#[test]
-fn config_file_path_is_remembered_per_method_set() {
+#[tokio::test]
+async fn config_file_path_is_remembered_per_method_set() {
     let routes = shared();
     let get = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["GET"]}"#,
@@ -865,9 +878,9 @@ fn config_file_path_is_remembered_per_method_set() {
     let post = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream","methods":["POST"]}"#,
     );
-    register_with(&routes, from_ref(&get), Some("/first.yaml"), &[]);
-    register_with(&routes, from_ref(&post), Some("/second.yaml"), &[]);
-    register_with(&routes, &[get, post], None, &[]);
+    register_with(&routes, from_ref(&get), Some("/first.yaml"), &[]).await;
+    register_with(&routes, from_ref(&post), Some("/second.yaml"), &[]).await;
+    register_with(&routes, &[get, post], None, &[]).await;
     assert_eq!(
         config_path(&routes, "e1:exact:/custom:GET").as_deref(),
         Some("/first.yaml")
@@ -878,13 +891,13 @@ fn config_file_path_is_remembered_per_method_set() {
     );
 }
 
-#[test]
-fn registered_entry_keeps_target_headers_and_options() {
+#[tokio::test]
+async fn registered_entry_keeps_target_headers_and_options() {
     let routes = shared();
     let endpoint = parse_endpoint(
         r#"{"id":"e1","path":"/custom","target":"https://upstream.example","headers":{"Authorization":"os.environ/UP_KEY"},"forward_headers":true,"merge_query_params":false,"default_query_params":{"api-version":"2024-01"},"cost_per_request":0.25,"guardrails":{"pii":"on"},"timeout":12.5}"#,
     );
-    register_with(&routes, &[endpoint], None, &[("UP_KEY", "sk-up")]);
+    register_with(&routes, &[endpoint], None, &[("UP_KEY", "sk-up")]).await;
     let stored =
         lock_state(&routes).endpoints["e1:exact:/custom:DELETE,GET,PATCH,POST,PUT"].clone();
     assert_eq!(stored.target, "https://upstream.example");

@@ -1,0 +1,45 @@
+# The extended card the agent answers comes back with its url and its first supportedInterfaces url pointing at the
+# proxy's a2a/<agent> route; PROXY_BASE_URL fixes that base for both peers. The 1.0 caller keeps the 1.0 card as is.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L964-L976
+name: a2a-invoke-extended-card
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        name: oracle-agent
+        url: "{{upstream}}"
+env:
+  PROXY_BASE_URL: https://proxy.example
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json, a2a-version: "1.0"}
+  body:
+    jsonrpc: "2.0"
+    id: oracle-card
+    method: agent/getAuthenticatedExtendedCard
+    params: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: oracle-card
+      result:
+        name: oracle-agent
+        description: Oracle agent
+        url: "{{upstream}}"
+        version: "1.0.0"
+        supportedInterfaces:
+          - {url: "{{upstream}}", protocolBinding: JSONRPC, protocolVersion: "1.0"}
+        capabilities: {streaming: true}
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        skills: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

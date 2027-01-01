@@ -37,6 +37,7 @@ use crate::api::anthropic_messages_routes::tests::support::{CALL_ID, logging_sta
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::app::inference::success_logging::{SuccessExit, chat_reply};
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
+use crate::proxy_logging::failure_ports::tests::{SeenFailures, record_failures};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
@@ -67,14 +68,15 @@ impl StreamCompletion for Armed {
     }
 }
 
-struct Fixture {
-    server: Arc<ServerState>,
-    dispatch: GatewayMessagesDispatch,
-    state: Arc<Mutex<LoggingState>>,
+pub(super) struct Fixture {
+    pub(super) server: Arc<ServerState>,
+    pub(super) dispatch: GatewayMessagesDispatch,
+    pub(super) state: Arc<Mutex<LoggingState>>,
     seen: Arc<Recorder>,
+    pub(super) failures: Arc<SeenFailures>,
 }
 
-fn fixture(config: &Config) -> Fixture {
+pub(super) fn fixture(config: &Config) -> Fixture {
     let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
     shared.stream_assembler = Arc::new(LoggedStreamAssembler {
         chat: ChatStreamAssembler,
@@ -87,6 +89,7 @@ fn fixture(config: &Config) -> Fixture {
     ));
     let seen = Arc::new(Recorder::default());
     record_successes(&server, &seen);
+    let failures = record_failures(&server);
     let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
     let mut state = logging_state();
     state.call_type = "acompletion".to_owned();
@@ -96,18 +99,19 @@ fn fixture(config: &Config) -> Fixture {
         dispatch,
         state: Arc::new(Mutex::new(state)),
         seen,
+        failures,
     }
 }
 
 impl Fixture {
-    async fn send(&self, data: JsonMap) -> MessagesOutcome {
+    pub(super) async fn send(&self, data: JsonMap) -> MessagesOutcome {
         self.dispatch
             .dispatch(data, Some(Arc::clone(&self.state)))
             .await
             .unwrap()
     }
 
-    async fn logged(&self) -> Vec<Arc<LoggerEvent>> {
+    pub(super) async fn logged(&self) -> Vec<Arc<LoggerEvent>> {
         drain_tasks(&self.server).await;
         self.seen.rows.lock().unwrap().clone()
     }
@@ -217,7 +221,7 @@ const TAIL: &str = concat!(
     "data: [DONE]\n\n"
 );
 
-async fn streamed(tail: &str, armed: bool) -> (Fixture, String) {
+pub(super) async fn streamed(tail: &str, armed: bool) -> (Fixture, String) {
     let upstream = serve(
         reply(
             "200 OK",
@@ -305,7 +309,7 @@ async fn gateway_bridge_log_interrupted(#[case] armed: bool) {
     assert!(run.state.lock().unwrap().parked.assembled.is_none());
 }
 
-fn summary_fixture(
+pub(super) fn summary_fixture(
     base: &str,
     summary_base: &str,
     declared: Option<&str>,

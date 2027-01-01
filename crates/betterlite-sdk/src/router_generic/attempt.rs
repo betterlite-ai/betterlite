@@ -7,6 +7,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 
 use super::calls::PlainAttempt;
+use super::ports::{AttemptFailure, AttemptSuccess};
 use super::session::resolved_session_model;
 use super::support::{
     argument_error, specific_deployment_name, stamp_failure, take_argument, text_argument,
@@ -20,10 +21,8 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::ports::CallCompaction;
-use crate::router_completion::types::{
-    AttemptScope, Deployment, DeploymentSlot, RouterError, Selection,
-};
+use crate::router_completion::ports::{CallCompaction, SelectionFailure};
+use crate::router_completion::types::{AttemptScope, Deployment, DeploymentSlot, Selection};
 
 // One selected deployment's attempt: the group its failures count against, the deployment a stamp names, and the executor it runs.
 struct DeploymentCall<'call> {
@@ -40,7 +39,7 @@ struct DeploymentCall<'call> {
 pub(super) async fn generic_attempt(
     plain: &PlainAttempt,
     mut request: RequestMap,
-) -> Result<GenericOutcome, GenericError> {
+) -> Result<AttemptSuccess, AttemptFailure> {
     let parts = &plain.parts;
     let passthrough = take_argument::<bool>(&mut request, PASSTHROUGH_ON_NO_DEPLOYMENT)?;
     let group = text_argument(&request, MODEL)?;
@@ -57,15 +56,13 @@ pub(super) async fn generic_attempt(
         Some(plain.compaction.as_ref()),
     );
     let routing = &parts.completion.parts.routing;
-    let deployment = match routing.select_editing(&selection).await {
+    let deployment = match routing
+        .select_with_input(&selection, request.get("input"))
+        .await
+    {
         Ok(picked) => picked.apply(&mut request, &mut messages),
-        Err(error) if passthrough => return passthrough_call(plain, &group, request, &error).await,
-        Err(error) => {
-            return Err(fail_selection(
-                parts,
-                &group,
-                GenericError::from(error.class),
-            ));
+        Err(failure) => {
+            return failed_pick(plain, &group, request, failure, passthrough).await;
         }
     };
     let call = DeploymentCall {
@@ -81,14 +78,24 @@ pub(super) async fn generic_attempt(
 }
 
 // Passthrough bypasses deployment accounting, so only a failed executor increments the group's failure count.
-async fn passthrough_call(
+async fn failed_pick(
     plain: &PlainAttempt,
     group: &str,
-    mut request: RequestMap,
-    selection_error: &RouterError,
-) -> Result<GenericOutcome, GenericError> {
+    original: RequestMap,
+    failure: SelectionFailure,
+    passthrough: bool,
+) -> Result<AttemptSuccess, AttemptFailure> {
+    let stamps = failure.retry.pre_routing;
+    if !passthrough {
+        let error = GenericError::from(failure.retry.error.class);
+        return Err(AttemptFailure {
+            error: fail_selection(&plain.parts, group, error),
+            stamps,
+        });
+    }
+    let mut request = failure.rewritten.map_or(original, |written| *written);
     // A depleted pool has passed the exclusion filter, while earlier selection errors leave its argument intact.
-    if selection_error.no_deployment.is_some() {
+    if failure.retry.error.no_deployment.is_some() {
         request.shift_remove("_excluded_deployment_ids");
     }
     let answer = plain
@@ -100,28 +107,44 @@ async fn passthrough_call(
             caller: plain.scope.caller.clone(),
         })
         .await;
-    match answer {
-        Ok(outcome) => Ok(outcome),
-        Err(error) => Err(fail_selection(&plain.parts, group, error)),
-    }
+    AttemptSuccess::with_stamps(
+        answer.map_err(|error| fail_selection(&plain.parts, group, error)),
+        stamps,
+    )
 }
 
 // The helper after the pick: the arguments, the slot, the call, then the refusal check before the success count.
 async fn attempt_selected(
     call: &DeploymentCall<'_>,
     mut request: RequestMap,
-) -> Result<GenericOutcome, GenericError> {
+) -> Result<AttemptSuccess, AttemptFailure> {
+    let stamps = call
+        .parts
+        .completion
+        .parts
+        .stamps
+        .pre_routing_stamps(&request);
     let (model_name, outcome) = match run_with_deployment(call, &mut request).await {
         Ok(pair) => pair,
-        Err(error) => return Err(fail_attempt(call, error, &request)),
+        Err(error) => {
+            let failed = fail_attempt(call, error, &request);
+            return Err(AttemptFailure {
+                error: failed,
+                stamps,
+            });
+        }
     };
     if let Some(class) = refusal_error(call, &outcome, &request) {
-        return Err(fail_attempt(call, GenericError::from(class), &request));
+        let failed = fail_attempt(call, GenericError::from(class), &request);
+        return Err(AttemptFailure {
+            error: failed,
+            stamps,
+        });
     }
     call.parts
         .completion
         .record_count(&model_name, CountKind::Success);
-    Ok(outcome)
+    Ok(AttemptSuccess { outcome, stamps })
 }
 
 // The slot is held across the routing pre-call checks and the provider call, as LiteLLM's async with block does.

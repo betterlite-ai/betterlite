@@ -31,7 +31,7 @@ model_list:
     model_info: {id: admitted, input_cost_per_token: 7}
 ";
 
-fn boot(env: &BootEnv) -> (HandleRouter, HttpCatalogSource) {
+async fn boot(env: &BootEnv) -> (HandleRouter, HttpCatalogSource) {
     let mut config = config_with_lookup(DEPLOYMENTS, &[("LITELLM_LOCAL_MODEL_COST_MAP", "True")]);
     let service = catalog_service(
         &config.sections.catalog_source,
@@ -39,7 +39,7 @@ fn boot(env: &BootEnv) -> (HandleRouter, HttpCatalogSource) {
             router: Arc::clone(&env.router),
         },
     );
-    run_without_cache(env, &mut config).unwrap();
+    run_without_cache(env, &mut config).await.unwrap();
     *service.bundled.lock().unwrap() = BundledCatalog {
         asset: || Ok(br#"{"new-backend":{"litellm_provider":"anthropic","mode":"chat"}}"#.to_vec()),
         cached: None,
@@ -61,10 +61,10 @@ fn boot(env: &BootEnv) -> (HandleRouter, HttpCatalogSource) {
     (port, catalog_source(service, Arc::new(fetch)).unwrap())
 }
 
-#[test]
-fn reload_waits_for_a_staged_deletion_before_admitting_a_backend() {
+#[tokio::test]
+async fn reload_waits_for_a_staged_deletion_before_admitting_a_backend() {
     let env = BootEnv::new(environment(&[]));
-    let (port, source) = boot(&env);
+    let (port, source) = boot(&env).await;
     let router = env.router().unwrap();
     assert_eq!(router.catalog_snapshot().provider_unresolved.len(), 1);
     let service = &source.service;
@@ -102,10 +102,10 @@ fn reload_waits_for_a_staged_deletion_before_admitting_a_backend() {
     assert!(!registry.model_cost.contains_key("gone"));
 }
 
-#[test]
-fn upsert_refreshes_prices_and_fast_mode() {
+#[tokio::test]
+async fn upsert_refreshes_prices_and_fast_mode() {
     let env = BootEnv::new(environment(&[]));
-    let (port, source) = boot(&env);
+    let (port, source) = boot(&env).await;
     let router = env.router().unwrap();
     let deployment = serde_json::from_str(
         r#"{"model_name":"fresh","litellm_params":{"model":"openai/gpt-4o"},

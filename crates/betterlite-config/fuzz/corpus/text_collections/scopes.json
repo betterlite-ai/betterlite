@@ -1,0 +1,1 @@
+{"provider_specific_header":[{"custom_llm_provider":"fireworks_ai","extra_headers":{"x-scope":"a"}},{"custom_llm_provider":"text-completion-openai","extra_headers":{"x-scope":"b","x-scope":"c"}}]}

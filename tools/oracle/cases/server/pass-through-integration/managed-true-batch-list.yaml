@@ -1,0 +1,26 @@
+name: pass-through-integration-managed-true-batch-list
+config: |
+  general_settings:
+    master_key: oracle-master
+    passthrough_managed_object_ids: true
+env:
+  OPENAI_API_BASE: "{{upstream}}"
+  OPENAI_API_KEY: oracle-openai-upstream-key
+request:
+  method: GET
+  path: /openai_passthrough/v1/batches?limit=1
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: list
+      data: [{id: batch_raw, object: batch, input_file_id: file-xyz}]
+      has_more: true
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, api-key, openai-beta]
+  ignore: []

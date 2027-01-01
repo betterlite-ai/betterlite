@@ -6,13 +6,13 @@ use betterlite_models::model_registration::JsonObject;
 use serde_json::Number;
 
 use super::arguments::{merge_router_defaults, text_arguments};
-use super::attempts::{prepare_request, run_attempt};
+use super::attempts::run_attempt;
 use super::ports::BlockingFallbacks;
 use super::support::{
     JsonStream, bind_arguments, carry_json, generic_from_router, merge_metadata_into,
     retry_skip_id, router_from_generic, take_specific, user_message,
 };
-use super::types::{CallType, CallValues};
+use super::types::{CallType, CallValues, FallbackUpdate};
 use super::{
     BlockingResult, MODEL, MODEL_GROUP, NUM_RETRIES, PROMPT, RouterSingleCalls, TEXT_COMPLETION,
 };
@@ -20,7 +20,7 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::GenericRequest;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use crate::router_completion::ports::Routing;
+use crate::router_completion::ports::{FallbackRuns, Routing};
 use crate::router_completion::types::{
     AsyncAnswer, AttemptScope, Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
 };
@@ -43,12 +43,11 @@ pub(super) async fn text_completion(
     let group = JsonObject::from([(String::from(MODEL_GROUP), Json::Text(model.to_owned()))]);
     merge_metadata_into(&mut request, &group).map_err(|error| generic_from_router(error, None))?;
     let deployment = choose_text(calls, model, prompt, &mut request).await?;
-    let params = deployment.litellm_params.clone();
     let defaults = &calls.completion.settings.default_litellm_params;
     merge_router_defaults(&mut request, defaults)
         .map_err(|error| generic_from_router(error, None))?;
     let caching = calls.completion.settings.cache_responses;
-    let arguments = text_arguments(&params, prompt, caching, request);
+    let arguments = text_arguments(deployment, prompt, caching, request);
     let call = GenericRequest {
         call_type: String::from(TEXT_COMPLETION),
         args: arguments,
@@ -153,7 +152,7 @@ impl SyncAttempt for SyncExecutorAttempt {
         let executor = self.executor.as_ref();
         let outcome = run_attempt(&self.calls, self.call, executor, request, &scope)
             .await
-            .map_err(router_from_generic)?;
+            .map_err(|failure| router_from_generic(failure.error))?;
         let answer = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;
         let body = JsonStream::collect_text(answer)
             .await
@@ -190,4 +189,19 @@ impl JsonStream {
         });
         Ok(Box::new(body))
     }
+}
+
+// A public call's step before the fallback executor: B310's update, or the model_group merge.
+pub(crate) fn prepare_request(
+    calls: &RouterSingleCalls,
+    call: CallType,
+    model: &str,
+    request: &mut RequestMap,
+) -> Result<(), RouterError> {
+    if matches!(call.fallback, FallbackUpdate::Before) {
+        let chains = calls.completion.parts.fallbacks.as_ref();
+        return FallbackRuns::update(chains, model, request);
+    }
+    let defaults = JsonObject::from([(String::from(MODEL_GROUP), Json::Text(model.to_owned()))]);
+    merge_metadata_into(request, &defaults)
 }

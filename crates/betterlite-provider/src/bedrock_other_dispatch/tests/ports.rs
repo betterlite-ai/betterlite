@@ -53,8 +53,8 @@ async fn fixture_reply_headers_reach_the_transport() {
 }
 
 // The fixture's file and OIDC ports refuse every read, so a composition row never touches a real file or token
-#[test]
-fn fixture_ports_refuse_external_reads() {
+#[tokio::test]
+async fn fixture_ports_refuse_external_reads() {
     let path = Path::new("clip.mp3");
     assert_eq!(
         Files
@@ -75,6 +75,7 @@ fn fixture_ports_refuse_external_reads() {
     let token = lookup
         .azure_tokens
         .token("scope")
+        .await
         .expect("the fixture answers no azure token");
     assert!(token.is_none(), "the fixture hands out no azure token");
     assert_eq!(

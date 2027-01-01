@@ -67,10 +67,10 @@ async fn answer(State(kms): State<KmsAnswer>, request: Request) -> Response {
         .into_response()
 }
 
-// The dispatch protocol is sync and the chain is async, so a dispatch decrypt answers the async-path error
-#[test]
-fn the_dispatch_kms_client_needs_the_async_path() {
-    let environment = BTreeMap::from([("AWS_REGION_NAME".to_owned(), "us-east-1".to_owned())]);
+#[tokio::test]
+async fn the_dispatch_kms_client_decrypts_through_the_sdk() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let environment = kms_environment(&listener, "us-east-1");
     let client = KmsClient {
         client: build_client(
             &environment,
@@ -80,12 +80,29 @@ fn the_dispatch_kms_client_needs_the_async_path() {
         )
         .unwrap(),
     };
-    let error = client.decrypt(b"ciphertext").unwrap_err();
-    assert!(matches!(error, AwsKmsError::SyncDecrypt));
-    assert_eq!(
-        error.to_string(),
-        "AWS KMS decrypts need the async path, since its credential chain is async"
-    );
+    let decrypt = Box::pin(async { client.decrypt(b"ciphertext").await });
+    let (plaintext, requests) = with_kms(listener, 200, r#"{"Plaintext":"aGk="}"#, decrypt).await;
+    assert_eq!(plaintext.unwrap(), b"hi");
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].body.contains("Y2lwaGVydGV4dA=="));
+}
+
+#[tokio::test]
+async fn the_dispatch_kms_client_needs_a_plaintext() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let environment = kms_environment(&listener, "us-east-1");
+    let client = KmsClient {
+        client: build_client(
+            &environment,
+            transport(),
+            Some(credentials()),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
+    };
+    let decrypt = Box::pin(async { client.decrypt(b"ciphertext").await });
+    let (outcome, _requests) = with_kms(listener, 200, "{}", decrypt).await;
+    assert!(matches!(outcome, Err(AwsKmsError::MissingPlaintext)));
 }
 
 pub(super) async fn with_kms<Call>(

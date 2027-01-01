@@ -25,7 +25,7 @@ use crate::logging_state::correlation::restore_correlation_context;
 use crate::logging_state::events::{
     LoggingEvent, has_run_logging, is_sync_litellm_request, should_run_logging,
 };
-use crate::otel::proxy_runtime::slot::{enter_request_slot, enter_request_slot_sync};
+use crate::otel::proxy_runtime::slot::{RequestSlot, enter_request_slot, enter_request_slot_sync};
 
 pub fn failure_handler(
     log: &mut FailureCall<'_>,
@@ -214,6 +214,7 @@ fn count_callback_failure(
 }
 
 pub struct SyncFailureJob {
+    pub request_slot: Option<Arc<RequestSlot>>,
     pub litellm_params: IndexMap<String, Json>,
     pub call_type: String,
     pub stream: bool,
@@ -235,6 +236,7 @@ impl SyncFailureJob {
         let mut loggers = callbacks.sync_loggers();
         loggers.retain(|logger| logger_may_run(call.state, logger.as_ref()));
         Self {
+            request_slot: call.state.request_slot.clone(),
             litellm_params: call.state.litellm_params.clone(),
             call_type: call.state.call_type.clone(),
             stream: call.state.stream == Some(true),
@@ -267,7 +269,9 @@ pub fn run_sync_failure(job: SyncFailureJob) {
         stamp: job.stamp,
         request_redaction: job.request_redaction,
     };
-    for logger in &job.loggers {
-        delivery.deliver_sync(logger.as_ref());
-    }
+    enter_request_slot_sync(job.request_slot, || {
+        for logger in &job.loggers {
+            delivery.deliver_sync(logger.as_ref());
+        }
+    });
 }

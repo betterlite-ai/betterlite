@@ -13,26 +13,19 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_management::scim_records::lax_bool::ScimBool;
 use betterlite_server_management::scim_records::user::{Active, User};
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use deadpool_postgres::Pool;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::profile::role_settings;
 use super::{COLLECTION, routes};
-use crate::routes::tests::{empty_config, state_for};
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::tests::shared_for;
+use crate::routes::tests::{ServingDatabase, empty_config, executor_and_shared, state_for};
 use crate::state::audit_sink;
 use crate::state::shared::shared_stores;
 use crate::state::{ServerState, auth_key_lookup};
@@ -83,10 +76,7 @@ impl Database {
         .await
         .unwrap();
         let address = fixture.options.url.expose_secret();
-        let pool = Pool::builder(Manager::new(address.parse().unwrap(), NoTls))
-            .build()
-            .unwrap();
-        let state = server(address, &pool, admin, settings);
+        let (state, pool) = server(address, admin, settings);
         let audit = TaskTracker::new();
         let _parts = audit_sink::Slot::parts_with_tracker(&state, &audit);
         let _auth = auth_key_lookup::Slot::install(&state).await.unwrap();
@@ -126,7 +116,7 @@ impl Database {
     }
 }
 
-fn server(address: &str, pool: &Pool, admin: Option<&str>, extra: &str) -> Arc<ServerState> {
+fn server(address: &str, admin: Option<&str>, extra: &str) -> (Arc<ServerState>, Pool) {
     let env = BTreeMap::<String, String>::new();
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -135,18 +125,9 @@ fn server(address: &str, pool: &Pool, admin: Option<&str>, extra: &str) -> Arc<S
         "general_settings:\n  database_url: {address}\n  master_key: test-master\n{extra}"
     ))
     .unwrap();
-    let executor = chat_executor(&config, &env, StdRng::seed_from_u64(2)).unwrap();
-    let store = Arc::new(PostgresStore {
-        pool: Some(pool.clone()),
-    });
-    let mut parts = shared_for(
-        &config,
-        Arc::clone(&executor.model_cost),
-        executor.client.clone(),
-        env,
-        Some(RoutedStores::writer_only(store)),
-    )
-    .unwrap();
+    let database = ServingDatabase::configured(&config, None).unwrap();
+    let pool = database.stores.writer.pool.as_ref().unwrap().clone();
+    let (executor, mut parts) = executor_and_shared(&config, env, database);
     if let Some(group) = admin {
         let mut settings = ProxyConfigState::new(PathBuf::new(), false);
         settings
@@ -155,11 +136,12 @@ fn server(address: &str, pool: &Pool, admin: Option<&str>, extra: &str) -> Arc<S
             .unwrap();
         parts.proxy_config = Arc::new(settings);
     }
-    Arc::new(ServerState::new(
+    let state = Arc::new(ServerState::new(
         &config,
         Arc::new(executor),
         Arc::new(parts),
-    ))
+    ));
+    (state, pool)
 }
 
 fn principal() -> UserAPIKeyAuth {

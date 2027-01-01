@@ -1,21 +1,31 @@
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::types::{Config, ModelDeployment};
+use betterlite_config::loader::parse_deployment;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_config::types::Config;
+use betterlite_models::decisions::Json as ModelJson;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::model_catalog_lookup::alias::{AliasTarget, from_config};
-use betterlite_router::simple_shuffle::{Candidate, pick};
-use rand::rngs::StdRng;
-use serde::Deserialize;
+use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::types::{RouterError, Selection};
+use betterlite_vertex::model_policy::partners::is_vertex_partner_model;
+use betterlite_vertex::studio_identity::{AuthValue, Headers};
+use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::{Deserialize, Serialize};
 
-use super::TokenCountRequest;
-use super::TokenCountResponse;
-use super::UtilityRouteError;
-use super::error_response;
 use super::local_count::count_local;
-use super::provider_counter::provider_token_counter;
+use super::provider_counter::{ProviderChoice, SelectedDeployment, provider_token_counter};
 use super::token_counter as route_token_counter;
+use super::{TokenCountRequest, TokenCountResponse, UtilityRouteError, error_response, internal};
+use crate::app::inference::router_calls::realtime_executors::credential_order::load_credentials;
+use crate::app::inference::router_routing::realtime::request_calls;
 use crate::state::ServerState;
 
 const DISABLED_MESSAGE: &str = "Token counting is disabled and no provider API result available";
@@ -26,13 +36,16 @@ pub(super) async fn token_counter(
     request: &TokenCountRequest,
     call_endpoint: bool,
 ) -> Result<TokenCountResponse, UtilityRouteError> {
-    let picked = pick_deployment(state, &request.model);
+    let picked = select(state, &request.model)
+        .await
+        .inspect_err(selection_error)
+        .ok();
     let mut model_to_use = picked
         .as_ref()
         .and_then(|held| held.litellm_model_name.clone())
         .unwrap_or_else(|| request.model.clone());
     if call_endpoint
-        && let Some(deployment) = &picked
+        && let Some(deployment) = picked
         && let Some(answer) = provider_answer(state, deployment, request, &mut model_to_use).await?
     {
         return Ok(answer);
@@ -60,11 +73,11 @@ pub(super) async fn token_counter(
 // _try_provider_token_count: the provider answers only when it says it counts, and an error result falls through
 async fn provider_answer(
     state: &ServerState,
-    picked: &Picked<'_>,
+    picked: Picked,
     request: &TokenCountRequest,
     model_to_use: &mut String,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
-    let choice = provider_token_counter(state, picked.deployment, picked.index);
+    let (deployment, choice) = picked.counter(state)?;
     if let Some(model) = choice.model {
         *model_to_use = model;
     }
@@ -74,7 +87,7 @@ async fn provider_answer(
     if !counter.should_use(choice.provider.as_deref()) {
         return Ok(None);
     }
-    let pending = counter.count(state, picked.deployment, model_to_use.as_str(), request);
+    let pending = deployment.count(state, counter, model_to_use, request);
     let Some(answer) = Box::pin(pending).await? else {
         return Ok(None);
     };
@@ -99,58 +112,149 @@ async fn provider_answer(
     Ok(None)
 }
 
-pub(super) struct Picked<'config> {
-    pub deployment: &'config ModelDeployment,
-    // the position in model_list, which provider_resolution.deployments is indexed by
-    pub index: usize,
-    // LiteLLM's litellm_model_name after the prefix cut, or None when the router answers no deployment
-    pub litellm_model_name: Option<String>,
+#[derive(Serialize)]
+pub(super) struct Picked {
+    model_name: String,
+    litellm_params: JsonObject,
+    model_info: JsonObject,
+    #[serde(skip)]
+    litellm_model_name: Option<String>,
 }
 
-// llm_router.async_get_available_deployment: one deployment for the group, aliases resolved one step
-pub(super) fn pick_deployment<'state>(
-    state: &'state ServerState,
-    model: &str,
-) -> Option<Picked<'state>> {
-    let group = resolve_group(&state.config, model);
-    let candidates: Vec<(usize, &ModelDeployment)> = state
-        .config
-        .model_list
-        .iter()
-        .enumerate()
-        .filter(|(_index, deployment)| deployment.model_name == group)
-        .collect();
-    if candidates.is_empty() {
-        tracing::info!(model, "no deployment matched the model group");
-        return None;
+fn selection_error(error: &RouterError) {
+    tracing::error!(
+        %error,
+        "litellm.proxy.proxy_server.token_counter(): Exception occured while getting deployment"
+    );
+}
+
+pub(super) async fn select(state: &ServerState, model: &str) -> Result<Picked, RouterError> {
+    if state.shared.router.get().is_none() {
+        return Err(RouterError::from("no router"));
     }
-    let weights: Vec<Candidate> = candidates
-        .iter()
-        .map(|(_index, deployment)| Candidate {
-            weight: deployment.litellm_params.weight.unwrap_or_default(),
-            rpm: deployment.litellm_params.rpm.unwrap_or_default(),
-            tpm: deployment.litellm_params.tpm.unwrap_or_default(),
-        })
-        .collect();
-    let rng = &state.executor.random;
-    let mut random: MutexGuard<'_, StdRng> = rng.lock().unwrap_or_else(PoisonError::into_inner);
-    let position = match pick(&weights, &mut *random) {
-        Ok(position) => position,
-        Err(error) => {
-            tracing::warn!(model, error = %error, "no deployment could be picked");
-            return None;
-        }
-    };
-    drop(random);
-    let (index, deployment) = *candidates.get(position)?;
-    let params = &deployment.litellm_params;
-    let full = params.model.as_deref().unwrap_or_default();
+    let calls = state.shared.router_calls.get().ok_or("no router calls")?;
+    let request = RequestMap::new();
+    let selection = Selection(model, &ModelJson::Null, None, &request, None, None);
+    let mut row = calls.completion.parts.routing.select(&selection).await?;
+    load_credentials(state, &mut row.litellm_params);
+    let full = text(&row.litellm_params, "model").unwrap_or_default();
     let cut = full.split_once('/').map_or(full, |(_provider, rest)| rest);
-    Some(Picked {
-        deployment,
-        index,
-        litellm_model_name: (!cut.is_empty()).then(|| cut.to_owned()),
+    let litellm_model_name = (!cut.is_empty()).then(|| cut.to_owned());
+    Ok(Picked {
+        model_name: row.model_name,
+        litellm_params: row.litellm_params,
+        model_info: row.model_info,
+        litellm_model_name,
     })
+}
+
+impl Picked {
+    pub(super) fn counter(
+        &self,
+        state: &ServerState,
+    ) -> Result<(SelectedDeployment<'_>, ProviderChoice), UtilityRouteError> {
+        let source =
+            SecretString::from(serde_json::to_string(self).map_err(|error| internal(&error))?);
+        let row = parse_deployment(source.expose_secret(), &state.shared.environment)
+            .map_err(|error| internal(&error))?;
+        let mut selected = SelectedDeployment {
+            row,
+            params: &self.litellm_params,
+            gemini_api_key: None,
+            repeated: Vec::new(),
+        };
+        let mut choice = provider_token_counter(state, &selected);
+        let partner = choice.model.as_deref().is_some_and(is_vertex_partner_model);
+        if let Some(settings) = choice.vertex_settings() {
+            self.apply_vertex(settings, partner)?;
+        }
+        if choice.provider.as_deref() == Some("gemini")
+            && selected.row.litellm_params.api_key.is_none()
+        {
+            selected.gemini_api_key = self.gemini_auth(&mut selected.repeated)?;
+        }
+        Ok((selected, choice))
+    }
+
+    fn gemini_auth(
+        &self,
+        repeated: &mut Vec<(HeaderName, HeaderValue)>,
+    ) -> Result<Option<AuthValue>, UtilityRouteError> {
+        let fields = match self.credential("gemini_api_key")? {
+            None => return Ok(None),
+            Some(Credential::Text(key)) => {
+                return Ok(Some(AuthValue::Key(SecretString::from(key))));
+            }
+            Some(Credential::Object(fields)) => fields,
+        };
+        let mut headers = Headers::new();
+        // Studio supplies Content-Type first. Only the exact spelling replaces its default.
+        let mut seen = HashSet::from([CONTENT_TYPE]);
+        for (name, value) in fields {
+            let ModelJson::Text(text) = value else {
+                return Err(internal(&"gemini_api_key header values must be strings"));
+            };
+            let header = HeaderName::try_from(name)
+                .map_err(|error| internal(&format!("gemini_api_key: {error}")))?;
+            if name == "Content-Type" || seen.insert(header.clone()) {
+                headers.insert(name.clone(), SecretString::from(text.clone()));
+            } else {
+                let mut extra = HeaderValue::try_from(text)
+                    .map_err(|error| internal(&format!("gemini_api_key: {error}")))?;
+                extra.set_sensitive(true);
+                repeated.push((header, extra));
+            }
+        }
+        Ok(Some(AuthValue::Headers(headers)))
+    }
+
+    fn apply_vertex(
+        &self,
+        settings: &mut VertexSettings,
+        partner: bool,
+    ) -> Result<(), UtilityRouteError> {
+        let field = |key| text(&self.litellm_params, key).filter(|value| !value.is_empty());
+        if let Some(project) = field("vertex_project").or_else(|| field("vertex_ai_project")) {
+            settings.project = Some(project.to_owned());
+        }
+        let location = field("vertex_count_tokens_location")
+            .filter(|_| partner)
+            .or_else(|| field("vertex_location"))
+            .or_else(|| field("vertex_ai_location"));
+        if let Some(region) = location {
+            settings.location = Some(region.to_owned());
+        }
+        for name in ["vertex_credentials", "vertex_ai_credentials"] {
+            let encoded = match self.credential(name)? {
+                None | Some(Credential::Text("")) => continue,
+                Some(Credential::Text(value)) => value.to_owned(),
+                Some(Credential::Object(document)) => {
+                    serde_json::to_string(document).map_err(|error| internal(&error))?
+                }
+            };
+            let credentials =
+                ConfiguredCredentials::from_text(encoded).map_err(|error| internal(&error))?;
+            settings.credentials = Some(credentials);
+            break;
+        }
+        Ok(())
+    }
+
+    fn credential(&self, name: &str) -> Result<Option<Credential<'_>>, UtilityRouteError> {
+        match self.litellm_params.get(name) {
+            None | Some(ModelJson::Null) => Ok(None),
+            Some(ModelJson::Text(text)) => Ok(Some(Credential::Text(text))),
+            Some(ModelJson::Object(fields)) => Ok(Some(Credential::Object(fields))),
+            Some(ModelJson::Bool(_) | ModelJson::Number(_) | ModelJson::List(_)) => {
+                Err(internal(&format!("{name} must be a string or object")))
+            }
+        }
+    }
+}
+
+enum Credential<'params> {
+    Text(&'params str),
+    Object(&'params JsonObject),
 }
 
 // model_group_alias answers the group a name stands for, as LiteLLM's router does before listing
@@ -182,6 +286,12 @@ pub(super) async fn token_counter_route(
     Query(query): Query<TokenCounterQuery>,
     Json(body): Json<TokenCountRequest>,
 ) -> Response {
+    if state.shared.router.get().is_some()
+        && state.shared.router_calls.get().is_none()
+        && let Err(error) = request_calls(&state).await
+    {
+        selection_error(&RouterError::from(error.to_string()));
+    }
     let call_endpoint = call_endpoint_flag(query.call_endpoint.as_deref());
     match route_token_counter(&state, &body, call_endpoint).await {
         Ok(answer) => Json(answer).into_response(),

@@ -12,6 +12,9 @@ use betterlite_router::fallback_attempts::engine::{
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
+use betterlite_router::fallback_attempts::metadata::{
+    MODEL_GROUP_KEY, request_metadata, write_metadata_state,
+};
 use betterlite_router::fallback_attempts::targets::{
     has_client_fallback_format, target_model_group,
 };
@@ -19,6 +22,7 @@ use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::chains::{
     Candidate, InvalidList, Pending, bind_target, decode_target, restore_chains,
 };
+use betterlite_router::fallback_plans::groups::record_pre_routing_selection;
 use betterlite_router::router_core::headers::Response;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
@@ -50,13 +54,45 @@ fn restore_failure(successors: &mut Successors, parent: Option<(WalkErrors, Opti
     }
 }
 
-fn select_failure(successors: &mut Successors, error: &FallbackError, retain: bool) -> bool {
-    let pending = successors
+fn take_pending(successors: &Successors, failed: &mut FailedHop<'_>) -> Option<RouterError> {
+    let mut held = successors
         .source
         .pending
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+        .unwrap_or_else(PoisonError::into_inner);
+    let (pending, stamps) = (held.error.take(), mem::take(&mut held.stamps));
+    drop(held);
+    // Python's attempt stamps the metadata dict the walk's kwargs share, so the level's lookup reads the hop's pick and routed group
+    let mut state = request_metadata(failed.request);
+    if let Some(selected) = stamps.selection {
+        record_pre_routing_selection(&mut state, &selected);
+        write_metadata_state(failed.request, &state);
+    }
+    let bucket = if state.litellm_metadata.present {
+        "litellm_metadata"
+    } else {
+        "metadata"
+    };
+    if let (Some(group), Some(Json::Object(fields))) =
+        (stamps.model_group, failed.request.get_mut(bucket))
+    {
+        fields.insert(MODEL_GROUP_KEY.to_owned(), Json::Text(group));
+    }
+    // A retry exclusion alone cannot identify the failed deployment for failover or cooldown.
+    if let (Some(attempt), FallbackError::Provider(failure)) = (&pending, &mut failed.error) {
+        failure
+            .deployment_id
+            .clone_from(&attempt.failed_deployment_id);
+    }
+    pending
+}
+
+fn select_failure(
+    successors: &mut Successors,
+    error: &FallbackError,
+    retain: bool,
+    pending: Option<RouterError>,
+) -> bool {
     let mut errors = successors
         .errors
         .lock()
@@ -222,13 +258,10 @@ impl FallbackSuccessors for Successors {
         R: Rng + Send,
     {
         let active = Cursor::advance(&self.nested.active, failed.request);
-        let decision = if self.source.chains.disabled {
-            Ok(Next::Stop)
-        } else {
-            self.next(&mut failed, walk).await
-        };
+        let pending = take_pending(self, &mut failed);
+        let decision = self.next(&mut failed, walk).await;
         let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
-        let was_retaining = select_failure(self, &failed.error, retain);
+        let was_retaining = select_failure(self, &failed.error, retain, pending);
         let (ordered, shared) = match decision? {
             Next::Stop => return Err(failed.error),
             Next::Run(shared) => (Ordered::default(), shared),

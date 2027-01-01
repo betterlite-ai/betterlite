@@ -2,14 +2,14 @@ use crate::batch_listing::{
     convert::{CallMode, CancelAnswer, HiddenParams, cancel_input},
     error::ListingError,
 };
+use crate::user_secret_manager::session_secrets;
 use betterlite_config::sections::{Section as _, batch_provider_cancel};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_provider_cancel::{
     BatchProviderCancelInput, CancelBatchCall, service::BatchProviderCancel,
 };
-use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 use super::transport::Transport;
 use super::{GenericError, SessionState, internal};
@@ -25,10 +25,7 @@ impl Cancellation {
         let settings = batch_provider_cancel::Raw::default()
             .convert(&state.environment)
             .map_err(internal)?;
-        let secrets = LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(Mutex::new(state.environment.clone())),
-        };
+        let secrets = session_secrets(&state.environment);
         Ok(Self {
             settings,
             secrets,

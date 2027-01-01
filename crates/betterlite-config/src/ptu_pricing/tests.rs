@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::ports::{
@@ -11,7 +12,8 @@ use betterlite_secret_managers::secret_lookup::ports::{
     OidcTokenCache,
 };
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use rstest::rstest;
@@ -22,9 +24,11 @@ use super::{PTU_COST_ATTRIBUTION_ENV_VAR, load_ptu_cost_flag};
 struct NoHttp;
 
 impl OidcHttp for NoHttp {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "no network in this test".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "no network in this test".to_owned(),
+            })
         })
     }
 }
@@ -32,8 +36,11 @@ impl OidcHttp for NoHttp {
 struct NoAzure;
 
 impl AzureOidcTokens for NoAzure {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -51,9 +58,12 @@ impl OidcClock for StillClock {
 
 struct VaultReply(Option<&'static str>);
 
-impl SyncSecretReader for VaultReply {
-    fn sync_read_secret(&self, _secret_name: &str) -> Option<SecretString> {
-        self.0.map(SecretString::from)
+impl ManagerSecretReader for VaultReply {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        _secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move { self.0.map(SecretString::from) })
     }
 }
 
@@ -106,13 +116,14 @@ fn environment(value: Option<&str>) -> BTreeMap<String, String> {
 #[case::yes(Some("yes"), false)]
 #[case::on(Some("on"), false)]
 #[case::other(Some("enabled"), false)]
-fn loads_ptu_cost_flag(#[case] value: Option<&str>, #[case] expected: bool) {
+#[tokio::test]
+async fn loads_ptu_cost_flag(#[case] value: Option<&str>, #[case] expected: bool) {
     assert_eq!(
         PTU_COST_ATTRIBUTION_ENV_VAR,
         "LITELLM_ENABLE_PTU_COST_ATTRIBUTION"
     );
     assert_eq!(
-        load_ptu_cost_flag(&lookup(None), &environment(value)),
+        load_ptu_cost_flag(&lookup(None), &environment(value)).await,
         expected
     );
 }
@@ -127,7 +138,8 @@ fn loads_ptu_cost_flag(#[case] value: Option<&str>, #[case] expected: bool) {
 #[case::manager_missing_and_env_absent(None, None, SecretAccessMode::ReadOnly, false)]
 #[case::write_only_ignores_manager(Some("true"), None, SecretAccessMode::WriteOnly, false)]
 #[case::write_only_reads_env(Some("false"), Some("true"), SecretAccessMode::WriteOnly, true)]
-fn loads_ptu_cost_flag_from_a_configured_manager(
+#[tokio::test]
+async fn loads_ptu_cost_flag_from_a_configured_manager(
     #[case] manager_value: Option<&'static str>,
     #[case] env_value: Option<&str>,
     #[case] access_mode: SecretAccessMode,
@@ -135,7 +147,7 @@ fn loads_ptu_cost_flag_from_a_configured_manager(
 ) {
     let manager = vault_manager(manager_value, access_mode, None);
     assert_eq!(
-        load_ptu_cost_flag(&lookup(Some(manager)), &environment(env_value)),
+        load_ptu_cost_flag(&lookup(Some(manager)), &environment(env_value)).await,
         expected
     );
 }
@@ -143,23 +155,21 @@ fn loads_ptu_cost_flag_from_a_configured_manager(
 #[rstest]
 #[case::name_hosted(vec![PTU_COST_ATTRIBUTION_ENV_VAR.to_owned()], true)]
 #[case::name_not_hosted(vec!["OTHER_KEY".to_owned()], false)]
-fn loads_ptu_cost_flag_honours_the_hosted_keys(
+#[tokio::test]
+async fn loads_ptu_cost_flag_honours_the_hosted_keys(
     #[case] hosted_keys: Vec<String>,
     #[case] expected: bool,
 ) {
     let manager = vault_manager(Some("true"), SecretAccessMode::ReadOnly, Some(hosted_keys));
     assert_eq!(
-        load_ptu_cost_flag(&lookup(Some(manager)), &environment(None)),
+        load_ptu_cost_flag(&lookup(Some(manager)), &environment(None)).await,
         expected
     );
 }
 
-#[test]
-fn loads_ptu_cost_flag_needs_manager_settings() {
+#[tokio::test]
+async fn loads_ptu_cost_flag_needs_manager_settings() {
     let mut manager = vault_manager(Some("true"), SecretAccessMode::ReadOnly, None);
     manager.settings = None;
-    assert!(!load_ptu_cost_flag(
-        &lookup(Some(manager)),
-        &environment(None)
-    ));
+    assert!(!load_ptu_cost_flag(&lookup(Some(manager)), &environment(None)).await);
 }

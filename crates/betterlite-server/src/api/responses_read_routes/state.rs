@@ -49,7 +49,9 @@ impl ResponsesReadState {
                 Arc::clone(&state.redactor),
             )),
             polling,
-            processor: Arc::new(ServerProcessor::new(state)),
+            processor: Arc::new(ServerProcessor {
+                state: Arc::clone(state),
+            }),
             policy,
             request_body: config.sections.request_body,
             limits: ApiLimits::default(),

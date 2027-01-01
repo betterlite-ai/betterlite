@@ -1,3 +1,4 @@
+use super::super::transport::{EditUsage, RecordingClient, Reply};
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
@@ -16,6 +17,7 @@ use betterlite_openai::api::image_contracts::records::{
     ImageFile, ImageFiles, ImageParams, ImageResponse,
 };
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::credentials::OpenAiCredentials;
 use betterlite_openai::image_edits::environment::{complete_url, validate_environment};
 use betterlite_openai::image_edits::family::{
@@ -26,20 +28,18 @@ use betterlite_openai::image_edits::request::{
     ImageEditForm, ImageEditRequest as SdkEditRequest, transform_image_edit_request,
 };
 use betterlite_openai::image_edits::response::transform_image_edit_response;
-use betterlite_openai::image_generation::decode::original_response;
 use betterlite_openai::openai_base_config::Headers;
 use http::Method;
 use uuid::Uuid;
 
+use super::super::error;
 use super::super::success::now_seconds;
-use super::super::{ImageCalls, error};
 use super::OpenAiOptions;
 
 // the OpenAI SDK's edit for the picked deployment: its multipart request at the deployment's base, key and organization
 pub(super) struct OpenAiEdits<'call> {
-    pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
     pub(super) deployment: &'call ChatDeployment,
-    // the SDK's own reply and raw body, which the route answers instead of B999's response
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
 }
 
@@ -70,7 +70,7 @@ impl ImageEditProvider for OpenAiEdits<'_> {
 
 impl OpenAiEdits<'_> {
     async fn sent(&self, outbound: OutboundRequest) -> Result<ImageResponse, ImageEditError> {
-        let client = &self.calls.executor.client;
+        let client = &self.client.inner;
         let stream = client
             .send_following(outbound)
             .await
@@ -79,6 +79,7 @@ impl OpenAiEdits<'_> {
             .buffered(client.limits.body_bytes)
             .await
             .map_err(|source| upstream(500, source.to_string()))?;
+        self.client.received(&response, Reply::Http);
         if !(200..=299).contains(&response.status) {
             return Err(upstream(
                 response.status,
@@ -89,7 +90,7 @@ impl OpenAiEdits<'_> {
     }
 }
 
-// OpenAIImageEditConfig.transform_image_edit_response, kept with the raw body for the route to answer in place of B999's response
+// HTTPX edits keep the supplied image usage. Only the generation SDK adds chat aliases.
 pub(super) fn kept_reply(
     status: u16,
     body: &[u8],
@@ -97,7 +98,13 @@ pub(super) fn kept_reply(
 ) -> Result<ImageResponse, ImageEditError> {
     let reply = transform_image_edit_response(status, body, now_seconds())
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
-    let answered = original_response(body).map_err(|source| upstream(500, source.to_string()))?;
+    let mut answered = serde_json::to_value(&reply).and_then(serde_json::from_value)?;
+    if let Json::Object(fields) = &mut answered {
+        let original = serde_json::from_slice::<EditUsage>(body)?;
+        if let Some(usage) = original.usage {
+            fields.insert("usage".to_owned(), Json::Object(usage));
+        }
+    }
     *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(ImageEditResult {
         reply,
         body: answered,
@@ -148,8 +155,11 @@ fn edit_request(
         api_key: deployment.api_key.clone(),
         organization: deployment.organization.clone(),
     };
-    let headers = validate_environment(&Headers::default(), &credentials)
+    let mut headers = validate_environment(&Headers::default(), &credentials)
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
+    if let Some(extra) = request.extra_headers {
+        headers.extend(header_map(extra).map_err(|source| upstream(500, source.to_string()))?);
+    }
     let mut parts = Vec::new();
     for (name, value) in &form.data {
         push_field(&mut parts, name, value)?;
@@ -225,3 +235,5 @@ fn field_part(name: &str, text: String) -> MultipartPart {
         data: text.into_bytes(),
     }
 }
+
+mod tests;

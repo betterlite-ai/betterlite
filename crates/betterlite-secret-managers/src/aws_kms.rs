@@ -1,10 +1,12 @@
 use std::{
+    io,
     str::Utf8Error,
     sync::{Arc, Mutex},
 };
 
 use aws_sdk_kms::{
     Client, config::http::HttpResponse, error::SdkError, operation::decrypt::DecryptError,
+    primitives::Blob,
 };
 use base64::{
     Engine as _, alphabet,
@@ -13,6 +15,7 @@ use base64::{
 use secrecy::SecretString;
 use thiserror::Error;
 
+use crate::secret_contracts::SecretFuture;
 use crate::secret_read_dispatch::protocols::AwsKmsClient;
 
 pub mod environment;
@@ -54,18 +57,30 @@ pub enum AwsKmsError {
     Utf8(#[from] Utf8Error),
     #[error("AWS KMS secret key pattern is invalid: {0}")]
     KeyPattern(#[from] regex::Error),
-    #[error("AWS KMS decrypts need the async path, since its credential chain is async")]
-    SyncDecrypt,
+    #[error("AWS KMS client call failed")]
+    Client(#[source] io::Error),
 }
 
-// The dispatch protocol is sync and the chain is async, so a dispatch decrypt answers the async-path error
 pub struct KmsClient {
     pub client: Arc<Client>,
 }
 
 impl AwsKmsClient for KmsClient {
-    fn decrypt(&self, _ciphertext_blob: &[u8]) -> Result<Vec<u8>, AwsKmsError> {
-        Err(AwsKmsError::SyncDecrypt)
+    fn decrypt<'borrowed>(
+        &'borrowed self,
+        ciphertext_blob: &'borrowed [u8],
+    ) -> SecretFuture<'borrowed, Vec<u8>, AwsKmsError> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .decrypt()
+                .ciphertext_blob(Blob::new(ciphertext_blob))
+                .send()
+                .await
+                .map_err(|source| AwsKmsError::Request(Box::new(source)))?;
+            let plaintext = response.plaintext().ok_or(AwsKmsError::MissingPlaintext)?;
+            Ok(plaintext.as_ref().to_vec())
+        })
     }
 }
 

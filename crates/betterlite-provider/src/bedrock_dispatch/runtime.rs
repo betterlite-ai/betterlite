@@ -165,6 +165,20 @@ pub(super) fn call_values<'aws>(
         })
 }
 
+// The router already merged the caller's kwargs over the row, so the attempt's keys replace the startup row's.
+pub(super) fn signing_settings(settings: &AwsSettings, deployment: &Deployment) -> AwsSettings {
+    let mut signing = settings.clone();
+    let staged = deployment.aws_environment.as_ref();
+    if let Some(keys) = staged.and_then(|read| read.attempt_keys.as_ref()) {
+        signing.access_key_id.clone_from(&keys.access_key_id);
+        signing
+            .secret_access_key
+            .clone_from(&keys.secret_access_key);
+        signing.session_token.clone_from(&keys.session_token);
+    }
+    signing
+}
+
 // the deployment's own region in AwsSettings ranks before the call's AWS_REGION_NAME, as _get_aws_region_name checks it first
 pub(super) fn regions<'aws>(
     settings: &'aws AwsSettings,

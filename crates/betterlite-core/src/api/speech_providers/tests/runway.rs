@@ -24,7 +24,8 @@ use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::join;
 use http::{HeaderMap, Method};
@@ -414,11 +415,16 @@ struct LateSecret {
     reads: Mutex<Vec<String>>,
 }
 
-impl SyncSecretReader for LateSecret {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        let mut reads = self.reads.lock().unwrap();
-        reads.push(secret_name.to_owned());
-        (reads.as_slice() == [SECRET, KEY, SECRET]).then(|| SecretString::from("late"))
+impl ManagerSecretReader for LateSecret {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            let mut reads = self.reads.lock().unwrap();
+            reads.push(secret_name.to_owned());
+            (reads.as_slice() == [SECRET, KEY, SECRET]).then(|| SecretString::from("late"))
+        })
     }
 }
 

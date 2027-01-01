@@ -39,8 +39,7 @@ async fn server_drains_shared_counters() {
     start_limits(&state, &tasks).await;
     let runtime = state.token_limits.as_ref().unwrap();
     let client = Arc::new(state.shared.client.clone());
-    let counter =
-        runtime_counter(&config, &client, &state.shared.model_cost.load().catalog).unwrap();
+    let counter = runtime_counter(&config, &client, &state.shared.model_cost).unwrap();
     drop(token_attempt(&state, Arc::new(counter)).unwrap());
     let (release, pending) = oneshot::channel();
     runtime.refunds.spawn(pending);
@@ -98,8 +97,7 @@ async fn io_token_limits_follows_a_swapped_cost_map() {
     config.sections.model_rate_limits.enforce_model_rate_limits = true;
     let state = state_for(&config);
     let client = Arc::new(state.shared.client.clone());
-    let counter =
-        runtime_counter(&config, &client, &state.shared.model_cost.load().catalog).unwrap();
+    let counter = runtime_counter(&config, &client, &state.shared.model_cost).unwrap();
     let attempt = token_attempt(&state, Arc::new(counter)).unwrap();
     let check = attempt.model_rate_limits().unwrap();
     let deployment = otpm_deployment();

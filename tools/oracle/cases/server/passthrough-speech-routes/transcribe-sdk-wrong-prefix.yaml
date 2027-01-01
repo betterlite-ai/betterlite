@@ -1,0 +1,21 @@
+name: speech-routes-transcribe-sdk-wrong-prefix
+# A target header with another service prefix answers the same 400 as a missing one.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /transcribe
+  headers:
+    content-type: application/json
+    x-amz-target: ComprehendMedical_20181030.DetectPHI
+    authorization: Bearer oracle-master
+  body:
+    Text: wrong prefix
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

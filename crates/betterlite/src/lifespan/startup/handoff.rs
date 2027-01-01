@@ -23,7 +23,7 @@ use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
-use crate::lifespan::ports::{Env, TracingSession};
+use crate::lifespan::ports::{Env, TraceStart};
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::lifespan::started::{Started, StopParts};
@@ -41,7 +41,7 @@ pub(super) struct Ending {
     pub(super) heartbeat: Option<Arc<dyn WorkerHeartbeat>>,
     pub(super) model_info: Option<ModelInfoRefresh>,
     pub(super) scheduler: Option<Arc<AsyncMutex<ProxyScheduler>>>,
-    pub(super) tracing: Option<Box<dyn TracingSession>>,
+    pub(super) tracing: Option<TraceStart>,
     pub(super) jwt_handler: JwtHandler,
     pub(super) deployment_sync: Arc<DeploymentSync>,
     pub(super) config_workers: Arc<Workers>,
@@ -105,7 +105,9 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         buffer: booted.redis.buffer.clone(),
     });
     let proxy_state = Arc::clone(&first.proxy_state);
+    let tracing = booted.stop.tracing.as_ref();
     Started {
+        trace_receiver: tracing.map(|trace| Arc::clone(&trace.receiver)),
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
         reader_slot: Arc::clone(&first.reader_slot),

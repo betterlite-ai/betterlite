@@ -9,6 +9,7 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
+use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::{Capability, ModelGroupInfo};
 use betterlite_server_management::list_api::memory::Cell;
 use betterlite_server_management::list_api::plan::types::{ComparisonOp, FilterOp, FilterType};
@@ -28,7 +29,9 @@ use super::health::{
     snapshot_map, with_health,
 };
 use super::legacy::legacy_model_hub;
-use super::ports::{CatalogError, HealthSnapshots, ModelGroupCatalog, PublicModelGroups};
+use super::ports::{
+    CatalogError, HealthSnapshots, ModelGroupCatalog, PublicModelGroups, RouterSource,
+};
 use super::rows::{cells, feature_cells, published_rows};
 use super::spec::{facet_field, list_spec};
 use super::{ModelHubState, model_hub_facet, model_hub_list};
@@ -43,6 +46,15 @@ impl PublicModelGroups for Groups {
     }
 }
 
+// the router slot as RouterHandle holds it, so a test can install a router after the state is built
+struct InstalledRouter(Mutex<Option<Arc<dyn ModelGroupCatalog>>>);
+
+impl RouterSource for InstalledRouter {
+    fn current(&self) -> Option<Arc<dyn ModelGroupCatalog>> {
+        self.0.lock().expect("the router slot").clone()
+    }
+}
+
 struct Catalog {
     groups: BTreeMap<String, Option<ModelGroupInfo>>,
     fail: bool,
@@ -51,7 +63,7 @@ struct Catalog {
 impl ModelGroupCatalog for Catalog {
     fn model_group_info(&self, name: &str) -> Result<Option<ModelGroupInfo>, CatalogError> {
         if self.fail {
-            return Err(CatalogError::Lookup);
+            return Err(CatalogError::Lookup(GroupInfoError::Totals));
         }
         Ok(self.groups.get(name).cloned().flatten())
     }
@@ -138,7 +150,7 @@ fn state(
     let health_port: Option<Arc<dyn HealthSnapshots>> =
         checks.map(|source| -> Arc<dyn HealthSnapshots> { Arc::new(source) });
     ModelHubState {
-        catalog: catalog_port,
+        catalog: Arc::new(InstalledRouter(Mutex::new(catalog_port))),
         public_model_groups: Arc::new(Groups { groups }),
         health: health_port,
     }
@@ -285,7 +297,9 @@ fn published_rows_reports_a_catalog_failure() {
     let result = published_rows(Some(&source), Some(&names(&["a"])));
     assert!(matches!(
         result,
-        Err(ModelHubError::Catalog(CatalogError::Lookup))
+        Err(ModelHubError::Catalog(CatalogError::Lookup(
+            GroupInfoError::Totals
+        )))
     ));
 }
 
@@ -628,6 +642,30 @@ async fn legacy_route_answers_a_catalog_failure_with_a_problem() {
     let problem: ProblemDetail = decoded(&text_of(response).await);
     assert_eq!(problem.r#type, "urn:litellm:error:internal-server-error");
     assert_eq!(problem.detail, LIST_FAILURE_DETAIL);
+}
+
+#[tokio::test]
+async fn hub_routes_see_a_router_installed_after_the_state_is_built() {
+    let slot = Arc::new(InstalledRouter(Mutex::new(None)));
+    let source = Arc::clone(&slot);
+    let hub = ModelHubState {
+        catalog: source,
+        public_model_groups: Arc::new(Groups {
+            groups: Some(names(&["a"])),
+        }),
+        health: None,
+    };
+    let before = legacy_model_hub(State(hub.clone())).await;
+    assert_eq!(before.status(), StatusCode::BAD_REQUEST);
+    let listed = model_hub_list(State(hub.clone()), RawQuery(None)).await;
+    assert_eq!(listed.status(), StatusCode::BAD_REQUEST);
+    let installed: Arc<dyn ModelGroupCatalog> = Arc::new(catalog(&[("a", Some(group("a")))]));
+    *slot.0.lock().expect("the router slot") = Some(installed);
+    let after = legacy_model_hub(State(hub.clone())).await;
+    assert_eq!(after.status(), StatusCode::OK);
+    assert_eq!(rows_of(&text_of(after).await).len(), 1);
+    let page = model_hub_list(State(hub), RawQuery(None)).await;
+    assert_eq!(page.status(), StatusCode::OK);
 }
 
 #[tokio::test]

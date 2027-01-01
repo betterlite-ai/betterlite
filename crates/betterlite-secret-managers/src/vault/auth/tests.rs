@@ -49,22 +49,10 @@ async fn approle_login_sends_the_login_request() {
     assert_eq!(request.timeout, Duration::from_secs(600));
     assert!(request.follow_redirects);
     assert_eq!(request.max_response_bytes, MAX_RESPONSE_BYTES);
-    assert!(!request.blocking);
     assert_eq!(
         request.body.as_deref(),
         Some("{\"role_id\":\"role-id\",\"secret_id\":\"secret-id\"}")
     );
-}
-
-#[tokio::test]
-async fn approle_login_blocking_uses_the_blocking_transport() {
-    let (manager, transport) =
-        scripted(APPROLE, &[(APPROLE_ROUTE, vec![answered(200, LOGIN_BODY)])]);
-    let token = manager.request_token_blocking().unwrap();
-    assert_eq!(token.expose_secret(), "hvs.first");
-    let recorded = transport.recorded();
-    assert_eq!(recorded.len(), 1);
-    assert!(recorded[0].blocking);
 }
 
 #[tokio::test(start_paused = true)]
@@ -101,12 +89,12 @@ async fn approle_token_is_reused_until_the_lease_ends() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_blocking_request_reuses_the_token_the_async_path_cached() {
+async fn a_second_request_reuses_the_approle_token() {
     let first = "{\"auth\":{\"client_token\":\"hvs.first\",\"lease_duration\":60}}";
     let (manager, transport) = scripted(APPROLE, &[(APPROLE_ROUTE, vec![answered(200, first)])]);
     manager.request_token().await.unwrap();
     assert_eq!(
-        manager.request_token_blocking().unwrap().expose_secret(),
+        manager.request_token().await.unwrap().expose_secret(),
         "hvs.first"
     );
     assert_eq!(transport.recorded().len(), 1);
@@ -170,7 +158,7 @@ async fn tls_login_runs_on_every_call() {
         "hvs.second"
     );
     assert_eq!(
-        manager.request_token_blocking().unwrap().expose_secret(),
+        manager.request_token().await.unwrap().expose_secret(),
         "hvs.second"
     );
     assert_eq!(transport.recorded().len(), 3);
@@ -184,7 +172,7 @@ async fn token_mode_makes_no_http_call() {
         "token-1"
     );
     assert_eq!(
-        manager.request_token_blocking().unwrap().expose_secret(),
+        manager.request_token().await.unwrap().expose_secret(),
         "token-1"
     );
     assert!(transport.recorded().is_empty());

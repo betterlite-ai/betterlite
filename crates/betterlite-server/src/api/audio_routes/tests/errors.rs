@@ -21,9 +21,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use url::Url;
 
-use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
-use crate::api::audio_routes::{AudioState, render, transcription};
-
+use super::provider_fixture::routed_state;
 use super::provider_reads::{
     AUDIO, MINIMAX, RUNWAY, assert_envelope, configured_routes, runway_poll,
 };
@@ -33,6 +31,8 @@ use super::support::{
     http_failure, multipart, post, post_json, proxy_failure, receive, reject_untrusted_poll,
     serve_untrusted_artifact, speech_tls, speech_tunnel, transcription_form, trusted_submission,
 };
+use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
+use crate::api::audio_routes::{AudioState, render, transcription};
 
 pub(super) async fn run() {
     speech_errors_before_provider().await;
@@ -216,7 +216,7 @@ async fn speech_override_credentials(
     let source = format!(
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', {base}api_key: deployed, extra_headers: {{X-Private: deployed}}, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true, api_key: fallback}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
     );
-    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let state = routed_state(config_with(&source, &[]), None);
     let body = format!(r#"{{"model":"tts","input":"hello","custom_llm_provider":"{provider}"}}"#);
     let upstream = Box::pin(async {
         let socket = speech_tunnel(&proxy, host, true).await;

@@ -20,6 +20,7 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::{VideoEntries, video_executors};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 
 use crate::completion::error::SessionError as CompletionError;
 use crate::completion::setup::runtime_config;
@@ -36,7 +37,7 @@ pub(super) fn generic_executors(
     paths: &[&str],
     environment: &BTreeMap<String, String>,
 ) -> Result<Executors, SessionError> {
-    let messages = MessagesCore::build("{}")?;
+    let messages = MessagesCore::build("{}", SecretLookup::environment_only())?;
     let mut additional = video_executors(video_entries(client, &messages, paths, environment)?);
     for (_, executor) in &mut additional {
         *executor = Arc::new(PythonVideo(Arc::clone(executor)));

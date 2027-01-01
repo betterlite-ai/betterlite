@@ -34,8 +34,8 @@ fn nested_config(levels: usize, leaf: &str) -> ConfigMap {
     ConfigMap::from([("outer".to_owned(), nested_value(levels, leaf))])
 }
 
-#[test]
-fn environ_walk_resolver_and_collector_visit_the_same_references() {
+#[tokio::test]
+async fn environ_walk_resolver_and_collector_visit_the_same_references() {
     let mut collected = config_from_yaml(WALK_CONFIG);
     let names = collect_references(&mut collected);
     assert_eq!(
@@ -61,6 +61,7 @@ fn environ_walk_resolver_and_collector_visit_the_same_references() {
         env: &env,
     }
     .resolve_entries(resolved.values_mut(), 0)
+    .await
     .unwrap();
     let value: JsonValue = resolved.into_iter().collect();
     let expected = json!({
@@ -73,8 +74,8 @@ fn environ_walk_resolver_and_collector_visit_the_same_references() {
     assert_eq!(value, expected);
 }
 
-#[test]
-fn environ_walk_resolves_at_the_depth_limit() {
+#[tokio::test]
+async fn environ_walk_resolves_at_the_depth_limit() {
     let (logs, _guard) = capture_logs();
     let mut collected = nested_config(100, "os.environ/DEEP");
     assert_eq!(collect_references(&mut collected), vec!["DEEP".to_owned()]);
@@ -86,6 +87,7 @@ fn environ_walk_resolves_at_the_depth_limit() {
         env: &env,
     }
     .resolve_entries(resolved.values_mut(), 0)
+    .await
     .unwrap();
     assert_eq!(resolved["outer"], nested_value(100, "deep"));
     assert!(
@@ -95,8 +97,8 @@ fn environ_walk_resolves_at_the_depth_limit() {
     );
 }
 
-#[test]
-fn environ_walk_stops_past_the_depth_limit() {
+#[tokio::test]
+async fn environ_walk_stops_past_the_depth_limit() {
     let (logs, _guard) = capture_logs();
     let mut collected = nested_config(101, "os.environ/DEEP");
     assert!(collect_references(&mut collected).is_empty());
@@ -108,6 +110,7 @@ fn environ_walk_stops_past_the_depth_limit() {
         env: &env,
     }
     .resolve_entries(resolved.values_mut(), 0)
+    .await
     .unwrap();
     assert_eq!(resolved["outer"], nested_value(101, "os.environ/DEEP"));
     assert!(

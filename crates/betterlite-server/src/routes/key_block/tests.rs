@@ -8,13 +8,13 @@ use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_management::key_block::ports::UpdatedToken;
 
 use super::record::prisma_record;
-use crate::routes::tests::state_for;
+use crate::routes::tests::auth_state;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
 #[tokio::test]
 async fn block_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))
@@ -30,7 +30,7 @@ async fn block_route_evicts_through_the_slot_invalidation() {
 
 #[test]
 fn block_route_audits_through_the_shared_pipeline() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let built = super::deps::build(&state);
     let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&built.audit.settings, &parts.settings));

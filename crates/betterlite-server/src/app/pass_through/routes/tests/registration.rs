@@ -169,13 +169,13 @@ async fn a_late_install_cannot_take_a_stalled_body_after_a_miss(
         let verbs = serde_json::to_string(&[method]).unwrap();
         let endpoint =
             format!(r#"{{"path":"{path}","target":"http://127.0.0.1:9/old","methods":{verbs}}}"#);
-        install(&state, &endpoint);
+        install(&state, &endpoint).await;
     }
     let ps = PassThroughState::new(&state).unwrap();
     let body = Body::from_stream(pending::<Result<Bytes, io::Error>>());
     let request = Request::post(path).body(body).unwrap();
     let dispatch = bound_fallback(State(Arc::new(ps)), request);
-    install(&state, POST_ONLY);
+    install(&state, POST_ONLY).await;
     let reply = timeout(Duration::from_secs(1), dispatch).await.unwrap();
     assert_eq!(reply.status(), status);
     let methods = reply.headers().get(header::ALLOW);
@@ -207,7 +207,7 @@ async fn stalled(app: Router, path: &str) -> StatusCode {
 #[tokio::test]
 async fn a_configured_endpoint_refuses_other_methods(#[case] key: Option<&str>) {
     let state = server();
-    install(&state, POST_ONLY);
+    install(&state, POST_ONLY).await;
     let path = "/registration-post-only";
     let reply = call(booted(&state), "GET", path, key).await;
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
@@ -217,7 +217,7 @@ async fn a_configured_endpoint_refuses_other_methods(#[case] key: Option<&str>) 
 #[tokio::test]
 async fn a_configured_project_endpoint_passes_the_gate() {
     let state = server();
-    install(&state, PROJECT_RELAY);
+    install(&state, PROJECT_RELAY).await;
     let path = "/project/registration-relay";
     let reply = call(booted(&state), "POST", path, Some(MASTER_KEY)).await;
     assert_ne!(reply.status, StatusCode::NOT_FOUND);
@@ -244,7 +244,7 @@ async fn a_stalled_config_write_answers_request_timeout() {
 #[tokio::test(start_paused = true)]
 async fn a_slow_configured_upload_outlives_the_config_deadline() {
     let state = server();
-    install(&state, POST_ONLY);
+    install(&state, POST_ONLY).await;
     let chunks = iter([" ", " ", " ", "{}"]).then(|chunk| async move {
         sleep(Duration::from_secs(20)).await;
         Ok::<Bytes, io::Error>(Bytes::from_static(chunk.as_bytes()))
@@ -271,7 +271,7 @@ async fn a_stalled_body_answers_by_what_the_table_serves(
     #[case] answer: StatusCode,
 ) {
     let state = server();
-    install(&state, POST_ONLY);
+    install(&state, POST_ONLY).await;
     assert_eq!(stalled(app(&state), path).await, answer);
 }
 

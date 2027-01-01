@@ -1,0 +1,38 @@
+# A non-2xx agent answer without a JSON-RPC error key becomes one data frame with code -32603 and the HTTP reason
+# phrase as its message, and the stream ends there.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L298-L313
+name: a2a-stream-resubscribe-upstream-404
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: oracle-agent
+        description: Streams task updates
+        url: "{{upstream}}/agent"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: true}
+        skills: []
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: tasks/resubscribe
+    params: {id: task-missing}
+upstream:
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: no such task}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [accept, content-type]
+  ignore: []

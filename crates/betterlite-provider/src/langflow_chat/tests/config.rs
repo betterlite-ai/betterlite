@@ -13,7 +13,7 @@ use crate::langflow_chat::error::{
     FLOW_ID_IN_PARAMS_MESSAGE, FLOW_ID_REQUIRED_MESSAGE, LangFlowError, TWEAKS_MESSAGE,
 };
 
-fn resolved(
+async fn resolved(
     api_base: Option<&str>,
     api_key: Option<&str>,
     secrets: &SecretLookup,
@@ -21,6 +21,7 @@ fn resolved(
 ) -> (String, Option<String>) {
     let secret = api_key.map(key);
     let info = provider_info(api_base, secret.as_ref(), secrets, environment)
+        .await
         .expect("the fixture environment resolves");
     (
         info.api_base,
@@ -33,59 +34,61 @@ fn supported_params_are_only_stream() {
     assert_eq!(SUPPORTED_OPENAI_PARAMS, ["stream"]);
 }
 
-#[test]
-fn provider_info_prefers_the_explicit_base_and_key() {
+#[tokio::test]
+async fn provider_info_prefers_the_explicit_base_and_key() {
     let environment = environment(&[(API_BASE_ENV, "http://env:7860"), (API_KEY_ENV, "env-key")]);
     let (base, api_key) = resolved(
         Some("http://explicit:9000"),
         Some("explicit-key"),
         &secrets(),
         &environment,
-    );
+    )
+    .await;
     assert_eq!(base, "http://explicit:9000");
     assert_eq!(api_key.as_deref(), Some("explicit-key"));
 }
 
-#[test]
-fn provider_info_reads_the_environment_variables() {
+#[tokio::test]
+async fn provider_info_reads_the_environment_variables() {
     let environment = environment(&[(API_BASE_ENV, "http://env:7860"), (API_KEY_ENV, "env-key")]);
-    let (base, api_key) = resolved(None, None, &secrets(), &environment);
+    let (base, api_key) = resolved(None, None, &secrets(), &environment).await;
     assert_eq!(base, "http://env:7860");
     assert_eq!(api_key.as_deref(), Some("env-key"));
 }
 
-#[test]
-fn provider_info_defaults_to_localhost_and_no_key() {
-    let (base, api_key) = resolved(None, None, &secrets(), &BTreeMap::new());
+#[tokio::test]
+async fn provider_info_defaults_to_localhost_and_no_key() {
+    let (base, api_key) = resolved(None, None, &secrets(), &BTreeMap::new()).await;
     assert_eq!(base, DEFAULT_API_BASE);
     assert_eq!(api_key, None);
 }
 
-#[test]
-fn provider_info_treats_empty_values_as_unset() {
+#[tokio::test]
+async fn provider_info_treats_empty_values_as_unset() {
     let environment = environment(&[(API_BASE_ENV, ""), (API_KEY_ENV, "")]);
-    let (base, api_key) = resolved(Some(""), Some(""), &secrets(), &environment);
+    let (base, api_key) = resolved(Some(""), Some(""), &secrets(), &environment).await;
     assert_eq!(base, DEFAULT_API_BASE);
     assert_eq!(api_key, None);
 }
 
-#[test]
-fn provider_info_keeps_the_key_out_of_debug_output() {
+#[tokio::test]
+async fn provider_info_keeps_the_key_out_of_debug_output() {
     let info = provider_info(
         Some("http://host:7860"),
         Some(&key("top-secret")),
         &secrets(),
         &BTreeMap::new(),
     )
+    .await
     .expect("the fixture environment resolves");
     let printed = format!("{info:?}");
     assert!(!printed.contains("top-secret"));
 }
 
-#[test]
-fn provider_info_drops_a_boolean_environment_value() {
+#[tokio::test]
+async fn provider_info_drops_a_boolean_environment_value() {
     let environment = environment(&[(API_KEY_ENV, "true")]);
-    let (_, api_key) = resolved(None, None, &secrets(), &environment);
+    let (_, api_key) = resolved(None, None, &secrets(), &environment).await;
     assert_eq!(api_key, None);
 }
 

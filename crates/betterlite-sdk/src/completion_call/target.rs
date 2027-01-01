@@ -35,7 +35,7 @@ use futures_util::stream::FuturesUnordered;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use uuid::Uuid;
-pub(crate) const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
+pub const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
 const MODEL_LIST_CONCURRENCY: usize = 10;
 pub struct CompletionTarget<'ports> {
     pub settings: CompletionSettings,

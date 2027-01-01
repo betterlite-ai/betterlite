@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
@@ -28,7 +29,7 @@ use crate::self_hosted_dispatch::context::{
 };
 use crate::self_hosted_dispatch::handler::{ChatCompletionHandler, HandlerError};
 use crate::self_hosted_dispatch::logging;
-use crate::self_hosted_dispatch::native::{ChatCall, NativeCall};
+use crate::self_hosted_dispatch::native::{ChatCall, NativeCall, chat_headers};
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::transform_retry::TransformRetry;
 
@@ -69,12 +70,14 @@ pub(super) fn prepare(
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let request = &operation.request;
-    let caller_headers = request.supplied_headers().map_err(supplied_error)?;
-    let ordered = request.supplied_header_entries().map_err(supplied_error)?;
+    let caller_headers = request
+        .immediate_headers(member.is_native())
+        .map_err(supplied_error)?;
     let resolved = prepare.resolved(&optional, &messages, caller_headers.as_ref())?;
     if member.is_native() {
         return Ok(native_request(prepare, operation, messages, resolved));
     }
+    let ordered = request.caller_entries().map_err(supplied_error)?;
     let (url, headers) = prepare.wire(
         resolved.api_base.as_deref(),
         resolved.api_key.as_ref(),
@@ -105,7 +108,7 @@ fn native_request(
         client_model: operation.request.model.clone(),
         stream: prepare.stream,
         api_base: resolved.api_base,
-        headers: resolved.headers,
+        headers: chat_headers(operation.request.text_headers.as_deref(), resolved.headers),
         optional_params: resolved.optional_params,
         messages,
         timeout: prepare.deployment.timeout,

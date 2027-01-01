@@ -111,11 +111,11 @@ impl Resolver<'_> {
         Some(generate_model_id(model_name, params))
     }
 
-    pub(super) fn resolve_deployment(
+    pub(super) async fn resolve_deployment(
         &self,
         source: &ConfigObject,
     ) -> Result<Deployment, RouterBootError> {
-        let identity_entry = self.resolve_object(source, Context::Root)?;
+        let identity_entry = self.resolve_object(source, Context::Root).await?;
         let implicit_id = Self::implicit_id(source, &identity_entry);
         let mut entry = identity_entry.clone();
         Self::convert_numeric_params(source, &mut entry)?;
@@ -142,7 +142,7 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn resolve(
+    async fn resolve(
         &self,
         value: &ConfigValue,
         context: Context,
@@ -153,7 +153,7 @@ impl Resolver<'_> {
             ConfigValue::Number(number) => Ok(ResolvedValue::Number(number.clone())),
             ConfigValue::Text(text) => {
                 let sensitive = matches!(context, Context::Secret);
-                raw::resolve_text(text, sensitive, self.secrets, self.references)
+                raw::resolve_text(text, sensitive, self.secrets, self.references).await
             }
             // LiteLLM leaves non-mapping list members untouched, including os.environ/ strings.
             ConfigValue::List(items) => {
@@ -161,7 +161,9 @@ impl Resolver<'_> {
                 let sensitive = matches!(context, Context::Secret);
                 for item in items {
                     let member = match item {
-                        ConfigValue::Object(entries) => self.resolve_object(entries, context)?,
+                        ConfigValue::Object(entries) => {
+                            self.resolve_object(entries, context).await?
+                        }
                         ConfigValue::Null
                         | ConfigValue::Bool(_)
                         | ConfigValue::Number(_)
@@ -172,18 +174,18 @@ impl Resolver<'_> {
                 }
                 Ok(ResolvedValue::List(output))
             }
-            ConfigValue::Object(entries) => self.resolve_object(entries, context),
+            ConfigValue::Object(entries) => self.resolve_object(entries, context).await,
         }
     }
 
-    pub(super) fn resolve_object(
+    pub(super) async fn resolve_object(
         &self,
         entries: &ConfigObject,
         context: Context,
     ) -> Result<ResolvedValue, RouterBootError> {
         let mut output = Vec::with_capacity(entries.len());
         for (key, value) in entries {
-            let child = self.resolve(value, self.child_context(context, key))?;
+            let child = Box::pin(self.resolve(value, self.child_context(context, key))).await?;
             output.push((key.clone(), child));
         }
         Ok(ResolvedValue::Object(output))

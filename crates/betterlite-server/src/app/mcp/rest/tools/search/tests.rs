@@ -215,6 +215,50 @@ async fn invalid_tool_settings_do_not_break_agent_search() {
 use crate::auth::master_database_auth::project;
 
 #[tokio::test]
+async fn db_override_mcp_tool_search() {
+    use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettingsError;
+    let state = configured("litellm_settings: {mcp_tool_search: {top_k: 7}}");
+    let index = Mutex::new(SemanticTextIndex::default());
+    let settings = RequestSearch::for_caller(&state, &caller(), &index).unwrap();
+    assert_eq!(settings.mcp_tool_search_settings().unwrap().top_k, 7);
+    let overrides = &state.shared.config_sync.runtime_overrides;
+    let stored = r#"{"top_k": 3, "core_tools": ["search"]}"#;
+    overrides.set("mcp_tool_search", serde_json::from_str(stored).unwrap());
+    let read = settings.mcp_tool_search_settings().unwrap();
+    assert_eq!(read.top_k, 3);
+    assert_eq!(read.core_tools, ["search"]);
+    overrides.set("mcp_tool_search", JsonValue::Null);
+    assert_eq!(
+        settings.mcp_tool_search_settings().unwrap(),
+        MCPToolSearchSettings::default()
+    );
+    let out_of_range = serde_json::from_str(r#"{"top_k": 101}"#).unwrap();
+    overrides.set("mcp_tool_search", out_of_range);
+    assert!(matches!(
+        settings.mcp_tool_search_settings(),
+        Err(MCPToolSearchSettingsError::TopKOutOfRange)
+    ));
+    let wrong_type = serde_json::from_str(r#"{"top_k": 3, "core_tools": "search"}"#).unwrap();
+    overrides.set("mcp_tool_search", wrong_type);
+    assert!(matches!(
+        settings.mcp_tool_search_settings(),
+        Err(MCPToolSearchSettingsError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn configured_tool_settings_of_the_wrong_type_keep_their_cause() {
+    use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettingsError;
+    let state = configured("litellm_settings: {mcp_tool_search: {top_k: 3, core_tools: search}}");
+    let index = Mutex::new(SemanticTextIndex::default());
+    let settings = RequestSearch::for_caller(&state, &caller(), &index).unwrap();
+    assert!(matches!(
+        settings.mcp_tool_search_settings(),
+        Err(MCPToolSearchSettingsError::Invalid(cause)) if cause.is_data()
+    ));
+}
+
+#[tokio::test]
 async fn invalid_threshold_is_a_search_error() {
     use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettingsError;
     let state = configured("litellm_settings: {mcp_tool_search: {similarity_threshold: 1.1}}");

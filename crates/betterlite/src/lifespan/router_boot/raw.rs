@@ -58,7 +58,7 @@ pub(super) fn config_map_to_json_value(
     Ok(converted)
 }
 
-pub(super) fn resolve_text(
+pub(super) async fn resolve_text(
     text: &str,
     sensitive: bool,
     secrets: &SecretLookup,
@@ -70,7 +70,7 @@ pub(super) fn resolve_text(
         }
         return Ok(ResolvedValue::Text(text.to_owned()));
     }
-    let resolved = secrets.get_secret(environment, text, None)?;
+    let resolved = secrets.get_secret(environment, text, None).await?;
     Ok(match resolved {
         Some(SecretValue::Text(secret)) if sensitive => ResolvedValue::Secret(secret),
         Some(SecretValue::Text(secret)) => ResolvedValue::Text(secret.expose_secret().to_owned()),

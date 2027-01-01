@@ -1,4 +1,4 @@
-use super::direct::{Invocation, execute};
+use super::direct::{Invocation, execute, missing_env};
 use super::virtual_tools::{Gateway, Virtual, gateway_context};
 use super::{Ports, search::RequestSearch, subjects::Subjects};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure as Failure;
@@ -22,7 +22,10 @@ use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_mcp::mcp::hook_payloads::{GuardrailContext, ToolArguments};
+use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
+use betterlite_server_mcp::mcp::ops_execution::logging::LogError;
 use betterlite_server_mcp::mcp::ops_execution::types::Call;
 use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::{
     VirtualCall, VirtualError, VirtualToolCall, VirtualTools as _, dispatch_virtual_mcp_tool,
@@ -46,6 +49,55 @@ where
         message: error.to_string(),
     }
 }
+
+// Only transport calls turn these failures into MCP tool results. REST needs the original headers.
+pub(super) fn tool_failure(error: ExecutionError<Error>) -> GatewayError {
+    if let ExecutionError::Internal { source, .. } = &error
+        && let Some(details) = missing_env(source)
+    {
+        return GatewayError::Other {
+            error_type: "MCPMissingUserEnvVarsError".to_owned(),
+            message: details.to_string(),
+        };
+    }
+    let response = match error {
+        ExecutionError::Http { response, .. } => response,
+        ExecutionError::PreCheck(_) => {
+            let Some(response) = error.http_response() else {
+                return GatewayError::from(error);
+            };
+            response
+        }
+        ExecutionError::Guardrail(hook) | ExecutionError::Log(LogError::Guardrail(hook)) => {
+            let ProxyHookError::Http { status, .. } = hook else {
+                return GatewayError::Guardrail(hook);
+            };
+            return http_failure(status, Failure::from(hook));
+        }
+        ExecutionError::Access(access @ Error::Http { status, .. }) => {
+            return http_failure(status, Failure::from_access(access));
+        }
+        ExecutionError::Internal { .. }
+        | ExecutionError::UpstreamAuth(_)
+        | ExecutionError::Access(Error::Port(_))
+        | ExecutionError::Cancelled
+        | ExecutionError::Log(_) => return GatewayError::from(error),
+    };
+    GatewayError::Http {
+        status: response.status,
+        detail: response.detail,
+    }
+}
+
+fn http_failure(status: u16, failure: Failure) -> GatewayError {
+    let detail = if let Failure::Http { detail, .. } = failure {
+        detail
+    } else {
+        JsonValue::Null
+    };
+    GatewayError::Http { status, detail }
+}
+
 type VirtualReply = Result<CallToolResult, Failure>;
 type DispatchReply = Result<Option<CallToolResult>, Failure>;
 
@@ -73,7 +125,7 @@ impl ToolCallPorts for Ports {
     async fn execute_mcp_tool(&self, call: ExecuteToolCall<'_>) -> Result<ToolCallResult, Failure> {
         let root = &self.upstream.clients.settings.scalar_root_path;
         let input = Invocation::Direct(direct(&call, root));
-        execute(self, input, Some(call.log))
+        execute(self, input, Some(call.log), None)
             .await
             .map_err(|error| Failure::from(&error))
     }

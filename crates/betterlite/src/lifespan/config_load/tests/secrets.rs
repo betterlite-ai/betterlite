@@ -30,6 +30,7 @@ async fn vault_exports(mut config: Config, process: &Env, vault: &MockVault) -> 
     let stored = Arc::new(production_secret_lookup(process));
     let hooks = Arc::new(PythonHooks::new(None));
     let secrets = bootstrap_secrets(Arc::clone(&stored), &config, None, process, &hooks)
+        .await
         .expect("the vault manager initializes");
     assert!(Arc::ptr_eq(&stored, &secrets));
     assert!(
@@ -112,6 +113,7 @@ async fn resolve_environment_falls_back_to_the_process_environment_without_a_man
         &process_env,
         &hooks,
     )
+    .await
     .expect("bootstrap succeeds");
     assert!(
         secrets
@@ -147,8 +149,8 @@ async fn bootstrap_secrets_resolves_an_environment_reference_for_the_manager_nam
     drop(vault_exports(config, &process_env, &vault).await);
 }
 
-#[test]
-fn bootstrap_secrets_reports_an_invalid_key_management_system() {
+#[tokio::test]
+async fn bootstrap_secrets_reports_an_invalid_key_management_system() {
     let mut config = config_from("model_list: []\n");
     config
         .sections
@@ -163,6 +165,7 @@ fn bootstrap_secrets_reports_an_invalid_key_management_system() {
         &process_env,
         &hooks,
     )
+    .await
     .err()
     .expect("the system is refused");
     let ConfigLoadError::SecretsManager(source) = error else {
@@ -188,6 +191,7 @@ async fn resolve_environment_reports_a_non_mapping_environment_variables_value()
         &process_env,
         &hooks,
     )
+    .await
     .expect("bootstrap succeeds");
     let error = resolve_environment(&mut config, &process_env, secrets.as_ref())
         .await

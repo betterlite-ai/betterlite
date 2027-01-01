@@ -14,6 +14,7 @@ use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubT
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::settings::Settings;
 use betterlite_tokenizer::engine::Engine;
@@ -91,14 +92,17 @@ pub(crate) fn counter(catalog: &Arc<ModelCatalog>) -> Counter {
         tokens,
         Arc::new(Instant::now),
     ));
+    let model_cost = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(
+        Arc::clone(catalog),
+    ))));
     let selector = Arc::new(Selector::new(
         fetcher,
         downloader,
-        Arc::clone(catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         true,
     ));
-    Counter::new(selector, service, Arc::clone(catalog), settings)
+    Counter::new(selector, service, model_cost, settings)
 }
 
 pub(crate) fn catalog() -> Arc<ModelCatalog> {

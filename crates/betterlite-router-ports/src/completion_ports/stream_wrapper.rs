@@ -1,5 +1,9 @@
+use super::fallbacks::AsyncWalkOptions;
+use betterlite_error::error::ErrorClass;
+use futures_util::{StreamExt as _, stream};
+use opentelemetry::{Context, context::FutureExt as _};
 use std::sync::Arc;
-use std::vec::IntoIter;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -21,7 +25,7 @@ use betterlite_sdk::router_completion::types::{
 
 use super::errors::request_model;
 use super::stream_codec::{
-    MissingStream, SlotHold, chunk_to_json, parse_item, router_failure, stream_items,
+    Chunks, MissingStream, SlotHold, chunk_to_json, parse_item, router_failure, stream_items,
 };
 use crate::router_source::RouterSource;
 
@@ -47,7 +51,7 @@ pub(super) fn wrap(
         content_policy_fallbacks: plan.content_policy_fallbacks,
     };
     let primary = Box::new(PrimarySource {
-        items: stream_items(takeover.stream.model_response).into_iter(),
+        items: stream_items(takeover.stream.model_response, &Context::current()),
         model: takeover.model.clone(),
         provider: takeover.provider.clone(),
         produced: String::new(),
@@ -73,7 +77,7 @@ pub(super) fn wrap(
 }
 
 pub(super) struct PrimarySource {
-    pub(super) items: IntoIter<Json>,
+    pub(super) items: Chunks,
     pub(super) model: String,
     pub(super) provider: Option<String>,
     pub(super) produced: String,
@@ -83,10 +87,23 @@ pub(super) struct PrimarySource {
 #[async_trait]
 impl PrimaryStream for PrimarySource {
     async fn next_item(&mut self) -> Result<Option<StreamItem>, StreamFailure> {
-        let Some(raw) = self.items.next() else {
+        let Some(raw) = self.items.next().await else {
             return Ok(None);
         };
-        match parse_item(raw) {
+        let (parsed, original_status) = match raw {
+            Ok(value) => (parse_item(value), None),
+            Err(failed) => (Err(*failed.error), failed.original_status),
+        };
+        match parsed.inspect_err(remember) {
+            Err(error)
+                if original_status
+                    .is_some_and(|code| (400..500).contains(&code) && code != 429) =>
+            {
+                Err(StreamFailure {
+                    class: error.class,
+                    original: None,
+                })
+            }
             Ok(item) => {
                 self.emitted = true;
                 if let Some(choice) = item.chunk.choices.first()
@@ -107,7 +124,27 @@ impl PrimaryStream for PrimarySource {
     }
 
     async fn close(&mut self) {
-        self.items = Vec::new().into_iter();
+        self.items = stream::empty().boxed();
+    }
+}
+
+fn remember(error: &RouterError) {
+    if let Some(resume) = Context::current().get::<Resume>() {
+        let slot = &resume.0;
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.class.clone());
+    }
+}
+
+struct Resume(Mutex<Option<ErrorClass>>);
+
+pub(super) fn walk_options() -> AsyncWalkOptions {
+    let failure = Context::current().get::<Resume>().and_then(|pending| {
+        let slot = &pending.0;
+        slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    });
+    AsyncWalkOptions {
+        failure,
+        errors: None,
     }
 }
 
@@ -134,7 +171,7 @@ impl FallbackLauncher for AdapterLauncher {
         if disable_fallbacks {
             return Err(StreamFailure {
                 class: failure,
-                original: None,
+                original: walk_options().failure,
             });
         }
         let run = FallbackRun {
@@ -198,11 +235,21 @@ struct WrappedFallback {
     inner: ChatStreamFallback,
 }
 
+// A chunk from an adopted fallback carries that deployment's hidden params, so the first-chunk headers name it.
+fn adopt(inner: &ChatStreamFallback, mut item: StreamItem) -> StreamItem {
+    let identity = StreamIdentity::from(inner);
+    if identity.adopted && item.hidden.is_none() {
+        item.hidden = Some(identity.hidden_params.clone());
+    }
+    item
+}
+
 #[async_trait]
 impl RouterStream for WrappedFallback {
     async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
-        match self.inner.next().await {
-            Ok(Some(Streamed::Chunk(item))) => chunk_to_json(*item).map(Some),
+        let context = Context::current_with_value(Resume(Mutex::new(None)));
+        match self.inner.next().with_context(context).await {
+            Ok(Some(Streamed::Chunk(item))) => chunk_to_json(adopt(&self.inner, *item)).map(Some),
             Ok(Some(Streamed::Empty)) => Ok(Some(Json::Null)),
             Ok(None) => Ok(None),
             Err(ChatStreamFallbackError::Raised { class }) => Err(RouterError::from(class)),

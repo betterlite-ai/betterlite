@@ -20,7 +20,6 @@ use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::source::CatalogStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -293,9 +292,9 @@ pub(super) fn tokenizer() -> Arc<Counter> {
         .expect("the proxy policy resolves");
     let client =
         Arc::new(ProxiedClient::outbound(&Arc::new(policy)).expect("the outbound client builds"));
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let counter =
-        runtime_counter(&config, &client, &catalog).expect("the tokenizer counter builds");
+        runtime_counter(&config, &client, &model_cost).expect("the tokenizer counter builds");
     Arc::new(counter)
 }
 

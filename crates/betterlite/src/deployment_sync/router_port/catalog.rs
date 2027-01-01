@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::{Arc, PoisonError};
 
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::deployment_construction::LITELLM_ENVIRONMENT_ENV_VAR;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -198,7 +197,7 @@ impl LiveContext<'_> {
         let lookup = LiveLookup { router: self.router };
         let environment = self.environment.get(LITELLM_ENVIRONMENT_ENV_VAR).map(String::as_str);
         let pricing = PricingInputs {
-            ptu_cost_attribution: load_ptu_cost_flag(&self.port.secrets, self.environment),
+            ptu_cost_attribution: self.router.ptu_cost_attribution,
             is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
         };
         let registration = RegistrationEnvironment {

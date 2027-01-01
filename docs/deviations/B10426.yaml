@@ -1,0 +1,6 @@
+task: B10426
+deviations:
+  - what: Google's A2A usage estimator and the SDK compression callback keep the catalog selected when each counter was built.
+    why: B10418's app/inference/google_sdk_call.rs and B9822's state/sdk_callbacks/compression.rs pass a single catalog to runtime_counter. Those callers need to pass the shared store for subsequent reloads to reach their counters.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
+kept_bugs: []

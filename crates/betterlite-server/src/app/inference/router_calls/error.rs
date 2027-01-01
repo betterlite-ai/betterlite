@@ -17,6 +17,8 @@ pub struct MessagesSetup(pub(crate) Arc<GatewaySetupError>);
 // A startup failure of the router's call bundle; a failed call itself answers GenericError.
 #[derive(Debug, Error)]
 pub enum RouterCallsError {
+    #[error("the call type table was shared before its routing checks were installed")]
+    SharedTable,
     #[error(transparent)]
     Completion(#[from] RouterPortError),
     #[error("the call type executors cannot be registered: {0}")]

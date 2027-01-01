@@ -62,13 +62,21 @@ pub async fn with_retries(
     for attempt in 1..=total {
         match target.call(request.clone(), logging).await {
             Ok(outcome) => return Ok(outcome),
-            Err(error) if attempt == total => return Err(error),
+            Err(error) if attempt == total => return Err(timed(error, request.get("timeout"))),
             Err(_error) => sleeper.sleep(strategy.wait(attempt)).await,
         }
     }
     Err(CallError::from(plain_error(
         "the retry entry ran no attempt",
     )))
+}
+// LiteLLM's wrapper sets every exception's timeout to the call's kwargs timeout, which a router attempt reaches without the SDK wrapper
+pub(super) fn timed(mut error: CallError, timeout: Option<&Json>) -> CallError {
+    error.timeout = timeout
+        .filter(|value| !matches!(value, Json::Null))
+        .cloned()
+        .map(Box::new);
+    error
 }
 fn retry_count(request: &RequestMap) -> Result<i64, CallError> {
     match request.get("num_retries") {

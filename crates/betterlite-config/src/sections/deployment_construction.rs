@@ -134,7 +134,6 @@ impl RawInfo {
     }
 }
 
-// One deployment's PTU values in ModelInfo's declared types.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PtuDeclaration {
     pub ptu_count: Option<i64>,
@@ -158,31 +157,35 @@ pub struct ParameterFlags {
     pub merge_reasoning_content: Option<bool>,
 }
 
-// The router reads the PTU flag when it is built, after the secret manager exists, so convert never reads it.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
+    pub ptu_cost_attribution: bool,
     pub environment: Option<String>,
     // index-aligned with model_list; the boot router reads the rows from the raw document, so only this section's tests read it
     pub deployments: Vec<PtuDeclaration>,
 }
 
-// What Router(...) reads while it registers deployments: the LITELLM_ENVIRONMENT name, the PTU attribution flag and the environment get_secret reads.
 #[derive(Clone, Default)]
 pub struct RouterConstruction {
     pub environment: Option<String>,
     pub ptu_cost_attribution: bool,
-    // the map read was given, so the router's lookup resolves provider bases and keys over it and never over std::env
     pub variables: BTreeMap<String, String>,
 }
 
 impl RouterConstruction {
-    // Router(...) reads both after get_config selected the manager and applied environment_variables.
+    pub async fn read(secrets: &SecretLookup, environment: &BTreeMap<String, String>) -> Self {
+        Self::from_snapshot(
+            environment.clone(),
+            load_ptu_cost_flag(secrets, environment).await,
+        )
+    }
+
     #[must_use]
-    pub fn read(secrets: &SecretLookup, environment: &BTreeMap<String, String>) -> Self {
+    pub fn from_snapshot(variables: BTreeMap<String, String>, ptu_cost_attribution: bool) -> Self {
         Self {
-            environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
-            ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
-            variables: environment.clone(),
+            environment: variables.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
+            ptu_cost_attribution,
+            variables,
         }
     }
 }
@@ -223,6 +226,7 @@ impl Section for Raw {
             deployments.push(declaration(index, deployment.model_info, flags, lookup)?);
         }
         Ok(Settings {
+            ptu_cost_attribution: false,
             environment: lookup.lookup(LITELLM_ENVIRONMENT_ENV_VAR),
             deployments,
         })

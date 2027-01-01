@@ -8,6 +8,7 @@ use crate::secret_contracts::options::{
     DeleteOptions, SecretOptions, SecretRotation, SecretTimeout, SecretWrite,
 };
 use crate::secret_contracts::{BaseSecretManager, RotationError, SecretFuture};
+use crate::secret_read_dispatch::manager_readers::sync_read;
 use crate::vault::HashicorpSecretManager;
 use crate::vault::target::VaultSecretParams;
 use crate::vault::transport::{MAX_RESPONSE_BYTES, VaultRequest, VaultResponse, VaultTransport};
@@ -43,7 +44,7 @@ impl<T: VaultTransport> BaseSecretManager for HashicorpSecretManager<T> {
         secret_name: &str,
         options: SecretOptions<'_, Self::Params>,
     ) -> Result<Option<SecretString>, Self::Error> {
-        Ok(read::sync_read(self, secret_name, options))
+        sync_read(self, secret_name, options)
     }
 
     fn async_write_secret<'borrowed>(

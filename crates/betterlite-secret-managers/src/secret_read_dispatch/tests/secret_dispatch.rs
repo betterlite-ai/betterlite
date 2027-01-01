@@ -10,9 +10,9 @@ use crate::secret_types::KeyManagementSystem;
 
 use super::support::{
     AwsKmsFake, AwsSecretsFake, AzureFake, ClientKind, CustomFake, GoogleKmsFake,
-    GoogleSecretsFake, InfisicalFake, SyncReaderFake, assert_secret, aws_kms_fake,
-    aws_secrets_fake, azure_fake, custom_fake, empty_environment, environment, google_kms_fake,
-    google_secrets_fake, infisical_fake, sync_reader_fake,
+    GoogleSecretsFake, InfisicalFake, ReaderFake, assert_secret, aws_kms_fake, aws_secrets_fake,
+    azure_fake, custom_fake, empty_environment, environment, google_kms_fake, google_secrets_fake,
+    infisical_fake, reader_fake,
 };
 
 const CIPHERTEXT_VALUE: &str = "dmFsdWU=";
@@ -40,7 +40,8 @@ const RESOURCE_NAME: &str = "projects/project/locations/global/keyRings/ring/cry
 #[case::cyberark(ClientKind::CyberArk, Some(KeyManagementSystem::Cyberark), "cyberark")]
 #[case::custom(ClientKind::Custom, Some(KeyManagementSystem::Custom), "custom")]
 #[case::infisical_default(ClientKind::Infisical, None, "infisical")]
-fn each_key_manager_reaches_its_client(
+#[tokio::test]
+async fn each_key_manager_reaches_its_client(
     #[case] kind: ClientKind,
     #[case] system: Option<KeyManagementSystem>,
     #[case] expected: &'static str,
@@ -50,8 +51,8 @@ fn each_key_manager_reaches_its_client(
     let aws_kms = aws_kms_fake(Some(b"aws_kms"));
     let aws_secrets = aws_secrets_fake(Some("aws_secrets"));
     let google_secrets = google_secrets_fake(Some("google_secrets"));
-    let vault = sync_reader_fake(Some("vault"));
-    let cyberark = sync_reader_fake(Some("cyberark"));
+    let vault = reader_fake(Some("vault"));
+    let cyberark = reader_fake(Some("cyberark"));
     let custom = custom_fake(Some("custom"));
     let infisical = infisical_fake(Some("infisical"));
     let client = match kind {
@@ -68,10 +69,8 @@ fn each_key_manager_reaches_its_client(
                 &google_secrets,
             ))
         }
-        ClientKind::Vault => SecretManagerClient::Vault(Arc::<SyncReaderFake>::clone(&vault)),
-        ClientKind::CyberArk => {
-            SecretManagerClient::CyberArk(Arc::<SyncReaderFake>::clone(&cyberark))
-        }
+        ClientKind::Vault => SecretManagerClient::Vault(Arc::<ReaderFake>::clone(&vault)),
+        ClientKind::CyberArk => SecretManagerClient::CyberArk(Arc::<ReaderFake>::clone(&cyberark)),
         ClientKind::Custom => SecretManagerClient::Custom(Arc::<CustomFake>::clone(&custom)),
         ClientKind::Infisical => {
             SecretManagerClient::Infisical(Arc::<InfisicalFake>::clone(&infisical))
@@ -83,27 +82,29 @@ fn each_key_manager_reaches_its_client(
         "secret-name",
         None,
         &environment("secret-name", CIPHERTEXT_VALUE),
-    );
+    )
+    .await;
     assert_secret(result, expected);
 }
 
-#[test]
-fn local_key_manager_reads_the_environment_without_a_client() {
+#[tokio::test]
+async fn local_key_manager_reads_the_environment_without_a_client() {
     let result = get_secret_from_manager(
         &SecretManagerClient::Uninitialized,
         Some(KeyManagementSystem::Local),
         "secret-name",
         None,
         &environment("secret-name", "local-value"),
-    );
+    )
+    .await;
     let secret = result
         .expect("a local read should succeed")
         .expect("the environment value should exist");
     assert_eq!(secret.expose_secret(), "local-value");
 }
 
-#[test]
-fn azure_client_wins_over_another_key_manager() {
+#[tokio::test]
+async fn azure_client_wins_over_another_key_manager() {
     let fake = azure_fake(Some("azure"));
     let client = SecretManagerClient::AzureKeyVault(Arc::<AzureFake>::clone(&fake));
     let result = get_secret_from_manager(
@@ -112,12 +113,13 @@ fn azure_client_wins_over_another_key_manager() {
         "secret-name",
         None,
         &environment("secret-name", CIPHERTEXT_VALUE),
-    );
+    )
+    .await;
     assert_secret(result, "azure");
 }
 
-#[test]
-fn google_kms_client_wins_over_another_key_manager() {
+#[tokio::test]
+async fn google_kms_client_wins_over_another_key_manager() {
     let fake = google_kms_fake(RESOURCE_NAME, Some(b"google_kms"));
     let client = SecretManagerClient::GoogleKms(Arc::<GoogleKmsFake>::clone(&fake));
     let result = get_secret_from_manager(
@@ -126,12 +128,13 @@ fn google_kms_client_wins_over_another_key_manager() {
         "secret-name",
         None,
         &environment("secret-name", CIPHERTEXT_VALUE),
-    );
+    )
+    .await;
     assert_secret(result, "google_kms");
 }
 
-#[test]
-fn azure_key_manager_requires_the_azure_client() {
+#[tokio::test]
+async fn azure_key_manager_requires_the_azure_client() {
     let fake = google_secrets_fake(Some("value"));
     let client = SecretManagerClient::GoogleSecretManager(Arc::<GoogleSecretsFake>::clone(&fake));
     let result = get_secret_from_manager(
@@ -140,7 +143,8 @@ fn azure_key_manager_requires_the_azure_client() {
         "secret-name",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert!(matches!(
         result,
         Err(SecretDispatchError::WrongClient {
@@ -150,8 +154,8 @@ fn azure_key_manager_requires_the_azure_client() {
     ));
 }
 
-#[test]
-fn google_kms_key_manager_requires_the_google_kms_client() {
+#[tokio::test]
+async fn google_kms_key_manager_requires_the_google_kms_client() {
     let fake = aws_kms_fake(Some(b"plain"));
     let client = SecretManagerClient::AwsKms(Arc::<AwsKmsFake>::clone(&fake));
     let result = get_secret_from_manager(
@@ -160,7 +164,8 @@ fn google_kms_key_manager_requires_the_google_kms_client() {
         "secret-name",
         None,
         &environment("secret-name", CIPHERTEXT_VALUE),
-    );
+    )
+    .await;
     assert!(matches!(
         result,
         Err(SecretDispatchError::WrongClient {

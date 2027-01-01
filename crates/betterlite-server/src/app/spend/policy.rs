@@ -11,11 +11,10 @@ use betterlite_config::spend_storage::{
 use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
-use super::secrets::off_runtime;
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::spend::callbacks::ports::EventPolicy;
 use crate::state::ServerState;
@@ -28,7 +27,6 @@ struct LivePolicy {
     secrets: LiveSecrets,
     cache: Arc<ResponseCacheSlot>,
     tasks: TaskTracker,
-    slots: Arc<Semaphore>,
 }
 
 pub(crate) fn event_policy(state: &ServerState, tasks: &TaskTracker) -> Arc<dyn EventPolicy> {
@@ -43,7 +41,6 @@ pub(crate) fn event_policy(state: &ServerState, tasks: &TaskTracker) -> Arc<dyn 
         secrets: shared.live_secrets.clone(),
         cache: Arc::clone(&shared.response_cache),
         tasks: tasks.clone(),
-        slots: Arc::new(Semaphore::new(4)),
     })
 }
 
@@ -68,7 +65,6 @@ impl LivePolicy {
         }
         let lookup = Arc::clone(&self.secrets.lookup);
         let environment = self.secrets.environment.lock().await;
-        // Environment-only lookups need no blocking worker.
         let managed = lookup
             .manager
             .read()
@@ -82,18 +78,15 @@ impl LivePolicy {
         }
         let snapshot = environment.clone();
         drop(environment);
-        let result = off_runtime(&self.tasks, &self.slots, move || {
-            lookup.get_secret_bool(&snapshot, ENV_STORE_PROMPTS, None)
-        })
-        .await;
-        match result {
-            Ok(Ok(value)) => value.unwrap_or(false),
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "prompt storage setting unavailable");
-                false
-            }
+        let read = self.tasks.track_future(async move {
+            lookup
+                .get_secret_bool(&snapshot, ENV_STORE_PROMPTS, None)
+                .await
+        });
+        match read.await {
+            Ok(value) => value.unwrap_or(false),
             Err(error) => {
-                tracing::warn!(%error, "prompt storage lookup failed");
+                tracing::warn!(%error, "prompt storage setting unavailable");
                 false
             }
         }

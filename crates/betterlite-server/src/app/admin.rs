@@ -35,7 +35,7 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let guarded = with_request_timeout(mount_usage_chat(Router::new(), state))
         .layer(Extension(Arc::clone(state)));
     let public = with_request_timeout(config::settings::routes(state).public.clone());
-    router.merge(guarded).merge(public)
+    public_hubs::mount_public(router.merge(guarded).merge(public), state)
 }
 
 #[cfg_attr(test, mutants::skip)]

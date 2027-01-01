@@ -1,11 +1,10 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_key_lookup::KeyLookups;
-use betterlite_auth::auth_key_lookup::database::DatabaseKeySource;
 use betterlite_auth::auth_key_lookup::permission::PermissionSource;
 use betterlite_auth::auth_key_lookup::reader::KeyReader;
 use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
@@ -14,9 +13,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
-use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
-use betterlite_db::database_failures::gate::LoopBoundSemaphore;
-use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_mcp::mcp::live_admission::live_store::LiveAdmittedKeyStore;
@@ -26,8 +22,7 @@ use betterlite_server_mcp::mcp::live_admission::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::scope::AgentOnly;
-use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::central_auth_checks::build::{GatewayCache, tracker};
+use crate::state::central_auth_checks::build::GatewayCache;
 use crate::state::shared::{Shared, shared_stores};
 
 pub(super) struct KeyReload {
@@ -104,30 +99,15 @@ impl KeyReload {
 }
 
 fn reader(config: &Config, shared: &Shared) -> Option<Arc<KeyReader>> {
-    let stores = shared_stores(shared)?;
-    let jitter = SystemJitter::try_new()
+    shared
+        .key_reader(
+            &config.sections.database_failures,
+            shared_stores(shared)?,
+            shared.db_reconnect.as_ref()?,
+            &shared.http.tracker,
+        )
         .inspect_err(|error| {
             tracing::error!(%error, "could not initialize the agent key reader");
         })
-        .ok()?;
-    let tasks = &shared.http.tracker;
-    let settings = &config.sections.database_failures;
-    let source = DatabaseKeySource {
-        stores,
-        hook: Arc::<DbFailureAlerts>::clone(&shared.failure_alerts),
-        jitter,
-        tasks: tasks.clone(),
-        deprecated: Arc::new(Mutex::new(DeprecatedKeyCache::default())),
-    };
-    Some(Arc::new(KeyReader {
-        source: Arc::new(source),
-        reconnect: None,
-        gate: Arc::new(LoopBoundSemaphore {
-            value: settings.max_concurrency,
-            slot: Mutex::new(None),
-        }),
-        tracker: Arc::new(tracker()),
-        tasks: tasks.clone(),
-        default_deadline_seconds: settings.deadline_seconds,
-    }))
+        .ok()
 }

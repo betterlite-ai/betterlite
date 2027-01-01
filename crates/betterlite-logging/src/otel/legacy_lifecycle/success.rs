@@ -22,16 +22,13 @@ pub(super) fn maybe_log_raw_request(
     lifecycle: &LegacyLifecycle,
     call: &LifecycleCall<'_>,
     parent_context: &Context,
+    capture_mode: CaptureMode,
 ) -> Result<(), LegacyLifecycleError> {
     // the raw payload span carries provider-specific keys, which the stable semconv replaces
     if semconv_latest_experimental(&lifecycle.config) {
         return Ok(());
     }
-    if !lifecycle
-        .capture_policy
-        .resolve(call.flags)
-        .capture_in_span()
-    {
+    if !capture_mode.capture_in_span() {
         return Ok(());
     }
     let generation_name = litellm_params(call.kwargs)
@@ -75,7 +72,7 @@ pub(super) fn success_primary(
                 lifecycle.now_ns(),
             )));
         let raw_context = Context::new().with_remote_span_context(span.context.clone());
-        maybe_log_raw_request(lifecycle, call, &raw_context)?;
+        maybe_log_raw_request(lifecycle, call, &raw_context, capture_mode)?;
         return Ok(Some(span));
     }
     // a parent span keeps the hierarchy shallow: its own span carries the request attributes
@@ -87,7 +84,7 @@ pub(super) fn success_primary(
         span.lock().set_status(Status::Ok);
         recording::apply_attributes(lifecycle, &span, call, capture_mode);
     }
-    maybe_log_raw_request(lifecycle, call, parent_context)?;
+    maybe_log_raw_request(lifecycle, call, parent_context, capture_mode)?;
     Ok(None)
 }
 
@@ -101,7 +98,7 @@ pub(super) fn finish_success(
         .as_ref()
         .or(spans.parent.as_ref())
         .map(|span| &span.context);
-    recording::record_success(lifecycle, call, span_context)?;
+    recording::record_success(lifecycle, call, span_context, spans.capture_mode)?;
     if let Some(span) = &spans.parent {
         let recording = span.lock().is_recording();
         if context::name_of(span).as_deref() == Some(PROXY_REQUEST_SPAN_NAME) && recording {

@@ -1,0 +1,6 @@
+task: B10451
+deviations:
+  - what: A shadow or judge leg whose keyword arguments carry a litellm_call_id still logs under a fresh uuid4. LiteLLM's wrapper_async would keep the carried id.
+    why: B10444 logs every detached leg on a state of its own so its spend never lands on the parent's call, and the test shared_logging_start_keeps_the_callers_id_and_a_leg_gets_a_fresh_one pins that. The legs drop the key before OwnCallLogging builds the state. The suggester and the MCP sampling and transport calls keep a carried id, as wrapper_async does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1990-L1991
+kept_bugs: []

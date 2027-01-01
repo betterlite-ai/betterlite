@@ -901,3 +901,26 @@ fn proxy_and_custom_send_the_extra_headers() {
     };
     assert!(!custom_fields.contains_key("headers") && !custom_fields.contains_key("extra_headers"));
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use super::custom::handler::HandlerArguments;
+    let mut request = fixture::chat("client-alias");
+    fixture::supply(&mut request);
+    let provider = deployment("gpt-4o", "https://proxy.example", Some("deployment-key"));
+    let sent = proxy::prepare(&request, &provider, &catalog()).unwrap();
+    fixture::wire(&sent.headers, &sent.body);
+    let custom_target = deployment("custom-model", "http://10.0.0.1:8080/generate", None);
+    let custom_call = custom::prepare(&request, &custom_target).unwrap();
+    fixture::wire(&custom_call.headers, &custom_call.body);
+    let OperationRequest::Chat(chat) = &request else {
+        panic!("expected chat")
+    };
+    fixture::private(&chat.request);
+    let handler = HandlerArguments::chat(&chat.request, &custom_target).unwrap();
+    assert_eq!(handler.headers["x-trace"], "visible");
+    assert_eq!(handler.headers["CoOkIe"], "credential-sentinel");
+    fixture::clean(&serde_json::to_vec(&handler.optional_params).unwrap());
+}

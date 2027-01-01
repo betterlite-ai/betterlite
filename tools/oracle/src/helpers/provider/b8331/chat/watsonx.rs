@@ -33,7 +33,7 @@ async fn chat_plan(case: &Case, fixture: &Fixture) -> Result<WatsonxChatPlan, Fa
     let options: WatsonxParams = mapped.into_iter().collect();
     let api_base = case.api_base();
     let api_key = case.key();
-    let auth = watsonx_auth(fixture)?;
+    let auth = watsonx_auth(fixture).await?;
     WatsonxChatPlan::prepare(
         &auth,
         WatsonxChatRequest {
@@ -57,7 +57,7 @@ pub(in crate::b8331) async fn watsonx_chat(case: &Case, fixture: &Fixture) -> Re
 }
 
 // the key, base and credential chains the text arm resolves before the shared generation call
-fn text_call(case: &Case, fixture: &Fixture) -> Result<CompletionCall, Failure> {
+async fn text_call(case: &Case, fixture: &Fixture) -> Result<CompletionCall, Failure> {
     let params = case.credentials_params();
     let litellm_params = Object::new();
     let api_base = case.api_base();
@@ -82,18 +82,20 @@ fn text_call(case: &Case, fixture: &Fixture) -> Result<CompletionCall, Failure> 
         base,
         sagemaker: SagemakerRequest::default(),
     };
-    watsonx::text_call(&chat).map_err(|error| failure(error.status(), &error))
+    watsonx::text_call(&chat)
+        .await
+        .map_err(|error| failure(error.status(), &error))
 }
 
 // _complete_watsonx_text: the key, base and credentials chains, then B5972's generation body
 pub(in crate::b8331) async fn watsonx_text(case: &Case, fixture: &Fixture) -> Result<(), Failure> {
-    let call = text_call(case, fixture)?;
+    let call = text_call(case, fixture).await?;
     let mut options: WatsonxParams =
         convert(&call.optional_params).map_err(|error| failure(error.status(), &error))?;
     let non_default = case.non_default();
     map_text_params(&non_default, &mut options);
     map_special_auth_params(&non_default, &mut options);
-    let auth = watsonx_auth(fixture)?;
+    let auth = watsonx_auth(fixture).await?;
     let headers = auth
         .validate_environment(HeaderMap::new(), &mut options, call.api_key.as_ref())
         .await

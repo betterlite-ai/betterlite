@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::Mutex as TokioMutex;
@@ -38,5 +38,16 @@ impl<P, S, E, A, C, L> HealthService<P, S, E, A, C, L> {
             instructions: Mutex::new(BTreeMap::new()),
             instructions_probed_at: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    pub fn with_cached_instructions<T, Read>(&self, read: Read) -> T
+    where
+        Read: FnOnce(&BTreeMap<String, String>) -> T,
+    {
+        let cached = self
+            .instructions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        read(&cached)
     }
 }

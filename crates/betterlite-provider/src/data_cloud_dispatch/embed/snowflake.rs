@@ -18,11 +18,11 @@ use crate::snowflake::embedding::{
 use super::send_json;
 
 // B5844's get_complete_url and transform_embedding_request decide the url and the body
-fn request(
+async fn request(
     call: &EmbeddingCall,
     context: &EmbeddingContext<'_>,
 ) -> Result<(String, Object), DispatchError> {
-    let account_id = context.env.text("SNOWFLAKE_ACCOUNT_ID")?;
+    let account_id = context.env.text("SNOWFLAKE_ACCOUNT_ID").await?;
     let mut optional_params: Object = call.optional_params.clone();
     let url = get_complete_url(
         call.api_base.as_deref(),
@@ -60,7 +60,7 @@ pub(super) async fn complete(
         .filter(|value| !value.expose_secret().is_empty())
     {
         Some(key) => Some(key.clone()),
-        None => context.env.secret("SNOWFLAKE_JWT")?,
+        None => context.env.secret("SNOWFLAKE_JWT").await?,
     };
     // the snowflake embedding arm starts from an empty map: the caller's extra headers never reach this provider
     let mut headers = Headers::new();
@@ -69,7 +69,7 @@ pub(super) async fn complete(
         &call.model,
         api_key.as_ref().map(ExposeSecret::expose_secret),
     )?;
-    let (url, body) = request(call, context)?;
+    let (url, body) = request(call, context).await?;
     let response = send_json(context, &url, &headers, &body, call.timeout).await?;
     reply(&call.model, &response)
 }

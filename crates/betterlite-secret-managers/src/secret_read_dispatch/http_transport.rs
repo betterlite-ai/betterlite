@@ -43,8 +43,6 @@ pub enum HttpError {
     ResponseTooLarge { limit: usize },
     #[error("the HTTP response body is not valid UTF-8")]
     BodyNotUtf8(#[source] Utf8Error),
-    #[error("a blocking HTTP request cannot run inside an async runtime")]
-    BlockingInAsyncRuntime,
 }
 
 #[derive(Clone)]
@@ -100,8 +98,6 @@ pub type ExchangeFuture<'request> =
 
 pub trait HttpExchange: Send + Sync {
     fn send(&self, request: HttpRequest) -> ExchangeFuture<'_>;
-
-    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, HttpError>;
 }
 
 pub(super) fn into_reply(response: HttpResponse, limit: usize) -> Result<Reply, HttpError> {

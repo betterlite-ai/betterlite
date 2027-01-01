@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use opentelemetry::Context;
 use opentelemetry::baggage::{Baggage, BaggageExt as _};
 use opentelemetry::trace::{Link, TraceContextExt as _};
-use opentelemetry_sdk::trace::SdkTracer;
+use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider};
 
 use crate::otel::config::Settings;
 use crate::otel::emitter::span_emission::SpanEmitter;
@@ -122,6 +122,15 @@ impl OpenTelemetryV2 {
             open_calls: Mutex::new(OpenCalls::default()),
             trace: parts.trace,
         }
+    }
+
+    // The server drains these after callback delivery and runs each SDK shutdown off the async worker.
+    #[must_use]
+    pub fn drain_tenant_providers(&self) -> Vec<SdkTracerProvider> {
+        self.tenants
+            .drain()
+            .map(|routed| routed.provider.clone())
+            .collect()
     }
 
     pub(crate) fn open_calls(&self) -> MutexGuard<'_, OpenCalls> {

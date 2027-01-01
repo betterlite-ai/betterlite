@@ -6,13 +6,28 @@ use betterlite_core::api::request_destination::error::RequestDestinationError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::envelope::error_body_call_id;
-use betterlite_error::proxy_exception::openai_error_type_for;
+use betterlite_error::proxy_exception::{
+    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
+};
 use betterlite_openai::image_edits::error::ImageEditError;
 use betterlite_openai::image_generation::reply::ImageReplyError;
+use std::collections::BTreeMap;
+use std::sync::PoisonError;
 
+use super::ImageState;
+use super::success::{Answer, failure_response};
+use crate::api::llm_api_exception::convert::RouteCallError;
+use crate::api::llm_api_exception::{
+    FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
+};
+use crate::app::inference::failure_logging::{HookStep, hook_step};
+use crate::app::inference::router_calls::RouterCalls;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
+use crate::state::ServerState;
 
 pub(super) fn render(
     failure: &ImageRouteFailure,
@@ -110,12 +125,63 @@ pub(super) fn destination_failure(error: &RequestDestinationError) -> ImageRoute
     )
 }
 
-pub(super) fn missing_model() -> ImageRouteFailure {
-    ImageRouteFailure::plain(
-        400,
-        Some("invalid_request_error"),
-        "the request names no model and no configured default resolves one",
-    )
+pub(super) async fn failed(
+    state: &ImageState,
+    server: &ServerState,
+    calls: &RouterCalls,
+    answer: Answer<'_>,
+    failure: RouteCallError,
+) -> Response {
+    let incoming = answer.incoming;
+    let call_id = &incoming.call_id;
+    if let Some(logging) = &answer.logging {
+        let model_id = logged_model_id(&logging.lock().unwrap_or_else(PoisonError::into_inner));
+        let call = FailureCall {
+            key: &incoming.auth,
+            data: answer.data,
+            call_id: Some(call_id),
+            model_id: model_id.as_deref(),
+            version: Some(env!("CARGO_PKG_VERSION")),
+            redactor: &server.redactor,
+            notices: &server.proxy_diagnostics.notices,
+            timing: state.detailed_timing,
+            logging: Some(calls.images.attempts.exit.logging(logging)),
+        };
+        let caught = LlmApiFailure::from(failure);
+        let result = handle_llm_api_exception(caught, call, &server.shared.proxy_logging).await;
+        return result.response(state.include_call_id);
+    }
+    let image = generation_failure(&failure.error);
+    let error = ProxyHookError::from(&LlmApiFailure::from(failure));
+    let hook = HookStep {
+        data: &answer.data,
+        error: &error,
+        key: &incoming.auth,
+        route: Some(incoming.parts.uri.path()),
+    };
+    let _replacement = hook_step(&server.shared.proxy_logging, hook, None).await;
+    failure_response(state, &answer.data, &image, call_id).await
+}
+
+fn generation_failure(error: &MessagesCallError) -> ImageRouteFailure {
+    let status = error.status();
+    let exception = ProxyException::new(ProxyExceptionInit {
+        message: error.to_string(),
+        error_type: String::new(),
+        param: None,
+        code: ExceptionCode::Status(i64::from(status)),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    });
+    // ProxyException can change the HTTP status from the message after the error type is chosen.
+    let mut failure = provider_failure(status, exception.message);
+    failure.status = exception.code.parse().unwrap_or(500);
+    if let MessagesCallError::Call(raised) = error {
+        failure.error_type = raised.error_type.clone().or(failure.error_type);
+        failure.param.clone_from(&raised.param);
+    }
+    failure
 }
 
 pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {

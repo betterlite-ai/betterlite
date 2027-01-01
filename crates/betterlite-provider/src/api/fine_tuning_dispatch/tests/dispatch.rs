@@ -20,15 +20,16 @@ use betterlite_core::api::fine_tuning_read::{
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::JobStatus;
 use betterlite_test_ports::refused_port::RefusedPort;
+use rstest::rstest;
 use secrecy::SecretString;
 
 use super::vertex::tuning;
 use super::{azure_create, openai_create, openai_timeout};
-use crate::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use crate::api::fine_tuning_dispatch::error::{FineTuningDispatchError, ResponseOrigin};
 use crate::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 
 const JOB: &str = r#"{"id":"ft_a","object":"fine_tuning.job","created_at":1720000000,"model":"gpt-4o-mini","status":"queued","training_file":"file_train","organization_id":"org_a","result_files":[],"seed":3,"hyperparameters":{"n_epochs":3}}"#;
@@ -43,7 +44,10 @@ pub(super) fn client() -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).expect("the outbound client builds")
 }
 
-fn request_header<'request>(request: &'request Request, name: &str) -> Option<&'request str> {
+pub(super) fn request_header<'request>(
+    request: &'request Request,
+    name: &str,
+) -> Option<&'request str> {
     request.head.lines().skip(1).find_map(|line| {
         let (found, value) = line.split_once(':')?;
         found.eq_ignore_ascii_case(name).then(|| value.trim())
@@ -141,12 +145,9 @@ async fn dispatch_create_answers_the_azure_job() {
 
 #[tokio::test]
 async fn dispatch_create_answers_the_provider_error() {
+    let reply_headers = [("content-type", "application/json"), ("retry-after", "1")];
     let serving = serve(
-        reply(
-            "429 Too Many Requests",
-            &[("content-type", "application/json"), ("retry-after", "1")],
-            ERROR_BODY,
-        ),
+        reply("429 Too Many Requests", &reply_headers, ERROR_BODY),
         Duration::ZERO,
     )
     .expect("the fixture server starts");
@@ -162,14 +163,15 @@ async fn dispatch_create_answers_the_provider_error() {
         .await
         .expect_err("the provider refused the create");
     let FineTuningDispatchError::Provider {
-        status,
+        origin: ResponseOrigin::Sdk,
+        status: 429,
         body,
         headers,
+        ..
     } = error
     else {
         panic!("the provider answer is a provider error");
     };
-    assert_eq!(status, 429);
     assert_eq!(headers.get("retry-after").map(String::as_str), Some("1"));
     let Json::Object(fields) = body else {
         panic!("the provider body is an object");
@@ -388,5 +390,176 @@ async fn dispatch_cancel_answers_the_azure_job() {
     assert_eq!(
         request.line,
         "POST /openai/fine_tuning/jobs/ftjob-1/cancel?api-version=2025-02-01-preview HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn dispatch_failed_list_preserves_the_outbound_method_and_paging() {
+    let serving = serve_job("429 Too Many Requests", ERROR_BODY);
+    let timeout = openai_timeout();
+    let key = SecretString::from("sk-test");
+    let call = OpenAiReadCall {
+        values: ReadValues {
+            is_async: true,
+            operation: ReadOperation::List {
+                after: Some("last job"),
+                limit: Some(3),
+            },
+            timeout: &timeout,
+            max_retries: None,
+        },
+        api_base: format!("http://{}/v1", serving.address),
+        api_key: Some(&key),
+        api_version: None,
+        organization: None,
+    };
+    let dispatch = WireDispatch { client: client() };
+    let error = dispatch.read(ReadTarget::OpenAi(call)).await.unwrap_err();
+    let FineTuningDispatchError::Provider { wire, .. } = error else {
+        panic!("the list failed without a provider response");
+    };
+    let path = "/v1/fine_tuning/jobs?after=last+job&limit=3";
+    assert_eq!(wire.url, format!("http://{}{path}", serving.address));
+    assert_eq!(wire.method, "GET");
+    assert_eq!(
+        serving.finish().unwrap().line,
+        format!("GET {path} HTTP/1.1")
+    );
+}
+
+#[tokio::test]
+async fn dispatch_redirect_to_another_origin_strips_authorization_and_query() {
+    let second = serve_job("403 Forbidden", ERROR_BODY);
+    let next = format!("http://{}/errors", second.address);
+    let first = serve(
+        reply("307 Temporary Redirect", &[("location", &next)], ""),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let timeout = openai_timeout();
+    let key = SecretString::from("sk-test");
+    let call = OpenAiReadCall {
+        values: ReadValues {
+            is_async: true,
+            operation: ReadOperation::List {
+                after: Some("last"),
+                limit: Some(3),
+            },
+            timeout: &timeout,
+            max_retries: None,
+        },
+        api_base: format!("http://{}/v1", first.address),
+        api_key: Some(&key),
+        api_version: None,
+        organization: None,
+    };
+    let dispatch = WireDispatch { client: client() };
+    let error = dispatch.read(ReadTarget::OpenAi(call)).await.unwrap_err();
+    let FineTuningDispatchError::Provider { wire, .. } = error else {
+        panic!("the failure should carry the final request");
+    };
+    assert_eq!(wire.url, next);
+    assert_eq!(wire.method, "GET");
+    let original = first.finish().unwrap();
+    assert_eq!(
+        request_header(&original, "authorization"),
+        Some("Bearer sk-test")
+    );
+    let redirected = second.finish().unwrap();
+    assert_eq!(redirected.line, "GET /errors HTTP/1.1");
+    assert_eq!(request_header(&redirected, "authorization"), None);
+}
+
+#[tokio::test]
+async fn dispatch_redirect_limit_stops_at_ten_hops() {
+    let redirect = reply("303 See Other", &[("location", "/next")], "");
+    let serving = serve_each(vec![redirect; 11]).unwrap();
+    let mut call = openai_create();
+    call.api_base = format!("http://{}/v1", serving.address);
+    let dispatch = CreateDispatch {
+        inner: WireDispatch { client: client() },
+        vertex: tuning(None),
+        integrations: None,
+    };
+    let error = dispatch
+        .create(FineTuningCreateTarget::OpenAi(call))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("more than 10 times"), "{error}");
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.len(), 11);
+    assert_eq!(sent.last().unwrap().line, "GET /next HTTP/1.1");
+}
+
+#[rstest]
+#[case::unsupported("socks5://127.0.0.1:9", "only http:// proxies are supported")]
+#[case::invalid("http://127.0.0.1:99999", "proxy URL is not valid")]
+#[tokio::test]
+async fn dispatch_checks_the_proxy_route_after_a_redirect(
+    #[case] proxy: &str,
+    #[case] reason: &str,
+) {
+    let environment = BTreeMap::from([("HTTPS_PROXY".to_owned(), proxy.to_owned())]);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let next = "https://127.0.0.1:9/errors";
+    let first = serve(
+        reply("303 See Other", &[("location", next)], ""),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut call = openai_create();
+    call.api_base = format!("http://{}/v1", first.address);
+    let dispatch = CreateDispatch {
+        inner: WireDispatch { client },
+        vertex: tuning(None),
+        integrations: None,
+    };
+    let error = dispatch
+        .create(FineTuningCreateTarget::OpenAi(call))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains(reason), "{error}");
+    assert_eq!(
+        first.finish().unwrap().line,
+        "POST /v1/fine_tuning/jobs HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn dispatch_azure_redirect_strips_the_subscription_key() {
+    let second = serve_job("403 Forbidden", ERROR_BODY);
+    let next = format!("http://{}/errors", second.address);
+    let first = serve(
+        reply("303 See Other", &[("location", &next)], ""),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut call = azure_create();
+    call.api_base = Some(format!("http://{}", first.address));
+    let dispatch = CreateDispatch {
+        inner: WireDispatch { client: client() },
+        vertex: tuning(None),
+        integrations: None,
+    };
+    let error = dispatch
+        .create(FineTuningCreateTarget::Azure(call))
+        .await
+        .unwrap_err();
+    let FineTuningDispatchError::Provider { wire, .. } = error else {
+        panic!("the redirected Azure rejection should retain the GET");
+    };
+    assert_eq!(wire.url, next);
+    assert_eq!(wire.method, "GET");
+    assert_eq!(
+        request_header(&first.finish().unwrap(), "api-key"),
+        Some("sk-azure")
+    );
+    let redirected = second.finish().unwrap();
+    assert_eq!(redirected.line, "GET /errors HTTP/1.1");
+    assert_eq!(request_header(&redirected, "api-key"), None);
+    assert_eq!(
+        request_header(&redirected, "accept"),
+        Some("application/json")
     );
 }

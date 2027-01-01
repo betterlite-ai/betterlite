@@ -19,7 +19,7 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
+use betterlite_openai::api::image_contracts::records::{ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::image_edits::file::ImageEditFile;
@@ -28,18 +28,14 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 
-use self::azure::AzureEdits;
-use self::bedrock::BedrockEdits;
-use self::bfl::BflEdits;
-use self::edit_catalog::EditCatalog;
-use self::fal::FalEdits;
-use self::hosted_vllm::HostedVllmEdits;
-use self::openai::OpenAiEdits;
 use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
-use super::operations::answer::generated;
-use super::operations::{count, text};
-use super::{ImageCalls, error};
+use self::{azure::AzureEdits, bedrock::BedrockEdits, bfl::BflEdits};
+use self::{edit_catalog::EditCatalog, fal::FalEdits, hosted_vllm::HostedVllmEdits};
+use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
+use super::edit::uploaded;
+use super::operations::{answer::generated, count, seam::outbound_base, text};
+use super::{ImageCalls, error, success::ImageMetadata, transport::RecordingClient};
 
 mod azure;
 mod bedrock;
@@ -49,6 +45,7 @@ mod fal;
 mod handler;
 mod hosted_vllm;
 mod openai;
+mod openrouter;
 mod recraft;
 mod stability;
 mod tests;
@@ -63,37 +60,48 @@ struct RouteEditProviders<'call> {
     recraft: RecraftEdits<'call>,
     fal: FalEdits<'call>,
     bfl: BflEdits<'call>,
+    openrouter: OpenRouterEdits<'call>,
 }
 
 impl<'call> RouteEditProviders<'call> {
-    const fn new(
+    fn new(
         calls: &'call ImageCalls,
         deployment: &'call ChatDeployment,
         azure: Option<&'call AzureCredentials>,
-        catalog: EditCatalog<'call>,
+        catalog @ EditCatalog { client, .. }: EditCatalog<'call>,
         kept: &'call Mutex<Option<ImageEditResult>>,
     ) -> Self {
         Self {
             openai: OpenAiEdits {
-                calls,
+                client,
                 deployment,
                 kept,
             },
             azure: AzureEdits {
                 calls,
+                client,
                 credentials: azure,
                 kept,
             },
             stability: StabilityEdits { calls, catalog },
             bedrock: BedrockEdits { calls, catalog },
-            hosted_vllm: HostedVllmEdits { calls, kept },
-            recraft: RecraftEdits { calls },
+            hosted_vllm: HostedVllmEdits {
+                calls,
+                client,
+                kept,
+            },
+            recraft: RecraftEdits { calls, client },
             fal: FalEdits {
                 calls,
                 kept,
                 catalog,
             },
-            bfl: BflEdits { calls },
+            bfl: BflEdits { calls, client },
+            openrouter: OpenRouterEdits {
+                calls,
+                client,
+                outcome: Mutex::new(Ok(ImageMetadata::default())),
+            },
         }
     }
 }
@@ -109,12 +117,12 @@ impl ImageEditProviderSource for RouteEditProviders<'_> {
             ImageEditConfigTag::Recraft => Some(&self.recraft),
             ImageEditConfigTag::FalAi(_model) => Some(&self.fal),
             ImageEditConfigTag::BlackForestLabs => Some(&self.bfl),
+            ImageEditConfigTag::OpenRouter(_model) => Some(&self.openrouter),
             // the studio and Vertex ports serve these edits
             ImageEditConfigTag::AzureAi(_)
             | ImageEditConfigTag::Gemini(_)
             | ImageEditConfigTag::LiteLlmProxy
-            | ImageEditConfigTag::VertexAi(_)
-            | ImageEditConfigTag::OpenRouter(_) => None,
+            | ImageEditConfigTag::VertexAi(_) => None,
         }
     }
 }
@@ -180,18 +188,19 @@ impl ImageEditLogger for RouteEditLogger {
 
 // litellm.aimage_edit for the picked deployment: its model, key, base and timeout, the form's uploads and its options
 pub(super) async fn edit(
-    calls: &ImageCalls,
+    (calls, client): (&ImageCalls, &RecordingClient),
     deployment: &ChatDeployment,
     prompt: Option<&str>,
     files: ImageEditFiles<'_>,
     options: &ImageParams,
-) -> Result<ImageEditResult, ImageRouteFailure> {
+) -> Result<(ImageEditResult, ImageMetadata), ImageRouteFailure> {
     let setup = &calls.generation;
     let (entry, azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = edit_call(deployment, prompt, &files, options, entry)?;
     let snapshot = calls.executor.model_cost.load();
     let context = setup.context(&snapshot.catalog);
     let catalog = EditCatalog {
+        client,
         snapshot: &snapshot,
         resolution: &context,
     };
@@ -219,7 +228,17 @@ pub(super) async fn edit(
     };
     let answer = operation.aimage_edit(&call).await;
     let sdk = kept.lock().unwrap_or_else(PoisonError::into_inner).take();
-    finish(answer, sdk)
+    let metadata = providers.openrouter.metadata(answer.as_ref().err())?;
+    finish(answer, sdk, client).map(|result| (result, metadata))
+}
+
+fn chosen<Choice>(kwargs: &mut ImageParams, name: &str) -> Result<Option<Choice>, ImageRouteFailure>
+where
+    Choice: DeserializeOwned,
+{
+    serde_json::to_value(kwargs.shift_remove(name))
+        .and_then(serde_json::from_value)
+        .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
 }
 
 // the declared fields leave the kwargs, and the deployment's litellm_params join them as the router hands both to aimage_edit
@@ -231,18 +250,13 @@ fn edit_call(
     entry: Option<&ModelDeployment>,
 ) -> Result<ImageEditCall, ImageRouteFailure> {
     let mut kwargs = options.clone();
-    let image_count = count(kwargs.shift_remove("n"))?;
-    let quality = chosen(&mut kwargs, "quality")?;
-    let response_format = chosen(&mut kwargs, "response_format")?;
-    let size = text(&mut kwargs, "size")?;
-    let user = text(&mut kwargs, "user")?;
     if let Some(key) = &deployment.api_key {
         let secret = Json::Text(key.expose_secret().to_owned());
         kwargs.insert(String::from("api_key"), secret);
     }
     if !deployment.api_base.is_empty() {
-        let base = Json::Text(deployment.api_base.clone());
-        kwargs.insert(String::from("api_base"), base);
+        let base = outbound_base(entry, &deployment.api_base);
+        kwargs.insert(String::from("api_base"), Json::Text(base.into_owned()));
     }
     if let Some(version) = entry.and_then(|found| found.litellm_params.api_version.clone()) {
         kwargs.insert(String::from("api_version"), Json::Text(version));
@@ -253,14 +267,14 @@ fn edit_call(
         prompt: prompt.map(str::to_owned),
         model: Some(deployment.litellm_model.clone()),
         mask: files.mask.and_then(<[ImageEditFile]>::first).map(uploaded),
-        count: image_count,
-        quality,
-        response_format,
-        size,
-        user,
-        extra_headers: None,
-        extra_query: None,
-        extra_body: None,
+        count: count(kwargs.shift_remove("n"))?,
+        quality: chosen(&mut kwargs, "quality")?,
+        response_format: chosen(&mut kwargs, "response_format")?,
+        size: text(&mut kwargs, "size")?,
+        user: text(&mut kwargs, "user")?,
+        extra_headers: chosen(&mut kwargs, "extra_headers")?,
+        extra_query: chosen(&mut kwargs, "extra_query")?,
+        extra_body: chosen(&mut kwargs, "extra_body")?,
         timeout: Some(deployment.timeout_seconds),
         custom_llm_provider: None,
         kwargs,
@@ -268,33 +282,11 @@ fn edit_call(
     })
 }
 
-// a declared option image_edit types as str: a known value takes its variant and any other text reaches the provider as given
-fn chosen<Choice>(kwargs: &mut ImageParams, name: &str) -> Result<Option<Choice>, ImageRouteFailure>
-where
-    Choice: DeserializeOwned,
-{
-    let Some(value) = text(kwargs, name)? else {
-        return Ok(None);
-    };
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map(Some)
-        .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
-}
-
-// a form upload as image_edit receives it: the bytes the route read, under the name the form gave
-fn uploaded(file: &ImageEditFile) -> ImageFile {
-    ImageFile {
-        filename: file.name.clone(),
-        content: file.content.clone(),
-        content_type: None,
-    }
-}
-
-// the route answers the SDK's own body when the OpenAI edit ran, and B999's response for every other provider
+// OpenAI preserves the raw SDK reply. Other providers return the transformed ImageResponse.
 fn finish(
     answer: Result<ImageResponse, ImageEditException>,
     sdk: Option<ImageEditResult>,
+    client: &RecordingClient,
 ) -> Result<ImageEditResult, ImageRouteFailure> {
     match (answer, sdk) {
         (Ok(_response), Some(result)) => Ok(result),
@@ -302,9 +294,6 @@ fn finish(
             let ImageGenerationResult { reply, body } = generated(response)?;
             Ok(ImageEditResult { reply, body })
         }
-        (Err(exception), _sdk) => Err(error::provider_failure(
-            exception.class.metadata().status_code,
-            exception.message,
-        )),
+        (Err(exception), _sdk) => Err(client.mapped(exception.class, exception.message)),
     }
 }

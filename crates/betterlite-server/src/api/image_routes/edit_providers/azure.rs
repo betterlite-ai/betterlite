@@ -30,6 +30,7 @@ use secrecy::SecretString;
 use super::super::ImageCalls;
 use super::super::operations::azure::client_params;
 use super::super::operations::seam::text_param;
+use super::super::transport::RecordingClient;
 use super::OpenAiOptions;
 use super::handler::{OwnedEdit, handled};
 use super::openai::{HeldForm, kept_reply, sdk_form};
@@ -37,6 +38,7 @@ use super::openai::{HeldForm, kept_reply, sdk_form};
 // AzureImageEditConfig through B2451's handler: OpenAI's form and reply, and B536's auth, deployment URL and form finalize
 pub(super) struct AzureEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
     // get_azure_credentials of the picked deployment's model_list entry
     pub(super) credentials: Option<&'call AzureCredentials>,
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
@@ -80,7 +82,7 @@ impl ImageEditProvider for AzureEdits<'_> {
             kept: self.kept,
         };
         Ok(ImageEditStep::Pending(Box::pin(async move {
-            handled(self.calls, &config, &edit).await
+            handled(self.calls, self.client, &config, &edit).await
         })))
     }
 }

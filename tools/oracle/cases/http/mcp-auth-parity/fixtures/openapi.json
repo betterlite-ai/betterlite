@@ -1,0 +1,36 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "oracle tools", "version": "1.0.0"},
+  "paths": {
+    "/echo": {
+      "post": {
+        "operationId": "echo",
+        "summary": "Echo the text",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
+            }
+          }
+        },
+        "responses": {"200": {"description": "The echoed text"}}
+      }
+    },
+    "/other": {
+      "post": {
+        "operationId": "other",
+        "summary": "Another text tool",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
+            }
+          }
+        },
+        "responses": {"200": {"description": "The other text"}}
+      }
+    }
+  }
+}

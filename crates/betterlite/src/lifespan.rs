@@ -26,6 +26,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use betterlite_auth::master_key_boot::counting::StoredSecretCounter;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
@@ -122,7 +123,14 @@ pub struct LifespanInputs {
     pub serve: Arc<dyn ProxyServe>,
 }
 
-pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> {
+// The collector shares startup and shutdown with the proxy but never opens an HTTP listener.
+pub struct ProxyLifespanInputs {
+    pub lifecycle: LifespanInputs,
+    pub listener: ListenerOptions,
+}
+
+pub async fn run_proxy(request: ProxyLifespanInputs) -> Result<(), LifespanError> {
+    let mut inputs = request.lifecycle;
     let startup::Startup { started, chat } = startup::start(&mut inputs).await?;
     let LifespanInputs {
         config,
@@ -135,6 +143,7 @@ pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> 
         ..
     } = inputs;
     let app = ServeApp {
+        listener: request.listener,
         config,
         chat,
         startup: started.outputs(),

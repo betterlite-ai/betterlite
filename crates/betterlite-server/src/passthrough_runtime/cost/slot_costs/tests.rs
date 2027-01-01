@@ -23,12 +23,7 @@ const GPT_4O_REPLY: &str = r#"{"id":"chat-1","object":"chat.completion","model":
 
 fn counter_for(state: &ServerState) -> Arc<dyn BillingTokenCounter> {
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(
-        &state.config,
-        &client,
-        &state.shared.model_cost.load().catalog,
-    )
-    .unwrap();
+    let counter = runtime_counter(&state.config, &client, &state.shared.model_cost).unwrap();
     Arc::new(TokenizerCounter {
         counter: Arc::new(counter),
     })

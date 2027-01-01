@@ -519,13 +519,14 @@ async fn serves_every_chat_route_with_litellm_headers(
         header(&answered.headers, "x-litellm-callback-duration-ms"),
         Some("0.0")
     );
+    // only the router writes the attempted retries and fallbacks, and a route without the server has none
     assert_eq!(
         header(&answered.headers, "x-litellm-attempted-retries"),
-        Some("0")
+        None
     );
     assert_eq!(
         header(&answered.headers, "x-litellm-attempted-fallbacks"),
-        Some("0")
+        None
     );
     assert_eq!(
         header(&answered.headers, "x-litellm-version"),
@@ -642,12 +643,14 @@ async fn answers_failures_in_litellm_shape(
 }
 
 mod anthropic;
+mod batch;
 mod call_hooks;
 mod controls;
 mod failure_log;
 mod parking;
 mod pre_call;
 mod regional;
+pub(super) mod router_calls;
 mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
@@ -777,8 +780,6 @@ async fn stream_finishes_once(#[case] input: &str) {
 #[case::model_group("x-litellm-model-group", "g")]
 #[case::version("x-litellm-version", env!("CARGO_PKG_VERSION"))]
 #[case::callback("x-litellm-callback-duration-ms", "0.0")]
-#[case::retries("x-litellm-attempted-retries", "0")]
-#[case::fallbacks("x-litellm-attempted-fallbacks", "0")]
 #[tokio::test]
 async fn stream_has_success_headers(#[case] name: &str, #[case] value: &str) {
     let answered = exchange(
@@ -830,8 +831,6 @@ async fn a_streaming_success_survives_a_one_second_provider_delay() {
         ("x-litellm-model-group", "g"),
         ("x-litellm-version", env!("CARGO_PKG_VERSION")),
         ("x-litellm-callback-duration-ms", "0.0"),
-        ("x-litellm-attempted-retries", "0"),
-        ("x-litellm-attempted-fallbacks", "0"),
         ("content-type", "text/event-stream; charset=utf-8"),
         ("cache-control", "no-cache"),
         ("x-accel-buffering", "no"),

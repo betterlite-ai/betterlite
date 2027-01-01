@@ -1,15 +1,17 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::LiveSecrets;
+use crate::secret_contracts::SecretFuture;
 use crate::secret_lookup::SecretLookup;
 use crate::secret_lookup::manager::ManagerState;
 use crate::secret_read_dispatch::SecretManagerClient;
 use crate::secret_read_dispatch::protocols::{
-    AwsSecretsManagerClient, AwsSecretsManagerError, SyncSecretReader,
+    AwsSecretsManagerClient, AwsSecretsManagerError, ManagerSecretReader, ReaderFuture,
 };
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
@@ -21,8 +23,8 @@ pub struct RecordingReader {
     pub reads: Mutex<Vec<String>>,
 }
 
-impl SyncSecretReader for RecordingReader {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
+impl RecordingReader {
+    fn answer(&self, secret_name: &str) -> Option<SecretString> {
         self.reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -35,13 +37,19 @@ impl SyncSecretReader for RecordingReader {
     }
 }
 
+impl ManagerSecretReader for RecordingReader {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
+        Box::pin(ready(self.answer(secret_name)))
+    }
+}
+
 impl AwsSecretsManagerClient for RecordingReader {
-    fn sync_read_secret(
-        &self,
-        secret_name: &str,
-        _primary_secret_name: Option<&str>,
-    ) -> Result<Option<SecretString>, AwsSecretsManagerError> {
-        Ok(SyncSecretReader::sync_read_secret(self, secret_name))
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        _primary_secret_name: Option<&'borrowed str>,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AwsSecretsManagerError> {
+        Box::pin(ready(Ok(self.answer(secret_name))))
     }
 }
 

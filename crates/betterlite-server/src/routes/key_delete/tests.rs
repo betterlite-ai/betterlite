@@ -22,13 +22,13 @@ use tokio_util::task::TaskTracker;
 use super::deps::DeletedHookValues;
 use crate::proxy_request_contracts::key::KeyRequest;
 use crate::routes::key_update::events::KeyEventDispatch;
-use crate::routes::tests::state_for;
+use crate::routes::tests::auth_state;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
 #[tokio::test]
 async fn delete_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))
@@ -130,7 +130,7 @@ async fn deleted_hook_runs_on_the_tracker() {
 
 #[test]
 fn deleted_hook_reads_the_shared_audit_sink() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let built = super::deps::build(&state);
     let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&built.events.audit.settings, &parts.settings));

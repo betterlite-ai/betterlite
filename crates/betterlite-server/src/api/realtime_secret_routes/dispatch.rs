@@ -24,11 +24,16 @@ use crate::state::ServerState;
 
 pub(crate) struct ServerDispatch<'server> {
     pub(crate) state: &'server ServerState,
+    pub(crate) header_order: Vec<&'server str>,
 }
 
 impl RealtimeClientSource for ServerDispatch<'_> {
     fn client(&self) -> Result<ProxiedClient, ClientError> {
         Ok(self.state.shared.client.clone())
+    }
+
+    fn header_order(&self) -> &[&str] {
+        &self.header_order
     }
 }
 

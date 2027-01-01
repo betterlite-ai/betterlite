@@ -1,7 +1,7 @@
 id: B102
 milestone: M5 api families
 title: Pass-through endpoint framework and its config API
-status: todo
+status: done
 depends_on: [B002, B8606, B8607, B8608, B8610, B8640, B8930, B8931]
 file: tasks/B102-passthrough-integration.yaml
 covers:
@@ -13,7 +13,7 @@ covers:
   - "litellm/types/passthrough_endpoints/managed_id_rewriter.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5099

@@ -8,6 +8,7 @@ mod handler_hooks;
 mod live_secrets;
 mod media;
 mod models;
+mod provider_fixture;
 mod provider_reads;
 pub(crate) mod support;
 mod watsonx_reads;
@@ -361,3 +362,6 @@ async fn groq_gateway_rejects_an_invalid_temperature() {
         Some("temperature")
     );
 }
+
+mod router_calls;
+mod router_overrides;

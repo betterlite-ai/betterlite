@@ -531,11 +531,11 @@ impl BootEnv {
         }
     }
 
-    pub(crate) fn boot(&self, config: &Config) -> Result<CacheBoot, RouterBootError> {
-        boot_cache(self.cache_inputs(config))
+    pub(crate) async fn boot(&self, config: &Config) -> Result<CacheBoot, RouterBootError> {
+        boot_cache(self.cache_inputs(config)).await
     }
 
-    pub(crate) fn run(
+    pub(crate) async fn run(
         &self,
         config: &mut Config,
         cache: &CacheBoot,
@@ -552,6 +552,7 @@ impl BootEnv {
             handle: self.router.as_ref(),
             plugins,
         })
+        .await
     }
 
     pub(crate) fn router(&self) -> Option<Arc<ProxyRouter>> {
@@ -559,8 +560,11 @@ impl BootEnv {
     }
 }
 
-pub(crate) fn run_without_cache(env: &BootEnv, config: &mut Config) -> Result<(), RouterBootError> {
+pub(crate) async fn run_without_cache(
+    env: &BootEnv,
+    config: &mut Config,
+) -> Result<(), RouterBootError> {
     let disabled = config_from("{}");
-    let cache = env.boot(&disabled)?;
-    env.run(config, &cache, BootPlugins::default())
+    let cache = env.boot(&disabled).await?;
+    env.run(config, &cache, BootPlugins::default()).await
 }

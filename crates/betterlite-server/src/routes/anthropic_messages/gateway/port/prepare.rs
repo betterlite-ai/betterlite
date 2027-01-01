@@ -46,7 +46,7 @@ pub(super) async fn request(
     let catalogs = CatalogSources {
         patterns: &provider.patterns,
         runtime: &provider.source,
-        packaged: &provider.source,
+        packaged: &provider.packaged,
     };
     let mut thinking = AnthropicCapabilities {
         environment: &mut environment,

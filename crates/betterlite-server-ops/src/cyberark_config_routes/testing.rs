@@ -137,9 +137,6 @@ impl HttpExchange for Exchange {
             Ok(HttpResponse { status, body })
         })
     }
-    fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::BlockingInAsyncRuntime)
-    }
 }
 
 pub fn cipher(key: Option<&str>) -> Arc<DbCipher> {

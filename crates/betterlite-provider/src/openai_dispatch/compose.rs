@@ -10,18 +10,18 @@ use serde_json::Number;
 
 use crate::operation::OperationError;
 use crate::prepared::body::{chat_fields, encode, request_fields};
-use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
+use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, deployment::Deployment};
 use crate::transform_retry::TransformRetry;
 
-use super::EMBEDDING_BODY_LIMIT;
 use super::call::{ChatCall, Composition, Credentials, EmbeddingCall, Resolved};
 use super::error::OpenAiProviderError;
-use super::headers::{chat_headers, embedding_headers, present_text, resolved_headers};
+use super::headers::{chat_headers, embedding_headers, resolved_headers};
 use super::metadata::requester_metadata;
 use super::system_first::instructions_first;
+use super::{EMBEDDING_BODY_LIMIT, EmbeddingBody, requested_encoding_format};
 
-const NONE_FORMAT: &str = "none";
+pub(crate) const NEVER_SENT: &str =
+    "mock_response mock_tool_calls headers extra_headers default_headers";
 
 // What a prepared chat call keeps for the failure log.
 pub struct ChatPlan {
@@ -191,11 +191,27 @@ pub fn embedding_plan(
     let credentials = resolve(composition, &call.credentials);
     // B006 builds its client without an organization, so the embedding branch sends no organization header
     let deployment = build_deployment(&call.model, call.timeout, &credentials, None)?;
-    let mut fields = request_fields(&call.request, "embeddings")?;
-    fields.insert(String::from("model"), JsonValue::Text(call.model.clone()));
-    fields.shift_remove("mock_response");
-    fields.shift_remove("mock_tool_calls");
-    match requested_encoding_format(composition, call) {
+    let body = EmbeddingBody {
+        model: &call.model,
+        request: &call.request,
+        explicit_format: call.encoding_format.as_deref(),
+        configured_format: composition.provider.embedding_format.as_deref(),
+        headers: call.headers.as_ref(),
+        // the reply's own model and object are returned, as convert_to_model_response_object copies them
+        client_model: None,
+    };
+    Ok(embedding_prepared(&deployment, body)?)
+}
+
+pub(super) fn embedding_prepared(
+    deployment: &Deployment,
+    body: EmbeddingBody<'_>,
+) -> Result<PreparedRequest, OperationError> {
+    let mut fields = request_fields(body.request, "embeddings")?;
+    fields.retain(|name, _value| !NEVER_SENT.split(' ').any(|never| name == never));
+    let model = JsonValue::Text(body.model.to_owned());
+    fields.insert(String::from("model"), model);
+    match requested_encoding_format(&body) {
         Some(format) => {
             fields.insert(String::from("encoding_format"), JsonValue::Text(format));
         }
@@ -203,11 +219,17 @@ pub fn embedding_plan(
             fields.shift_remove("encoding_format");
         }
     }
-    let headers = embedding_headers(&deployment, call.headers.as_ref())?;
+    // the SDK merges extra_body over the body it built, so its keys win over the typed ones; utils.py's EXTRA_BODY_ROUTING_KEYS keep the selected model
+    if let Some(JsonValue::Object(extra)) = fields.get("extra_body") {
+        let mut overrides = extra.clone();
+        overrides.shift_remove("model");
+        fields.shift_remove("extra_body");
+        fields.extend(overrides);
+    }
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint_for("embeddings"),
-        headers,
+        headers: embedding_headers(deployment, body.headers)?,
         body: encode(fields)?,
         deadline: deployment.timeout,
         body_limit: Some(EMBEDDING_BODY_LIMIT),
@@ -215,27 +237,11 @@ pub fn embedding_plan(
     Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
         http,
         retry: TransformRetry::DISABLED,
-        // the reply's own model and object are returned, as convert_to_model_response_object copies them
-        client_model: None,
+        client_model: body.client_model,
     })))
 }
 
-// The explicit argument wins, then the body's value, then the configured default; a none sentinel drops the field.
-fn requested_encoding_format(composition: &Composition, call: &EmbeddingCall) -> Option<String> {
-    let explicit = present_text(call.encoding_format.as_deref());
-    let requested = explicit
-        .map(str::to_owned)
-        .or_else(|| {
-            call.request
-                .encoding_format
-                .map(encoding_text)
-                .map(str::to_owned)
-        })
-        .or_else(|| composition.provider.embedding_format.clone());
-    requested.filter(|format| format.trim().to_lowercase() != NONE_FORMAT)
-}
-
-const fn encoding_text(format: EncodingFormat) -> &'static str {
+pub(super) const fn encoding_text(format: EncodingFormat) -> &'static str {
     match format {
         EncodingFormat::Float => "float",
         EncodingFormat::Base64 => "base64",

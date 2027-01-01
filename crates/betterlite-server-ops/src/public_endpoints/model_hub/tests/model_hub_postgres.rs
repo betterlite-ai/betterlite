@@ -22,7 +22,7 @@ use serde::Deserialize;
 use tokio_postgres::{Config, NoTls};
 use tower::ServiceExt as _;
 
-use super::support::{Groups, catalog, group, names};
+use super::support::{Groups, InstalledRouter, catalog, group, names};
 
 const SCHEMA: &str = "model_hub_tests";
 
@@ -113,7 +113,7 @@ fn hub_state(rows: HealthCheckRows, groups: &[&str]) -> ModelHubState {
         .collect();
     let catalog_port: Option<Arc<dyn ModelGroupCatalog>> = Some(Arc::new(catalog(&entries)));
     ModelHubState {
-        catalog: catalog_port,
+        catalog: Arc::new(InstalledRouter(catalog_port)),
         public_model_groups: Arc::new(Groups {
             groups: Some(names(groups)),
         }),

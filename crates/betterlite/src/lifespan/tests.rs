@@ -15,6 +15,7 @@ use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::installed_semantic_filter;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
@@ -39,8 +40,8 @@ use crate::lifespan::ports::{
 use crate::lifespan::shutdown::{self, ShutdownInputs};
 use crate::lifespan::startup::{self, filter};
 use crate::lifespan::{
-    LifespanInputs, SemanticFilterBoot, SemanticFilterStartup, StartupHookError, StartupHooks,
-    run_proxy,
+    LifespanInputs, ProxyLifespanInputs, SemanticFilterBoot, SemanticFilterStartup,
+    StartupHookError, StartupHooks, run_proxy,
 };
 
 mod agent_grants;
@@ -60,7 +61,7 @@ const BASE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
 const TTL_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  user_api_key_cache_ttl: 30\n";
 const TTL_FILE_CONFIG: &str =
     "general_settings:\n  master_key: sk-file\n  user_api_key_cache_ttl: 42\n";
-const TRACING_CONFIG: &str =
+pub(super) const TRACING_CONFIG: &str =
     "general_settings:\n  master_key: sk-test\n  tracing:\n    store: clickhouse\n";
 const WORKER_OBJECT: &str = r#"{"model": "gpt-cli", "alias": "cli", "api_version": "2024-01-01", "max_budget": 12.5, "telemetry": true}"#;
 
@@ -399,7 +400,11 @@ impl Harness {
 
     async fn run(self) -> Outcome {
         let prepared = self.prepare();
-        let proxied = Box::pin(run_proxy(prepared.inputs)).await;
+        let proxied = Box::pin(run_proxy(ProxyLifespanInputs {
+            lifecycle: prepared.inputs,
+            listener: ListenerOptions::default(),
+        }))
+        .await;
         let finished = finish_run(&prepared.recording, proxied).await;
         Outcome {
             result: finished,
@@ -430,10 +435,17 @@ fn base_harness() -> Harness {
 }
 
 // run_proxy over the recording steps and the given server, answering the pointers start recorded
-pub(super) async fn run_with_serve(serve: Arc<dyn ProxyServe>) -> Vec<String> {
+pub(super) async fn run_with_serve(
+    serve: Arc<dyn ProxyServe>,
+    listener: ListenerOptions,
+) -> Vec<String> {
     let mut prepared = base_harness().prepare();
     prepared.inputs.serve = serve;
-    let proxied = Box::pin(run_proxy(prepared.inputs)).await;
+    let proxied = Box::pin(run_proxy(ProxyLifespanInputs {
+        lifecycle: prepared.inputs,
+        listener,
+    }))
+    .await;
     finish_run(&prepared.recording, proxied).await.unwrap();
     prepared.recording.pointers.entries()
 }
@@ -866,6 +878,7 @@ async fn startup_reuses_the_load_lookup() {
     let lookup = Arc::new(secret_lookup(Some(manager)));
     let redis_ssl = lookup
         .get_secret(&prepared.inputs.environment, "REDIS_SSL", None)
+        .await
         .unwrap();
     assert!(redis_ssl.is_none());
     let started = startup::start_with_secrets(&mut prepared.inputs, Arc::clone(&lookup))

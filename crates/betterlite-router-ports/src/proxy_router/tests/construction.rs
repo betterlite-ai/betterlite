@@ -482,15 +482,16 @@ fn router_environment_gives_hosted_vllm_its_base_and_key() {
 }
 
 // from_config takes the map RouterConstruction::read was given, as the startup builder hands it.
-#[test]
-fn router_environment_from_config_is_the_read_map() {
+#[tokio::test]
+async fn router_environment_from_config_is_the_read_map() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load("{}")
     .expect("the config loads");
     let environment = hosted_vllm_environment();
-    let construction = RouterConstruction::read(&SecretLookup::environment_only(), &environment);
+    let construction =
+        RouterConstruction::read(&SecretLookup::environment_only(), &environment).await;
     let router_parts = RouterParts::from_config(&config, false, construction);
     assert_eq!(router_parts.environment, environment);
     let described = format!("{:?}", router_parts.construction);

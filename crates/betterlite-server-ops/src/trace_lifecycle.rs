@@ -53,6 +53,7 @@ where
     let logger = Arc::new(TraceSpendLogger {
         spend,
         lens: loggers.lens(),
+        privacy: loggers.privacy(),
     });
     let identity = CallbackIdentity {
         class_name: CALLBACK_NAME.to_owned(),

@@ -12,11 +12,9 @@ use betterlite_core::api::batch_provider_list::{BatchProviderList, BatchProvider
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
-use tokio::sync::Mutex as AsyncMutex;
 
 use super::convert::{
     CallMode, CancelAnswer, HiddenParams, SessionWire, cancel_input, cancel_payload, list_input,
@@ -24,6 +22,7 @@ use super::convert::{
 };
 use super::error::{ListingError, SessionError, listing_error};
 use super::transport::ListTransport;
+use crate::user_secret_manager::session_secrets;
 
 // One Python batch listing session owns its environment snapshot, the section settings resolved once, and the pooled client.
 pub(crate) struct ListingCore {
@@ -54,11 +53,7 @@ impl ListingCore {
                 max_items: limits.max_items,
             },
             limits,
-            // the SDK without a configured manager reads get_secret from the session's environment
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(environment)),
-            },
+            secrets: session_secrets(&environment),
             client,
         })
     }

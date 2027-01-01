@@ -268,6 +268,7 @@ async fn registration_a_bare_vertex_prefix_reaches_its_configured_endpoint(#[cas
         &shared.secrets,
         &shared.environment,
     )
+    .await
     .unwrap();
     let app = router(server, Router::new(), Router::new());
     let (status, _body) = answered(&app, bare("GET", path, &[MASTER_BEARER])).await;

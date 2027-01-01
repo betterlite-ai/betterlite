@@ -14,6 +14,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
+use betterlite_mcp::outbound_credentials::adapter::challenge::raise_token_exchange_challenge;
 use betterlite_mcp::request_context::allowlist::McpClientAllowlist;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::toolset_scope::ToolsetScopeError;
@@ -24,6 +25,7 @@ use tower::ServiceExt as _;
 
 use crate::mcp::auth_challenge::ChallengePorts;
 use crate::mcp::auth_challenge::RequestScope;
+use crate::mcp::auth_challenge::preemptive::PreemptiveInput;
 use crate::mcp::auth_challenge::probe::ProbeAnswer;
 use crate::mcp::auth_user::McpAuthFields;
 use crate::mcp::debug::auth_diagnostics::request_context;
@@ -255,26 +257,23 @@ impl ChallengePorts for TestPorts {
 
     fn preflight_token_exchange(
         &self,
-        _server: &MCPServer,
-        _oauth2_headers: Option<&BTreeMap<String, SecretString>>,
-        _auth: Option<&UserAPIKeyAuth>,
-        _raw_headers: Option<&HeaderMap>,
+        server: &MCPServer,
+        input: &PreemptiveInput<'_>,
     ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
-        self.record("preflight_token_exchange".to_owned());
+        self.record(format!(
+            "preflight:{}:{}",
+            server.fields.server_id, input.view.route_path
+        ));
         ready(Ok(()))
     }
 
     fn token_exchange_challenge(
         &self,
-        _server: &MCPServer,
-        _root_path: &str,
+        server: &MCPServer,
+        root_path: &str,
     ) -> impl Future<Output = McpHttpError> + Send {
-        self.record("token_exchange_challenge".to_owned());
-        ready(McpHttpError {
-            status: 401,
-            detail: JsonValue::String("Unauthorized".to_owned()),
-            headers: Vec::new(),
-        })
+        let challenge = raise_token_exchange_challenge(server, root_path, "", None);
+        ready(McpHttpError::from(challenge))
     }
 
     fn allowed_servers(
@@ -380,6 +379,7 @@ impl TransportPorts for TestPorts {
             base_url: BASE_URL.to_owned(),
             route_path: parts.uri.path().to_owned(),
             root_path: String::new(),
+            effective_root_path: String::new(),
         }
     }
 

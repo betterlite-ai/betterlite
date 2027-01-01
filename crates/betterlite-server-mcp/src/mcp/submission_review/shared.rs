@@ -122,7 +122,7 @@ pub(super) async fn redacted_row(
 ) -> Result<McpServerTable, ReviewError> {
     let registry = state.registry.read().await;
     let public_ids = registry.public_mcp_servers();
-    let redacted = redact_mcp_credentials(server, &registry, public_ids);
+    let redacted = redact_mcp_credentials(server, &registry, &public_ids);
     drop(registry);
     redacted.map_err(ReviewError::Redaction)
 }

@@ -91,9 +91,9 @@ pub struct ToolsetState {
 // The report and terminate ports the two session routes read; B9950 builds this over its registry
 #[derive(Clone)]
 pub struct SessionState {
-    pub(crate) report: Arc<dyn ports::SessionReport>,
-    pub(crate) terminate: Arc<dyn ports::SessionTermination>,
-    pub(crate) span: SpanEffects,
+    pub report: Arc<dyn ports::SessionReport>,
+    pub terminate: Arc<dyn ports::SessionTermination>,
+    pub span: SpanEffects,
 }
 
 // B865's wrapper around one handler: the injected span hooks and the request's parent span, no alert, no key eviction

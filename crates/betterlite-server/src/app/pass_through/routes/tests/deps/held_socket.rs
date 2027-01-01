@@ -105,7 +105,7 @@ async fn relay_http(
 ) -> ReservationHandle {
     let text =
         format!(r#"{{"path":"/paid","target":"http://{provider}/data","cost_per_request":1}}"#);
-    install(server, &text);
+    install(server, &text).await;
     let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
     let app = reserved(mount(Router::new(), server), &handle, releases);
     let request = Request::post("/paid")

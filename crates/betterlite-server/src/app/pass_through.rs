@@ -13,8 +13,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
 use axum::handler::Handler as _;
-use axum::http::StatusCode;
 use axum::http::header::{ALLOW, HeaderValue};
+use axum::http::uri::PathAndQuery;
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use futures_util::future::{Either, select};
 use tokio::sync::Notify;
@@ -42,6 +43,16 @@ pub(crate) const PATHS: [&str; 3] = [
     "/config/pass_through_endpoint",
     "/config/pass_through_endpoint/{endpoint_id}",
     "/config/pass_through_endpoint/team/{team_id}",
+];
+
+pub(crate) type IntakeMethods = fn(&MatchedPath) -> Option<&'static [&'static str]>;
+
+// route_match refuses another method on these templates and starts the intake deadline ahead of key auth; the family's route ends the intake once the key auth stage hands the request on
+pub(crate) const INTAKE_ROUTES: [IntakeMethods; 4] = [
+    aws_speech::methods,
+    vertex_azure::methods,
+    openai_common::native::intake_methods,
+    openai_common::sockets::relay_methods,
 ];
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
@@ -97,14 +108,13 @@ async fn dispatch_configured(
     table: SharedPassThroughRoutes,
 ) -> Response {
     if read_body {
-        let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
+        match timeout(CONFIGURED_INTAKE, buffer_request(&mut request)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => return *refusal,
+            Err(_elapsed) => return intake_timeout(),
+        }
         if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
             done.notify_one();
-        }
-        match read {
-            Ok(Ok(body)) => *request.body_mut() = Body::from(body),
-            Ok(Err(failure)) => return exception_response(&failure),
-            Err(_elapsed) => return intake_timeout(),
         }
     }
     let (routes, held) = match ps.routes.bound(request.extensions()) {
@@ -114,6 +124,62 @@ async fn dispatch_configured(
     let (handler, parts) = factory_parts(routes);
     let dispatch = ConfiguredDispatch::new(handler, parts, table);
     held.attach(configured_fallback(State(dispatch), request).await)
+}
+
+// Public routes can skip key auth, so intake must still cover the whole upload.
+pub(crate) async fn buffer_request(request: &mut Request) -> Result<(), Box<Response>> {
+    let body = read_request_body(request)
+        .await
+        .map_err(|failure| Box::new(exception_response(&failure)))?;
+    *request.body_mut() = Body::from(body);
+    Ok(())
+}
+
+// uvicorn hands Starlette the decoded path while axum matches the raw one, so an escape of an unreserved character (RFC 3986 section 2.3) is written plain; a reserved one such as / or % stays as sent, and a path with a malformed escape stays whole, so no new escape forms
+#[must_use]
+pub fn decode_unreserved(path: &str) -> String {
+    let mut pieces = path.split('%');
+    let mut plain = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let hex = piece
+            .get(..2)
+            .filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        let (Some(digits), Some(rest)) = (hex, piece.get(2..)) else {
+            return path.to_owned();
+        };
+        let unreserved = u8::from_str_radix(digits, 16)
+            .ok()
+            .filter(|octet| octet.is_ascii_alphanumeric() || b"-._~".contains(octet));
+        if let Some(octet) = unreserved {
+            plain.push(char::from(octet));
+        } else {
+            plain.push('%');
+            plain.push_str(digits);
+        }
+        plain.push_str(rest);
+    }
+    plain
+}
+
+pub(crate) async fn unreserved_path(mut request: Request) -> Request {
+    let path = request.uri().path();
+    if !path.contains('%') {
+        return request;
+    }
+    let mut target = decode_unreserved(path);
+    if let Some(query) = request.uri().query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    let Ok(plain) = PathAndQuery::try_from(target) else {
+        return request;
+    };
+    let mut parts = request.uri().clone().into_parts();
+    parts.path_and_query = Some(plain);
+    if let Ok(uri) = Uri::from_parts(parts) {
+        *request.uri_mut() = uri;
+    }
+    request
 }
 
 fn intake_timeout() -> Response {

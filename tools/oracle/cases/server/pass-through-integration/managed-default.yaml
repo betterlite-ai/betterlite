@@ -1,0 +1,22 @@
+name: pass-through-integration-managed-default
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  OPENAI_API_BASE: "{{upstream}}"
+  OPENAI_API_KEY: oracle-openai-upstream-key
+request:
+  method: GET
+  path: /openai_passthrough/v1/files/bGl0ZWxsbV9wcm94eTpwYXNzdGhyb3VnaDtwcm92aWRlcjpvcGVuYWk7dW5pZmllZF9pZCx1dWlkLWFiYztyYXdfaWQsZmlsZS14eXo
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file-xyz, object: file, filename: input.jsonl}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, api-key, openai-beta]
+  ignore: []

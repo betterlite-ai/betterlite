@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
 use rstest::rstest;
 
@@ -102,10 +102,15 @@ async fn claude_honors_drop_params(#[case] drop: bool) {
     } else {
         let handlers = production_handlers();
         seed_credentials(&handlers);
-        let error = completion(request, &ModelCatalog::default(), &handlers, &client())
-            .await
-            .err()
-            .unwrap();
+        let error = completion(
+            request,
+            CatalogStore::bundled().load(),
+            &handlers,
+            &client(),
+        )
+        .await
+        .err()
+        .unwrap();
         let VertexPartnerCompletionError::Execute(source) = error else {
             panic!("the provider's handler rejects the speed key");
         };

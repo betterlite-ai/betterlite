@@ -18,7 +18,7 @@ use super::{
     ManusFilesConfig, UPLOAD_URL_KEY,
 };
 
-pub fn upload_plan(
+pub async fn upload_plan(
     config: &ManusFilesConfig,
     file: Option<&FileUpload>,
     litellm_params: &FileParams,
@@ -33,8 +33,9 @@ pub fn upload_plan(
         &config.globals,
         &config.secrets,
         &config.environment,
-    )?;
-    let headers = plan_headers(config, litellm_params)?;
+    )
+    .await?;
+    let headers = plan_headers(config, litellm_params).await?;
     Ok(TwoStepFileUploadConfig {
         initial_request: TwoStepFileUploadRequest {
             method: String::from("POST"),
@@ -56,12 +57,12 @@ pub fn upload_plan(
     })
 }
 
-fn plan_headers(
+async fn plan_headers(
     config: &ManusFilesConfig,
     litellm_params: &FileParams,
 ) -> Result<BTreeMap<String, String>, ManusFilesError> {
     let explicit = text(litellm_params, "api_key")?.map(SecretString::from);
-    let key = resolve_api_key(config, explicit.as_ref())?;
+    let key = resolve_api_key(config, explicit.as_ref()).await?;
     Ok(BTreeMap::from([
         (String::from(API_KEY_HEADER), key.expose_secret().to_owned()),
         (

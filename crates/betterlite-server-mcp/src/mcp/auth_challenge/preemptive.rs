@@ -158,7 +158,7 @@ where
         && input.oauth2_headers.is_none()
     {
         return Err(ports
-            .token_exchange_challenge(server, input.view.root_path)
+            .token_exchange_challenge(server, input.view.effective_root_path)
             .await);
     }
     if input.scope.mcp_servers.unwrap_or_default().len() != 1 {
@@ -171,14 +171,7 @@ where
     {
         return Ok(());
     }
-    ports
-        .preflight_token_exchange(
-            server,
-            input.oauth2_headers,
-            input.scope.auth,
-            input.raw_headers,
-        )
-        .await
+    ports.preflight_token_exchange(server, input).await
 }
 
 async fn forwarded_challenge<P>(

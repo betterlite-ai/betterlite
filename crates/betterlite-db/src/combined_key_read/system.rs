@@ -1,13 +1,10 @@
 use std::convert::Infallible;
 
-use crate::auth_reconnect::request::ReconnectRequest;
-use crate::auth_reconnect::stale::StaleReadEngine;
 use crate::database_failures::metrics::{
     DbMetricFuture, DbServiceEvent, DbServiceEventSink, DbServiceFailureEvent,
 };
-use crate::database_refresh::generation::Observation;
 
-use super::ports::{Diagnostic, KeyReadDiagnostics, PlanReconnect, ReconnectFuture};
+use super::ports::{Diagnostic, KeyReadDiagnostics};
 
 mod tests;
 
@@ -59,28 +56,5 @@ impl DbServiceEventSink for TracingDbSink {
             event.error
         );
         Box::pin(async { Ok(()) })
-    }
-}
-
-// no reconnect engine exists, so the cached-plan path retries the same query once and reports that nothing reconnected
-pub struct NoPlanReconnect;
-
-impl PlanReconnect for NoPlanReconnect {
-    type Handle = ();
-
-    fn read_target(&self) -> Observation<()> {
-        Observation {
-            generation: 0,
-            handle: None,
-            connected: false,
-        }
-    }
-
-    fn attempt<'reconnect>(
-        &'reconnect self,
-        _request: &'reconnect ReconnectRequest<'_>,
-        _stale: Option<&'reconnect StaleReadEngine<Self::Handle>>,
-    ) -> ReconnectFuture<'reconnect> {
-        Box::pin(async { Ok(false) })
     }
 }

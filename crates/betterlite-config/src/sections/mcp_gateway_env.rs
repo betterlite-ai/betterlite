@@ -21,6 +21,25 @@ pub struct Raw {
     _servers: BTreeMap<String, Box<Server>>,
     #[serde(default, rename = "litellm_settings")]
     _settings: RawLiteLlm,
+    #[serde(default, rename = "general_settings")]
+    _client_policy: RawClientPolicy,
+}
+
+// The live settings store reads the validated client policy from the original YAML.
+#[derive(Debug, Default, Deserialize)]
+struct RawClientPolicy {
+    #[serde(rename = "mcp_allowed_clients")]
+    _allowed_clients: Option<Vec<RawAllowedClient>>,
+    #[serde(rename = "mcp_client_id_header")]
+    _client_id_header: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawAllowedClient {
+    #[serde(rename = "alias")]
+    _alias: String,
+    #[serde(rename = "value")]
+    _value: String,
 }
 
 // Boot passes the original alias map to the registry so the first alias for a server wins.

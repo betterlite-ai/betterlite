@@ -77,7 +77,7 @@ impl ImageEditProvider for FalEdits<'_> {
         let mask = request.mask.cloned();
         Ok(ImageEditStep::Pending(Box::pin(async move {
             let config = self.config(&edit, images, mask).await?;
-            handled(self.calls, &config, &edit).await
+            handled(self.calls, self.catalog.client, &config, &edit).await
         })))
     }
 }

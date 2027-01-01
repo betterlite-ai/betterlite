@@ -1,0 +1,6 @@
+task: B10659
+deviations:
+  - what: Azure AI embedding grant failures retain upstream status codes and omit provider text. Failures without a status return a generic 401. A failed token provider is logged by its error class only, without its text.
+    why: LiteLLM logs and propagates the token provider exception text, which can include credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L407-L409
+kept_bugs: []

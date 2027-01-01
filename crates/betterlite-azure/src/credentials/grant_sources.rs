@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use secrecy::SecretString;
 
-use crate::azure_client_secret::SecretResolver;
+use crate::azure_client_secret::SecretValues;
 use crate::azure_default_chain::environment::ChainEnvironment;
 use crate::azure_default_chain::error::DefaultChainError;
 use crate::azure_default_chain::grant::{
@@ -23,7 +23,7 @@ pub struct GrantSources<'data, F: Grants> {
     pub environment: &'data ChainEnvironment,
     pub grants: &'data F,
     pub exchange: &'data AzureOidcExchange,
-    pub resolver: &'data dyn SecretResolver,
+    pub resolver: &'data dyn SecretValues,
 }
 
 struct Fetch<T> {

@@ -6,7 +6,6 @@ use std::thread::{self, JoinHandle};
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::controls::multipart::DEFAULT_MAX_RECURSE_DEPTH;
-use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use secrecy::ExposeSecret as _;
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -15,8 +14,6 @@ use super::error::OverlayError;
 
 pub(crate) const ENVIRONMENT_PREFIX: &str = "os.environ/";
 pub const WORKER_LIMIT: usize = 4;
-
-pub type ResolvedConfig = (ConfigMap, OidcTokenCache);
 
 // The off-runtime threads belong to the adapter: a canceled reload leaves its thread here, the semaphore bounds the live ones, and the stored drain lets every shutdown call join them.
 pub struct Workers {
@@ -75,7 +72,6 @@ impl Workers {
     }
 }
 
-// A std thread carries no runtime handle, so a manager transport takes its blocking path; a panic drops the sender, which reads as unavailable. Workers::track holds the live set's guard, so the future holds none across the await.
 pub(super) async fn off_runtime<Work, Output>(
     workers: &Workers,
     work: Work,
@@ -96,33 +92,18 @@ where
     outcome.map_err(|_closed| OverlayError::WorkerUnavailable)
 }
 
-pub(crate) enum ReferenceVisit<'state> {
-    Resolve {
-        lookup: &'state SecretLookup,
-        env: &'state BTreeMap<String, String>,
-    },
+pub(crate) enum ReferenceVisit<'state, 'value> {
+    Resolve(&'state mut Vec<&'value mut JsonValue>),
     Names(&'state mut Vec<String>),
     Substitute {
         answers: &'state BTreeMap<String, JsonValue>,
     },
 }
 
-impl ReferenceVisit<'_> {
-    fn visit_reference(&mut self, value: &mut JsonValue) -> Result<(), OverlayError> {
+impl<'value> ReferenceVisit<'_, 'value> {
+    fn visit_reference(&mut self, value: &'value mut JsonValue) {
         match self {
-            Self::Resolve { lookup, env } => {
-                let Some(text) = value.as_str() else {
-                    return Ok(());
-                };
-                let secret = lookup.get_secret(env, text, None)?;
-                *value = match secret {
-                    Some(SecretValue::Text(resolved)) => {
-                        JsonValue::String(resolved.expose_secret().to_owned())
-                    }
-                    Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
-                    None => JsonValue::Null,
-                };
-            }
+            Self::Resolve(references) => references.push(value),
             Self::Names(names) => {
                 if let Some(stripped) = value
                     .as_str()
@@ -141,45 +122,42 @@ impl ReferenceVisit<'_> {
                 }
             }
         }
-        Ok(())
     }
 }
 
 // _check_for_os_environ_vars: a mapping past the depth limit keeps its references, mappings recurse, mappings inside lists recurse, and other list items stay as written
 pub(crate) fn walk_entries<'value, Values>(
-    visit: &mut ReferenceVisit<'_>,
+    visit: &mut ReferenceVisit<'_, 'value>,
     values: Values,
     depth: usize,
-) -> Result<(), OverlayError>
-where
+) where
     Values: IntoIterator<Item = &'value mut JsonValue>,
 {
     if depth > DEFAULT_MAX_RECURSE_DEPTH {
         tracing::warn!(
             "Maximum recursion depth ({DEFAULT_MAX_RECURSE_DEPTH}) reached while processing config."
         );
-        return Ok(());
+        return;
     }
     for value in values {
         if value
             .as_str()
             .is_some_and(|text| text.starts_with(ENVIRONMENT_PREFIX))
         {
-            visit.visit_reference(value)?;
+            visit.visit_reference(value);
             continue;
         }
         let nested = depth.saturating_add(1);
         match value {
-            JsonValue::Object(fields) => walk_entries(visit, fields.values_mut(), nested)?,
+            JsonValue::Object(fields) => walk_entries(visit, fields.values_mut(), nested),
             JsonValue::Array(items) => {
                 for entry in items.iter_mut().filter_map(JsonValue::as_object_mut) {
-                    walk_entries(visit, entry.values_mut(), nested)?;
+                    walk_entries(visit, entry.values_mut(), nested);
                 }
             }
             JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
         }
     }
-    Ok(())
 }
 
 pub struct Resolver<'resolve> {
@@ -188,7 +166,7 @@ pub struct Resolver<'resolve> {
 }
 
 impl Resolver<'_> {
-    pub fn resolve_entries<'value, Values>(
+    pub async fn resolve_entries<'value, Values>(
         &self,
         values: Values,
         depth: usize,
@@ -196,25 +174,27 @@ impl Resolver<'_> {
     where
         Values: IntoIterator<Item = &'value mut JsonValue>,
     {
-        let mut visit = ReferenceVisit::Resolve {
-            lookup: self.lookup,
-            env: self.env,
-        };
-        walk_entries(&mut visit, values, depth)
+        let mut references = Vec::new();
+        walk_entries(&mut ReferenceVisit::Resolve(&mut references), values, depth);
+        for value in references {
+            let Some(text) = value.as_str() else {
+                continue;
+            };
+            *value = match self.lookup.get_secret(self.env, text, None).await? {
+                Some(SecretValue::Text(resolved)) => {
+                    JsonValue::String(resolved.expose_secret().to_owned())
+                }
+                Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
+                None => JsonValue::Null,
+            };
+        }
+        Ok(())
     }
 }
 
 pub(crate) fn collect_references(config: &mut ConfigMap) -> Vec<String> {
     let mut names = Vec::new();
     let mut visit = ReferenceVisit::Names(&mut names);
-    walk_entries(&mut visit, config.values_mut(), 0).unwrap_or_default();
+    walk_entries(&mut visit, config.values_mut(), 0);
     names
-}
-
-pub(crate) fn restore_oidc_tokens(lookup: &SecretLookup, fetched: OidcTokenCache) {
-    let mut cache = lookup
-        .oidc_cache
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    cache.extend(fetched.into_inner().unwrap_or_else(PoisonError::into_inner));
 }

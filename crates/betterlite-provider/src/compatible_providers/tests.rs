@@ -240,3 +240,35 @@ fn json_parameter_policies_keep_the_parent_list_minus_tool_params() {
     assert!(!supported.contains(&"tools"));
     assert!(!supported.contains(&"reasoning_effort"));
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use crate::prepared::PreparedRequest;
+    let target = bindings::deployment(
+        "",
+        &[],
+        r#"{"model":"gpt-4o","api_base":"https://mock.test/v1","api_key":"fixture-key"}"#,
+    );
+    let request = fixture::chat("gpt-4o");
+    let PreparedRequest::Compatible(binding) = fixture::prepare("empower", target, &request).await
+    else {
+        panic!("expected compatible call")
+    };
+    let PreparedRequest::Chat(sent) = *binding.inner else {
+        panic!("expected chat")
+    };
+    fixture::wire(&sent.http.headers, &sent.http.body);
+    let values: Vec<_> = sent
+        .http
+        .headers
+        .get_all("x-scope")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, ["first", "second"]);
+    assert_eq!(sent.http.headers.get_all("authorization").iter().count(), 1);
+    assert!(sent.http.headers["authorization"].is_sensitive());
+    assert_eq!(sent.http.headers["authorization"], "Bearer caller");
+}

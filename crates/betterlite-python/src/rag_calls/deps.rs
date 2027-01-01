@@ -2,6 +2,7 @@ use super::convert::SessionWire;
 use super::embedder::WheelEmbedder;
 use super::error::BuildFailure;
 use crate::completion::setup::runtime_config;
+use crate::user_secret_manager::session_lookup;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::credentials::CredentialValues;
 use betterlite_config::loader::startup::process_environment;
@@ -26,7 +27,6 @@ use betterlite_rag::rag_store_ports::openai::{OpenAiFilePort, OpenAiStorePort, O
 use betterlite_rag::rag_store_ports::vertex_http::VertexRagHttp;
 use betterlite_rag::rag_store_ports::vertex_token::VertexTokenSource;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
 use betterlite_vertex::credential_sources::sdk::{
     CredentialClock, GoogleAuth, HttpPolicy, SystemClock as VertexClock, TokenSource,
@@ -65,7 +65,7 @@ pub(crate) fn resolve_environment(
     let chain = AwsCredentialChain::from_environment(
         environment.clone(),
         &client,
-        Arc::new(SecretLookup::environment_only()),
+        Arc::new(session_lookup()),
     )?;
     let vertex = vertex_credential_sources::Raw::default()
         .convert(environment)

@@ -14,7 +14,7 @@ use betterlite_http::tls::websocket_client_config;
 use opentelemetry_http::HttpClient;
 
 use self::shared::SharedOtel;
-use super::{CatalogError, CatalogInputs};
+use super::{CatalogError, CatalogInputs, CatalogSources};
 use crate::callback_logger::CallbackLogger;
 use crate::otel::config::{OtlpHttpTls, Settings, Signal, resolve_otlp_http_tls};
 use crate::otel::legacy_policy::config::{Exporter, OpenTelemetryConfig, Signals};
@@ -24,17 +24,20 @@ use crate::otel::logger_runtime::types::{ConstructorSettings, InjectedProviders}
 use crate::otel::plumbing::exporters::HttpClients;
 
 // LiteLLM's otel arm: the V2 logger when the switch is on, the legacy OpenTelemetry otherwise
-pub fn build(
-    inputs: &CatalogInputs,
+pub fn build<'inputs, Sources>(
+    sources: Sources,
     runtime: Option<&LoggerRuntime>,
     shared: &SharedOtel,
     in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
-) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    if maybe::v2_enabled(inputs)? {
-        return build_v2(inputs, runtime, in_memory);
+) -> Result<Arc<dyn CallbackLogger>, CatalogError>
+where
+    CatalogSources<&'inputs CatalogInputs>: From<Sources>,
+{
+    let context = CatalogSources::<&'inputs CatalogInputs>::from(sources);
+    if maybe::v2_enabled(context.inputs)? {
+        return build_v2(context.inputs, runtime, in_memory);
     }
-    let config = legacy_config(inputs, shared);
-    legacy::plain(legacy::prepare(inputs, shared, config, None)?)
+    legacy::build(context, shared)
 }
 
 // LiteLLM returns any OpenTelemetryV2 already in memory, then builds one from callback_settings.otel

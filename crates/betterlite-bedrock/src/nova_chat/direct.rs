@@ -76,21 +76,23 @@ pub struct NovaEndpoint {
     pub api_key: Option<SecretString>,
 }
 
-pub fn resolve_endpoint(
+pub async fn resolve_endpoint(
     request: &NovaEndpointRequest<'_>,
     environment: &BTreeMap<String, String>,
     secrets: &SecretLookup,
 ) -> Result<NovaEndpoint, NovaChatError> {
     let api_base = match non_empty_text(request.api_base) {
         Some(base) => base,
-        None => environment_text(secrets, environment, API_BASE_VARIABLE)?
+        None => environment_text(secrets, environment, API_BASE_VARIABLE)
+            .await?
             .unwrap_or_else(|| DEFAULT_API_BASE.to_owned()),
     };
     // The `or` chain reads the environment only when an explicit and a global key are both absent.
     let mut api_key =
         non_empty_secret(request.api_key).or_else(|| non_empty_secret(request.global_api_key));
     if api_key.is_none() {
-        api_key = environment_text(secrets, environment, API_KEY_VARIABLE)?
+        api_key = environment_text(secrets, environment, API_KEY_VARIABLE)
+            .await?
             .map(SecretString::from)
             .or_else(|| non_empty_secret(request.litellm_api_key));
     }
@@ -98,12 +100,12 @@ pub fn resolve_endpoint(
 }
 
 // An empty environment value is falsy in Python, so it falls through like an unset one.
-fn environment_text(
+async fn environment_text(
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
     name: &str,
 ) -> Result<Option<String>, NovaChatError> {
-    match secrets.get_secret_str(environment, name, None)? {
+    match secrets.get_secret_str(environment, name, None).await? {
         Some(secret) if !secret.expose_secret().is_empty() => {
             Ok(Some(secret.expose_secret().to_owned()))
         }

@@ -35,7 +35,6 @@ pub struct CaptureRateHandle {
     pub credentials: Arc<dyn CaptureKey>,
 }
 
-// The synchronous billing port needs the key after the blocking lookup has finished.
 #[async_trait]
 pub trait CaptureKey: Send + Sync {
     async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError>;
@@ -50,8 +49,9 @@ impl CaptureKey for LiveSecrets {
 
 struct ResolvedKey(Option<SecretString>);
 
+#[async_trait]
 impl BillingCredentials for ResolvedKey {
-    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
         Ok(self.0.clone())
     }
 }

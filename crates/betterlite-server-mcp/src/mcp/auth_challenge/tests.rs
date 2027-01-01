@@ -14,8 +14,8 @@ use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::Barrier;
 
-use super::probe::ProbeAnswer;
 use super::{ChallengePorts, RequestScope, RequestView};
+use super::{preemptive::PreemptiveInput, probe::ProbeAnswer};
 use crate::mcp::transport_checks::McpHttpError;
 
 pub(super) struct FakePorts {
@@ -123,20 +123,19 @@ impl ChallengePorts for FakePorts {
     fn preflight_token_exchange(
         &self,
         server: &MCPServer,
-        oauth2_headers: Option<&BTreeMap<String, SecretString>>,
-        auth: Option<&UserAPIKeyAuth>,
-        raw_headers: Option<&HeaderMap>,
+        input: &PreemptiveInput<'_>,
     ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
-        if let Some(headers) = oauth2_headers {
+        assert_eq!(input.view.effective_root_path, "/request-root");
+        if let Some(headers) = input.oauth2_headers {
             assert_eq!(
                 headers["Authorization"].expose_secret(),
                 "Bearer test-token"
             );
         }
-        if let Some(key) = auth {
+        if let Some(key) = input.scope.auth {
             assert_eq!(key_identity(key).user_id, Some("test-user"));
         }
-        if let Some(raw) = raw_headers {
+        if let Some(raw) = input.raw_headers {
             assert_eq!(raw["x-test-raw"], "test-raw");
         }
         ready(self.record("preflight", &server.fields.server_id))
@@ -147,7 +146,7 @@ impl ChallengePorts for FakePorts {
         server: &MCPServer,
         root_path: &str,
     ) -> impl Future<Output = McpHttpError> + Send {
-        assert_eq!(root_path, "/test-root");
+        assert_eq!(root_path, "/request-root");
         self.record("exchange", &server.fields.server_id).unwrap();
         ready(port_error())
     }
@@ -243,6 +242,7 @@ pub(super) fn view(headers: &HeaderMap) -> RequestView<'_> {
         base_url: "https://test-gateway.test",
         route_path: "/mcp/test-one",
         root_path: "/test-root",
+        effective_root_path: "/request-root",
         headers,
     }
 }

@@ -73,12 +73,13 @@ fn pass_route_written_through_one_clone_is_seen_through_another() {
     assert_eq!(routes.registry.registrations.len(), 1);
 }
 
-#[test]
-fn pass_vertex_default_config_written_through_one_clone_is_seen_through_another() {
+#[tokio::test]
+async fn pass_vertex_default_config_written_through_one_clone_is_seen_through_another() {
     let state = pass_through_state();
     let writer = Arc::clone(&state.credentials);
     let reader = Arc::clone(&state.credentials);
     let record = vertex_config_from(None, &BTreeMap::new(), &SecretLookup::environment_only())
+        .await
         .expect("the default vertex record builds");
     writer
         .write()

@@ -69,6 +69,7 @@ impl ProxyConfigSearchTools {
             .map_err(ConfigToolsError::Config)?;
         let environment = self.environment.lock().await.clone();
         let parsed = parse_search_tools(&config.values, &self.secrets, &environment)
+            .await
             .map_err(ConfigToolsError::Parse)?;
         parsed
             .unwrap_or_default()

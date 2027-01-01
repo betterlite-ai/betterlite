@@ -3,6 +3,7 @@ use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
 use betterlite_auth::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
@@ -14,14 +15,17 @@ use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
 use betterlite_server_passthrough::langfuse_passthrough::{LoggingSettingsPort as _, SecretPort};
 use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::runtime::Builder;
 use tracing::subscriber::with_default;
 
 use super::super::super::adapters::{CallbackError, CallbackVarsAdapter, LoggingSettings};
@@ -38,8 +42,9 @@ fn auth(data: &str) -> UserAPIKeyAuth {
 
 struct FakeLogging(Option<CallbackSettings>);
 
+#[async_trait]
 impl LoggingSettings for FakeLogging {
-    fn settings(
+    async fn settings(
         &self,
         principal: &PrincipalFacts,
     ) -> Result<Option<CallbackSettings>, CallbackError> {
@@ -70,14 +75,21 @@ fn configured() -> CallbackSettings {
     ("langfuse_host".to_owned(), "https://team.example".to_owned()),
     ("langfuse_secret_key".to_owned(), "sk-team".to_owned()),
 ])))]
-fn callback_vars_follow_the_authenticated_key(
+#[tokio::test]
+async fn callback_vars_follow_the_authenticated_key(
     #[case] settings: Option<CallbackSettings>,
     #[case] expected: Option<HashMap<String, String>>,
 ) {
     let adapter = CallbackVarsAdapter {
         source: FakeLogging(settings),
     };
-    assert_eq!(adapter.callback_vars(&auth(TEAM_KEY)), expected);
+    let found = adapter.callback_vars(&auth(TEAM_KEY)).await;
+    let values = found.map(|vars| {
+        vars.into_iter()
+            .map(|(key, value)| (key, value.expose_secret().to_owned()))
+            .collect::<HashMap<_, _>>()
+    });
+    assert_eq!(values, expected);
 }
 
 const TEAMS: &str = "
@@ -114,21 +126,25 @@ litellm_settings:
     r#"{"team_id":"blue","budget_reset_at":"2026-01-02T03:04:05"}"#,
     Some("pk-blue")
 )]
-fn callback_source_precedence(#[case] data: &str, #[case] expected: Option<&str>) {
+#[tokio::test]
+async fn callback_source_precedence(#[case] data: &str, #[case] expected: Option<&str>) {
     let env = BTreeMap::from([("BLUE_KEY".to_owned(), "pk-blue".to_owned())]);
     let mut secrets = secret_adapter();
     secrets.environment = Arc::new(env);
     let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secrets));
-    let vars = adapter.callback_vars(&auth(data));
+    let vars = adapter.callback_vars(&auth(data)).await;
 
+    assert_eq!(vars.as_ref().map(IndexMap::len), expected.map(|_| 1_usize));
     assert_eq!(
-        vars,
-        expected.map(|value| HashMap::from([("langfuse_public_key".to_owned(), value.to_owned())]))
+        vars.as_ref()
+            .and_then(|values| values.get("langfuse_public_key"))
+            .map(SecretString::expose_secret),
+        expected
     );
 }
 
-#[test]
-fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
+#[tokio::test]
+async fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
     let config = loaded("general_settings: {master_key: sk-langfuse-master}");
     let cipher = DbCipher {
         settings: config.general_settings.cipher.clone(),
@@ -149,7 +165,7 @@ fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
     let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secret_adapter()));
 
     assert_eq!(
-        adapter.callback_vars(&key).unwrap()["langfuse_secret_key"],
+        adapter.callback_vars(&key).await.unwrap()["langfuse_secret_key"].expose_secret(),
         "sk-stored"
     );
 }
@@ -171,8 +187,8 @@ impl AuthServiceSink for Events {
     }
 }
 
-#[test]
-fn opaque_span_does_not_hide_team_metadata() {
+#[tokio::test]
+async fn opaque_span_does_not_hide_team_metadata() {
     let fields = r#"{"team_metadata":{"callback_settings":{"callback_vars":{"langfuse_secret_key":"sk-blue"}}}}"#;
     let input = AssembleInput {
         user: None,
@@ -186,7 +202,7 @@ fn opaque_span_does_not_hide_team_metadata() {
     let key = assemble(input, &Events, &Events).unwrap();
     let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secret_adapter()));
     assert_eq!(
-        adapter.callback_vars(&key).unwrap()["langfuse_secret_key"],
+        adapter.callback_vars(&key).await.unwrap()["langfuse_secret_key"].expose_secret(),
         "sk-blue"
     );
 }
@@ -202,7 +218,8 @@ fn opaque_span_does_not_hide_team_metadata() {
 #[case::leading_digit("1BLUE_KEY", None, 0)]
 #[case::path("oidc/circleci/project", None, 0)]
 #[case::empty("", None, 0)]
-fn team_secret_uses_the_configured_manager(
+#[tokio::test]
+async fn team_secret_uses_the_configured_manager(
     #[case] value: &str,
     #[case] environment: Option<&str>,
     #[case] reads: usize,
@@ -221,19 +238,24 @@ fn team_secret_uses_the_configured_manager(
     let vault = Arc::new(TeamVault::default());
     install_manager(&secrets.secrets, Arc::<TeamVault>::clone(&vault));
     let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secrets));
-    let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
+    let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
     assert_eq!(vault.0.load(Ordering::SeqCst), reads);
     let expected = if reads == 0 { value } else { "pk-blue" };
-    assert_eq!(vars["langfuse_secret_key"], expected);
+    assert_eq!(vars["langfuse_secret_key"].expose_secret(), expected);
 }
 
 #[derive(Default)]
 struct TeamVault(AtomicUsize);
 
-impl SyncSecretReader for TeamVault {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        matches!(secret_name, "BLUE_KEY" | "_blue2").then(|| SecretString::from("pk-blue"))
+impl ManagerSecretReader for TeamVault {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            matches!(secret_name, "BLUE_KEY" | "_blue2").then(|| SecretString::from("pk-blue"))
+        })
     }
 }
 
@@ -255,12 +277,16 @@ fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(Arc::new(log.reopen().unwrap()))
         .finish();
-    with_default(subscriber, || {
-        let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
-        assert_eq!(vars["langfuse_public_key"], "pk-blue");
-        assert_eq!(vars["langfuse_secret_key"], literal);
-        assert_eq!(secrets.get_secret("PROBE").unwrap(), None);
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let probe = with_default(subscriber, || {
+        let vars = runtime
+            .block_on(adapter.callback_vars(&auth(TEAM_KEY)))
+            .unwrap();
+        assert_eq!(vars["langfuse_public_key"].expose_secret(), "pk-blue");
+        assert_eq!(vars["langfuse_secret_key"].expose_secret(), literal);
+        runtime.block_on(secrets.get_secret("PROBE")).unwrap()
     });
+    assert!(probe.is_none());
     let records = fs::read_to_string(log.path()).unwrap();
     assert!(records.contains("key=PROBE"));
     assert!(records.contains("Hashicorp Secret Manager for PROBE"));
@@ -282,8 +308,9 @@ struct FailedLookup {
     wrong_name: AtomicBool,
 }
 
+#[async_trait]
 impl SecretPort for FailedLookup {
-    fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
         self.wrong_name
             .fetch_or(name != "BLUE_KEY", Ordering::SeqCst);
         Err(SecretLookupError::EnvironmentVariableMissing {
@@ -292,15 +319,13 @@ impl SecretPort for FailedLookup {
     }
 }
 
-#[test]
-fn failed_team_secret_cannot_be_forwarded_as_a_literal() {
+#[tokio::test]
+async fn failed_team_secret_cannot_be_forwarded_as_a_literal() {
     let mut adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secret_adapter()));
     let lookup = Arc::new(FailedLookup::default());
     adapter.source.secrets = Arc::<FailedLookup>::clone(&lookup);
-    let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
+    let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
     assert!(!lookup.wrong_name.load(Ordering::SeqCst));
-    assert_eq!(
-        vars,
-        HashMap::from([("langfuse_host".to_owned(), String::new())])
-    );
+    assert_eq!(vars.len(), 1);
+    assert_eq!(vars["langfuse_host"].expose_secret(), "");
 }

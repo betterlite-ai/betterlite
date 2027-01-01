@@ -1,0 +1,81 @@
+name: ui-chat-app-responses-chat-with-mcp-app
+config: |-
+  model_list:
+    - model_name: chat-gpt
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: sk-mcp-master
+  router_settings:
+    num_retries: 0
+  mcp_servers:
+    test_srv:
+      server_id: test_srv
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/test_srv"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {PROXY_BASE_URL: "https://gateway.example"}
+request:
+  method: POST
+  path: /responses
+  headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+  body:
+    model: chat-gpt
+    input:
+      - {role: user, content: Name a prime number., type: message}
+    stream: true
+    tools:
+      - {type: mcp, server_url: "https://gateway.example/mcp/test_srv", server_label: test_srv}
+# Startup learns tool ownership. The Responses turn lists the selected server again.
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: test_srv, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &listing
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: lookup
+            description: Test tool
+            inputSchema: {type: object}
+  - *initialize
+  - *initialized
+  - *listing
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_turn_one","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o","output":[],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto"}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_turn_one","status":"in_progress","role":"assistant","content":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_turn_one","output_index":0,"content_index":0,"delta":"Sev"}'
+      - '{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_turn_one","output_index":0,"content_index":0,"delta":"en."}'
+      # These counts yield the same cost in LiteLLM float arithmetic and betterlite decimal arithmetic.
+      - '{"type":"response.completed","sequence_number":4,"response":{"id":"resp_turn_one","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_turn_one","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Seven.","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":32,"output_tokens":2,"total_tokens":34}}}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: The MCP SDKs send different initialize clientInfo.}
+    - {pointer: /upstream/2/body/params, why: rmcp adds progress metadata on the first tools/list page.}
+    - {pointer: /upstream/3/body, why: The MCP SDKs send different initialize clientInfo.}
+    - {pointer: /upstream/5/body/params, why: rmcp adds progress metadata on the first tools/list page.}
+    - {pointer: /0/response/id, why: Response ID encryption uses a fresh nonce.}
+    - {pointer: /2/item_id, why: Discovery uses a random item ID.}
+    - {pointer: /3/item_id, why: Discovery uses a random item ID.}
+    - {pointer: /4/item/id, why: Discovery uses a random item ID.}
+    - {pointer: /5/item_id, why: Item ID encryption uses a fresh nonce.}
+    - {pointer: /6/item_id, why: Item ID encryption uses a fresh nonce.}
+    - {pointer: /7/response/id, why: Response ID encryption uses a fresh nonce.}

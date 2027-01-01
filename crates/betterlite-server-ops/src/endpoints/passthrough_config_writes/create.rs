@@ -54,7 +54,7 @@ where
         is_from_config: EndpointFlag(false),
         methods: None,
     });
-    let headers = resolve_headers(&state, &created)?;
+    let headers = resolve_headers(&state, &created).await?;
     let entry = stored_value(&created)?;
     entries.push(entry);
     state

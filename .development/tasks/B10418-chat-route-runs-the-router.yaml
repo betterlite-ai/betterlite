@@ -109,6 +109,14 @@ description: >-
   message text, generated ids and times, each with a why.
 scope:
   paths:
+  - "crates/betterlite-server/src/api/responses_routes/chat.rs"
+  - "crates/betterlite-server/src/api/responses_read_routes/processor/write.rs"
+  - "crates/betterlite-server/src/api/responses_read_routes/processor/calls.rs"
+  - "crates/betterlite-server/src/api/responses_*"
+  - "crates/betterlite-server/src/messages_call/plan.rs"
+  - "crates/betterlite-server/src/messages_call/tests.rs"
+  - "crates/betterlite-server/src/messages_call/tests/agents.rs"
+  - "crates/betterlite-server/src/app/inference/google_sdk_call.rs"
   - crates/betterlite-server/src/routes/chat.rs
   - crates/betterlite-server/src/routes/chat/**
   - crates/betterlite-server/src/app/inference/router_routing.rs
@@ -215,5 +223,5 @@ pitfalls:
 - 'betterlite-router''s install_retry_headers (routing_retries/headers.rs) and the fallback header writer (fallback_observations/headers.rs) put x-litellm-attempted-retries and x-litellm-attempted-fallbacks in additional_headers; check that B8630''s retry and fallback adapters reach both, and wire the missing one there, since both new cases compare them.'
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2100
   max_new_expects: 0

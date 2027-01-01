@@ -41,7 +41,7 @@ struct OwnedSettings {
     encryption_key_id: Option<String>,
 }
 
-pub fn build_create_request(
+pub async fn build_create_request(
     input: &CreateBatchInput<'_>,
 ) -> Result<BedrockCreateRequest, BatchCreateError> {
     let file_id = input
@@ -64,7 +64,7 @@ pub fn build_create_request(
             .take(JOB_ID_LENGTH)
             .collect::<String>()
     );
-    let owned = owner_and_encryption_key(input)?;
+    let owned = owner_and_encryption_key(input).await?;
     let tags = tag_source(input)?
         .map(|raw| validate_bedrock_tags(&raw))
         .transpose()?;
@@ -159,7 +159,7 @@ fn tag_source(input: &CreateBatchInput<'_>) -> Result<Option<Json>, BatchCreateE
         .filter(|value| !matches!(value, Json::Null)))
 }
 
-fn owner_and_encryption_key(
+async fn owner_and_encryption_key(
     input: &CreateBatchInput<'_>,
 ) -> Result<OwnedSettings, BatchCreateError> {
     let names = [OWNER_PARAM, ENCRYPTION_KEY_PARAM];
@@ -172,9 +172,11 @@ fn owner_and_encryption_key(
         environment: input.environment,
     };
     Ok(OwnedSettings {
-        owner: resolve_s3_setting(S3Setting::BucketOwner, &sources)?
+        owner: resolve_s3_setting(S3Setting::BucketOwner, &sources)
+            .await?
             .map(|value| value.expose_secret().to_owned()),
-        encryption_key_id: resolve_s3_setting(S3Setting::EncryptionKeyId, &sources)?
+        encryption_key_id: resolve_s3_setting(S3Setting::EncryptionKeyId, &sources)
+            .await?
             .map(|value| value.expose_secret().to_owned()),
     })
 }

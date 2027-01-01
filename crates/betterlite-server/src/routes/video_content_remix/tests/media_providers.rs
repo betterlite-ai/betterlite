@@ -15,7 +15,7 @@ async fn missing_credentials() {
         panic!("expected hosted")
     };
     let params = Params::new();
-    let creators = Creators::for_call(host, 0, &params);
+    let creators = Creators::for_call(*host, 0, &params);
     assert!(matches!(
         creators.fal.get_complete_url("demo", None, &params),
         Err(Failure::Queue(AuthorizationError::Fal(_)))
@@ -54,7 +54,7 @@ async fn queued_job(
         panic!("expected hosted")
     };
     let params = Params::from([("api_key".to_owned(), Json::Text("private".to_owned()))]);
-    let creators = Creators::for_call(host, 123, &params);
+    let creators = Creators::for_call(*host, 123, &params);
     let (provider, _source) = creators.video_config(&tag).unwrap();
     assert!(!provider.use_multipart_form_data());
     let model = "fal-ai/demo";
@@ -406,7 +406,7 @@ async fn content_error_headers(
     let Creator::Hosted(host) = hosted(&configured("cinema")) else {
         panic!("expected hosted")
     };
-    let creators = Creators::for_call(host, 0, &Params::new());
+    let creators = Creators::for_call(*host, 0, &Params::new());
     let (provider, _source) = creators.video_config(&tag).unwrap();
     let origin = artifact.then(|| {
         let denied = reply("403 Forbidden", &[("x-request-id", "original")], "denied");
@@ -856,7 +856,7 @@ async fn missing_content_url() {
     let Creator::Hosted(host) = hosted(&configured("cinema")) else {
         panic!("expected hosted")
     };
-    let creators = Creators::for_call(host, 0, &Params::new());
+    let creators = Creators::for_call(*host, 0, &Params::new());
     let raw = UpstreamResponse {
         status: 200,
         headers: HeaderMap::new(),

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::http::StatusCode;
 use betterlite_core::api::request_body::JsonObject;
 use betterlite_transcribe::policy::admin_gate::transcribe_admin_only_refusal;
@@ -13,6 +15,7 @@ use serde::Serialize;
 use crate::passthrough_common_routes::helpers::{RouteResult, detail_response};
 use crate::passthrough_openai_routes::helpers::internal_error;
 use crate::passthrough_speech_routes::SpeechRouteDeps;
+use crate::passthrough_speech_routes::ports::TRANSCRIBE_MEDIA_BUCKETS;
 
 use super::{TranscribeCall, refusal_response};
 
@@ -60,7 +63,11 @@ fn owned_start(
     deps: &SpeechRouteDeps,
 ) -> RouteResult<PolicyBody> {
     let principal = Some(call.caller.principal);
-    let buckets = transcribe_media_buckets(&serialized(&deps.general_settings)?);
+    let stored = BTreeMap::from([(
+        TRANSCRIBE_MEDIA_BUCKETS,
+        deps.settings.transcribe_media_buckets(),
+    )]);
+    let buckets = transcribe_media_buckets(&serialized(&stored)?);
     if let Some(refusal) = transcribe_storage_refusal(data_text, buckets.as_ref(), principal) {
         return Err(Box::new(refusal_response(&refusal)));
     }

@@ -17,7 +17,8 @@ use super::{adapters, config_for, embedding_router, executor_for, post, state_fo
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::cache_settings_update::manager::CacheParams;
 use crate::proxy_router::tests::router_over;
-use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, json};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, json};
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 use crate::state::ServerState;
 
 const HUB: &str = "huggingface/org/embed";
@@ -182,7 +183,7 @@ async fn cached_gateway(
     address: SocketAddr,
     defaults: &str,
 ) -> (Router, Arc<ServerState>) {
-    let (app, state, _hooks) = hooked_app(model, address, defaults).await;
+    let (app, state, _hooks) = routed_app(model, address, defaults).await;
     open_cache(&state);
     (app, state)
 }

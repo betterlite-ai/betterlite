@@ -11,9 +11,9 @@ workspace = true
 [package.metadata]
 cargo-fuzz = true
 
-# cargo-shear scans only this package, while prompt_tools compiles decode.rs and corpus.rs from ../src by path.
+# cargo-shear scans only this package, while prompt_tools and completion_header_order compile modules from ../src by path.
 [package.metadata.cargo-shear]
-ignored = ["betterlite-models", "betterlite-prompts", "betterlite-server-base", "serde", "thiserror"]
+ignored = ["betterlite-models", "betterlite-prompts", "betterlite-server-base", "indexmap", "serde", "serde_with", "thiserror"]
 
 [dependencies]
 betterlite-auth = { path = "../../betterlite-auth" }
@@ -27,11 +27,15 @@ betterlite-server = { path = "..", features = ["testing"] }
 betterlite-server-base = { path = "../../betterlite-server-base" }
 betterlite-server-management = { path = "../../betterlite-server-management" }
 betterlite-server-ops = { path = "../../betterlite-server-ops" }
+betterlite-server-passthrough = { path = "../../betterlite-server-passthrough", features = ["testing"] }
 betterlite-server-spend = { path = "../../betterlite-server-spend" }
 form_urlencoded = "1.2.2"
+indexmap = { version = "2.14.2", features = ["serde"] }
 libfuzzer-sys = "0.4.9"
+percent-encoding.workspace = true
 serde.workspace = true
 serde_json = "1.0.154"
+serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
 thiserror.workspace = true
 uuid.workspace = true
 
@@ -423,6 +427,34 @@ bench = false
 [[bin]]
 name = "vertex_account"
 path = "fuzz_targets/vertex_account.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unreserved_path"
+path = "fuzz_targets/unreserved_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vector_file_error"
+path = "fuzz_targets/vector_file_error.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_speech_clean_path"
+path = "fuzz_targets/azure_speech_clean_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "completion_header_order"
+path = "fuzz_targets/completion_header_order.rs"
 test = false
 doc = false
 bench = false

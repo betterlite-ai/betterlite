@@ -20,7 +20,7 @@ async fn update_merges_only_the_sent_fields_over_the_stored_entry() {
     );
     let store = Arc::new(support::FakeStore::holding(support::entries(&[entry])));
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one")]);
+    support::seed(&routes, &[("ep1", "/one")]).await;
     let request = support::post(UPDATE, BODY, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -171,7 +171,7 @@ async fn update_keeps_the_store_and_the_old_route_when_the_store_refuses() {
     fake.write_fails = true;
     let store = Arc::new(fake);
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one")]);
+    support::seed(&routes, &[("ep1", "/one")]).await;
     let request = support::post(UPDATE, BODY, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
@@ -189,7 +189,7 @@ async fn update_keeps_the_store_and_the_old_route_when_a_header_cannot_resolve()
     );
     let store = Arc::new(support::FakeStore::holding(support::entries(&[entry])));
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one")]);
+    support::seed(&routes, &[("ep1", "/one")]).await;
     let request = support::post(UPDATE, BODY, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -202,7 +202,7 @@ async fn update_reinstalls_the_route_and_drops_the_old_one() {
     let entry = support::stored_with("ep1", "/one", r#", "auth": true"#);
     let store = Arc::new(support::FakeStore::holding(support::entries(&[entry])));
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one")]);
+    support::seed(&routes, &[("ep1", "/one")]).await;
     let request = support::post(UPDATE, BODY, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -226,7 +226,7 @@ async fn update_installs_a_subpath_route_when_the_entry_asks_for_it() {
     let entry = support::stored_with("ep1", "/one", r#", "include_subpath": true"#);
     let store = Arc::new(support::FakeStore::holding(support::entries(&[entry])));
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one")]);
+    support::seed(&routes, &[("ep1", "/one")]).await;
     let request = support::post(UPDATE, BODY, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -243,7 +243,7 @@ async fn update_installs_the_route_under_the_id_the_body_sends() {
         support::stored("ep1", "/one"),
     ])));
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one")]);
+    support::seed(&routes, &[("ep1", "/one")]).await;
     let body = r#"{"id": "renamed", "path": "/two", "target": "https://new.example.com"}"#;
     let request = support::post(UPDATE, body, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;

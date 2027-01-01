@@ -63,6 +63,10 @@ pub(super) async fn logged_failure(
     message: String,
     redactor: &Redactor,
 ) -> StreamFailure {
+    let held = log.attempts.state.lock().await.failure.take();
+    if let Some(failure) = held {
+        return failure;
+    }
     log_failure(log, state, &message, redactor).await;
     StreamFailure {
         message,

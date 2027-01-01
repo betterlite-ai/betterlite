@@ -4,16 +4,14 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
-use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
+use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_team_lookup::ports::GatewayTeamCache;
-use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
 
-use crate::state::central_auth_checks::build::stores::permission_store;
-use crate::state::central_auth_checks::build::{GatewayCache, tracker};
+use crate::state::central_auth_checks::build::{GatewayCache, serving_team_database};
 use crate::state::end_user_identity::ResolverSettings;
 use crate::state::shared::{Shared, shared_stores};
 
@@ -41,18 +39,9 @@ pub(crate) fn team_lookup(
         access_group_ttl: config.sections.auth_invalidation.access_group_ttl,
     });
     let routed = shared_stores(shared);
-    let database = routed.as_ref().map(|stores| TeamDatabase {
-        store: Arc::new(DatabaseTeamStore {
-            reader: stores.reader.as_ref().clone(),
-            writer: stores.writer.as_ref().clone(),
-            availability: Arc::clone(&stores.availability),
-            default_deadline_seconds: settings.deadline_seconds,
-            tracker: Arc::new(tracker()),
-            tasks: tasks.clone(),
-        }),
-        permission_reader: Arc::new(permission_store(stores, settings, tasks, false)),
-        permission_writer: Arc::new(permission_store(stores, settings, tasks, true)),
-    });
+    let database = routed
+        .as_ref()
+        .map(|stores| serving_team_database(settings, stores, tasks));
     TeamLookup {
         cache: Arc::new(GatewayTeamCache {
             cache: Arc::clone(&shared.auth_cache),

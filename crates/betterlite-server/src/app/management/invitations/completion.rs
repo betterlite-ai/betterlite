@@ -77,7 +77,9 @@ impl ScheduledChat {
         deployment: &ChatDeployment,
         mocks: &MockSettings,
     ) -> Shape {
-        match chat_endpoint(deployment) {
+        let model_cost = &self.state.executor.model_cost;
+        let sets = model_cost.model_sets(&model_cost.load());
+        match chat_endpoint(deployment, &sets.openai_text_completion) {
             ChatEndpoint::Text { convert: false } => return Shape::Text,
             ChatEndpoint::Text { convert: true } => return Shape::Generated,
             ChatEndpoint::Chat => allow_catalog_user(request, &deployment.provider, &self.catalog),

@@ -55,6 +55,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
             parts,
             client_model: None,
             cache: None,
+            routed: None,
         }),
     };
     let call = CallContext {

@@ -9,10 +9,15 @@ use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
-use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
+use betterlite_error::dispatch::{
+    RawException, RawExceptionBody, dispatch_answered, is_openai_family,
+};
 use betterlite_http::error::{HttpError, StreamReadError};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::billed_tokens::BilledTokenError;
+use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
@@ -96,12 +101,54 @@ pub fn into_call_error(
     } else {
         (status_of(error), error.to_string())
     };
-    let mut call_error = classify(model, provider, message, status, redactor);
-    call_error.response_headers = provider_headers(error);
+    let response = provider_response(error);
+    // only an openai SDK error holds the answer's body and text; other families raise without them
+    let sdk_response = response.filter(|_| is_openai_family(provider));
+    let answered = sdk_response.map(|answer| answer_body(&answer.body));
+    let (sent, body) = answered.map_or((None, None), |(sent, body)| (Some(sent), body));
+    let raw = RawException {
+        model: model.to_owned(),
+        custom_llm_provider: provider.to_owned(),
+        error_str: message.clone(),
+        status_code: status,
+        status_code_is_synthesized: status.is_none(),
+        message: Some(message),
+        body,
+        exception_type: String::new(),
+    };
+    // exception_type() classifies an openai SDK error on its message, which holds the provider's whole answer
+    let text = sdk_response.map(|answer| decode_replacing_invalid(&answer.body));
+    let class = dispatch_answered(&raw, text.as_deref(), redactor);
+    let mut call_error = CallError::from(class);
+    // exception_type's litellm_response_headers
+    call_error.response_headers =
+        response.map(|answer| Box::new(ResponseHeaders::from(&answer.headers)));
+    call_error.sent_body = sent.map(Box::new);
     call_error
 }
-// exception_type's litellm_response_headers: only a provider answer carries headers, reached directly or through the MCP loop
-fn provider_headers(error: &CompletionCallError) -> Option<Box<ResponseHeaders>> {
+
+// openai's _make_status_error body as sent, and the type, param and code openai.APIError reads off it without its message
+#[must_use]
+pub fn answer_body(bytes: &[u8]) -> (Json, Option<RawExceptionBody>) {
+    let text = decode_replacing_invalid(bytes);
+    let sent = match serde_json::from_str(&text) {
+        Ok(Json::Object(mut fields)) => fields
+            .shift_remove("error")
+            .unwrap_or_else(|| Json::Object(fields)),
+        Ok(other) => other,
+        Err(_) => Json::Text(text.trim().to_owned()),
+    };
+    let encoded = serde_json::to_vec(&sent).ok();
+    let decoded = encoded.and_then(|json| serde_json::from_slice::<RawExceptionBody>(&json).ok());
+    let body = decoded.map(|read| RawExceptionBody {
+        message: None,
+        error: None,
+        ..read
+    });
+    (sent, body)
+}
+// only a provider answer carries a status body and headers, reached directly or through the MCP loop
+fn provider_response(error: &CompletionCallError) -> Option<&UpstreamResponse> {
     let chat = if let CompletionCallError::Dispatch(DispatchError::Chat {
         source: ChatFailure::Route(chat),
     }) = error
@@ -117,7 +164,7 @@ fn provider_headers(error: &CompletionCallError) -> Option<Box<ResponseHeaders>>
     let ChatError::Provider { response } = chat else {
         return None;
     };
-    Some(Box::new(ResponseHeaders::from(&response.headers)))
+    Some(response.as_ref())
 }
 fn dispatch_parts(error: &DispatchError) -> (Option<u16>, String) {
     let status = match error {
@@ -202,23 +249,4 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         | CompletionCallError::Call(_)
         | CompletionCallError::UnexpectedResult { .. } => None,
     }
-}
-fn classify(
-    model: &str,
-    provider: &str,
-    message: String,
-    status: Option<u16>,
-    redactor: &Redactor,
-) -> CallError {
-    let raw = RawException {
-        model: model.to_owned(),
-        custom_llm_provider: provider.to_owned(),
-        error_str: message.clone(),
-        status_code: status,
-        status_code_is_synthesized: status.is_none(),
-        message: Some(message),
-        body: None,
-        exception_type: String::new(),
-    };
-    CallError::from(dispatch(&DispatchInput::Raw(Box::new(raw)), redactor))
 }

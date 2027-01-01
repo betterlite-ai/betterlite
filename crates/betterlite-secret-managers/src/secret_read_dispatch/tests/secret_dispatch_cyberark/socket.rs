@@ -73,14 +73,15 @@ async fn conjur_transport_rejects_an_oversize_reply() {
     ));
 }
 
-#[test]
-fn conjur_transport_reads_blocking() {
-    let (server, recorder) = serve_fixed(200, "blocking-body");
+#[tokio::test]
+async fn conjur_transport_can_drop_the_client_on_the_runtime() {
+    let (server, recorder) = serve_fixed(200, "reply");
     let transport = transport();
     let response = transport
-        .send_blocking(request(server.url("/secrets/default/variable/db"), None))
-        .expect("a successful reply");
+        .send(request(server.url("/secrets/default/variable/db"), None))
+        .await
+        .unwrap();
+    drop(transport);
     assert_eq!(response.status, 200);
-    assert_eq!(response.body.expose_secret(), "blocking-body");
     assert_eq!(recorder.all().len(), 1);
 }

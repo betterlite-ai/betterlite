@@ -12,17 +12,15 @@ use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams
 use betterlite_openai::image_edits::file::ImageEditFile;
 use serde_json::Number;
 
+use super::RecordingClient;
 use super::fal::FalCallError;
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::{
     STABILITY_REPLY, answering, body, loaded, parsed, reads, recorded,
 };
-use crate::routing::simple_shuffle::pick_deployment;
 
-const OPENAI_REPLY: &str =
-    r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
-// the SDK's model_dump of OPENAI_REPLY, which the route answers: every declared field the reply left out is null
-const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8=","revised_prompt":null,"url":null}],"usage":{"total_tokens":3,"output_tokens_details":null},"background":null,"output_format":null,"quality":null,"size":null}"#;
+const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"input_tokens":2,"input_tokens_details":{"image_tokens":1,"text_tokens":1},"output_tokens":1,"total_tokens":3}}"#;
+const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8=","revised_prompt":null,"url":null,"provider_specific_fields":null}],"usage":{"input_tokens":2,"input_tokens_details":{"image_tokens":1,"text_tokens":1},"output_tokens":1,"total_tokens":3},"background":null,"output_format":null,"quality":null,"size":null}"#;
 const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
 const RECRAFT_REPLY: &str = r#"{"data":[{"url":"https://images.example/7.png"}]}"#;
 const FAL_REPLY: &str = r#"{"images":[{"url":"https://fal.media/1.png","width":1024,"height":768,"content_type":"image/png"}]}"#;
@@ -34,7 +32,10 @@ async fn edited(
     calls: &ImageCalls,
     options: &ImageParams,
 ) -> Result<ImageEditResult, ImageRouteFailure> {
-    let deployment = pick_deployment(&calls.executor, "image-model")
+    let deployment = calls
+        .executor
+        .deployments
+        .first()
         .expect("the deployment")
         .clone();
     let image = [ImageEditFile {
@@ -57,7 +58,7 @@ fn field(name: &str, value: &str) -> String {
     format!("name=\"{name}\"\r\n\r\n{value}\r\n")
 }
 
-// the OpenAI SDK's multipart edit still goes to the deployment's base with its key, a quality outside OpenAI's names included, and the route answers the raw body
+// The multipart edit uses the configured base and key, forwards quality, and returns image usage.
 #[tokio::test]
 async fn edit_route_openai_edit_sends_the_sdk_multipart_request() {
     let serving = answering(OPENAI_REPLY);
@@ -187,7 +188,7 @@ async fn edit_route_gemini_edit_answers_the_missing_config_error() {
         Some("sk-gemini"),
     );
     let (route, _reader) = recorded(&config, &[]);
-    let deployment = pick_deployment(&route.executor, "image-model").expect("the deployment");
+    let deployment = route.executor.deployments.first().expect("the deployment");
     let image = [ImageEditFile {
         content: b"abc".to_vec(),
         name: None,
@@ -197,7 +198,7 @@ async fn edit_route_gemini_edit_answers_the_missing_config_error() {
         mask: None,
     };
     let result = super::edit(
-        &route,
+        (&route, &RecordingClient::from(&route)),
         deployment,
         Some("repaint the door"),
         files,
@@ -284,7 +285,10 @@ async fn edit_route_recraft_edit_sends_a_named_upload_as_image_png() {
         content: b"abc".to_vec(),
         name: Some(String::from("a.png")),
     }];
-    let deployment = pick_deployment(&route.executor, "image-model")
+    let deployment = route
+        .executor
+        .deployments
+        .first()
         .expect("the deployment")
         .clone();
     let files = ImageEditFiles {
@@ -390,11 +394,8 @@ async fn edit_route_hosted_vllm_edit_refuses_quality() {
 async fn edit_route_fal_edit_posts_json_with_the_uploads_as_data_urls() {
     let serving = answering(FAL_REPLY);
     let base = format!("http://{}", serving.address);
-    let config = loaded(
-        "fal_ai/openai/gpt-image-2.5/flare",
-        Some(&base),
-        Some("fal-key"),
-    );
+    let model = "fal_ai/openai/gpt-image-2.5/flare";
+    let config = loaded(model, Some(&base), Some("fal-key"));
     let (route, reader) = recorded(&config, &[]);
     let answer = edited(&route, &one_image()).await.expect("the edit");
     let image = &answer.reply.data[0];

@@ -16,7 +16,7 @@ async fn delete_removes_the_entry_and_its_routes() {
     ];
     let store = Arc::new(support::FakeStore::holding(support::entries(&saved)));
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one"), ("ep2", "/two")]);
+    support::seed(&routes, &[("ep1", "/one"), ("ep2", "/two")]).await;
     let request = support::delete(DELETE, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -40,7 +40,7 @@ async fn delete_removes_the_second_entry_by_its_id() {
     ];
     let store = Arc::new(support::FakeStore::holding(support::entries(&saved)));
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one"), ("ep2", "/two")]);
+    support::seed(&routes, &[("ep1", "/one"), ("ep2", "/two")]).await;
     let request = support::delete(
         "/config/pass_through_endpoint?endpoint_id=ep2",
         Some(&support::admin()),
@@ -126,7 +126,7 @@ async fn delete_keeps_the_entry_and_the_route_when_the_store_refuses() {
     fake.write_fails = true;
     let store = Arc::new(fake);
     let routes = support::registry();
-    support::seed(&routes, &[("ep1", "/one")]);
+    support::seed(&routes, &[("ep1", "/one")]).await;
     let request = support::delete(DELETE, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
@@ -141,7 +141,7 @@ async fn delete_removes_a_subpath_route_and_its_wildcard() {
         support::stored("ep1", "/one"),
     ])));
     let routes = support::registry();
-    support::seed_subpath(&routes, "ep1", "/one");
+    support::seed_subpath(&routes, "ep1", "/one").await;
     assert!(support::openai_routes(&routes).contains(&"/one/*".to_owned()));
     let request = support::delete(DELETE, Some(&support::admin()));
     let reply = support::call(support::app(&store, &routes, &[]), request).await;
