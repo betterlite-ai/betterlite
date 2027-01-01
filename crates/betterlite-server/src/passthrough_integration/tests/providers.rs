@@ -1,13 +1,22 @@
-use std::sync::Arc;
+use std::future::ready;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
 use super::{AUTH, App, Charge, success_body};
-use crate::proxy_logging::state::callbacks::install_hooks_service;
-use crate::proxy_logging::testing::RecordingProxyHooks;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::{
+    FailureReply, GuardrailCallback, HookOverrides, ProxyCallback, ProxyCallbackSource,
+};
+use crate::proxy_logging::hooks_service::install_hooks;
+use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 
 const CHAT: &str = "/openai/v1/chat/completions";
 const PROMPT: &str = r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}"#;
@@ -128,12 +137,67 @@ pub(super) async fn successes(app: &mut App) {
     app.shutdown(&expected).await;
 }
 
+#[derive(Default)]
+struct FailureProbe {
+    errors: Mutex<Vec<ProxyHookError>>,
+}
+
+#[async_trait]
+impl ProxyCallback for FailureProbe {
+    fn overrides(&self) -> HookOverrides {
+        let mut hooks = HookOverrides::default();
+        hooks.post_call.failure = true;
+        hooks
+    }
+
+    fn class_name(&self) -> &str {
+        "PassThroughFailures"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+
+    async fn post_call_failure(
+        &self,
+        _request: &mut JsonMap,
+        error: &ProxyHookError,
+        _auth: &UserAPIKeyAuth,
+        _traceback: Option<&str>,
+    ) -> Result<FailureReply, ProxyHookError> {
+        self.errors.lock().unwrap().push(error.clone());
+        Ok(FailureReply::Original)
+    }
+}
+
+struct FailureSource(Arc<FailureProbe>);
+
+impl ProxyCallbackSource for FailureSource {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
+        let probe: Arc<dyn ProxyCallback> = Arc::<FailureProbe>::clone(&self.0);
+        Box::pin(ready(vec![probe]))
+    }
+}
+
 pub(super) async fn failure(app: &mut App) {
-    let hooks = Arc::new(RecordingProxyHooks::default());
-    install_hooks_service(
+    let probe = Arc::new(FailureProbe::default());
+    add_proxy_callbacks(
         &app.state.shared.proxy_logging,
-        Arc::<RecordingProxyHooks>::clone(&hooks),
+        Arc::new(FailureSource(Arc::clone(&probe))),
     );
+    install_hooks(&app.state).await.unwrap();
     let error = r#"{"error":{"message":"unavailable","type":"invalid_request_error","param":"model","code":"model_not_found"}}"#;
     app.upstream
         .reply(StatusCode::BAD_REQUEST, JSON, Body::from(error));
@@ -146,7 +210,14 @@ pub(super) async fn failure(app: &mut App) {
         "/v1/chat/completions"
     );
     app.shutdown(&[]).await;
-    assert_eq!(hooks.calls().failures, 1);
+    let errors = probe.errors.lock().unwrap();
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [ProxyHookError::Http { status: 400, detail }] if detail.ends_with(error)
+        ),
+        "{errors:?}"
+    );
 }
 
 pub(super) async fn bytes(app: &mut App) {
