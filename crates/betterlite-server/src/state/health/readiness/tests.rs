@@ -93,7 +93,7 @@ async fn serve_index(
             }
             Some("PING") => "+PONG\r\n",
             Some("CLIENT") => "+OK\r\n",
-            _ => "-ERR unexpected fixture command\r\n",
+            Some(_) | None => "-ERR unexpected fixture command\r\n",
         };
         if writer.write_all(response.as_bytes()).await.is_err() {
             return;

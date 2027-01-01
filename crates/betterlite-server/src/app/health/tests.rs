@@ -7,7 +7,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
-use tokio::time::{advance, pause, timeout};
+use tokio::time::{advance, pause, resume, timeout};
 use tower::ServiceExt as _;
 
 use super::{mount, mount_public};
@@ -68,7 +68,7 @@ async fn mounted_history_times_out_while_the_database_query_waits_for_a_lock() {
             .unwrap()
             .contains("request timed out")
     );
-    tokio::time::resume();
+    resume();
     lock.batch_execute("ROLLBACK").await.unwrap();
     drop(lock);
     drop(state);
