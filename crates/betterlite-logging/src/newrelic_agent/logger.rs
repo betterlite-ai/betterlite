@@ -14,6 +14,7 @@ use crate::callback_logger::event::LoggerEvent;
 use crate::exporter_options::failure_counter::{CallbackFailureCounter, handle_callback_failure};
 use crate::logging_pre_post::error::PrePostError;
 use crate::logging_pre_post::hooks::{ApiCallLogger, PostCallEvent, PreCallEvent};
+use crate::logging_privacy::PrivacySource;
 use crate::newrelic_extraction::content::ContentPolicy;
 use crate::newrelic_extraction::ids::UuidSource;
 use crate::newrelic_metrics::clock::Clock;
@@ -22,6 +23,7 @@ pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct NewRelicDeps {
     pub agent: Option<Arc<dyn NewRelicAgent>>,
+    pub privacy: Arc<dyn PrivacySource>,
     pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
     pub clock: Clock,
     pub ids: Arc<dyn UuidSource>,
@@ -34,6 +36,7 @@ pub struct NewRelicLogger {
     pub settings: NewRelicSettings,
     pub enabled: bool,
     pub agent: Option<Arc<dyn NewRelicAgent>>,
+    pub privacy: Arc<dyn PrivacySource>,
     pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
     pub clock: Clock,
     pub ids: Arc<dyn UuidSource>,
@@ -51,6 +54,7 @@ impl NewRelicLogger {
             settings,
             enabled,
             agent: deps.agent,
+            privacy: deps.privacy,
             environment: deps.environment,
             clock: deps.clock,
             ids: deps.ids,

@@ -31,14 +31,13 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{RouterRouting, routed, router_routing, stream_items, take_hidden_params};
+use super::{calls_routing, routed, router_routing, stream_items, take_hidden_params};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::proxy_router::handle::RouterHandle;
-use crate::router_views::RouterViews;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::sse_data_generator::types::FailureKind;
@@ -127,14 +126,7 @@ fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn Me
 
 fn table_routing(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
     let calls = router_calls(state).unwrap();
-    Arc::new(RouterRouting {
-        route_type,
-        views: RouterViews {
-            handle: Arc::clone(&state.shared.router),
-        },
-        generic: calls.generic,
-        table: Some(calls.call_types),
-    })
+    calls_routing(route_type, Arc::clone(&state.shared.router), &calls)
 }
 
 fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {

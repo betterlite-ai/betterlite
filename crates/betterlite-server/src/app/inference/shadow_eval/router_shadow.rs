@@ -9,15 +9,15 @@ use betterlite_server_inference::keyword_arguments::keyword_arguments;
 use betterlite_server_inference::shadow_calls::{ShadowCall, ShadowRouter, ShadowRouterError};
 use serde_json::Number;
 
-use super::leg_logging::LegLogging;
 use super::router_call::routed_body;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 
 const STREAM_ANSWER: &str = "the shadow router call answered a stream";
 const REPEATED_KEYWORD_CLASS: &str = "TypeError";
 
 pub(crate) struct RouterShadow {
     pub(crate) completion: RouterCompletion,
-    pub(crate) logging: Arc<LegLogging>,
+    pub(crate) logging: Arc<OwnCallLogging>,
 }
 
 // _call_router_shadow's keywords: model, messages, metadata, num_retries, fallbacks, then **shadow_params
