@@ -6,7 +6,9 @@ use betterlite_core::api::responses_lifecycle_call::executor::HttpReadExecutor;
 use betterlite_core::api::responses_lifecycle_call::input::{
     LifecycleTimeout, ReadIdentity, ResponsesInputItemsCall, ResponsesRetrieveCall,
 };
-use betterlite_core::api::responses_lifecycle_call::service::{LifecycleLog, ResponsesLifecycle};
+use betterlite_core::api::responses_lifecycle_call::service::{
+    LifecycleLog, ReadLog, ResponsesLifecycle,
+};
 use betterlite_core::api::responses_read_http::config::{
     NoWorkloadIdentity, OpenAiReadConfig, ReadEnvironment,
 };
@@ -17,11 +19,12 @@ use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::response_resources::request::InputItemsOrder;
 use betterlite_redact::secret::Redactor;
+use std::sync::PoisonError;
 
 use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
-    ProxiedSource, ServerProcessor, extra_headers, provider_label, text,
+    ProxiedSource, ServerProcessor, caller_metadata, extra_headers, provider_label, text,
 };
 
 type ReadLifecycle =
@@ -61,6 +64,23 @@ pub(super) async fn read(
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| provider_label(deployment));
     let lifecycle = read_lifecycle(calls, deployment);
+    if let Some(handle) = request.handle {
+        let read = match &call {
+            ReadCall::Retrieve(retrieve) => ReadLog::Retrieve(retrieve),
+            ReadCall::InputItems(items) => ReadLog::InputItems(items),
+        };
+        // one lock for the synchronous update only, never across the provider await
+        let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        lifecycle
+            .update_logging(read, &mut state)
+            .map_err(|error| {
+                Box::new(ProviderCallFailure::from_lifecycle(
+                    error.as_ref(),
+                    &provider,
+                    &lifecycle.redactor,
+                ))
+            })?;
+    }
     run_read_call(lifecycle, call, request.logging, &provider).await
 }
 
@@ -133,7 +153,7 @@ fn read_identity(request: &ProviderRequest<'_>, deployment: &ChatDeployment) -> 
         api_key: None,
         ssl_verify: None,
         litellm_call_id: text(data, "litellm_call_id"),
-        metadata: None,
+        metadata: caller_metadata(data),
         litellm_metadata: request.litellm_metadata.clone(),
     }
 }

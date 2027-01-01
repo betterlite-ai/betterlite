@@ -12,15 +12,13 @@ use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 
-use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::request_form::decode_request_form;
 
-use super::failure::edit_failed;
-use super::success::{Answer, execute};
+use super::success::execute;
 use super::{ImageState, Incoming, error, read};
 
 const IMAGE_FIELD: &str = "image";
@@ -102,16 +100,9 @@ async fn run_pre_call(
     };
     match state.pre_call_edit.pre_call(input).await {
         Ok(output) => Ok(output),
-        Err(source) => {
-            // a refusal before the call has no logging object in the route step, B10353's rule
-            let answer = Answer {
-                incoming,
-                data: source.data,
-                logging: None,
-            };
-            let caught = LlmApiFailure::from(source.failure);
-            Err(Box::new(edit_failed(state, &answer, caught).await))
-        }
+        Err(source) => Err(Box::new(
+            error::exits::pre_call_failed(state, incoming, source).await,
+        )),
     }
 }
 

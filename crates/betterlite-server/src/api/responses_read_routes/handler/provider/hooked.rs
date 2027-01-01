@@ -13,10 +13,11 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 
+use super::authorize::authorize;
 use super::pending::{Pending, PendingLog, SettleGuard, pending_log, settle_guard};
-use super::{BodyResponse, ProviderCompletion, authorize, body_response};
+use super::{BodyResponse, ProviderCompletion, body_response};
 use crate::api::llm_api_exception::LlmApiFailure;
-use crate::api::responses_read_routes::error::{denial_response, internal};
+use crate::api::responses_read_routes::error::internal;
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome, read_failed,
 };
@@ -33,7 +34,7 @@ pub(super) async fn finish_provider(
 ) -> Response {
     let operation = completion.operation;
     let call_id = output.logging.litellm_call_id.clone();
-    let mut read = match read_call(state, &completion, output, &call_id) {
+    let mut read = match read_call(state, &completion, output, &call_id).await {
         Ok(read) => read,
         Err(response) => return *response,
     };
@@ -71,26 +72,29 @@ struct ReadCall<'call> {
 }
 
 // the authorized data with the litellm_call_id add_litellm_data_to_request writes, which the failure answer reads
-fn read_call<'call>(
+async fn read_call<'call>(
     state: &'call ResponsesReadState,
     completion: &ProviderCompletion<'call>,
     output: PreCallOutput,
     call_id: &str,
 ) -> Result<ReadCall<'call>, Box<Response>> {
-    let settle = settle_guard(state, call_id, completion.auth);
-    let authorized = authorize(state, completion.context, output.data, completion.operation);
-    let mut data = authorized.map_err(|error| {
-        Box::new(denial_response(
-            error.to_string(),
-            error.status_code(),
-            Some(call_id),
-        ))
-    })?;
-    data.entry(String::from("litellm_call_id"))
-        .or_insert_with(|| JsonValue::String(call_id.to_owned()));
+    let mut settle = settle_guard(state, call_id, completion.auth);
     let exit = SuccessExit::for_server(&state.server)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
+    // the request's logging object, shared the way a LoggingHandle holds it
     let logging = Arc::new(Mutex::new(output.logging));
+    let mut data = output.data;
+    data.entry(String::from("litellm_call_id"))
+        .or_insert_with(|| JsonValue::String(call_id.to_owned()));
+    if let Err(error) = authorize(state, completion.context, &mut data, completion.operation) {
+        let denied = state
+            .processor
+            .denied(error, data, completion.auth, logging);
+        let response = denied.await;
+        // the denial's failure hook settled the parallel limiter's side of the request
+        settle.settled = true;
+        return Err(Box::new(response));
+    }
     Ok(ReadCall {
         state,
         auth: completion.auth,
@@ -168,7 +172,8 @@ where
 async fn refused(read: &mut ReadCall<'_>, failure: LlmApiFailure) -> Box<Response> {
     read.pending.isolate(&read.state.server.redactor);
     let data = read.data.clone();
-    let response = read_failed(read.state, failure, data, read.auth, &read.logging).await;
+    let server = &read.state.server;
+    let response = read_failed(server, failure, data, read.auth, Some(&read.logging)).await;
     // the failure hook settled the parallel limiter's side of the request
     read.settle.settled = true;
     Box::new(response)

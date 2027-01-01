@@ -32,7 +32,11 @@ pub(crate) fn record_for(
         Json::Object(fields) => Some(fields),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
     };
-    if should_redact_message_logging(Some(&metadata), dynamic, core.global_message_redaction) {
+    if should_redact_message_logging(
+        Some(&metadata),
+        dynamic,
+        core.privacy.current().turn_off_message_logging,
+    ) {
         return Ok(redact_standard_payload(&payload));
     }
     Ok(payload)

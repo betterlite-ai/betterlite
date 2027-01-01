@@ -1,7 +1,8 @@
 import AddModelPanel from "@/app/(dashboard)/models-and-endpoints/panels/AddModelPanel";
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { renderWithProviders, screen, waitFor, within } from "../test-utils";
+import { requests } from "./requests";
 
 const mockAuthorized = vi.fn();
 const team = { team_id: "core", team_alias: "Core", members_with_roles: [{ user_id: "user-1", role: "admin" }] };
@@ -45,30 +46,6 @@ vi.mock("@/app/(dashboard)/hooks/providers/useProviderFields", () => ({
     error: null,
   }),
 }));
-
-const requests: { method?: string; path: string; body: unknown }[] = [];
-const reply = (data: unknown) =>
-  new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
-
-beforeEach(() => {
-  requests.length = 0;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string, init: RequestInit = {}) => {
-      const { pathname, search } = new URL(url, window.location.origin);
-      requests.push({
-        method: init.method,
-        path: pathname + search,
-        body: init.body ? JSON.parse(String(init.body)) : null,
-      });
-      return pathname === "/model/new" ? reply({ model_id: "created" }) : reply({ data: [{ id: "group-a" }] });
-    }),
-  );
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
 
 const signedIn = (userRole: string) => ({
   token: "t",
@@ -132,6 +109,10 @@ it("still makes a team admin pick a team first and hides the Team-BYOK switch", 
 
   expect(await screen.findByText("Team Selection Required")).toBeInTheDocument();
   expect(screen.queryByText("Provider")).not.toBeInTheDocument();
+  await user.click(screen.getByTestId("add-model-btn"));
+  expect(await screen.findByText("Please select a team to continue")).toBeInTheDocument();
+  expect(requests.some((request) => request.path === "/model/new")).toBe(false);
+
   await pickTeam(user);
   await screen.findByText("Provider");
   expect(screen.queryByRole("switch", { name: "Team-BYOK Model" })).not.toBeInTheDocument();
@@ -141,5 +122,23 @@ it("still makes a team admin pick a team first and hides the Team-BYOK switch", 
     model_name: "gpt-4o",
     litellm_params: { custom_llm_provider: "openai", model: "gpt-4o" },
     model_info: { team_id: "core" },
+  });
+});
+
+it("clears the selected team when a proxy admin switches back to a global model", async () => {
+  mockAuthorized.mockReturnValue(signedIn("proxy_admin"));
+  const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
+  renderWithProviders(<AddModelPanel />);
+  const teamOnly = await screen.findByRole("switch", { name: "Team-BYOK Model" });
+  await user.click(teamOnly);
+  await pickTeam(user);
+  await user.click(teamOnly);
+  expect(screen.queryByTestId("team-dropdown")).not.toBeInTheDocument();
+  await fillAndSubmit(user);
+
+  expect(requests.find((request) => request.path === "/model/new")?.body).toEqual({
+    model_name: "gpt-4o",
+    litellm_params: { custom_llm_provider: "openai", model: "gpt-4o" },
+    model_info: {},
   });
 });

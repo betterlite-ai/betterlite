@@ -1,15 +1,18 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 
 use super::{
     ProviderBody, ProviderOperation, ProviderOutcome, ResponsesProcessor, ServerProcessor,
+    read_failed,
 };
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
@@ -18,6 +21,7 @@ use crate::app::inference::router_calls::responses_read_executors::route::route_
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
+use crate::pre_call::failure::PreCallError;
 
 #[async_trait]
 impl ResponsesProcessor for ServerProcessor {
@@ -35,6 +39,23 @@ impl ResponsesProcessor for ServerProcessor {
         routed
             .and_then(|outcome| provider_outcome(operation, outcome))
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }))
+    }
+
+    async fn rejected(&self, error: PreCallError, auth: &UserAPIKeyAuth) -> Response {
+        let failure = LlmApiFailure::from(error.failure);
+        read_failed(&self.state, failure, error.data, auth, None).await
+    }
+
+    async fn denied(
+        &self,
+        error: ResponsesIdSecurityError,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+        shared: Arc<Mutex<LoggingState>>,
+    ) -> Response {
+        let failure =
+            LlmApiFailure::from((error.status_code(), JsonValue::String(error.to_string())));
+        read_failed(&self.state, failure, data, auth, Some(&shared)).await
     }
 }
 

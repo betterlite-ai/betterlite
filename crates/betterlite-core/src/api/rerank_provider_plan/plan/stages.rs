@@ -3,8 +3,8 @@ use super::super::call::{GenericParams, RerankCall, TimeoutArg};
 use super::super::dispatch::{Headers, OptionsRequest, Params, RerankOperations, value_failure};
 use super::super::selection::{SelectedConfig, selected_config};
 use super::{
-    RerankException, RerankIdentity, call_headers, present_version_params, raise,
-    rerank_litellm_params,
+    DIAGNOSTIC_PREFIX, RerankException, RerankIdentity, call_headers, lookup_failure,
+    present_version_params, raise, rerank_litellm_params,
 };
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_error::dispatch::RawException;
@@ -31,13 +31,13 @@ pub(super) struct MappedOptions {
     pub(super) headers: Headers,
     pub(super) timeout_seconds: Option<f64>,
 }
-pub(super) fn prepare<Identity>(
+pub(super) async fn prepare<Identity>(
     identity: &Identity,
     redactor: &Redactor,
     call: &mut RerankCall,
 ) -> Result<PreparedCall, RerankException>
 where
-    Identity: RerankIdentity,
+    Identity: RerankIdentity + Sync,
 {
     let mut kwargs = mem::take(&mut call.kwargs);
     // `kwargs.pop("arerank", False) is True`: only the boolean true selects the async transport
@@ -55,12 +55,14 @@ where
         api_base: generic.api_base.as_deref(),
         api_key: generic.api_key.as_ref(),
     };
-    let resolved = identity.resolve(&resolution_request).map_err(|error| {
-        raise(
-            redactor,
-            value_failure(&error.to_string(), &call.model, &provider_hint),
-        )
-    })?;
+    let resolved = identity
+        .resolve(&resolution_request)
+        .await
+        .map_err(|error| {
+            let failure = lookup_failure(redactor, &error, &call.model, &provider_hint);
+            tracing::error!("{}{}", DIAGNOSTIC_PREFIX, failure.message);
+            failure
+        })?;
     let provider = resolved.provider.slug().to_owned();
     let generic_params = params_from_kwargs(&kwargs);
     Ok(PreparedCall {

@@ -48,6 +48,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -71,6 +72,7 @@ use super::{ImageCalls, ImageState, mount};
 mod aliases;
 mod auth;
 mod edit;
+mod logging;
 mod model;
 mod proxy_hooks;
 mod router_calls;
@@ -169,6 +171,10 @@ enum Mutation {
     SetMessages(JsonValue),
     GuardrailCharge,
     Fail(PreCallFailure),
+    // the pre-call step writes this id into the data after the inner step minted the state's
+    SetCallId(String),
+    // a refusal whose data carries an id of its own
+    Refuse(PreCallFailure, String),
 }
 
 #[derive(Clone)]
@@ -219,9 +225,11 @@ impl PreCall<UserAPIKeyAuth> for RecordingPreCall {
         });
         lock(&self.events).push(String::from("pre_call"));
         let mutation = lock(&self.mutation).clone();
-        if let Mutation::Fail(failure) = &mutation {
+        if let Mutation::Fail(failure) | Mutation::Refuse(failure, _) = &mutation {
+            let mut refused = input.data.clone();
+            apply_mutation(&mutation, &mut refused);
             return Err(PreCallError {
-                data: input.data.clone(),
+                data: refused,
                 failure: failure.clone(),
             });
         }
@@ -258,6 +266,12 @@ fn apply_mutation(mutation: &Mutation, data: &mut JsonMap) {
                 serde_json::from_str(metadata).unwrap(),
             );
         }
+        Mutation::SetCallId(id) | Mutation::Refuse(_, id) => {
+            data.insert(
+                String::from("litellm_call_id"),
+                JsonValue::String(id.clone()),
+            );
+        }
         Mutation::Keep | Mutation::Fail(_) => {}
     }
 }
@@ -289,6 +303,13 @@ enum HookBehavior {
     Keep,
     Mutate,
     FailPostSuccess,
+    Hold(Arc<Held>),
+}
+
+// a post-success hook that signals it was reached and then waits to be released
+struct Held {
+    entered: Notify,
+    release: Notify,
 }
 
 struct RecordingHooks {
@@ -321,18 +342,24 @@ impl ImageHooks for RecordingHooks {
         lock(&self.events).push(String::from("post_success"));
         let behavior = lock(&self.behavior).clone();
         match behavior {
-            HookBehavior::Keep => Ok(body),
-            HookBehavior::Mutate => {
-                if let JsonValue::Object(mut fields) = body {
-                    fields.insert(String::from("mutated"), JsonValue::Bool(true));
-                    return Ok(JsonValue::Object(fields));
-                }
-                Ok(body)
+            HookBehavior::Keep => return Ok(body),
+            HookBehavior::Mutate => {}
+            // a held hook also changes the answer it accepts, so a logged success shows which body it logged
+            HookBehavior::Hold(held) => {
+                held.entered.notify_one();
+                held.release.notified().await;
             }
-            HookBehavior::FailPostSuccess => Err(ProxyHookError::Other(String::from(
-                "the post success hook refused",
-            ))),
+            HookBehavior::FailPostSuccess => {
+                return Err(ProxyHookError::Other(String::from(
+                    "the post success hook refused",
+                )));
+            }
         }
+        if let JsonValue::Object(mut fields) = body {
+            fields.insert(String::from("mutated"), JsonValue::Bool(true));
+            return Ok(JsonValue::Object(fields));
+        }
+        Ok(body)
     }
 
     async fn headers_hook(

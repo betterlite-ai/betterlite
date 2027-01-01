@@ -4,6 +4,7 @@ use super::{blocked, polling, processing};
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
+use crate::app::inference::gateway_compaction::GatewayCompaction;
 use crate::app::mcp::transport::admission::with_network;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
@@ -87,6 +88,12 @@ async fn admitted(
         counter: parts.extensions.get::<Arc<Counter>>().cloned(),
         headers: parts.headers.clone(),
         polled: poll,
+        // The background worker runs outside the client request.
+        compaction: if poll {
+            GatewayCompaction::default()
+        } else {
+            GatewayCompaction::from(&parts)
+        },
     };
     if poll {
         return Box::pin(polling::admit(Arc::clone(&state), prepared, caller, &parts)).await;

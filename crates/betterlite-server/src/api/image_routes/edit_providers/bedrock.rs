@@ -179,7 +179,7 @@ impl BedrockEdits<'_> {
             env: &env,
         };
         // the leaf's future nests too deep for the route's own future to hold inline
-        let result = Box::pin(dispatch(
+        let dispatched = Box::pin(dispatch(
             OperationRequest::BedrockImage(BedrockImageRequest),
             BedrockImageOperation::Edit(operation),
             &self.calls.generation.aws_credentials,
@@ -189,8 +189,9 @@ impl BedrockEdits<'_> {
             },
             &mut log,
         ))
-        .await
-        .map_err(|error| failed(&error))?;
+        .await;
+        self.catalog.client.carry(&mut state);
+        let result = dispatched.map_err(|error| failed(&error))?;
         let OperationResult::BedrockImage(BedrockImageResult::Edit(reply)) = result else {
             let message = "the Bedrock image leaf answered another operation";
             return Err(ImageEditError::Raised(String::from(message)));

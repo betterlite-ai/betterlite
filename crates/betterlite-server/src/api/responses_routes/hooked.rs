@@ -29,6 +29,7 @@ use super::failed::{CreateExit, FailedCreate};
 use super::handler::{CreateState, Planned, placed, projected};
 use super::provider::Provider;
 use crate::api::responses_read_routes::error::internal;
+use crate::app::inference::gateway_compaction::GatewayCompaction;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
@@ -43,7 +44,12 @@ use crate::state::ServerState;
 
 type Served = Result<(ResponsesResult, CalledRequest, Object), Box<Response>>;
 
-pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &CreateState) -> Served {
+pub(super) async fn call(
+    planned: Planned,
+    prepared: PreCallOutput,
+    state: &CreateState,
+    compaction: GatewayCompaction,
+) -> Served {
     let (call_id, mut hooked) = planned.hooks.attach(prepared);
     let attempts = Arc::new(Attempts {
         caller: planned.caller,
@@ -62,7 +68,7 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
     let exit = planned.exit;
     exit.defer_for_guardrails(&hooked.logging, streaming).await;
     let failure = planned.failure;
-    let outcome = invoke(&mut hooked, &failure, &attempts, streaming).await?;
+    let outcome = invoke(&mut hooked, &failure, &attempts, streaming, compaction).await?;
     let Some(kept) = attempts.state.lock().await.kept.take() else {
         return Err(Box::new(internal("missing Responses attempt")));
     };
@@ -89,11 +95,14 @@ async fn invoke(
     failure: &CreateExit,
     attempts: &Arc<Attempts>,
     streaming: bool,
+    compaction: GatewayCompaction,
 ) -> Result<MessagesOutcome, Box<Response>> {
     let id = &attempts.call_id;
     let (route, scope) = steps(&failure.server, ended, attempts)?;
     let admin = auth_is_proxy_admin(&ended.hooks.key);
-    let context = Context::current_with_value(Arc::clone(attempts)).with_value(scope);
+    let context = Context::current_with_value(Arc::clone(attempts))
+        .with_value(scope)
+        .with_value(compaction);
     let data = ended.data.clone();
     let logging = &ended.logging;
     let stamped = async {

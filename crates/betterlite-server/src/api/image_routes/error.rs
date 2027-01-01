@@ -14,17 +14,19 @@ use betterlite_openai::image_generation::reply::ImageReplyError;
 use std::collections::BTreeMap;
 
 use super::ImageState;
-use super::failure::edit_failed;
 use super::success::Answer;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::app::inference::failure_logging::{HookStep, hook_step};
+use crate::app::inference::router_calls::RouterCalls;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 use crate::state::ServerState;
+
+pub(super) mod exits;
 
 pub(super) fn render(
     failure: &ImageRouteFailure,
@@ -125,11 +127,13 @@ pub(super) fn destination_failure(error: &RequestDestinationError) -> ImageRoute
 pub(super) async fn failed(
     state: &ImageState,
     server: &ServerState,
-    answer: &Answer<'_>,
+    calls: &RouterCalls,
+    mut answer: Answer<'_>,
     failure: RouteCallError,
 ) -> Response {
-    if answer.logging.is_some() {
-        return edit_failed(state, answer, LlmApiFailure::from(failure)).await;
+    if let Some(logging) = answer.logging.take() {
+        let caught = LlmApiFailure::from(failure);
+        return exits::logged_failure(state, server, calls, answer, (&logging, caught)).await;
     }
     let incoming = answer.incoming;
     let image = generation_failure(&failure.error);

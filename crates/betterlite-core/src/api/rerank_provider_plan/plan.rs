@@ -2,7 +2,8 @@ use super::call::{GenericParams, RerankCall};
 use super::dispatch::{Headers, Params, RerankOperations, SendRequest};
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
-use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{
@@ -13,6 +14,8 @@ use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use stages::{credentials, log, map_options, prepare};
+use std::future::{Future, ready};
+use tokio::task::JoinError;
 mod stages;
 // LiteLLM's `verbose_logger.error("Error in rerank: %s", e)`, the line every failed call starts with
 pub const DIAGNOSTIC_PREFIX: &str = "Error in rerank: ";
@@ -21,15 +24,65 @@ pub struct RerankException {
     pub class: ErrorClass,
     pub message: String,
 }
+#[derive(Debug, thiserror::Error)]
+pub enum IdentityError {
+    #[error(transparent)]
+    Rejected(#[from] ResolutionError),
+    #[error("the provider lookup stopped before it answered: {source}")]
+    Interrupted {
+        #[source]
+        source: JoinError,
+    },
+    #[error("the provider lookup never started")]
+    Unstarted,
+}
+// get_llm_provider's BadRequestError(llm_provider="") is already classified and a JoinError carries panic text, so neither meets exception_type's phrase checks
+#[must_use]
+pub fn lookup_failure(
+    redactor: &Redactor,
+    error: &IdentityError,
+    model: &str,
+    provider: &str,
+) -> RerankException {
+    let text = redactor.redact_string(&error.to_string());
+    let class = match error {
+        IdentityError::Rejected(_) => ErrorClass::BadRequest(Box::new(
+            ResponseDetails::for_provider(text.clone(), Some(model.to_owned()), ""),
+        )),
+        IdentityError::Interrupted { .. } | IdentityError::Unstarted => {
+            ErrorClass::InternalServer(Box::new(ErrorContext {
+                message: text.clone(),
+                model: Some(model.to_owned()),
+                provider: Some(provider.to_owned()),
+                max_retries: None,
+                num_retries: None,
+                body_type: None,
+                body_param: None,
+                body_code: None,
+            }))
+        }
+    };
+    RerankException {
+        class,
+        message: text,
+    }
+}
 pub trait RerankIdentity {
-    fn resolve(&self, request: &ResolutionRequest<'_>) -> Result<ResolvedModel, ResolutionError>;
+    fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send;
 }
 pub struct CatalogIdentity<'context, 'borrow> {
     pub context: &'borrow ResolutionContext<'context>,
 }
+// the Python binding and the oracle natives have no manager, so their startup map answers at once
 impl RerankIdentity for CatalogIdentity<'_, '_> {
-    fn resolve(&self, request: &ResolutionRequest<'_>) -> Result<ResolvedModel, ResolutionError> {
-        resolve(request, self.context)
+    fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send {
+        ready(resolve(request, self.context).map_err(IdentityError::from))
     }
 }
 pub struct RerankPlan<'plan, Identity, Operations> {
@@ -49,7 +102,7 @@ where
     Identity: RerankIdentity + Sync,
     Operations: RerankOperations + Sync,
 {
-    let prepared = prepare(plan.identity, plan.redactor, &mut call)?;
+    let prepared = prepare(plan.identity, plan.redactor, &mut call).await?;
     let mut mapped = map_options(
         plan.settings,
         plan.operations,

@@ -18,6 +18,7 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::{CallResult, Entry, Operation};
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_failure::FailureClock as _;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
@@ -25,28 +26,34 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::cost_value;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::edit::Uploads;
-use super::failure::{edit_failed, hook_failed};
 use super::provider::{EDIT, GENERATE, ImageProvider, RAW_PROMPT};
-use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::response_tail::{finish_body, header_cost, header_input, header_view};
 use crate::api::vector_file_routes::failure::detail_response;
-use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_calls::upload_handoff::UploadGuard;
+use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::images::steps;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome::{self, Message, Stream};
 use crate::proxy_logging::state::ProxyLogging;
 use crate::routes::chat::call_hooks::{CallFailure, during_call};
 use crate::state::ServerState;
 
+use self::edit_log::post_success;
+use super::error::exits::refused;
 use super::{ImageState, Incoming, error};
+
+mod edit_log;
 
 pub(crate) type Logging = Arc<Mutex<LoggingState>>;
 
@@ -54,6 +61,9 @@ pub(super) struct Answer<'call> {
     pub(super) incoming: &'call Incoming,
     pub(super) data: JsonMap,
     pub(super) logging: Option<Logging>,
+    // an edit's success exit, settled before the call; generation builds its own logging object
+    exit: Option<SuccessExit>,
+    answered_at: DateTime<FixedOffset>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -78,40 +88,66 @@ pub(super) async fn execute(
         Err(error) => return detail_response(500, &error.to_string()),
     };
     data.remove(RAW_PROMPT);
-    let (guard, logging, route_type) = if let Some((uploads, logging)) = edit {
-        let guard = calls.images.uploads.insert(&incoming.call_id, uploads);
-        data.insert("file".to_owned(), JsonValue::String(guard.key.clone()));
-        (Some(guard), Some(logging), EDIT)
-    } else {
-        (None, None, GENERATE)
+    let (guard, logging, route_type) = staged(&calls, &incoming.call_id, &mut data, edit);
+    // an edit never streams, so a post_call guardrail defers its success log
+    let exit = match SuccessExit::for_step(server, logging.as_ref(), false).await {
+        Ok(exit) => exit,
+        Err(error) => return detail_response(500, &error.to_string()),
     };
     let pipeline = steps(state, server, &calls, &incoming.auth, route_type);
-    let admin = auth_is_proxy_admin(&incoming.auth);
-    let call = pipeline.call(data.clone(), admin, logging.as_ref());
-    let during = (route_type == EDIT).then_some(&*server.shared.proxy_logging);
-    let outcome = called(during, &incoming.auth, &mut data, call).await;
-    drop(guard);
+    let call = pipeline.call(
+        data.clone(),
+        auth_is_proxy_admin(&incoming.auth),
+        logging.as_ref(),
+    );
+    let hooks = &server.shared.proxy_logging;
+    let outcome = called(route_type, hooks, &incoming.auth, &mut data, call).await;
     let mut answer = Answer {
         incoming,
         data,
         logging,
+        exit,
+        answered_at: calls.images.attempts.exit.runtime.clock.now(),
     };
-    match outcome {
-        Ok(Message { body, hidden }) => complete(state, &mut answer, body, hidden).await,
-        Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
+    drop(guard);
+    let refusal = match outcome {
+        Ok(Message { body, hidden }) => match complete(state, &mut answer, body, hidden).await {
+            Ok(response) => return response,
+            Err(refusal) => refusal,
+        },
+        Ok(Stream { .. }) => return detail_response(500, "unexpected image stream"),
         Err(CallFailure::Call(error)) => {
             let failure = RouteCallError { route_type, error };
-            Box::pin(error::failed(state, server, &answer, failure)).await
+            return Box::pin(error::failed(state, server, &calls, answer, failure)).await;
         }
-        Err(CallFailure::Hook(error)) => {
-            Box::pin(edit_failed(state, &answer, LlmApiFailure::from(error))).await
-        }
-    }
+        Err(CallFailure::Hook(refusal)) => refusal,
+    };
+    Box::pin(refused(state, server, &calls, answer, refusal)).await
+}
+
+// an edit hands its uploads to the executor under a key in the data and carries the request's logging object
+fn staged<'calls>(
+    calls: &'calls RouterCalls,
+    call_id: &str,
+    data: &mut JsonMap,
+    edit: Option<(Uploads, Logging)>,
+) -> (
+    Option<UploadGuard<'calls, Uploads>>,
+    Option<Logging>,
+    &'static str,
+) {
+    let Some((uploads, logging)) = edit else {
+        return (None, None, GENERATE);
+    };
+    let guard = calls.images.uploads.insert(call_id, uploads);
+    data.insert("file".to_owned(), JsonValue::String(guard.key.clone()));
+    (Some(guard), Some(logging), EDIT)
 }
 
 // only the edit runs base_process_llm_request, whose during_call_hook starts beside the routed call
 async fn called<F>(
-    during: Option<&ProxyLogging>,
+    route_type: &str,
+    logging: &ProxyLogging,
     key: &UserAPIKeyAuth,
     data: &mut JsonMap,
     call: F,
@@ -119,9 +155,9 @@ async fn called<F>(
 where
     F: Future<Output = Result<MessagesOutcome, MessagesCallError>>,
 {
-    let Some(logging) = during else {
+    if route_type != EDIT {
         return call.await.map_err(CallFailure::Call);
-    };
+    }
     let call_type = HookCallType::Known(CallType::AimageEdit);
     during_call(logging, key, call_type, data, call).await
 }
@@ -146,26 +182,21 @@ pub(super) async fn dispatch_image(
     Ok(reply)
 }
 
+// a post-call hook's raise comes back for the route's failure step
 async fn complete(
     state: &ImageState,
     answer: &mut Answer<'_>,
     body: JsonMap,
     mut hidden: JsonMap,
-) -> Response {
+) -> Result<Response, ProxyHookError> {
     let hooks = state.hooks.as_ref();
     let incoming = answer.incoming;
-    let key = &incoming.auth;
     hooks.success_status(&incoming.call_id);
     let reply = JsonValue::Object(body);
-    let logging = answer.logging.as_ref();
-    let success = hooks.post_call_hook(&mut answer.data, key, reply, &mut hidden, logging);
-    let mut final_body = match success.await {
-        Ok(processed) => processed,
-        Err(error) => return Box::pin(hook_failed(state, answer, error)).await,
-    };
+    let mut final_body = post_success(hooks, answer, reply, &mut hidden).await?;
     let mut response_headers = match route_headers(state, answer, &hidden) {
         Ok(values) => values,
-        Err(error) => return detail_response(500, &error.to_string()),
+        Err(error) => return Ok(detail_response(500, &error.to_string())),
     };
     // only the edit's base_process_llm_request attaches the requested guardrail information
     if answer.logging.is_some()
@@ -173,10 +204,11 @@ async fn complete(
     {
         finish_body(fields, &answer.data);
     }
+    let key = &incoming.auth;
     let request_headers = &incoming.parts.headers;
     let added = hooks.headers_hook(&answer.data, key, &final_body, request_headers);
     response_headers.extend(added.await);
-    (StatusCode::OK, response_headers, AxumJson(final_body)).into_response()
+    Ok((StatusCode::OK, response_headers, AxumJson(final_body)).into_response())
 }
 
 pub(super) async fn deployment_cost(

@@ -6,17 +6,12 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::responses_id_security::ADDRESSED_RESPONSE_ID_FIELD;
-use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use indexmap::IndexMap;
 
-use super::responses_call;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::request_payload::{RequestJson, request_json};
-use crate::api::responses_read_routes::error::{denial_response, internal, pre_call_failure};
+use crate::api::responses_read_routes::error::{denial_response, internal};
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome,
 };
@@ -27,6 +22,7 @@ use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::PreCallInput;
 
+mod authorize;
 mod hooked;
 mod model;
 mod pending;
@@ -60,7 +56,7 @@ pub(super) async fn provider_flow(
     };
     let output = match state.pre_call.pre_call(input).await {
         Ok(output) => output,
-        Err(error) => return pre_call_failure(error),
+        Err(error) => return state.processor.rejected(error, &auth).await,
     };
     let completion = ProviderCompletion {
         context: &context,
@@ -149,31 +145,6 @@ fn query_api_version(raw_query: Option<&str>) -> Option<String> {
     let query_text = raw_query?;
     form_urlencoded::parse(query_text.as_bytes())
         .find_map(|(name, value)| (name == "api-version").then(|| value.into_owned()))
-}
-
-fn authorize(
-    state: &ResponsesReadState,
-    context: &AuthContext,
-    mut data: JsonMap,
-    operation: ProviderOperation,
-) -> Result<JsonMap, ResponsesIdSecurityError> {
-    let mut decision = IndexMap::new();
-    for name in ["response_id", ADDRESSED_RESPONSE_ID_FIELD] {
-        if let Some(JsonValue::String(value)) = data.get(name)
-            && !value.is_empty()
-        {
-            decision.insert(String::from(name), DecisionJson::Text(value.clone()));
-        }
-    }
-    state
-        .policy
-        .authorize(responses_call(operation), &mut decision, &context.principal)?;
-    for (name, decision_value) in decision {
-        if let DecisionJson::Text(value) = decision_value {
-            data.insert(name, JsonValue::String(value));
-        }
-    }
-    Ok(data)
 }
 
 struct BodyResponse<'response> {

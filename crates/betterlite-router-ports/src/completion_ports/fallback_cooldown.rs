@@ -113,6 +113,18 @@ impl LoggedFallbacks {
         self.walk.execute(run, kind, options, Some(&cooldown)).await
     }
 
+    // the async walk under the caller's own options, which a generic call uses to keep its failure facts
+    pub(crate) async fn run_with(
+        &self,
+        run: BoxedRun,
+        attempt: Arc<dyn AsyncAttempt>,
+        options: AsyncWalkOptions,
+    ) -> WalkResult<AsyncAnswer> {
+        self.execute(*run, AttemptKind::Async(attempt), options)
+            .await
+            .and_then(into_async)
+    }
+
     async fn trigger(&self, call: &FallbackFailure<'_>) {
         let pending = {
             let Ok(router) = self.walk.source.current() else {
@@ -135,9 +147,7 @@ impl FallbackRuns for LoggedFallbacks {
     }
 
     async fn run(&self, run: BoxedRun, attempt: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {
-        self.execute(*run, AttemptKind::Async(attempt), walk_options())
-            .await
-            .and_then(into_async)
+        self.run_with(run, attempt, walk_options()).await
     }
 
     async fn run_sync(
