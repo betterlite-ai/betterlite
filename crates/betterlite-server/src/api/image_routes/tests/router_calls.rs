@@ -110,6 +110,7 @@ fn assert_success(answered: &Answer, model_id: &str) {
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     assert_eq!(headers["x-litellm-model-id"], model_id);
     assert!(headers.contains_key("x-litellm-response-duration-ms"));
+    assert!(headers.contains_key("x-litellm-overhead-duration-ms"));
     let expected: JsonValue = serde_json::from_str(r#"{
         "created":1,"data":[{"b64_json":"YQ==","url":null,"revised_prompt":null,"provider_specific_fields":null}],
         "usage":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"total_tokens":0},
@@ -328,6 +329,31 @@ async fn image_agent_errors_use_the_registry_and_caller_grants(
     assert!(listener.accept().now_or_never().is_none());
     let calls = router_calls(&fixture.server).unwrap();
     assert!(lock(&calls.images.uploads.files).is_empty());
+}
+
+#[tokio::test]
+async fn agent_generation_reports_the_base_without_deployment_or_provider_timing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fixture = fixture(address, Routing("num_retries: 0"));
+    let base = format!("http://{address}/a2a");
+    let wire = format!(
+        r#"{{"agent_id":"allowed","agent_name":"artist","agent_card_params":{{"url":"{base}"}}}}"#
+    );
+    let agent: AgentResponse = serde_json::from_str(&wire).unwrap();
+    fixture.server.shared.agents.registry.register_agent(agent);
+    let request = agent_request("a2a/artist", false);
+    let result = timeout(Duration::from_secs(5), send(&fixture, request))
+        .await
+        .unwrap();
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    assert!(result.body.unwrap()["data"].as_array().unwrap().is_empty());
+    let headers = result.headers;
+    assert_eq!(headers["x-litellm-model-api-base"], base);
+    assert!(headers.contains_key("x-litellm-response-duration-ms"));
+    assert!(!headers.contains_key("x-litellm-model-id"));
+    assert!(!headers.contains_key("x-litellm-overhead-duration-ms"));
+    assert!(listener.accept().now_or_never().is_none());
 }
 
 #[tokio::test]

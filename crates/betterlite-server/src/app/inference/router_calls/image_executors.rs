@@ -13,6 +13,7 @@ use betterlite_logging::logging_failure::FailureReport;
 use betterlite_models::call_helpers::response_metadata::RESPONSE_MS;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router_ports::router_caches::Callbacks;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -213,13 +214,18 @@ impl ImageExecutor {
                 "the image provider returned no object",
             )));
         };
+        // Some generation adapters use the pooled client directly. An empty agent reply uses neither transport.
+        let sent = attempt.recorded.sent || attempt.recorded.headers.is_some();
         let mut hidden = attempt.recorded.success_metadata();
-        let elapsed = times.end.signed_duration_since(times.start);
-        let duration = elapsed.num_milliseconds();
-        hidden.insert(RESPONSE_MS.to_owned(), Json::Number(Number::from(duration)));
-        let model_id = Json::Text(deployment.model_id.clone());
+        if sent {
+            let elapsed = times.end.signed_duration_since(times.start);
+            let duration = elapsed.num_milliseconds();
+            hidden.insert(RESPONSE_MS.to_owned(), Json::Number(Number::from(duration)));
+        }
+        if let Some(id) = model_info_id(&request.args) {
+            hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
+        }
         let base = Json::Text(deployment.api_base.clone());
-        hidden.insert("model_id".to_owned(), model_id);
         hidden.insert("api_base".to_owned(), base);
         fields.insert("_hidden_params".to_owned(), Json::Object(hidden));
         let update = MetadataUpdate {
