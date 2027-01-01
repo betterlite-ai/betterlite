@@ -1,6 +1,9 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use percent_encoding::percent_decode_str;
 use serde_json::Value;
+use url::form_urlencoded;
 
 use super::multipart::{
     captured_parts, first_part_difference, mask_generated_filenames, masked_boundary,
@@ -190,6 +193,12 @@ fn captured_bodies_equal(
     right: &ProviderRequest,
     selected: &BTreeSet<&str>,
 ) -> bool {
+    if left.body == right.body {
+        return true;
+    }
+    if let (Some(left_fields), Some(right_fields)) = (form_fields(left), form_fields(right)) {
+        return left_fields == right_fields;
+    }
     let base = format!("/upstream/{index}/body");
     let ignored: Vec<&str> = selected
         .iter()
@@ -198,7 +207,7 @@ fn captured_bodies_equal(
         .filter(|remainder| remainder.starts_with('/'))
         .collect();
     if ignored.is_empty() || !json_body(left) || !json_body(right) {
-        return left.body == right.body;
+        return false;
     }
     let (mut left_value, mut right_value) = (left.body.clone(), right.body.clone());
     for json_pointer in ignored {
@@ -207,6 +216,24 @@ fn captured_bodies_equal(
     }
     left_value == right_value
 }
+
+type FormField<'body> = (Cow<'body, str>, Cow<'body, str>);
+
+fn form_fields(request: &ProviderRequest) -> Option<Vec<FormField<'_>>> {
+    let content_type = request.headers.get("content-type")?;
+    let media_type = content_type.split(';').next()?.trim_ascii();
+    if !media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+        return None;
+    }
+    let body = request.body.as_str()?;
+    // The form parser's UTF-8 replacement could make distinct credentials compare equal.
+    percent_decode_str(body).decode_utf8().ok()?;
+    let mut fields: Vec<_> = form_urlencoded::parse(body.as_bytes()).collect();
+    // Servers can use the first value of a repeated name, so keep those values in order.
+    fields.sort_by(|left, right| left.0.cmp(&right.0));
+    Some(fields)
+}
+
 // capture_request keeps raw bodies as bytes and a body it cannot parse as a JSON string
 fn json_body(request: &ProviderRequest) -> bool {
     let raw = request.headers.get("content-type").is_some_and(|value| {
