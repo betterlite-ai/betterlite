@@ -37,6 +37,7 @@ use crate::health_shared::background::DeploymentSource as _;
 use crate::health_shared::probe::{SharedHealthProbe as _, SharedProbeCall};
 use crate::health_status_routes::state::{CycleCatalog, HealthCycleState, RandomSource};
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::health::background_probe;
 
 const COMPLEXITY_ROUTER: &str = r#"{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"leaf"}}}"#;
 
@@ -387,8 +388,26 @@ async fn database_probe_marks_deployments_unhealthy_when_the_random_source_fails
 #[tokio::test]
 async fn database_probe_router_source_is_empty_without_a_router() {
     let state = state_for(&empty_config());
-    let source = state.health.deployments(&state);
+    let (_, source) = background_probe(&state);
     assert!(source.snapshot().is_none());
+}
+
+#[tokio::test]
+async fn database_probe_reuses_the_native_provider_only_within_one_server() {
+    let state = state_for(&empty_config());
+    let (first, _) = background_probe(&state);
+    let (second, _) = background_probe(&state);
+    let other_server = state_for(&empty_config());
+    let (other, _) = background_probe(&other_server);
+    let original = first.cycle.load_full();
+    assert!(Arc::ptr_eq(
+        &original.provider,
+        &second.cycle.load().provider
+    ));
+    assert!(!Arc::ptr_eq(
+        &original.provider,
+        &other.cycle.load().provider
+    ));
 }
 
 #[tokio::test]
@@ -399,9 +418,10 @@ async fn database_probe_router_source_lists_the_router_deployments() {
     .load("model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info: {id: dep-1, mode: chat}\nrouter_settings:\n  model_group_alias: {alias: gpt-4o}\n")
     .unwrap();
     let state = state_for(&config);
-    let source = state.health.deployments(&state);
+    let (probe, source) = background_probe(&state);
     assert!(install_router(&state, false));
     let listed = source.snapshot().unwrap();
+    let first = probe.cycle.load_full();
     assert_eq!(listed.len(), 1_usize);
     assert_eq!(listed[0].model_name, "gpt-4o");
     assert_eq!(listed[0].model_info["mode"], Json::Text("chat".to_owned()));
@@ -422,6 +442,11 @@ async fn database_probe_router_source_lists_the_router_deployments() {
         Arc::make_mut(&mut catalog).remove("dep-1", 0).unwrap();
     }
     assert!(source.snapshot().unwrap().is_empty());
+    let last = probe.cycle.load_full();
+    let refreshed = last.catalog.as_ref().unwrap().handle.load();
+    assert!(refreshed.models.is_empty());
+    let original = first.catalog.as_ref().unwrap().handle.load();
+    assert_eq!(original.models[0].id(), Some("dep-1"));
 }
 
 #[tokio::test]
@@ -453,7 +478,7 @@ model_list:
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let mut expected = catalog.models[1].model_info.clone();
     expected.extend(serde_json::from_str::<JsonObject>(fields).unwrap());
-    let source = state.health.deployments(&state);
+    let (_, source) = background_probe(&state);
     let rows = source.snapshot().unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];

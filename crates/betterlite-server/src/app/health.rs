@@ -23,7 +23,7 @@ use crate::error_body::json_error;
 use crate::health_cycle::rss::{format_rss_mb, measure_process};
 use crate::health_shared::background::{BackgroundHealthLoop, SAVE_DEADLINE, background_loop};
 use crate::health_shared::cache::RedisHealthCache;
-use crate::health_shared::database_probe::{DatabaseHealthProbe, ShutdownSleeper};
+use crate::health_shared::database_probe::ShutdownSleeper;
 use crate::health_shared::error::SharedHealthSettingsError;
 use crate::health_shared::manager::SharedHealthCheckManager;
 use crate::health_shared::settings::SharedHealthSettings;
@@ -31,7 +31,7 @@ use crate::routes::with_request_timeout;
 use crate::routing::cooldown_state::health_writer::health_writer;
 use crate::server::shared_state::SharedStateError;
 use crate::state::ServerState;
-use crate::state::health::health_rows;
+use crate::state::health::{background_probe, health_rows};
 
 pub(crate) mod probes;
 mod tests;
@@ -168,13 +168,7 @@ fn spawn(
 ) -> JoinHandle<()> {
     let settings = &state.config.sections.health_check_settings;
     let server = &state.health.tasks;
-    let deployments = state.health.deployments(state);
-    let probe = DatabaseHealthProbe {
-        database: state.shared.db.clone(),
-        cycle: Arc::clone(&deployments.cycle),
-        tasks: server.clone(),
-        deadline_seconds: SAVE_DEADLINE.as_secs_f64(),
-    };
+    let (probe, deployments) = background_probe(state);
     // Closing this tracker stops the loop without closing the server to other jobs during drain.
     let tasks = TaskTracker::new();
     let sleeper = ShutdownSleeper {

@@ -32,6 +32,7 @@ use crate::health_status_routes::state::HealthResultsSource as _;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for, state_from};
 use crate::server::inputs::StartupOutputs;
 use crate::state::ServerState;
+use crate::state::health::background_probe;
 
 const CHAT: &str = r#"{"id":"chatcmpl-health","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
 const DENIED: &str = r#"{"error":{"message":"provider refused this health key","type":"invalid_request_error","code":"invalid_api_key"}}"#;
@@ -322,8 +323,8 @@ async fn background_loop_entry_dispatches_supplied_inputs_without_a_router(
 ) {
     let upstream = provider("200 OK", body);
     let state = state_for(&empty_config());
-    let source = state.health.deployments(&state);
-    let cycle = source.cycle.load_full();
+    let (probe, _) = background_probe(&state);
+    let cycle = probe.cycle.load_full();
     let request = ProbeRequest {
         params: JsonObject::from([
             ("model".to_owned(), Json::Text(format!("openai/{model}"))),

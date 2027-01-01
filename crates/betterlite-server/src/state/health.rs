@@ -10,7 +10,10 @@ use betterlite_server_management::model_deprecation::clock::SystemClock;
 use tokio::task::JoinHandle;
 use tokio_util::task::TaskTracker;
 
-use crate::health_shared::database_probe::{RouterDeployments, configured_probes};
+use crate::health_shared::background::SAVE_DEADLINE;
+use crate::health_shared::database_probe::{
+    DatabaseHealthProbe, RouterDeployments, configured_probes,
+};
 use crate::health_shared::error::SharedHealthSettingsError;
 use crate::health_shared::results::HealthResultsCache;
 use crate::health_status_routes;
@@ -34,7 +37,7 @@ pub struct HealthSlot {
     pub(crate) tasks: TaskTracker,
     pub(crate) results: Arc<HealthResultsCache>,
     pub(crate) background: OnceLock<JoinHandle<()>>,
-    probes: OnceLock<HealthProbes>,
+    probes: OnceLock<(Arc<native::Provider>, LiveHealth)>,
 }
 
 impl HealthSlot {
@@ -50,27 +53,8 @@ impl HealthSlot {
         }
     }
 
-    fn probes(&self, server: &Arc<ServerState>) -> HealthProbes {
-        self.probes
-            .get_or_init(|| {
-                let (provider, live) = native::probes(server);
-                HealthProbes { provider, live }
-            })
-            .clone()
-    }
-
-    pub(crate) fn deployments(&self, server: &Arc<ServerState>) -> RouterDeployments {
-        let probes = self.probes(server);
-        let cycle = health_cycle(server, probes.provider);
-        RouterDeployments {
-            cycle: Arc::new(ArcSwap::from_pointee(cycle)),
-            live: probes.live,
-            configured: configured_probes(&server.config),
-        }
-    }
-
     pub(crate) fn routes(&self, server: &Arc<ServerState>) -> Router {
-        let HealthProbes { provider, live } = self.probes(server);
+        let (provider, live) = native::probes(server);
         let connection = connection::router(server, Arc::clone(&provider), live.clone());
         let status = health_status(server, provider, Arc::clone(&self.results));
         self.shared_status
@@ -83,10 +67,23 @@ impl HealthSlot {
     }
 }
 
-#[derive(Clone)]
-struct HealthProbes {
-    provider: Arc<native::Provider>,
-    live: LiveHealth,
+pub(crate) fn background_probe(
+    server: &Arc<ServerState>,
+) -> (DatabaseHealthProbe, RouterDeployments) {
+    let (provider, live) = native::probes(server);
+    let cycle = Arc::new(ArcSwap::from_pointee(health_cycle(server, provider)));
+    let probe = DatabaseHealthProbe {
+        database: server.shared.db.clone(),
+        cycle: Arc::clone(&cycle),
+        tasks: server.health.tasks.clone(),
+        deadline_seconds: SAVE_DEADLINE.as_secs_f64(),
+    };
+    let deployments = RouterDeployments {
+        cycle,
+        live,
+        configured: configured_probes(&server.config),
+    };
+    (probe, deployments)
 }
 
 fn health_status(
