@@ -65,7 +65,6 @@ pub(crate) struct ProviderCall<'call, Context> {
     pub(crate) completion: OnceCell<Json>,
     pub(crate) index: Option<usize>,
     pub(crate) shared_base: bool,
-    // the call's own logging object; each handler lends it out around its provider await and puts it back
     pub(crate) logging: &'call Mutex<LoggingState>,
 }
 
