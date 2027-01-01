@@ -531,8 +531,8 @@ async fn classifier_unreadable_answer_answers_failed(
     assert_eq!(message, format!("the classifier answer is not {shape}"));
 }
 
-const SOLVER_FORMAT: &str = r#"{"type":"json_schema","json_schema":{"name":"llm_v2_forecast","strict":true,"schema":{"type":"object"}}}"#;
-const DECISIONS_BODY: &str = r#"{"model":"jev-latest","answers":{"tier":{"type":"choice","choice":"SIMPLE","confidence":0.9,"probabilities":{"SIMPLE":0.9}}},"usage":{"input_tokens":3,"output_tokens":1},"_hidden_params":{"response_cost":0.0004,"custom_llm_provider":"typesafe"}}"#;
+const SOLVER_FORMAT: &str = r#"{"json_schema":{"name":"llm_v2_forecast","schema":{"type":"object"},"strict":true},"type":"json_schema"}"#;
+const DECISIONS_BODY: &str = r#"{"model":"jev-latest","answers":{"tier":{"type":"choice","choice":"SIMPLE","confidence":0.9,"probabilities":{"SIMPLE":0.9}}},"usage":{"input_tokens":3,"output_tokens":1},"_hidden_params":{"custom_llm_provider":"typesafe","response_cost":0.0004}}"#;
 const DECISIONS_NO_COST: &str = r#"{"model":"jev-latest","answers":{"tier":{"type":"choice","choice":"SIMPLE","confidence":0.9,"probabilities":{"SIMPLE":0.9}}},"_hidden_params":{"custom_llm_provider":"typesafe"}}"#;
 const DECISIONS_KEYS: [&str; 11] = [
     "model",
@@ -667,7 +667,7 @@ fn jev_dispatch() -> JevDispatch {
         timeout: Duration::from_millis(3000),
         metadata: kwargs(r#"{"internal_call_origin": "autorouter_classifier"}"#),
         proxy_server_request: json(
-            r#"{"originating_request_masked": null, "body": {"model": "jev-deployment"}}"#,
+            r#"{"body": {"model": "jev-deployment"}, "originating_request_masked": null}"#,
         ),
         turn_off_message_logging: Some(false),
         session: kwargs(r#"{"litellm_session_id": "session-1", "litellm_trace_id": "trace-1"}"#),
@@ -703,14 +703,14 @@ async fn jev_client_sends_litellm_adecisions_arguments() {
     );
     assert_eq!(
         text(&request, "proxy_server_request"),
-        r#"{"originating_request_masked":null,"body":{"model":"jev-deployment"}}"#
+        r#"{"body":{"model":"jev-deployment"},"originating_request_masked":null}"#
     );
     assert_eq!(text(&request, "turn_off_message_logging"), "false");
     assert_eq!(text(&request, "litellm_session_id"), r#""session-1""#);
     assert_eq!(text(&request, "litellm_trace_id"), r#""trace-1""#);
     assert_eq!(
         serde_json::to_string(&response.hidden_params).unwrap(),
-        r#"{"response_cost":0.0004,"custom_llm_provider":"typesafe"}"#
+        r#"{"custom_llm_provider":"typesafe","response_cost":0.0004}"#
     );
     assert!(!response.extra.contains_key("_hidden_params"));
 }

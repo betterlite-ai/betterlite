@@ -27,7 +27,7 @@ use tokio_util::task::TaskTracker;
 use tracing::dispatcher;
 
 use self::catalog::CatalogError;
-use self::gateway_classifiers::{SecretReader, ServerClassifiers};
+use self::gateway_classifiers::{SecretReader, ServerClassifiers, live_lookup};
 use self::persistence::{Installed, Persistence};
 use super::automatic_router_pipeline::resources::Slots;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
@@ -86,7 +86,7 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
                 gateway: Some(Arc::new(ServerClassifiers {
                     state: Arc::downgrade(state),
                     secrets: SecretReader {
-                        secrets: state.shared.live_secrets.clone(),
+                        lookup: live_lookup(state.shared.live_secrets.clone()),
                         runtime: Handle::current(),
                         tasks: tasks.clone(),
                         wait: SECRET_WAIT,

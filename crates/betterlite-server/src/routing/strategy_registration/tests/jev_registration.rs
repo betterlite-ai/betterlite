@@ -1,3 +1,5 @@
+use std::future::pending;
+use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -10,16 +12,19 @@ use betterlite_router::llm_classifier::service::ClassifierRequest;
 use betterlite_router::strategy_registration::complexity::classifier::Classifier;
 use betterlite_router::strategy_registration::complexity::gateway::GatewayError;
 use betterlite_router::strategy_registration::error::RegistrationError;
-use futures_util::future::join;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use futures_util::FutureExt as _;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
-use tokio::time::{sleep, timeout};
+use tokio::task::yield_now;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::classifier_registration::{classified_router, installed, startup_log};
 use crate::app::inference::evals::tests::capture;
 use crate::routing::strategy_registration::catalog::Admission;
-use crate::routing::strategy_registration::gateway_classifiers::SecretReader;
+use crate::routing::strategy_registration::gateway_classifiers::{SecretRead, SecretReader};
 use crate::routing::strategy_registration::start;
 use crate::server::ServerError;
 
@@ -129,50 +134,48 @@ async fn jev_without_a_key_fails_its_registration() {
     );
 }
 
-// the lookup runs on the server runtime, so a secret manager that yields still answers the registration
+// a lookup that yields before answering moves on to the runtime and still answers a tracked blocking worker
 #[tokio::test]
-async fn jev_secret_read_that_yields_still_registers() {
-    let router = classified_router("jev", "jev_classifier_config: {}\n");
-    let (state, provider) = installed(SYSTEMONE, &|_address| router.clone());
-    let mut held = state.shared.live_secrets.environment.lock().await;
-    held.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
-    held.insert(
-        "TYPESAFE_API_BASE".to_owned(),
-        format!("http://{}", provider.address),
-    );
-    let release = async move {
-        sleep(Duration::from_millis(50_u64)).await;
-        drop(held);
+async fn jev_secret_reader_serves_a_lookup_that_yields() {
+    let tasks = TaskTracker::new();
+    let reader = SecretReader {
+        lookup: Arc::new(|_name: &'static str| {
+            async {
+                yield_now().await;
+                Ok::<_, SecretLookupError>(Some(SecretString::from("secret-key")))
+            }
+            .boxed()
+        }),
+        runtime: Handle::current(),
+        tasks: tasks.clone(),
+        wait: Duration::from_secs(5_u64),
     };
-    let (result, ()) = join(start(&state), release).await;
-    result.unwrap();
-    let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
-    let strategy = &published.complexity.entries["judged"][0].strategy;
-    assert!(
-        matches!(strategy.classifier, Classifier::Jev(_)),
-        "expected the jev classifier"
+    let read = tasks
+        .spawn_blocking(move || reader.read("TYPESAFE_API_KEY"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read.as_ref().map(|secret| secret.expose_secret()),
+        Some("secret-key")
     );
 }
 
-// the lookup carries its own deadline, so the tracker drains while the secret source stays unavailable
+// read blocks the only runtime thread, so the lookup's first poll comes after the wait, and it must not start a new deadline
 #[tokio::test]
 async fn jev_secret_reader_past_its_wait_answers_secret_wait_and_drains() {
-    let router = classified_router("jev", "jev_classifier_config: {}\n");
-    let (state, _provider) = installed(SYSTEMONE, &|_address| router.clone());
+    let tasks = TaskTracker::new();
     let reader = SecretReader {
-        secrets: state.shared.live_secrets.clone(),
+        lookup: Arc::new(|_name: &'static str| pending::<SecretRead>().boxed()),
         runtime: Handle::current(),
-        tasks: TaskTracker::new(),
-        wait: Duration::from_millis(10_u64),
+        tasks: tasks.clone(),
+        wait: Duration::from_millis(200_u64),
     };
-    let held = state.shared.live_secrets.environment.lock().await;
     let error = reader.read("TYPESAFE_API_KEY").unwrap_err();
-    reader.tasks.close();
-    timeout(Duration::from_secs(5_u64), reader.tasks.wait())
+    tasks.close();
+    timeout(Duration::from_millis(100_u64), tasks.wait())
         .await
         .unwrap();
-    drop(held);
     assert!(
         matches!(
             error,

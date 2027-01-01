@@ -19,8 +19,10 @@ use betterlite_router::two_solver_classifier::settings::SolverSettings;
 use betterlite_router::two_solver_classifier::validation::{RouterInputs, validate_router};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
 use betterlite_router_ports::classifier_ports::jev::JevClient;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::FutureExt as _;
+use futures_util::future::BoxFuture;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::runtime::Handle;
 use tokio::task::unconstrained;
@@ -41,9 +43,12 @@ pub struct ServerClassifiers {
     pub secrets: SecretReader,
 }
 
+pub type SecretRead = Result<Option<SecretString>, SecretLookupError>;
+pub type SecretLookupFn = Arc<dyn Fn(&'static str) -> BoxFuture<'static, SecretRead> + Send + Sync>;
+
 // get_secret_str for the sync registration: the lookup runs on the server runtime while registration waits up to `wait`
 pub struct SecretReader {
-    pub secrets: LiveSecrets,
+    pub lookup: SecretLookupFn,
     pub runtime: Handle,
     pub tasks: TaskTracker,
     pub wait: Duration,
@@ -185,29 +190,42 @@ fn typesafe_secrets(
 impl SecretReader {
     pub fn read(&self, name: &'static str) -> Result<Option<SecretString>, GatewayError> {
         let _context = self.runtime.enter();
-        let secrets = self.secrets.clone();
-        let mut lookup = Box::pin(async move { secrets.secret_str(name).await });
+        let mut lookup = (self.lookup)(name);
         // the environment answers at once, so only a lookup that yields goes on to the runtime
         let inline = unconstrained(&mut lookup).now_or_never();
         let answer = match inline {
             Some(found) => found,
             None => {
                 let (sender, receiver) = sync_channel(1);
-                let wait = self.wait;
-                let reading = async move {
-                    // past its deadline the lookup ends unanswered, and the wait below sees the sender gone
-                    if let Ok(found) = timeout(wait, lookup).await {
-                        let _answered = sender.send(found);
+                // the deadline starts here, not at the task's first poll
+                let bounded = timeout(self.wait, lookup);
+                let reading = self.tasks.spawn_on(
+                    async move {
+                        if let Ok(found) = bounded.await {
+                            let _answered = sender.send(found);
+                        }
+                    },
+                    &self.runtime,
+                );
+                match receiver.recv_timeout(self.wait) {
+                    Ok(found) => found,
+                    Err(source) => {
+                        reading.abort();
+                        return Err(GatewayError::SecretWait { name, source });
                     }
-                };
-                let _reading = self.tasks.spawn_on(reading, &self.runtime);
-                receiver
-                    .recv_timeout(self.wait)
-                    .map_err(|source| GatewayError::SecretWait { name, source })?
+                }
             }
         };
         answer.map_err(|source| GatewayError::Secret { name, source })
     }
+}
+
+// get_secret_str over the live environment and the configured secret manager
+pub fn live_lookup(secrets: LiveSecrets) -> SecretLookupFn {
+    Arc::new(move |name: &'static str| {
+        let reading = secrets.clone();
+        async move { reading.secret_str(name).await }.boxed()
+    })
 }
 
 // _log_response runs for the direct client only; a log that cannot be set up only warns, as LiteLLM's log failures do
