@@ -1,0 +1,24 @@
+name: mcp-transport-enabled
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    test_srv:
+      server_id: test_srv
+      transport: http
+      url: "https://test.invalid/mcp"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {PROXY_BASE_URL: "https://gateway.example"}
+request:
+  method: GET
+  path: /mcp/enabled
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
