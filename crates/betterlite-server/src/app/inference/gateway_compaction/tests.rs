@@ -14,6 +14,8 @@ use axum::response::Response;
 use axum::{Router, serve};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
@@ -33,11 +35,14 @@ use tower::ServiceExt as _;
 
 use super::GatewayCompaction;
 use crate::app::inference::native_compaction::target::LoopbackTarget;
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::chat::call_hooks::tests::posted;
 use crate::routing::strategy_registration::start;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared_from_process;
+use crate::state::ServerState;
 
 const JSON_TYPE: (&str, &str) = ("content-type", "application/json");
 const FAILED: &str = r#"{"type":"error","error":{"type":"api_error","message":"compactor broke"}}"#;
@@ -50,6 +55,12 @@ const CALLER_AUTH: &str = "Bearer sk-master";
 #[derive(Deserialize)]
 struct Deployments {
     model_list: Vec<ModelEntry>,
+}
+
+#[derive(Deserialize)]
+struct BatchFailure {
+    status_code: u16,
+    message: String,
 }
 
 type Reply = (StatusCode, &'static str);
@@ -109,7 +120,7 @@ impl Upstream {
     }
 }
 
-fn config(upstream: &str, retries: u8) -> String {
+fn config(tier: &str, compactor: &str, retries: u8) -> String {
     format!(
         "model_list:
   - model_name: auto-compact
@@ -121,10 +132,10 @@ fn config(upstream: &str, retries: u8) -> String {
         context_compaction: {{model: compactor-model, trigger_ratio: 0.5, max_tokens: 512}}
   - model_name: tier-model
     model_info: {{id: tier-id, max_input_tokens: 1200, max_output_tokens: 200}}
-    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{upstream}/v1', api_key: sk-test}}
+    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{tier}/v1', api_key: sk-test}}
   - model_name: compactor-model
     model_info: {{id: compactor-id, max_input_tokens: 4000}}
-    litellm_params: {{model: anthropic/claude-sonnet-4-6, api_base: 'http://{upstream}', api_key: sk-test}}
+    litellm_params: {{model: anthropic/claude-sonnet-4-6, api_base: 'http://{compactor}', api_key: sk-test}}
 router_settings:
   routing_strategy: simple-shuffle
   num_retries: {retries}
@@ -146,8 +157,8 @@ fn environment() -> BTreeMap<String, String> {
 }
 
 // the booted proxy's routes, with the loopback target its router stack installs and the tier's small window
-async fn booted(upstream: &str, retries: u8) -> Router {
-    let source = config(upstream, retries);
+async fn booted(tier: &str, compactor: &str, retries: u8) -> (Router, Arc<ServerState>) {
+    let source = config(tier, compactor, retries);
     let loaded = ConfigLoader {
         lookup: environment(),
     }
@@ -169,12 +180,11 @@ async fn booted(upstream: &str, retries: u8) -> Router {
             .install(ProxyRouter::build(parts).unwrap())
     );
     start(&state).await.unwrap();
-    app
+    (app, state)
 }
 
-// Four 400-token turns exceed the tier budget but leave room for the compactor's output.
-fn turns() -> String {
-    let filler = "alpha ".repeat(400);
+fn turns(words: usize) -> String {
+    let filler = "alpha ".repeat(words);
     format!(
         r#"[{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"latest question"}}]"#
     )
@@ -184,12 +194,12 @@ fn turns() -> String {
 fn messages_body() -> String {
     format!(
         r#"{{"model":"auto-compact","max_tokens":100,"messages":{}}}"#,
-        turns()
+        turns(400)
     )
 }
 
 fn responses_body() -> String {
-    format!(r#"{{"model":"auto-compact","input":{}}}"#, turns())
+    format!(r#"{{"model":"auto-compact","input":{}}}"#, turns(400))
 }
 
 async fn read(response: Response) -> (StatusCode, String) {
@@ -204,7 +214,7 @@ async fn routed(
     replies: Vec<Reply>,
 ) -> (StatusCode, String, Vec<Captured>) {
     let upstream = Upstream::start(replies).await;
-    let app = booted(&upstream.address, 0).await;
+    let (app, _state) = booted(&upstream.address, &upstream.address, 0).await;
     let response = app.oneshot(authorized(path, body)).await.unwrap();
     let (status, text) = read(response).await;
     (status, text, upstream.finish().await)
@@ -285,7 +295,7 @@ async fn chat_retry_reuses_summary() {
         CHAT_OK,
     ])
     .await;
-    let app = booted(&upstream.address, 1).await;
+    let (app, _state) = booted(&upstream.address, &upstream.address, 1).await;
     let request = authorized("/v1/chat/completions", &messages_body());
     let response = app.oneshot(request).await.unwrap();
     let (status, text) = read(response).await;
@@ -311,6 +321,74 @@ async fn chat_failed_summary_child() {
     )
     .await;
     assert_child_failure(status, &text, &calls);
+}
+
+async fn batch_answer(tier: &Upstream, compactor: &Upstream, body: &str) -> String {
+    let (app, state) = booted(&tier.address, &compactor.address, 0).await;
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let request = authorized("/v1/chat/completions", body);
+    let (status, text) = read(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    // The proxy runs the hook once for the batch and once for the loopback summary child.
+    assert_eq!(
+        hooks.calls().during,
+        [HookCallType::Known(CallType::Acompletion); 2],
+        "{text}"
+    );
+    text
+}
+
+#[tokio::test]
+async fn chat_batch_failed_child() {
+    // Both items run concurrently. The history exceeds the auto router's trigger but fits the plain tier.
+    let tier = Upstream::start(vec![CHAT_OK]).await;
+    let compactor = Upstream::start(vec![CHILD_FAILURE]).await;
+    let body = format!(
+        r#"{{"model":"auto-compact,tier-model","max_tokens":100,"messages":{}}}"#,
+        turns(200)
+    );
+    let text = batch_answer(&tier, &compactor, &body).await;
+    let (failed, answered): (BatchFailure, JsonObject) = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        failed.status_code,
+        StatusCode::BAD_REQUEST.as_u16(),
+        "{text}"
+    );
+    assert!(failed.message.contains(CHILD_FAILED), "{text}");
+    assert_eq!(answered.get("id"), Some(&Json::Text("answer".to_owned())));
+    let summaries = compactor.finish().await;
+    let [summary] = summaries.as_slice() else {
+        panic!("only the auto router should request a summary");
+    };
+    assert_compactor_call(summary);
+    let calls = tier.finish().await;
+    let [plain] = calls.as_slice() else {
+        panic!("only the plain batch item should reach the tier");
+    };
+    assert_eq!(plain.uri.path(), "/v1/chat/completions");
+    assert!(plain.body.contains("alpha alpha"), "{}", plain.body);
+}
+
+#[tokio::test]
+async fn chat_fastest_loopback() {
+    let upstream = Upstream::start(vec![SUMMARY, CHAT_OK]).await;
+    let body = format!(
+        r#"{{"model":"missing,auto-compact","fastest_response":true,"max_tokens":100,"messages":{}}}"#,
+        turns(400)
+    );
+    let text = batch_answer(&upstream, &upstream, &body).await;
+    let winner: JsonObject = serde_json::from_str(&text).unwrap();
+    assert_eq!(winner.get("id"), Some(&Json::Text("answer".to_owned())));
+    let calls = upstream.finish().await;
+    let [compactor, tier] = calls.as_slice() else {
+        panic!("the winning item should summarize before dispatch");
+    };
+    assert_compactor_call(compactor);
+    assert_compacted_tier_call(tier, "/v1/chat/completions");
 }
 
 #[rstest]
@@ -368,7 +446,7 @@ async fn plain_fitting_history(#[case] model: &str) {
 
 // the summary child a loopback sends: its own call to the compactor group, inside the child scope the executor opens
 async fn child(upstream: &str, content: &str) -> (StatusCode, String) {
-    let app = booted(upstream, 0).await;
+    let (app, _state) = booted(upstream, upstream, 0).await;
     let body = format!(
         r#"{{"model":"compactor-model","max_tokens":512,"messages":[{{"role":"user","content":"{content}"}}]}}"#
     );
