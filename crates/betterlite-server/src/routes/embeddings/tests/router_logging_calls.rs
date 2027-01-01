@@ -5,7 +5,8 @@ use super::embedding_routes;
 use crate::proxy_logging::testing::TestProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::route_read_through::ModelReadThrough;
-use crate::routes::{completions, tests::state_for};
+use crate::routes::completions;
+use crate::routes::tests::{executor_and_shared, state_for};
 use async_trait::async_trait;
 use axum::http::{HeaderValue, StatusCode};
 use axum::{Extension, Router, body::to_bytes};
@@ -421,24 +422,47 @@ async fn router_first_embedding() {
     EMBEDDING.empty_handle(false).await;
 }
 
-#[tokio::test]
-async fn router_direct_embedding_ignores_colliding_startup_id() {
-    let upstream = serve(reply("200 OK", &JSON, EMBEDDING.answer), Duration::ZERO).unwrap();
-    let source = "model_list:
+fn colliding_startup(mock: &str, mock_client: bool) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:
   - model_name: unrelated
-    model_info: {id: text-embedding-3-small}
+    model_info: {{id: text-embedding-3-small}}
     litellm_params:
       model: openai/text-embedding-3-large
       api_base: http://127.0.0.1:1/v1
       api_key: deployment
       dimensions: 256
-      extra_headers: {x-startup-only: configured}";
+      extra_headers: {{x-startup-only: configured}}
+      {mock}"
+    );
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load(source)
+    .load(&source)
     .unwrap();
-    let state = state_for(&config);
+    let (mut executor, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let id = "text-embedding-3-small";
+    assert_eq!(executor.mock.responses.contains_key(id), !mock.is_empty());
+    let clients = Arc::make_mut(&mut executor.client.deployments);
+    clients.get_mut(id).unwrap().network_mock = mock_client;
+    Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
+}
+
+#[rstest]
+#[case::defaults("", false)]
+#[case::deployment_mock("mock_response: [0.1]", false)]
+#[case::deployment_client("", true)]
+#[tokio::test]
+async fn router_direct_embedding_ignores_colliding_startup_id(
+    #[case] mock: &str,
+    #[case] mock_client: bool,
+) {
+    let upstream = serve(reply("200 OK", &JSON, EMBEDDING.answer), Duration::ZERO).unwrap();
+    let state = colliding_startup(mock, mock_client);
     assert!(state.shared.router.get().is_none());
     let chat = Arc::clone(&state.executor);
     let app = embedding_routes(chat, None, None, state.embedding_runtimes())
