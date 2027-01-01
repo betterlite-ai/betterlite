@@ -70,6 +70,8 @@ description: >-
   chat call answers 200 through it; compare status, body and x-litellm-model-id.
 scope:
   paths:
+  - "crates/betterlite-server/src/routing/strategy_dispatch.rs"
+  - "crates/betterlite-router/src/router_core/services.rs"
   - "crates/betterlite-server/src/routing/simple_shuffle/tests.rs"
   - "crates/betterlite-python/src/router_call/settings/parse.rs"
   - "crates/betterlite-server/src/app/inference/router_completion.rs"
