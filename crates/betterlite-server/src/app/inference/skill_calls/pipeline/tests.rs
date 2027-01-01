@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,10 +15,14 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_db::schema_identity_history::SCHEMA_UPDATE;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use clap::Parser;
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
@@ -48,8 +53,19 @@ struct Harness {
     state: Arc<ServerState>,
 }
 
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
 // claude-account-1 is a deployment with its own key on mock A, and the anthropic credentials are mock B's with sk-direct
-fn harness(direct: &Serving, account: &str, retries: u32) -> Harness {
+fn harness(
+    direct: &Serving,
+    account: &str,
+    retries: u32,
+    database: Option<&PostgresFixture>,
+) -> Harness {
     let yaml = format!(
         "general_settings: {{master_key: sk-master}}\nmodel_list:\n  - model_name: claude-account-1\n    model_info: {{id: skill-account-1}}\n    litellm_params: {{model: anthropic/claude-sonnet-4-5, api_key: sk-account-1, api_base: '{account}'}}\nrouter_settings: {{num_retries: {retries}, retry_after: 0}}\n"
     );
@@ -60,11 +76,12 @@ fn harness(direct: &Serving, account: &str, retries: u32) -> Harness {
         ),
         ("ANTHROPIC_API_KEY".to_owned(), "sk-direct".to_owned()),
     ]);
-    let config = ConfigLoader {
+    let mut config = ConfigLoader {
         lookup: environment.clone(),
     }
     .load(&yaml)
     .unwrap();
+    config.sections.database_urls.config_url = database.map(|db| db.options.url.clone());
     let (executor, mut shared) = executor_and_shared(&config, environment, None);
     let recorded = proxy_logging().unwrap();
     shared.proxy_logging = Arc::clone(&recorded.logging);
@@ -133,7 +150,7 @@ async fn untouched(serving: Serving) {
 async fn a_list_without_a_model_reaches_the_anthropic_credentials() {
     let direct = mock("200 OK", LIST);
     let routed = mock("200 OK", LIST);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     let request = call("GET", "/v1/skills", ("x-none", "1"), "");
     let (status, headers, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -155,7 +172,7 @@ async fn a_list_without_a_model_reaches_the_anthropic_credentials() {
 async fn a_list_with_a_model_reaches_the_deployment_with_its_own_key() {
     let direct = mock("200 OK", LIST);
     let routed = mock("200 OK", LIST);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     let request = call(
         "GET",
         "/v1/skills?model=claude-account-1",
@@ -182,7 +199,7 @@ async fn a_list_with_a_model_reaches_the_deployment_with_its_own_key() {
 async fn a_create_with_the_model_header_sends_the_files_to_the_deployment() {
     let direct = mock("200 OK", SKILL);
     let routed = mock("200 OK", SKILL);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     let request = call(
         "POST",
         "/v1/skills",
@@ -209,7 +226,7 @@ async fn a_get_retries_the_deployment_after_a_500() {
         reply("200 OK", &JSON_HEADERS, SKILL),
     ])
     .unwrap();
-    let harness = harness(&direct, &account(&routed), 1);
+    let harness = harness(&direct, &account(&routed), 1, None);
     let request = call(
         "GET",
         "/v1/skills/skill_1?model=claude-account-1",
@@ -231,7 +248,7 @@ async fn a_get_retries_the_deployment_after_a_500() {
 async fn a_get_with_an_unknown_model_answers_not_found_and_reaches_no_mock() {
     let direct = mock("200 OK", SKILL);
     let routed = mock("200 OK", SKILL);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     let request = call(
         "GET",
         "/v1/skills/skill_1?model=nobody",
@@ -249,7 +266,7 @@ async fn a_get_with_an_unknown_model_answers_not_found_and_reaches_no_mock() {
 async fn a_failing_during_hook_on_create_leaves_both_mocks_untouched() {
     let direct = mock("200 OK", SKILL);
     let routed = mock("200 OK", SKILL);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     harness.recorded.hooks.set_during(Err(ProxyHookError::Http {
         status: 400,
         detail: "blocked by moderation".to_owned(),
@@ -265,7 +282,7 @@ async fn a_failing_during_hook_on_create_leaves_both_mocks_untouched() {
 async fn a_delete_records_one_unlisted_during_hook_and_one_success_status() {
     let direct = mock("200 OK", DELETED);
     let routed = mock("200 OK", DELETED);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     let request = call("DELETE", "/v1/skills/skill_1", ("x-none", "1"), "");
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -285,7 +302,7 @@ async fn a_delete_records_one_unlisted_during_hook_and_one_success_status() {
 async fn a_success_hook_rewrite_and_callback_headers_reach_the_answer() {
     let direct = mock("200 OK", LIST);
     let routed = mock("200 OK", LIST);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     let rewritten = r#"{"data":[],"next_page":null,"has_more":true}"#;
     let hooks = &harness.recorded.hooks;
     hooks.set_success(Ok(serde_json::from_str(rewritten).unwrap()));
@@ -303,7 +320,7 @@ async fn a_success_hook_rewrite_and_callback_headers_reach_the_answer() {
 async fn the_failure_hook_answer_replaces_a_provider_failure() {
     let direct = mock("500 Internal Server Error", r#"{"error":"down"}"#);
     let routed = mock("200 OK", LIST);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     harness.recorded.hooks.set_failure(Some(HttpException {
         status: 418,
         detail: "replaced".to_owned(),
@@ -320,7 +337,7 @@ async fn the_failure_hook_answer_replaces_a_provider_failure() {
 async fn a_routed_failure_carries_the_deployment_id() {
     let direct = mock("200 OK", SKILL);
     let routed = mock("500 Internal Server Error", r#"{"error":"down"}"#);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     let request = call(
         "GET",
         "/v1/skills/skill_1?model=claude-account-1",
@@ -338,7 +355,7 @@ async fn a_routed_failure_carries_the_deployment_id() {
 async fn an_unregistered_agent_model_answers_bad_request_and_reaches_no_mock() {
     let direct = mock("200 OK", LIST);
     let routed = mock("200 OK", LIST);
-    let harness = harness(&direct, &account(&routed), 0);
+    let harness = harness(&direct, &account(&routed), 0, None);
     let request = call("GET", "/v1/skills?model=a2a/missing", ("x-none", "1"), "");
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
@@ -349,18 +366,12 @@ async fn an_unregistered_agent_model_answers_bad_request_and_reaches_no_mock() {
 // a key that is no proxy admin and may use the agent with id allowed
 const GRANTS: &str = r#"{"user_id":"alice","object_permission":{"object_permission_id":"perm","agents":["allowed"]}}"#;
 
-#[rstest]
-#[case::allowed("allowed", StatusCode::OK)]
-#[case::forbidden("denied", StatusCode::FORBIDDEN)]
-#[tokio::test]
-async fn an_agent_list_reaches_the_agent_url_only_for_a_key_that_may_use_it(
-    #[case] agent_id: &str,
-    #[case] expected: StatusCode,
-) {
-    let direct = mock("200 OK", LIST);
-    let routed = mock("200 OK", LIST);
-    let agent = mock("200 OK", LIST);
-    let harness = harness(&direct, &account(&routed), 0);
+// registers the support agent under this id at the agent mock, then lists its skills as the key above
+async fn agent_list(
+    harness: &Harness,
+    agent_id: &str,
+    agent: &Serving,
+) -> (StatusCode, HeaderMap, String) {
     let row = format!(
         r#"{{"agent_id":"{agent_id}","agent_name":"support","agent_card_params":{{"url":"http://{}/agent"}}}}"#,
         agent.address
@@ -377,9 +388,26 @@ async fn an_agent_list_reaches_the_agent_url_only_for_a_key_that_may_use_it(
         SkillProcessor::new(state),
         SkillSearch::new(state),
     );
-    let (status, _, text) = send(&reads, request).await;
+    send(&reads, request).await
+}
+
+#[rstest]
+#[case::allowed("allowed", StatusCode::OK)]
+#[case::forbidden("denied", StatusCode::FORBIDDEN)]
+#[tokio::test]
+async fn an_agent_list_reaches_the_agent_url_only_for_a_key_that_may_use_it(
+    #[case] agent_id: &str,
+    #[case] expected: StatusCode,
+) {
+    let direct = mock("200 OK", LIST);
+    let routed = mock("200 OK", LIST);
+    let agent = mock("200 OK", LIST);
+    let harness = harness(&direct, &account(&routed), 0, None);
+    let (status, headers, text) = agent_list(&harness, agent_id, &agent).await;
     assert_eq!(status, expected, "{text}");
     if expected == StatusCode::OK {
+        // a direct call with a model names no deployment, so no model name is made up for it
+        assert!(headers.get("x-litellm-model-name").is_none());
         let sent = finished(agent).await.unwrap();
         assert!(
             sent.line.starts_with("GET /agent/v1/skills"),
@@ -396,4 +424,30 @@ async fn an_agent_list_reaches_the_agent_url_only_for_a_key_that_may_use_it(
     }
     untouched(direct).await;
     untouched(routed).await;
+}
+
+#[tokio::test]
+async fn a_hosted_list_without_a_model_answers_from_the_store_with_its_duration() {
+    let url = Environment::parse_from(["pipeline"])
+        .url
+        .map(SecretString::from);
+    let schema = vec![from_utf8(SCHEMA_UPDATE.bytes).unwrap().to_owned()];
+    let mut task = PostgresFixture::provision_with_statements(url.as_ref(), schema);
+    let fixture = task.resolve().await.unwrap();
+    let direct = mock("200 OK", LIST);
+    let routed = mock("200 OK", LIST);
+    let harness = harness(&direct, &account(&routed), 0, Some(&fixture));
+    let hosted = "/v1/skills?custom_llm_provider=litellm_proxy";
+    let (status, headers, text) =
+        send(&harness.app, call("GET", hosted, ("x-none", "1"), "")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains(r#""data":[]"#), "{text}");
+    assert!(headers.get("x-litellm-model-name").is_none());
+    assert!(headers.get("x-litellm-model-api-base").is_none());
+    let duration = headers["x-litellm-response-duration-ms"].to_str().unwrap();
+    assert!(duration.parse::<f64>().unwrap() >= 0.0_f64, "{duration}");
+    untouched(direct).await;
+    untouched(routed).await;
+    drop(harness);
+    fixture.close_async().await.unwrap();
 }
