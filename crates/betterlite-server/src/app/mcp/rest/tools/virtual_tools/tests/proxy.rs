@@ -292,10 +292,9 @@ fn assert_nothing_leaked(probe: &Probe) {
         .iter()
         .map(|seen| seen.kwargs.clone())
         .collect();
-    for text in [everything, hooks] {
-        assert!(!text.contains("seeded-secret"), "{text}");
-        assert!(!text.contains("secret_fields"), "{text}");
-    }
+    let text = everything + &hooks;
+    assert!(!text.contains("seeded-secret"), "{text}");
+    assert!(!text.contains("secret_fields"), "{text}");
 }
 
 #[tokio::test]
