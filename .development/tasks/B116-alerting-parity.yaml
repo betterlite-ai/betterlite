@@ -86,6 +86,8 @@ description: >-
   Three production gaps are fixed here because their owning tasks merged without them. Register the runtime's AlertMetricsLogger and AlertLatencyLogger into the live callback registry in server/logging_start.rs, so B250/B251 dispatch reaches them. Give SpendSender.send_webhook_alert in alerting/bindings/ports.rs a real send through the runtime's structured webhook encoder in alerting/runtime/webhook.rs. Pass the runtime's management alert transport instead of NoEffects in routes/team_state.rs and routes/key_block/handlers.rs.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/team_state/handlers.rs"
+    - "crates/betterlite-server/src/routes/key_block/deps.rs"
     - crates/betterlite-server/src/alerting/parity.rs
     - crates/betterlite-server/src/alerting/parity/**
     - tools/oracle/cases/alerting/composed/**

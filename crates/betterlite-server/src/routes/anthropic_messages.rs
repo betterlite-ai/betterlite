@@ -68,7 +68,7 @@ fn messages_router(
         routing,
         read_through: state.model_read_through.read_through.clone(),
         mock: config.sections.mock_testing_params,
-        user_model: None,
+        user_model: state.shared.cli.user_model.clone(),
     };
     let parts = MessagesRouteParts {
         server: Arc::clone(state),

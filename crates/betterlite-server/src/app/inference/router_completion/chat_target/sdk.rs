@@ -2,6 +2,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_logging::logging_failure::FailureClock;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
@@ -10,6 +11,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router::routing_timeouts::seconds::{COMPLETION_FALLBACK, Seconds};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, field_error};
@@ -21,11 +23,15 @@ use betterlite_sdk::completion_request::ports::{
     ProviderLookup,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
+use opentelemetry::{Context, context::FutureExt as _};
 
 use super::{ChatTarget, Client, Leg, handoff, text};
 use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
-use crate::app::inference::completion_target::targets::{Attempt, CallKind, call_target};
+use crate::app::inference::completion_target::targets::{
+    Attempt, CallKind, DeploymentPick, call_target,
+};
+use crate::app::inference::provider_chat_step::attempt::ProviderAttempt;
 use crate::app::inference::router_completion::deadlines::{
     bounded_calls, ordinary_timeout, seconds,
 };
@@ -118,6 +124,10 @@ pub(super) fn apply_timeout(
     } else {
         return Ok(());
     };
+    set_timeout(deployment, value)
+}
+
+fn set_timeout(deployment: &mut ChatDeployment, value: Seconds) -> Result<(), CallError> {
     deployment.timeout = value
         .duration("timeout")
         .map_err(|_error| field_error("timeout", "a non-negative duration"))?;
@@ -176,7 +186,7 @@ pub(in crate::app::inference) async fn dispatch(
 
 pub(super) async fn direct(
     picker: &ChatTarget,
-    request: RequestMap,
+    mut request: RequestMap,
     logging: Option<&LoggingHandle>,
     attempt: Attempt,
 ) -> Result<CallOutcome, CallError> {
@@ -189,7 +199,47 @@ pub(super) async fn direct(
         (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
         (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
     };
-    call_target(picker, request, logging, kind).await
+    let mut deployment = picker.pick(&request)?;
+    // CompletionTimeout.resolve on a direct call reads timeout, then request_timeout, then the configured global or 600, never stream_timeout
+    let global = picker.rows.defaults.request_timeout.map(Seconds);
+    let resolved = ordinary_timeout(&request, None)?.or(global);
+    let deadline = resolved.unwrap_or(COMPLETION_FALLBACK);
+    set_timeout(&mut deployment, deadline)?;
+    // the row's params came from this request, and the provider attempt below remaps them, as apply_model clears them on a routed call
+    deployment.request_params = DeploymentRequestParams::default();
+    // the OpenAI preparation a routed call gets (drops, reasoning, the provider hooks' inputs) rides in the context
+    let provider = Box::pin(ProviderAttempt::new(
+        &mut deployment,
+        &mut request,
+        &picker.client.calls,
+        Some(deadline.0),
+    ))
+    .await
+    .map_err(|error| error.classify(&deployment.litellm_model))?;
+    let context = Context::current_with_value(Arc::new(provider));
+    let picked = Picked {
+        client: &picker.client,
+        deployment,
+    };
+    call_target(&picked, request, logging, kind)
+        .with_context(context)
+        .await
+}
+
+// the row the provider attempt has already prepared, so the dispatch doesn't resolve it again
+struct Picked<'call> {
+    client: &'call Client,
+    deployment: ChatDeployment,
+}
+
+impl DeploymentPick for Picked<'_> {
+    fn client(&self) -> &Client {
+        self.client
+    }
+
+    fn pick(&self, _request: &RequestMap) -> Result<ChatDeployment, CallError> {
+        Ok(self.deployment.clone())
+    }
 }
 
 pub(super) fn direct_key(

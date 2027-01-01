@@ -1,0 +1,22 @@
+# GET /health/services depends on user_api_key_auth, so a caller without a key gets the authentication 401 before the Slack probe runs.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L264-L272
+name: alerting-composed-slack-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/services?service=slack
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the authentication diagnostic text is not part of the error contract

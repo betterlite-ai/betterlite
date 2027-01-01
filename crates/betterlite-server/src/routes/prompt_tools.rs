@@ -100,7 +100,7 @@ async fn preview(
         metadata: &CoreMetadata,
         max_fallbacks: slot.settings.max_fallbacks,
     })?;
-    Ok(Box::pin(tools.execution.run(&caller, &parts, &data)).await?)
+    Ok(Box::pin(tools.execution.run(&caller, parts, &data)).await?)
 }
 
 async fn convert(
