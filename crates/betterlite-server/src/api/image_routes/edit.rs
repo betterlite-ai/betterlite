@@ -65,7 +65,7 @@ pub(super) async fn handle(
         Ok(data) => data,
         Err(response) => return *response,
     };
-    finish(state, data, uploads, incoming).await
+    Box::pin(finish(state, data, uploads, incoming)).await
 }
 
 async fn decode_form(
@@ -122,7 +122,7 @@ async fn finish(state: &ImageState, data: JsonMap, files: Uploads, incoming: Inc
         Err(response) => return *response,
     };
     let attempts = edit_attempts(state, &data, incoming, files);
-    let outcome = Box::pin(attempts.execute(primary)).await;
+    let outcome = attempts.execute(primary).await;
     let (selected, projected) = attempts
         .port
         .metadata
