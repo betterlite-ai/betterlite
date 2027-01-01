@@ -59,17 +59,14 @@ fn prepare_root(
     case: &Case,
     upstream: &str,
 ) -> Result<(PathBuf, PathBuf), OracleError> {
-    let (group_dir, path) = artifacts::prepare(root, case, upstream)?;
-    let text = fs::read_to_string(&path).map_err(|source| OracleError::Filesystem {
-        path: path.clone(),
-        source,
-    })?;
-    let rendered = text.replace(ORACLE_PLACEHOLDER, env!("CARGO_MANIFEST_DIR"));
-    fs::write(&path, rendered).map_err(|source| OracleError::Filesystem {
-        path: path.clone(),
-        source,
-    })?;
-    Ok((group_dir, path))
+    if !case.config.contains(ORACLE_PLACEHOLDER) {
+        return artifacts::prepare(root, case, upstream);
+    }
+    let mut resolved = case.clone();
+    resolved.config = case
+        .config
+        .replace(ORACLE_PLACEHOLDER, env!("CARGO_MANIFEST_DIR"));
+    artifacts::prepare(root, &resolved, upstream)
 }
 
 fn prepare_include_trees(

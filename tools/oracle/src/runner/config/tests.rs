@@ -143,20 +143,26 @@ fn defaults_to_no_config_files() {
 #[test]
 fn names_the_oracle_directory() {
     let root = tempfile::tempdir().unwrap();
-    let case = case(
-        "general_settings:\n  master_key: oracle-master\nmcp_servers:\n  alpha: {spec_path: \"{{oracle}}/cases/openapi.json\"}\n",
-        BTreeMap::new(),
-    );
+    let config = r#"general_settings: {master_key: oracle-master}
+mcp_servers:
+  alpha: {url: "{{upstream}}", spec_path: "{{oracle}}/cases/openapi.json"}
+  beta: {url: "{{upstream}}", spec_path: "{{oracle}}/cases/openapi.json"}
+"#;
+    let input = case(config, BTreeMap::new());
     let (group_dir, first, second) =
-        prepare_gateway_configs(root.path(), &case, &no_fixtures(), "http://127.0.0.1:9").unwrap();
+        prepare_gateway_configs(root.path(), &input, &no_fixtures(), "http://127.0.0.1:9").unwrap();
     assert_eq!(first, group_dir.join("config.yaml"));
     assert_eq!(second, first);
-    let mut expected = String::from(
-        "general_settings:\n  master_key: oracle-master\nmcp_servers:\n  alpha: {spec_path: \"",
+    let rendered = fs::read_to_string(&first).unwrap();
+    let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/cases/openapi.json");
+    let server = format!(r#"{{url: "http://127.0.0.1:9", spec_path: "{spec}"}}"#);
+    assert_eq!(
+        rendered,
+        format!(
+            "general_settings: {{master_key: oracle-master}}\nmcp_servers:\n  alpha: {server}\n  beta: {server}\n"
+        )
     );
-    expected.push_str(env!("CARGO_MANIFEST_DIR"));
-    expected.push_str("/cases/openapi.json\"}\n");
-    assert_eq!(fs::read_to_string(&first).unwrap(), expected);
+    assert_eq!(input.config, config);
 }
 
 #[test]
