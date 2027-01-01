@@ -111,7 +111,7 @@ async fn dispatch_configured(
     if read_body {
         match timeout(CONFIGURED_INTAKE, buffer_request(&mut request)).await {
             Ok(Ok(())) => {}
-            Ok(Err(refusal)) => return refusal,
+            Ok(Err(refusal)) => return *refusal,
             Err(_elapsed) => return intake_timeout(),
         }
         if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
@@ -128,15 +128,16 @@ async fn dispatch_configured(
 }
 
 // Public routes can skip key auth, so intake must still cover the whole upload.
-pub(crate) async fn buffer_request(request: &mut Request) -> Result<(), Response> {
+pub(crate) async fn buffer_request(request: &mut Request) -> Result<(), Box<Response>> {
     let body = read_request_body(request)
         .await
-        .map_err(|failure| exception_response(&failure))?;
+        .map_err(|failure| Box::new(exception_response(&failure)))?;
     *request.body_mut() = Body::from(body);
     Ok(())
 }
 
 // uvicorn hands Starlette the decoded path while axum matches the raw one, so an escape of an unreserved character (RFC 3986 section 2.3) is written plain; a reserved one such as / or % stays as sent, and a path with a malformed escape stays whole, so no new escape forms
+#[must_use]
 pub fn decode_unreserved(path: &str) -> String {
     let mut pieces = path.split('%');
     let mut plain = pieces.next().unwrap_or_default().to_owned();
@@ -150,12 +151,11 @@ pub fn decode_unreserved(path: &str) -> String {
         let unreserved = u8::from_str_radix(digits, 16)
             .ok()
             .filter(|octet| octet.is_ascii_alphanumeric() || b"-._~".contains(octet));
-        match unreserved {
-            Some(octet) => plain.push(char::from(octet)),
-            None => {
-                plain.push('%');
-                plain.push_str(digits);
-            }
+        if let Some(octet) = unreserved {
+            plain.push(char::from(octet));
+        } else {
+            plain.push('%');
+            plain.push_str(digits);
         }
         plain.push_str(rest);
     }

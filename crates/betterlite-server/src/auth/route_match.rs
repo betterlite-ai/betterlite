@@ -203,7 +203,7 @@ async fn admit_intake(intake: Intake, mut request: Request, next: Next, route: &
         if matches!(intake, Intake::Native)
             && let Err(refusal) = pass_through::buffer_request(&mut request).await
         {
-            return refusal;
+            return *refusal;
         }
         dispatch_admitted(request, next, route, &method, false).await
     };

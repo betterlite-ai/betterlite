@@ -102,11 +102,11 @@ pub(crate) fn shares_intake(template: &str, method: &Method) -> bool {
 
 // Native methods and escaped provider templates need the same upload and key lookup deadline as the relay.
 pub(crate) fn native_intake(template: &str, path: &str) -> bool {
-    let provider = path.split('/').nth(1).unwrap_or_default();
+    let prefix = path.split('/').nth(1).unwrap_or_default();
     NATIVE_PATHS
         .iter()
         .any(|(native, _methods)| *native == template)
-        || (template.starts_with("/{provider}/") && provider.contains('%'))
+        || (template.starts_with("/{provider}/") && prefix.contains('%'))
 }
 
 // Match the path WebSocket auth saw, even when an escaped slash left axum on a generic HTTP template.
