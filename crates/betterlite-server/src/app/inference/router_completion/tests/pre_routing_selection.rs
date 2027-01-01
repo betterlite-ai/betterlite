@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
@@ -232,7 +233,12 @@ async fn pre_routing_rejection_reaches_the_caller() {
         "{:?}",
         error.class
     );
-    assert_eq!(error.class.metadata().status_code, 403);
+    let envelope = error.class.metadata();
+    assert_eq!(envelope.status_code, 403);
+    assert_eq!(envelope.error_type, WireField::Null);
+    assert_eq!(envelope.param, WireField::Null);
+    assert_eq!(envelope.code, "403");
+    assert_eq!(error.failed_deployment_id, None);
 }
 
 // the failed tier's pick rides back to the walk, so the chain configured for the tier, not the marker, runs
