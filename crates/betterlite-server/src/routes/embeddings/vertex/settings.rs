@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::app::inference::google_sdk_call::converted as convert;
 use crate::app::inference::router_calls::text_executors::{INVALID_ROW, failed};
 use betterlite_config::sections::azure_credentials::{DEFAULT_SCOPE, DeploymentSettings};
-use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::deployment_request_params::Raw as RawDefaults;
 use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
 use betterlite_config::types::ModelDeployment;
@@ -32,7 +32,7 @@ impl Direct<'_> {
         let endpoint = value("aws_bedrock_runtime_endpoint")?;
         let env = self.1;
         let bearer = env.get("AWS_BEARER_TOKEN_BEDROCK").map(String::as_str);
-        let settings = AwsSettings {
+        let settings = bedrock_settings::AwsSettings {
             access_key_id: secret("aws_access_key_id")?,
             secret_access_key: secret("aws_secret_access_key")?,
             session_token: secret("aws_session_token")?,
@@ -116,9 +116,10 @@ impl Settings {
             defaults: EmbeddingDefaults::default(),
             credentials,
             row: RowSource {
+                params: DeploymentRequestParams::default(),
                 api_version: input.field("api_version")?.map(str::to_owned),
                 token,
-                ..RowSource::default()
+                client: JsonObject::new(),
             },
         })
     }
