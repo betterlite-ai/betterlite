@@ -75,11 +75,11 @@ fn apply(
     if let Some(update) = applied
         && kept.applied != applied
     {
-        let previous = kept.applied.replace(update);
-        if update.strategy != kept.strategy {
+        let old_args = kept.applied.replace(update).and_then(|old| old.args);
+        if update.strategy == kept.strategy {
+            rebuilt = old_args != update.args && rebuilt_args(&mut kept.dispatch, update);
+        } else {
             initialized = init(kept, update);
-        } else if previous.and_then(|before| before.args) != update.args {
-            rebuilt = rebuilt_args(&mut kept.dispatch, update);
         }
     }
     let refreshed = kept
