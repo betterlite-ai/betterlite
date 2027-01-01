@@ -141,13 +141,8 @@ fn shared_manager(
     state: &ServerState,
 ) -> Result<Option<Arc<SharedHealthCheckManager>>, SharedHealthSettingsError> {
     let settings = &state.config.sections.health_check_settings;
-    let Some(redis) = state
-        .shared
-        .redis
-        .usage
-        .as_ref()
-        .filter(|_| settings.use_shared_health_check)
-    else {
+    let usage = state.shared.redis.usage.as_ref();
+    let Some(redis) = usage.filter(|_| settings.use_shared_health_check) else {
         return Ok(None);
     };
     let ttl = SharedHealthSettings::resolve(&state.shared.environment)?;

@@ -195,30 +195,32 @@ pub(super) fn probes(server: &Arc<ServerState>) -> (Arc<Provider>, LiveHealth) {
     server
         .health
         .probes
-        .get_or_init(|| {
-            let provider = Arc::new(Provider {
-                identity_field: (server.executor.next_id)().to_string(),
-                server: Arc::downgrade(server),
-                default: Arc::new(entry(server, None)),
-                snapshot: None,
-            });
-            let base = Arc::clone(&provider);
-            let live = LiveHealth {
-                next_id: server.executor.next_id,
-                router: Arc::clone(&server.shared.router),
-                identity_field: provider.identity_field.clone(),
-                bind: Arc::new(move |identity_field, catalog| -> Arc<dyn ProviderHealth> {
-                    Arc::new(Provider {
-                        identity_field,
-                        server: Weak::clone(&base.server),
-                        default: Arc::clone(&base.default),
-                        snapshot: Some(catalog),
-                    })
-                }),
-            };
-            (provider, live)
-        })
+        .get_or_init(|| build_probes(server))
         .clone()
+}
+
+fn build_probes(server: &Arc<ServerState>) -> (Arc<Provider>, LiveHealth) {
+    let provider = Arc::new(Provider {
+        identity_field: (server.executor.next_id)().to_string(),
+        server: Arc::downgrade(server),
+        default: Arc::new(entry(server, None)),
+        snapshot: None,
+    });
+    let base = Arc::clone(&provider);
+    let live = LiveHealth {
+        next_id: server.executor.next_id,
+        router: Arc::clone(&server.shared.router),
+        identity_field: provider.identity_field.clone(),
+        bind: Arc::new(move |identity_field, catalog| -> Arc<dyn ProviderHealth> {
+            Arc::new(Provider {
+                identity_field,
+                server: Weak::clone(&base.server),
+                default: Arc::clone(&base.default),
+                snapshot: Some(catalog),
+            })
+        }),
+    };
+    (provider, live)
 }
 
 impl Provider {

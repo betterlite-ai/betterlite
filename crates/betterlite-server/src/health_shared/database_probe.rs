@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +8,7 @@ use betterlite_db::postgres_store::deadline::within_deadline;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::ptu::store::sleeper::Sleeper;
 use betterlite_models::decisions::Json;
-use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
+use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use tokio::time::{Instant, sleep};
 use tokio_util::task::TaskTracker;
@@ -50,16 +49,11 @@ impl DatabaseHealthProbe {
         let Some(pool) = self.database.as_ref().and_then(|store| store.pool.as_ref()) else {
             return Err(ProbeFailure::internal(NO_DATABASE_MESSAGE.to_owned()));
         };
-        let checked = within_deadline(
-            "database health",
-            self.deadline_seconds,
-            writer_select_one(pool),
-        )
-        .await;
-        match checked {
-            Ok(result) => result.map_err(|source| ProbeFailure::internal(source.to_string())),
-            Err(expired) => Err(ProbeFailure::internal(expired.to_string())),
-        }
+        let work = writer_select_one(pool);
+        within_deadline("database health", self.deadline_seconds, work)
+            .await
+            .map_err(|expired| ProbeFailure::internal(expired.to_string()))?
+            .map_err(|source| ProbeFailure::internal(source.to_string()))
     }
 }
 
@@ -70,20 +64,24 @@ impl SharedHealthProbe for DatabaseHealthProbe {
         call: SharedProbeCall<'_>,
     ) -> Result<HealthCheckResult, SharedHealthError> {
         let cycle = self.cycle.load_full();
-        let loaded = cycle
-            .catalog
-            .as_ref()
-            .map(|catalog| catalog.handle.load_full());
-        let lookup = cycle_lookup(&cycle, loaded.as_ref());
-        let models = CatalogModelInfo {
-            catalog: cycle.models.as_ref(),
-        };
+        let index = cycle.catalog.as_ref();
+        let loaded = index.map(|view| view.handle.load_full());
+        let lookup = index
+            .zip(loaded.as_deref())
+            .map(|(view, catalog)| HealthCatalog {
+                catalog,
+                model_group_alias: &view.aliases,
+                routing_groups: &view.routing_groups,
+                inferred_provider: view.inferred_provider.as_ref(),
+            });
         let Ok(mut random) = cycle.random.generator() else {
             return Ok(random_failure(call));
         };
         let deps = HealthCycleDeps {
             provider: cycle.provider.as_ref(),
-            models: &models,
+            models: &CatalogModelInfo {
+                catalog: &cycle.models,
+            },
             policy: &cycle.policy,
             random: &mut random,
             tasks: &self.tasks,
@@ -104,22 +102,6 @@ impl SharedHealthProbe for DatabaseHealthProbe {
             .await
             .map_err(SharedHealthError::Cycle)
     }
-}
-
-fn cycle_lookup<'state, 'loaded>(
-    state: &'state HealthCycleState,
-    loaded: Option<&'loaded Arc<DeploymentCatalog>>,
-) -> Option<HealthCatalog<'loaded>>
-where
-    'state: 'loaded,
-{
-    let catalog = state.catalog.as_ref()?;
-    Some(HealthCatalog {
-        catalog: loaded?.as_ref(),
-        model_group_alias: catalog.aliases.as_ref(),
-        routing_groups: catalog.routing_groups.as_ref(),
-        inferred_provider: catalog.inferred_provider.as_ref(),
-    })
 }
 
 fn random_failure(call: SharedProbeCall<'_>) -> HealthCheckResult {
@@ -180,22 +162,15 @@ pub struct ShutdownSleeper {
 }
 
 impl Sleeper for ShutdownSleeper {
-    fn sleep(&mut self, duration: Duration) -> impl Future<Output = ()> + Send {
-        let shutdown = Arc::clone(&self.shutdown);
-        let server = self.server.clone();
-        let tasks = self.tasks.clone();
-        async move {
-            let started = Instant::now();
-            while !shutdown.is_shutting_down() && !server.is_closed() {
-                let step = duration
-                    .saturating_sub(started.elapsed())
-                    .min(SHUTDOWN_POLL);
-                if step.is_zero() {
-                    return;
-                }
-                sleep(step).await;
+    async fn sleep(&mut self, duration: Duration) {
+        let started = Instant::now();
+        while !self.shutdown.is_shutting_down() && !self.server.is_closed() {
+            let remaining = duration.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return;
             }
-            tasks.close();
+            sleep(remaining.min(SHUTDOWN_POLL)).await;
         }
+        self.tasks.close();
     }
 }
