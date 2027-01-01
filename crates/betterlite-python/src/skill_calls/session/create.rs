@@ -1,3 +1,4 @@
+use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_core::api::skills::create::call::{CreateSkillCall, SkillCreation};
 use betterlite_core::api::skills::create::error::{CreateSkillError, failure as create_failure};
 use betterlite_core::api::skills::create::service::CreateSkillService;
@@ -20,7 +21,7 @@ pub(super) async fn skill(
     blobs: Vec<Vec<u8>>,
 ) -> Result<SkillOutcome, SkillFailure> {
     let arguments = convert::create::arguments(args)?;
-    let call = CreateSkillCall {
+    let mut call = CreateSkillCall {
         params: arguments.params,
         display_title: arguments.display_title.as_deref(),
         files: arguments.files.as_deref(),
@@ -40,13 +41,15 @@ pub(super) async fn skill(
     .map_err(|error| SkillFailure {
         class: create_failure(CreateSkillError::from(error), &call, &session.redactor).class,
     })?;
-    creating(session, &call, &mut logging, blobs).await
+    let anthropic = session.anthropic(&mut call.params).await?;
+    creating(session, &call, &anthropic, &mut logging, blobs).await
 }
 
 // The transport holding this call's blobs, then the service that resolves them into the request body.
 async fn creating(
     session: &SkillCore,
     call: &CreateSkillCall<'_>,
+    anthropic: &AnthropicSettings,
     logging: &mut LoggingState,
     blobs: Vec<Vec<u8>>,
 ) -> Result<SkillOutcome, SkillFailure> {
@@ -54,7 +57,7 @@ async fn creating(
     let service = CreateSkillService {
         http: &transport,
         hosted: &session.hosted,
-        anthropic: &session.anthropic,
+        anthropic,
         core: &session.core,
         redactor: &session.redactor,
     };
