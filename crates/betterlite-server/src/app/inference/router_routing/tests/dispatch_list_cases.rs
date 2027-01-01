@@ -8,7 +8,6 @@ use rstest::rstest;
 use tokio::task::JoinSet;
 
 use super::{installed, routing_for};
-use crate::messages_call::outcome::MessagesRouting as _;
 
 // each route type reaches the upstream with its own method and path, which only its own call type's executor sends
 #[rstest]
