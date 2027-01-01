@@ -1,0 +1,32 @@
+name: malformed-json
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: tracing-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [otel]
+  callback_settings:
+    otel:
+      exporter: console
+env:
+  LITELLM_OTEL_V2: "true"
+  OTEL_EXPORTER: console
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body_kind: bytes
+  body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

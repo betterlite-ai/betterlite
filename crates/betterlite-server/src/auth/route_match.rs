@@ -6,6 +6,7 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
+use crate::app::callbacks::telemetry::request::mount;
 use crate::app::mcp::{server_admin, user_routes};
 use crate::app::pass_through::routes::openai_common::{native::ROUTE_METHODS, sockets};
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
@@ -95,7 +96,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
-    admit_route(request, next, &route).await
+    mount(request, |incoming| admit_route(incoming, next, &route)).await
 }
 
 async fn admit_route(request: Request, next: Next, route: &str) -> Response {
