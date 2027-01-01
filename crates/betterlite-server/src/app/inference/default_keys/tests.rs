@@ -448,7 +448,11 @@ async fn default_key_bridge_sees_managed_base(
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
-async fn pick(state: &ServerState, mut request: RequestMap) -> ChatDeployment {
+async fn pick(
+    state: &ServerState,
+    mut request: RequestMap,
+    call: AttemptCall<'_>,
+) -> (ChatDeployment, RequestMap) {
     let calls = state.chat_calls().unwrap();
     let picker = ChatTarget {
         client: Arc::new(Client::over_calls(state, calls)),
@@ -462,10 +466,8 @@ async fn pick(state: &ServerState, mut request: RequestMap) -> ChatDeployment {
     };
     let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
     request.insert("model_info".to_owned(), info);
-    let (ready, arguments) = attempt_deployment(&picker, request, AttemptCall::Completion)
-        .await
-        .unwrap();
-    ready.pick(&arguments).unwrap()
+    let (ready, arguments) = attempt_deployment(&picker, request, call).await.unwrap();
+    (ready.pick(&arguments).unwrap(), arguments)
 }
 
 #[rstest]
@@ -476,7 +478,12 @@ async fn default_key_xai_override_uses_merged_oauth(#[case] given: bool) {
     let params = format!("model: openai/gpt-4o, use_xai_oauth: {}", !given);
     let state = server(&params, &[]);
     let fields = format!(r#""custom_llm_provider":"xai","use_xai_oauth":{given},"#);
-    let picked = pick(&state, attempt("openai/gpt-4o", &fields)).await;
+    let (picked, _) = pick(
+        &state,
+        attempt("openai/gpt-4o", &fields),
+        AttemptCall::Completion,
+    )
+    .await;
     assert_eq!(Provider::slug(&picked), "xai");
     assert!(picked.api_key.is_none());
     assert_eq!(picked.use_xai_oauth, given);
@@ -501,7 +508,8 @@ async fn default_key_picked_provider_and_redaction(
         ("GROQ_API_KEY", "managed-key"),
     ];
     let reader = install(&state, Some(reads), &answers);
-    let picked = pick(&state, chat_params(&state.config, 0).unwrap()).await;
+    let first_row = chat_params(&state.config, 0).unwrap();
+    let (picked, _) = pick(&state, first_row, AttemptCall::Completion).await;
     assert_eq!(Provider::slug(&picked), slug);
     Provider::from_deployment(&picked, &state.azure_runtime.composition).unwrap();
     let key = picked.api_key.as_ref().unwrap();
@@ -512,4 +520,43 @@ async fn default_key_picked_provider_and_redaction(
     assert!(!debug.contains("password"));
     assert!(!debug.contains("query-token"));
     assert!(!debug.contains("managed-key"));
+}
+
+#[tokio::test]
+async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
+    let params = "model: xai/grok-stt, api_base: 'http://127.0.0.1:1/v1'";
+    let state = server(params, &[("XAI_API_KEY", "startup")]);
+    let reader = install(&state, Some(&["XAI_API_KEY"]), &[("XAI_API_KEY", "first")]);
+    let request = attempt("xai/grok-stt", "");
+    let (first, _) = pick(&state, request.clone(), AttemptCall::Audio).await;
+    assert_eq!(first.api_key.unwrap().expose_secret(), "first");
+    *reader.answers.lock().unwrap() = strings(&[("XAI_API_KEY", "second")]);
+    let (second, _) = pick(&state, request, AttemptCall::Audio).await;
+    assert_eq!(second.api_key.unwrap().expose_secret(), "second");
+    let reads = reader.reads.lock().unwrap().clone();
+    assert!(
+        reads.len() >= 2 && reads.iter().all(|name| name == "XAI_API_KEY"),
+        "{reads:?}"
+    );
+}
+
+// the audio transports take the key, base and organization from the deployment, and no chat bridge rewrites the call
+#[tokio::test]
+async fn default_key_audio_openai_row_takes_the_manager_key() {
+    let state = server(
+        "model: openai/whisper-1, api_base: 'http://127.0.0.1:1/v1'",
+        &[],
+    );
+    let reader = install(
+        &state,
+        Some(&["OPENAI_API_KEY"]),
+        &[("OPENAI_API_KEY", "managed")],
+    );
+    let request = attempt("openai/whisper-1", r#""organization":"team","#);
+    let (picked, arguments) = pick(&state, request, AttemptCall::Audio).await;
+    assert_eq!(picked.api_key.unwrap().expose_secret(), "managed");
+    assert_eq!(picked.organization.as_deref(), Some("team"));
+    assert!(!arguments.contains_key("custom_llm_provider"));
+    assert!(!arguments.contains_key("api_base"));
+    assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_API_KEY"]);
 }

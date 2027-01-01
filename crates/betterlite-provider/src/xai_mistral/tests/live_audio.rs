@@ -54,13 +54,30 @@ fn live(reader: &Arc<RecordingReader>, hosted: &[&str], map: &[(&str, &str)]) ->
     live_with_reader(Arc::clone(reader), Some(names), environment)
 }
 
-async fn transcribe(config: &Config, deployment: &ChatDeployment, secrets: &LiveSecrets) {
+// one speech or transcription call through a freshly bound Audio
+async fn call(config: &Config, deployment: &ChatDeployment, secrets: &LiveSecrets, speech: bool) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let audio = Audio::bind(&client, &redactor, config, deployment, secrets);
-    let data = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
-    audio.transcribe(&data, &audio_clip()).await.unwrap();
+    if !speech {
+        let data = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+        audio.transcribe(&data, &audio_clip()).await.unwrap();
+        return;
+    }
+    let options = SpeechOptions {
+        response_format: None,
+        speed: None,
+        instructions: None,
+        extra_headers: IndexMap::new(),
+    };
+    let request = SpeechRequest {
+        input: "hello",
+        model: "voice",
+        voice: "alloy",
+        options: &options,
+    };
+    audio.speak(request).await.unwrap();
 }
 
 #[tokio::test]
@@ -68,7 +85,13 @@ async fn live_audio_grok_sends_the_hosted_key_over_the_startup_copy() {
     let server = transcription_server();
     let (config, deployment) = row("xai/grok-stt", &server, "");
     let reader = manager(&[("XAI_API_KEY", "vault-xai")]);
-    transcribe(&config, &deployment, &live(&reader, &["XAI_API_KEY"], &[])).await;
+    call(
+        &config,
+        &deployment,
+        &live(&reader, &["XAI_API_KEY"], &[]),
+        false,
+    )
+    .await;
     let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer vault-xai"), "{}", sent.head);
     assert!(sent.line.starts_with("POST /v1/stt "));
@@ -88,7 +111,13 @@ async fn live_audio_grok_held_key_leaves_the_variable_unasked(
     let (config, mut deployment) = row("xai/grok-stt", &server, litellm);
     deployment.api_key = key.map(SecretString::from);
     let reader = manager(&[("XAI_API_KEY", "vault-xai")]);
-    transcribe(&config, &deployment, &live(&reader, &["XAI_API_KEY"], &[])).await;
+    call(
+        &config,
+        &deployment,
+        &live(&reader, &["XAI_API_KEY"], &[]),
+        false,
+    )
+    .await;
     let sent = finish_server(server).await;
     assert!(sent.head.contains(expected), "{}", sent.head);
     assert!(asked(&reader).is_empty());
@@ -107,7 +136,7 @@ async fn live_audio_grok_empty_base_reads_the_live_map_base() {
         &["XAI_API_KEY"],
         &[("XAI_API_BASE", base.as_str())],
     );
-    transcribe(&config, &deployment, &secrets).await;
+    call(&config, &deployment, &secrets, false).await;
     let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/stt "), "{}", sent.line);
     assert!(sent.head.contains("Bearer row-key"));
@@ -121,26 +150,6 @@ fn speech_server() -> Serving {
         Duration::ZERO,
     )
     .unwrap()
-}
-
-async fn speak(config: &Config, deployment: &ChatDeployment, secrets: &LiveSecrets) {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let audio = Audio::bind(&client, &redactor, config, deployment, secrets);
-    let options = SpeechOptions {
-        response_format: None,
-        speed: None,
-        instructions: None,
-        extra_headers: IndexMap::new(),
-    };
-    let request = SpeechRequest {
-        input: "hello",
-        model: "voice",
-        voice: "alloy",
-        options: &options,
-    };
-    audio.speak(request).await.unwrap();
 }
 
 // speech's `api_key or` falls through an empty key, while transcription's `is None` keeps it
@@ -172,11 +181,7 @@ async fn live_audio_voxtral_reads_the_key_only_without_one(
     deployment.api_key = key.map(SecretString::from);
     let reader = manager(&[("MISTRAL_API_KEY", "vault-mistral")]);
     let secrets = live(&reader, &["MISTRAL_API_KEY"], &[]);
-    if speech {
-        speak(&config, &deployment, &secrets).await;
-    } else {
-        transcribe(&config, &deployment, &secrets).await;
-    }
+    call(&config, &deployment, &secrets, speech).await;
     let sent = finish_server(server).await;
     assert!(sent.head.contains(expected), "{}", sent.head);
     assert!(!sent.head.contains("startup-mistral"));
