@@ -53,7 +53,7 @@ pub(super) fn compose(
         &state.config.sections.database_failures,
         (stores, reconnect),
         tasks,
-        Arc::clone(&state.health.lookup_stalls),
+        Arc::clone(&state.lookup_stalls),
     )?;
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
@@ -80,15 +80,16 @@ fn permission_source(
     tasks: &TaskTracker,
 ) -> Arc<dyn KeyPermissionLookup> {
     let settings = &state.end_user_identity.validation.settings;
-    let normal: Arc<dyn ObjectPermissionStore> =
-        Arc::new(permission_store(stores, settings, tasks, false));
-    let pinned: Arc<dyn ObjectPermissionStore> =
-        Arc::new(permission_store(stores, settings, tasks, true));
+    let store = |use_writer| -> Arc<dyn ObjectPermissionStore> {
+        let mut permissions = permission_store(stores, settings, tasks, use_writer);
+        permissions.context.tracker = Arc::clone(&state.lookup_stalls);
+        Arc::new(permissions)
+    };
     let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<build::GatewayCache>::clone(cache);
     Arc::new(PermissionSource {
         cache: permission_cache,
-        normal,
-        writer: pinned,
+        normal: store(false),
+        writer: store(true),
     })
 }
 

@@ -565,20 +565,25 @@ async fn background_health_uses_the_slot_cache_and_the_current_catalog(#[case] n
 }
 
 #[rstest]
-#[case::unavailable(false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::allowed(true, StatusCode::OK)]
+#[case::connected(false, false, StatusCode::OK, "connected")]
+#[case::unavailable(true, false, StatusCode::SERVICE_UNAVAILABLE, "stalled")]
+#[case::allowed(true, true, StatusCode::OK, "stalled")]
 #[tokio::test]
-async fn readiness_after_bounded_team_lookup_timeout(
+async fn readiness_after_bounded_permission_lookup(
+    #[case] block_permission: bool,
     #[case] allowed: bool,
     #[case] status: StatusCode,
+    #[case] db: &str,
 ) {
-    use crate::state::shared::shared_stores;
-    use betterlite_auth::auth_team_lookup::ports::{TeamStore as _, TeamStoreError};
-    use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
+    use crate::state::auth_key_lookup::Slot;
+    use betterlite_db::key_user_writes::hash::hash_token;
 
-    let fixture = CatalogDatabase::open(1).await;
+    let fixture = CatalogDatabase::open(3).await;
     let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
+        lookup: BTreeMap::from([(
+            "PROXY_DB_LOOKUP_DEADLINE_SECONDS".to_owned(),
+            "1".to_owned(),
+        )]),
     }
     .load(&format!(
         "general_settings:\n  allow_requests_on_db_unavailable: {allowed}\n"
@@ -586,32 +591,43 @@ async fn readiness_after_bounded_team_lookup_timeout(
     .unwrap();
     let state = fixture.state(&config);
     let app = super::readiness::routes(&state);
-    let stores = shared_stores(&state.shared).unwrap();
-    let teams = DatabaseTeamStore {
-        reader: stores.reader.as_ref().clone(),
-        writer: stores.writer.as_ref().clone(),
-        availability: Arc::clone(&stores.availability),
-        default_deadline_seconds: 0.1_f64,
-        tracker: Arc::clone(&state.health.lookup_stalls),
-        tasks: state.shared.http.tracker.clone(),
-    };
-    let held = fixture.pool.session().await.unwrap();
-    let result = teams.find_team("blocked-team", false).await;
-    drop(held);
-    assert!(matches!(result, Err(TeamStoreError::Read(_))));
+    let keys = Slot::install(&state).await.unwrap();
+    let session = fixture.pool.session().await.unwrap();
+    session.batch_execute(
+        r#"INSERT INTO "LiteLLM_UserTable" (user_id, user_role) VALUES ('owner', 'internal_user');
+           INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id) VALUES ('permission');"#,
+    ).await.unwrap();
+    let token = "sk-readiness-permission";
+    let hashed = hash_token(token);
+    session.execute(
+        r#"INSERT INTO "LiteLLM_VerificationToken" (token, user_id, blocked, models, object_permission_id)
+           VALUES ($1, 'owner', false, '{}', 'permission')"#,
+        &[&hashed],
+    ).await.unwrap();
+    if block_permission {
+        session
+            .batch_execute(
+                r#"BEGIN; LOCK TABLE "LiteLLM_ObjectPermissionTable" IN ACCESS EXCLUSIVE MODE"#,
+            )
+            .await
+            .unwrap();
+    }
+    // Authentication tolerates a timed-out permission enrichment. The key read and ping still succeed.
+    let key = keys.authenticate(token).await.unwrap();
+    assert_eq!(key.hashed_token, hashed);
+    if block_permission {
+        session.batch_execute("ROLLBACK").await.unwrap();
+    }
+    drop(session);
     let request = Request::get("/health/readiness")
         .body(Body::empty())
         .unwrap();
     let answer = app.oneshot(request).await.unwrap();
     assert_eq!(answer.status(), status);
     let body = to_bytes(answer.into_body(), 8192_usize).await.unwrap();
-    assert!(
-        std::str::from_utf8(&body)
-            .unwrap()
-            .contains("\"db\":\"stalled\"")
-    );
-    drop(teams);
-    drop(stores);
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains(&format!("\"db\":\"{db}\"")), "{text}");
+    drop(keys);
     drop(state);
     fixture.close().await;
 }

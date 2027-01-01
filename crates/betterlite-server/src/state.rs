@@ -79,10 +79,12 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::error::ChatCallsError;
+use crate::state::central_auth_checks::build::tracker;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
+use betterlite_db::database_failures::gate::DbLookupStallTracker;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redact::secret::Redactor;
@@ -97,6 +99,8 @@ pub struct ServerState {
     pub routing_budgets: Arc<routing_budgets::Slot>,
     pub token_limits: Option<io_token_limits::Runtime>,
     pub shared: Arc<Shared>,
+    // Authentication and readiness observe the same deadline hits regardless of installation order.
+    pub(crate) lookup_stalls: Arc<DbLookupStallTracker>,
     pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
     pub adaptive_persistence: adaptive_persistence::Slot,
     pub anthropic_runtime: anthropic_runtime::Slot,
@@ -190,6 +194,7 @@ impl ServerState {
             responses_polling: polling::store(config),
             executor,
             redactor,
+            lookup_stalls: Arc::new(tracker()),
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config, Arc::clone(&shared.model_cost)),
