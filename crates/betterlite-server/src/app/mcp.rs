@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod core;
+mod gateway_parity;
 pub mod gateway_sessions;
 pub mod identity;
 pub mod llm_tools;
