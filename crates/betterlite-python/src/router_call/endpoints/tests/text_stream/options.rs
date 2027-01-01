@@ -62,18 +62,12 @@ async fn endpoint_text_stream_clientside_credential() {
     let fields = result.unwrap();
     let hidden = fields.get("_hidden_params").unwrap();
     let model_id = object_field(hidden, "model_id").and_then(as_text).unwrap();
-    assert_ne!(model_id, "first");
+    assert_credential_id(&router, model_id).await;
     let headers = object_field(hidden, "additional_headers").unwrap();
     assert_eq!(
         object_field(headers, "x-ratelimit-remaining-requests"),
         Some(&Json::Number(Number::from(10_i64)))
     );
-    let keys = usage_keys(model_id, TEXT_MODEL, EndpointClock.now().to_utc());
-    assert_eq!(router.caches.counters.read(&keys.rpm), None);
-    assert_eq!(router.caches.counters.read(&keys.tpm), None);
-    let configured = endpoint_keys(TEXT_MODEL);
-    assert_eq!(router.caches.counters.read(&configured.rpm), None);
-    assert_eq!(router.caches.counters.read(&configured.tpm), None);
     let request = upstream.finish().unwrap();
     assert!(
         request
@@ -81,6 +75,23 @@ async fn endpoint_text_stream_clientside_credential() {
             .to_ascii_lowercase()
             .contains("authorization: bearer sk-override")
     );
+}
+
+async fn assert_credential_id(router: &NativeRouter, model_id: &str) {
+    use betterlite_router::deployment_identity::stable_id::generate_model_id;
+
+    let source = router.endpoints.source.current().unwrap();
+    let catalog = source.catalog_snapshot();
+    let mut params = catalog.models.first().unwrap().litellm_params.clone();
+    params.insert("api_key".to_owned(), Json::Text("sk-override".to_owned()));
+    assert_eq!(model_id, generate_model_id("g", &params));
+    assert!(!catalog.id_index.contains_key(model_id));
+    assert_no_text_attempt(router).await;
+    let counters = &router.caches.counters;
+    assert_eq!(counters.successes_for_minute(model_id), 0);
+    let keys = usage_keys(model_id, TEXT_MODEL, EndpointClock.now().to_utc());
+    assert_eq!(counters.read(&keys.rpm), None);
+    assert_eq!(counters.read(&keys.tpm), None);
 }
 
 #[rstest]
@@ -125,22 +136,27 @@ async fn endpoint_text_stream_pending_rpm(
     upstream.finish().unwrap();
 }
 
+#[rstest]
+#[case::configured("")]
+#[case::override_key(r#","api_key":"sk-override""#)]
 #[tokio::test]
-async fn endpoint_text_stream_buffered_options() {
+async fn endpoint_text_stream_buffered_options(#[case] credential: &str) {
     Python::initialize();
     let body = r#"{"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"index":0,"text":"hi","finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#;
     let response = reply("200 OK", &[("content-type", "application/json")], body);
     let upstream = serve(response, Duration::ZERO).unwrap();
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
-    let args = r#"{"model":"g","prompt":"cat","stream":false,"api_key":"sk-override"}"#;
-    let (router, result) = run_async_text(assembly, args).await;
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":false{credential}}}"#);
+    let (router, result) = run_async_text(assembly, &args).await;
     let fields = result.unwrap();
     let hidden = fields.get("_hidden_params").unwrap();
-    assert_eq!(
-        object_field(hidden, "model_id").and_then(as_text),
-        Some("first")
-    );
-    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    let model_id = object_field(hidden, "model_id").and_then(as_text).unwrap();
+    if credential.is_empty() {
+        assert_eq!(model_id, "first");
+        assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    } else {
+        assert_credential_id(&router, model_id).await;
+    }
     upstream.finish().unwrap();
 }
 

@@ -11,6 +11,7 @@ use super::own_attempt::OwnAttempt;
 use super::{Leg, LoggedTarget, sdk};
 use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
+use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::router_completion::deadlines::record_deadline;
 use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
 
@@ -79,7 +80,8 @@ impl LoggedTarget {
         log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let (ready, arguments) = self.picker.clone().prepare(request).await?;
+        let (ready, arguments) =
+            attempt_deployment(&self.picker, request, AttemptCall::Completion).await?;
         let deployment = ready.pick(&arguments)?;
         if matches!(ready.leg, Leg::Blocking) {
             return sdk::dispatch(&ready, arguments, log, attempt, deployment).await;

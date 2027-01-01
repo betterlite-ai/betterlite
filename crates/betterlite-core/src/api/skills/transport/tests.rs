@@ -266,6 +266,33 @@ fn an_error_status_is_the_providers_error() {
 }
 
 #[test]
+fn an_error_joins_repeated_headers_and_debug_hides_their_values() {
+    let mut headers = HeaderMap::new();
+    headers.append("set-cookie", HeaderValue::from_static("a=first-secret"));
+    headers.append("set-cookie", HeaderValue::from_static("b=second-secret"));
+    headers.insert(
+        "x-request-id",
+        HeaderValue::from_bytes(b"req-\xe9").unwrap(),
+    );
+    // one value that is not UTF-8 makes httpx read every value as ISO-8859-1, this UTF-8 one included
+    headers.insert("x-region", HeaderValue::from_bytes(b"\xc3\xa9u").unwrap());
+    let response = UpstreamResponse {
+        status: 429,
+        headers,
+        body: br#"{"error":"slow"}"#.to_vec(),
+    };
+    let error = ensure_success(&response, &config()).err().unwrap();
+    let shown = format!("{error:?}");
+    assert!(!shown.contains("secret"), "{shown}");
+    assert!(shown.contains("set-cookie"), "{shown}");
+    let (unheaded, kept) = error.without_headers();
+    assert_eq!(kept.0["set-cookie"], "a=first-secret, b=second-secret");
+    assert_eq!(kept.0["x-request-id"], "req-\u{e9}");
+    assert_eq!(kept.0["x-region"], "\u{c3}\u{a9}u");
+    assert_eq!(provider(unheaded).0, 429);
+}
+
+#[test]
 fn a_non_timeout_error_is_a_server_error_whatever_the_handler() {
     let error = transport_failure(
         &TransportError::HeadersTooLarge { limit: 4 },

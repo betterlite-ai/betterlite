@@ -1,0 +1,18 @@
+kind: http_scenario
+name: skill-list-by-model
+config: |
+  general_settings: {master_key: sk-test-master}
+  router_settings: {retry_after: 0, num_retries: 0}
+  model_list:
+    - model_name: claude-account-1
+      model_info: {id: skill-account-1}
+      litellm_params: {model: anthropic/claude-sonnet-4-5, api_base: "{{upstream}}", api_key: sk-account-1}
+env: {}
+steps:
+  - name: list-through-the-model-group
+    request: {method: GET, path: "/v1/skills?model=claude-account-1", headers: {authorization: Bearer sk-test-master}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{id: skill_1, created_at: "2025-01-01T00:00:00Z", display_title: Demo, latest_version: "1", source: custom, type: skill, updated_at: "2025-01-01T00:00:01Z"}], next_page: null, has_more: false}
+    compare: {body: whole, headers: [content-type], headers_present: [], upstream_headers: [x-api-key], ignore: []}

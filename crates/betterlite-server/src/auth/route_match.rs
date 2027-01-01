@@ -222,12 +222,12 @@ async fn dispatch_admitted(
     match (route, method) {
         _ if deadline => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => match before_auth(admitted).await {
-            Ok(resolved) => next.run(resolved).await,
+            Ok(resolved) => inference::dispatch(resolved, next, CHAT_PATH).await,
             Err(response) => *response,
         },
         _ if models::is_write(&admitted) => models::capture(admitted, next, route).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
-        _ => next.run(admitted).await,
+        _ => inference::dispatch(admitted, next, route).await,
     }
 }
 
