@@ -5,9 +5,9 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
-use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
+use betterlite_router::automatic_router_pipeline::{FORWARDED_PARAMS_KEY, HookCall};
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use betterlite_router::router_core::services::RouteServices;
@@ -19,6 +19,7 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_sdk::router_completion::ports::{CallCompaction, Routing as _};
 use betterlite_sdk::router_completion::types::{AttemptScope, Deployment, RouterError, Selection};
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
+use indexmap::map::Entry;
 use rstest::rstest;
 use serde_json::from_str;
 
@@ -38,6 +39,7 @@ pub(crate) struct TierHook {
     // None arms nothing; Some carries the name the hook arms with, as B021 arms with the strategy's registered name
     arms: Option<Option<&'static str>>,
     refuses: bool,
+    pub(crate) marker_timeout: Option<Json>,
     pub(crate) models: Mutex<Vec<(String, bool)>>,
 }
 
@@ -63,6 +65,15 @@ impl PreRoutingHook for TierHook {
         }
         if let (Some(name), Some(handle)) = (self.arms, arm) {
             handle.arm(name, call.messages).await?;
+        }
+        if let Some(timeout) = &self.marker_timeout
+            && let Entry::Vacant(slot) = call.request_kwargs.entry(String::from("timeout"))
+        {
+            slot.insert(timeout.clone());
+            call.request_kwargs.insert(
+                String::from(FORWARDED_PARAMS_KEY),
+                Json::List(vec![text("timeout")]),
+            );
         }
         Ok(self.answer.clone())
     }
@@ -118,6 +129,7 @@ pub(crate) fn tier_hook(params: Option<&str>, arms: Option<Option<&'static str>>
         }),
         arms,
         refuses: false,
+        marker_timeout: None,
         models: Mutex::new(Vec::new()),
     })
 }
@@ -273,6 +285,7 @@ async fn a_refusing_hook_answers_its_class_and_picks_nothing() {
         answer: None,
         arms: None,
         refuses: true,
+        marker_timeout: None,
         models: Mutex::new(Vec::new()),
     });
     let routing = routed(tiers(), Hooked(Arc::clone(&hook)));

@@ -66,6 +66,7 @@ fn tier_ports(
     hook: &Arc<TierHook>,
     available: bool,
     chain: &str,
+    deployment_timeout: Option<&str>,
 ) -> (Arc<ProxyRouter>, RouterGenericParts) {
     let mut entries = vec![
         entry("chat", "dep-marker", "openai/gpt-4o"),
@@ -74,8 +75,10 @@ fn tier_ports(
     ];
     if available {
         let mut tier = entry("tier", "dep-tier", "openai/gpt-4o-mini");
-        tier.litellm_params
-            .insert(String::from("timeout"), from_str("30").unwrap());
+        if let Some(timeout) = deployment_timeout {
+            tier.litellm_params
+                .insert(String::from("timeout"), from_str(timeout).unwrap());
+        }
         entries.push(tier);
     }
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
@@ -87,8 +90,8 @@ fn tier_ports(
     (router, ports)
 }
 
-fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
-    let (router, ports) = tier_ports(hook, true, DIRECT);
+fn hooked_responses(hook: &Arc<TierHook>, deployment_timeout: Option<&str>) -> ResponsesAdapter {
+    let (router, ports) = tier_ports(hook, true, DIRECT, deployment_timeout);
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     ResponsesAdapter {
         source: Arc::clone(&source),
@@ -111,7 +114,7 @@ async fn batch_creation_follows_the_selected_tiers_chain(
     #[case] available: bool,
     #[case] expected: &[&str],
 ) {
-    let (_, ports) = tier_ports(&tier_hook(None, None), available, DIRECT);
+    let (_, ports) = tier_ports(&tier_hook(None, None), available, DIRECT, None);
     let executor = Arc::new(TierModelFails::default());
     let batch = RouterBatchCreate::new(ports, Arc::<TierModelFails>::clone(&executor));
     let answer = batch
@@ -172,13 +175,15 @@ async fn opened_stream_uses_only_the_selected_tiers_backup(
         logging: None,
     };
     let result = if messages {
-        let (router, ports) = tier_ports(&hook, true, chain);
+        let (router, ports) = tier_ports(&hook, true, chain, None);
         let generic = RouterGeneric::new(ports, Vec::new()).unwrap();
         generic
             .generic_call_with_fallbacks(target, Some(messages_wrapper(router)), request)
             .await
     } else {
-        hooked_responses(&hook).responses(request, target).await
+        hooked_responses(&hook, None)
+            .responses(request, target)
+            .await
     };
     let GenericOutcome::Stream(mut stream) = result.unwrap() else {
         panic!("the tier should open a stream");
@@ -224,12 +229,26 @@ async fn passthrough_keeps_the_unavailable_tiers_edits_and_removals() {
     assert_eq!(metadata["pre_routing_selected_model"], text("tier"));
 }
 
+#[rstest]
+#[case::marker_only(None, None, "1.0")]
+#[case::deployment(Some("30"), None, "30.0")]
+#[case::caller(Some("30"), Some("7"), "7.0")]
 #[tokio::test]
-async fn responses_deployment_timeout_overrides_the_forwarded_marker_timeout() {
-    let adapter = hooked_responses(&tier_hook(None, None));
+async fn responses_deployment_timeout_overrides_the_forwarded_marker_timeout(
+    #[case] deployment: Option<&str>,
+    #[case] caller: Option<&str>,
+    #[case] expected: &str,
+) {
+    let mut hook = tier_hook(None, None);
+    Arc::get_mut(&mut hook).unwrap().marker_timeout = Some(from_str("1").unwrap());
+    let adapter = hooked_responses(&hook, deployment);
+    let mut args: RequestMap = from_str(r#"{"model":"chat","input":"hello"}"#).unwrap();
+    if let Some(timeout) = caller {
+        args.insert(String::from("timeout"), from_str(timeout).unwrap());
+    }
     let request = GenericRequest {
         call_type: String::from("aresponses"),
-        args: from_str(r#"{"model":"chat","input":"hello","timeout":1,"_alias_marker_forwarded_params":["timeout"]}"#).unwrap(),
+        args,
         logging: None,
         caller: None,
     };
@@ -238,7 +257,7 @@ async fn responses_deployment_timeout_overrides_the_forwarded_marker_timeout() {
         panic!("expected the arguments the provider received");
     };
     assert_eq!(sent["model"], text("openai/gpt-4o-mini"));
-    assert_eq!(sent["timeout"], from_str::<Json>("30.0").unwrap());
+    assert_eq!(sent["timeout"], from_str::<Json>(expected).unwrap());
     assert!(!sent.contains_key("_alias_marker_forwarded_params"));
 }
 
@@ -246,7 +265,7 @@ async fn responses_deployment_timeout_overrides_the_forwarded_marker_timeout() {
 #[tokio::test]
 async fn a_responses_call_falls_back_along_the_failed_tiers_chain() {
     let hook = tier_hook(None, None);
-    let adapter = hooked_responses(&hook);
+    let adapter = hooked_responses(&hook, None);
     let executor = Arc::new(TierModelFails::default());
     let shared: Executor = Arc::<TierModelFails>::clone(&executor);
     let request = GenericRequest {
