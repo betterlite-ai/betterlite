@@ -1,8 +1,7 @@
 #![cfg(test)]
 
 use super::routes;
-use crate::routes::tests::{empty_config, state_for};
-use crate::server::{chat_setup::chat_executor, shared_state::shared};
+use crate::routes::tests::{ServingDatabase, empty_config, state_for, state_over};
 use crate::state::{ServerState, auth_key_lookup::Slot};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -10,15 +9,14 @@ use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_refresh::handle::PoolTransport;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::scim_records::group::Group;
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
 use futures_util::future::join;
-use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
@@ -26,7 +24,6 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::timeout;
-use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 use tracing::{Level, subscriber::set_default};
 
@@ -93,12 +90,8 @@ impl Database {
             .resolve()
             .await
             .unwrap();
-        let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
-            .max_size(6)
-            .build()
-            .unwrap();
-        let store = Arc::new(PostgresStore { pool: Some(pool) });
-        let state = Self::server(&fixture, &store);
+        let state = Self::server(&fixture);
+        let store = Arc::clone(state.shared.db.as_ref().unwrap());
         Slot::install(&state).await.unwrap();
         let app = authenticated(&state);
         Self {
@@ -109,30 +102,19 @@ impl Database {
         }
     }
 
-    fn server(fixture: &PostgresFixture, store: &Arc<PostgresStore>) -> Arc<ServerState> {
+    fn server(fixture: &PostgresFixture) -> Arc<ServerState> {
         let source = format!(
             "general_settings:\n  database_url: {}\nlitellm_settings: {{scim_admin_group: Admins}}",
             fixture.options.url.expose_secret()
         );
-        let env = BTreeMap::<String, String>::new();
         let config = ConfigLoader {
-            lookup: env.clone(),
+            lookup: BTreeMap::<String, String>::new(),
         }
         .load(&source)
         .unwrap();
-        let executor = chat_executor(&config, &env, StdRng::seed_from_u64(64)).unwrap();
-        let mut deps = shared(
-            Arc::clone(&executor.model_cost),
-            executor.client.clone(),
-            env,
-        )
-        .unwrap();
-        deps.db = Some(Arc::clone(store));
-        Arc::new(ServerState::new(
-            &config,
-            Arc::new(executor),
-            Arc::new(deps),
-        ))
+        let transport = PoolTransport { max_size: Some(6) };
+        let database = ServingDatabase::configured(&config, Some(&transport)).unwrap();
+        state_over(&config, database)
     }
 
     async fn success(&self, operations: &str) -> Group {
