@@ -1,17 +1,16 @@
-use std::sync::Arc;
-
 use betterlite_config::sections::alert_settings::types::AlertType;
-use betterlite_logging::registry::phases::CallbackPhase;
+use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use rstest::rstest;
 
+use super::served::served;
 use crate::alerting::bindings::callback::{LATENCY_CALLBACK_NAME, METRICS_CALLBACK_NAME};
-use crate::alerting::bindings::install;
 use crate::alerting::bindings::tests::support::configure;
 use crate::app::callbacks;
 use crate::app::tests::started_state;
-use crate::proxy_logging::state::alerts::attach_alert_registry;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::empty_config;
 use crate::state::ServerState;
+
+const SLACK_ONLY: &str = "general_settings:\n  master_key: sk-parity-master\n  alerting: [slack]\n";
 
 // how many times one dispatch of this phase over the live registry reaches each alert logger, as (metrics, latency)
 fn reached(state: &ServerState, phase: CallbackPhase) -> (usize, usize) {
@@ -66,13 +65,24 @@ async fn a_reload_that_turns_slack_on_adds_the_alert_loggers_to_the_live_registr
     assert_eq!(reached(&state, CallbackPhase::Success), (1_usize, 1_usize));
 }
 
+// load_config's update_values adds the alert callbacks before the Router and the proxy hooks, so two slots per list still hold them
 #[tokio::test]
-async fn loggers_installed_before_the_registry_join_it_when_it_is_attached() {
-    let state = state_for(&empty_config());
-    let logging = &state.shared.proxy_logging;
-    configure(logging, vec![AlertType::DailyReports]);
-    install(&state).unwrap();
-    assert_eq!(reached(&state, CallbackPhase::Success), (0_usize, 0_usize));
-    attach_alert_registry(logging, Arc::clone(&state.shared.callbacks));
-    assert_eq!(reached(&state, CallbackPhase::Success), (1_usize, 1_usize));
+async fn the_alert_callbacks_keep_their_load_config_slots_in_full_lists() {
+    let served = served(SLACK_ONLY, &[("LITELLM_MAX_CALLBACKS", "2")]).await;
+    let registry = served.state.shared.callbacks.read().unwrap();
+    let callbacks: Vec<&str> = registry
+        .list_identities(CallbackList::Callbacks)
+        .iter()
+        .map(|identity| identity.class_name.as_str())
+        .collect();
+    assert_eq!(callbacks.len(), 2_usize, "{callbacks:?}");
+    assert!(callbacks.contains(&METRICS_CALLBACK_NAME), "{callbacks:?}");
+    let success: Vec<&str> = registry
+        .list_identities(CallbackList::Success)
+        .iter()
+        .map(|identity| identity.class_name.as_str())
+        .collect();
+    assert!(success.contains(&LATENCY_CALLBACK_NAME), "{success:?}");
+    drop(registry);
+    served.shutdown().await;
 }

@@ -1,15 +1,19 @@
-use std::time::Duration;
-
+use axum::http::{Method, StatusCode};
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
-use betterlite_models::decisions::Json;
+use futures_util::future::join;
 use indexmap::IndexMap;
 use tokio::time::sleep;
 
-use super::support::{Webhook, route_alerts};
+use super::served::{ANSWER, CHAT_PATH, FLUSH_ROUNDS, HELLO, chat_config, send, served};
+use super::support::{Webhook, polled, route_alerts};
 use crate::proxy_logging::state::ProxyLoggingUpdate;
 use crate::proxy_logging::state::values::update_values;
 use crate::routes::tests::{empty_config, state_for};
+
+// one second after the served clock's start, 22:13:21 UTC
+const ONE_SECOND_LATER: f64 = 1_700_000_001.0_f64;
+const HANGING_TEXT: &str = "Alert type: `llm_requests_hanging`\nLevel: `Medium`\nTimestamp: `22:13:21`\n\nMessage: `Requests are hanging - 0.25s+ request time`\nRequest Model: `parity-chat`\n";
 
 #[tokio::test]
 async fn a_reload_keeps_the_queued_report_and_drops_the_type_it_turned_off() {
@@ -55,54 +59,53 @@ async fn a_reload_keeps_the_queued_report_and_drops_the_type_it_turned_off() {
     );
 }
 
+// the pre-call hook records the held chat request on the runtime's clock, and the check sends it once the reloaded threshold is past
 #[tokio::test]
-async fn a_tracked_hanging_request_alerts_with_the_reloaded_threshold() {
-    let webhook = Webhook::start().await;
-    let state = state_for(&empty_config());
-    let logging = &state.shared.proxy_logging;
-    let url = format!("{}/hanging", webhook.base);
+async fn a_held_chat_request_alerts_as_hanging_with_the_reloaded_threshold() {
+    let (provider, release) = Webhook::holding(ANSWER).await;
+    let alerts = Webhook::start().await;
+    let served = served(&chat_config(&provider), &[]).await;
+    let logging = &served.state.shared.proxy_logging;
+    let url = format!("{}/hanging", alerts.base);
     let hanging = [AlertType::LlmRequestsHanging];
     route_alerts(logging, hanging.to_vec(), &hanging, &url);
-    let runtime = logging.slack_alerting();
-    let request = IndexMap::from([
-        ("model".to_owned(), Json::Text("gpt-4o".to_owned())),
-        (
-            "litellm_call_id".to_owned(),
-            Json::Text("hanging-call-1".to_owned()),
-        ),
-    ]);
-    let check = runtime.snapshot().hanging_check;
-    check.add_hanging_request(Some(&request)).await.unwrap();
-    // the 300 second default keeps a request this young out of the alert
-    check.send_hanging_alerts().await;
-    assert!(runtime.snapshot().delivery.queue.pending().is_empty());
-    let reload = ProxyLoggingUpdate {
-        alerting: None,
-        alerting_threshold: Some(0.25_f64),
-        alert_types: None,
-        alerting_args: None,
-        alert_to_webhook_url: None,
-        alert_type_config: None,
-        redis_cache: None,
+    let check = logging.slack_alerting().snapshot().hanging_check;
+    let held = async {
+        assert!(provider.arrived(1_usize).await);
+        served.set_clock(ONE_SECOND_LATER);
+        let reload = ProxyLoggingUpdate {
+            alerting: None,
+            alerting_threshold: Some(0.25_f64),
+            alert_types: None,
+            alerting_args: None,
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+            redis_cache: None,
+        };
+        update_values(logging, reload).unwrap();
+        // the hook records the request in a task of its own, so the check runs until the alert reaches the webhook
+        let (checking, webhook) = (&check, &alerts);
+        let sent = move || async move {
+            checking.send_hanging_alerts().await;
+            (webhook.count() >= 1_usize).then_some(())
+        };
+        let alerted = polled(sent).await;
+        release.notify_one();
+        alerted
     };
-    update_values(logging, reload).unwrap();
-    sleep(Duration::from_millis(400_u64)).await;
-    runtime.snapshot().hanging_check.send_hanging_alerts().await;
-    let _report = runtime.snapshot().delivery.async_send_batch().await;
-    let posts = webhook.finish(1_usize).await;
+    let (answer, alerted) = join(send(&served, Method::POST, CHAT_PATH, HELLO), held).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    assert!(alerted.is_some(), "the held request never alerted");
+    // an alerted request is marked, so a later check sends nothing more
+    check.send_hanging_alerts().await;
+    sleep(FLUSH_ROUNDS).await;
+    let posts = alerts.finish(1_usize).await;
     assert_eq!(posts.len(), 1_usize, "{posts:?}");
     assert_eq!(posts[0].path, "/hanging");
     let text = &posts[0].text;
-    assert!(
-        text.starts_with("Alert type: `llm_requests_hanging`\nLevel: `Medium`\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains(
-            "Message: `Requests are hanging - 0.25s+ request time`\nRequest Model: `gpt-4o`\n"
-        ),
-        "{text}"
-    );
+    assert!(text.starts_with(HANGING_TEXT), "{text}");
+    let _provider = provider.finish(1_usize).await;
+    served.shutdown().await;
 }
 
 #[tokio::test]

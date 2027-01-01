@@ -4,7 +4,7 @@ use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use super::served::served;
+use super::served::{Served, served};
 use super::support::Webhook;
 use crate::alerting::bindings::ports::BudgetSendError;
 use crate::alerting::budget_alerts::{BudgetAlertError, BudgetAlerts, CustomerSpend};
@@ -27,11 +27,11 @@ struct SpendTracked {
     event_message: String,
 }
 
-// customer_spend_alert over SpendSender on the served runtime, whose process environment holds WEBHOOK_URL
-async fn customer_alerts(webhook_url: &str) -> BudgetAlerts<SpendCache, SpendSender> {
+// customer_spend_alert over SpendSender on the served runtime, whose process environment holds WEBHOOK_URL; the server lives as long as the test
+async fn customer_alerts(webhook_url: &str) -> (Served, BudgetAlerts<SpendCache, SpendSender>) {
     let served = served(SERVER, &[("WEBHOOK_URL", webhook_url)]).await;
     let runtime = served.state.shared.proxy_logging.slack_alerting();
-    BudgetAlerts {
+    let alerts = BudgetAlerts {
         alerting: Some(vec![AlertDestination::Webhook]),
         alert_types: Vec::new(),
         alerting_args: SlackAlertingArgs::default(),
@@ -39,7 +39,8 @@ async fn customer_alerts(webhook_url: &str) -> BudgetAlerts<SpendCache, SpendSen
             cache: runtime.snapshot().cache,
         },
         sender: SpendSender { runtime },
-    }
+    };
+    (served, alerts)
 }
 
 fn spend() -> CustomerSpend<'static> {
@@ -55,7 +56,7 @@ fn spend() -> CustomerSpend<'static> {
 #[tokio::test]
 async fn the_customer_spend_alert_posts_the_structured_event_to_webhook_url() {
     let webhook = Webhook::start().await;
-    let alerts = customer_alerts(&format!("{}/spend", webhook.base)).await;
+    let (served, alerts) = customer_alerts(&format!("{}/spend", webhook.base)).await;
     alerts.customer_spend_alert(spend()).await.unwrap();
     let posts = webhook.finish(1_usize).await;
     assert_eq!(posts.len(), 1_usize, "{posts:?}");
@@ -76,11 +77,12 @@ async fn the_customer_spend_alert_posts_the_structured_event_to_webhook_url() {
             event_message: "Customer spend tracked. Customer=customer-1, spend=0.25".to_owned(),
         }
     );
+    served.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_webhook_url_that_is_no_url_fails_the_customer_spend_alert() {
-    let alerts = customer_alerts("not a url").await;
+    let (served, alerts) = customer_alerts("not a url").await;
     let sent = alerts.customer_spend_alert(spend()).await;
     assert!(
         matches!(
@@ -91,11 +93,12 @@ async fn a_webhook_url_that_is_no_url_fails_the_customer_spend_alert() {
         ),
         "{sent:?}"
     );
+    served.shutdown().await;
 }
 
 #[tokio::test]
 async fn an_empty_webhook_url_counts_as_unset() {
-    let alerts = customer_alerts("").await;
+    let (served, alerts) = customer_alerts("").await;
     let sent = alerts.customer_spend_alert(spend()).await;
     assert!(
         matches!(
@@ -106,4 +109,5 @@ async fn an_empty_webhook_url_counts_as_unset() {
         ),
         "{sent:?}"
     );
+    served.shutdown().await;
 }

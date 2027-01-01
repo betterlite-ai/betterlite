@@ -4,9 +4,11 @@ use axum::http::{Method, StatusCode};
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
+use serde::Deserialize;
+use tokio::time::sleep;
 
-use super::served::{Served, send, served};
-use super::support::{Webhook, route_alerts};
+use super::served::{FLUSH_ROUNDS, START_TIMESTAMP, Served, send, served};
+use super::support::{Captured, Webhook, route_alerts};
 use crate::proxy_logging::state::ProxyLoggingUpdate;
 use crate::proxy_logging::state::values::update_values;
 
@@ -14,6 +16,63 @@ const SLACK_ONLY: &str = "general_settings:\n  master_key: sk-parity-master\n  a
 const SLACK_AND_TEAMS: &str =
     "general_settings:\n  master_key: sk-parity-master\n  alerting: [slack, ms_teams]\n";
 const DAILY_TEXT: &str = "Alert type: `daily_reports`Daily Reports test alert";
+// one second before and exactly at the end of a day-long digest window opened at START
+const BEFORE_DEADLINE: f64 = 1_700_086_399.0_f64;
+const DEADLINE: f64 = 1_700_086_400.0_f64;
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct TeamsMessage {
+    #[serde(rename = "type")]
+    kind: String,
+    attachments: Vec<TeamsAttachment>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct TeamsAttachment {
+    #[serde(rename = "contentType")]
+    content_type: String,
+    content: TeamsCard,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct TeamsCard {
+    #[serde(rename = "type")]
+    kind: String,
+    version: String,
+    body: Vec<TeamsBlock>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct TeamsBlock {
+    #[serde(rename = "type")]
+    kind: String,
+    text: String,
+    wrap: bool,
+}
+
+// the card LiteLLM's MS Teams payload wraps one text in
+fn teams_card(text: &str) -> TeamsMessage {
+    TeamsMessage {
+        kind: "message".to_owned(),
+        attachments: vec![TeamsAttachment {
+            content_type: "application/vnd.microsoft.card.adaptive".to_owned(),
+            content: TeamsCard {
+                kind: "AdaptiveCard".to_owned(),
+                version: "1.4".to_owned(),
+                body: vec![TeamsBlock {
+                    kind: "TextBlock".to_owned(),
+                    text: text.to_owned(),
+                    wrap: true,
+                }],
+            },
+        }],
+    }
+}
+
+fn card_text(post: &Captured) -> String {
+    let card: TeamsMessage = serde_json::from_slice(&post.body).unwrap();
+    card.attachments[0].content.body[0].text.clone()
+}
 
 // Slack and Teams on with daily_reports active, as the config's general_settings reach update_values
 fn slack_and_teams(served: &Served, slack: RawWebhookUrl, digest: Option<&str>) {
@@ -40,6 +99,29 @@ async fn flush(served: &Served) {
     let _report = delivery.async_send_batch().await;
 }
 
+// no per-type map, so the probe sends the one budget test alert to SLACK_WEBHOOK_URL
+#[tokio::test]
+async fn the_ordinary_slack_probe_sends_the_budget_test_alert_to_the_default_webhook() {
+    let webhook = Webhook::start().await;
+    let url = format!("{}/slack-default", webhook.base);
+    let served = served(SLACK_ONLY, &[("SLACK_WEBHOOK_URL", url.as_str())]).await;
+    let answer = send(&served, Method::GET, "/health/services?service=slack", "").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    assert!(answer.text.contains("budget_alerts"), "{}", answer.text);
+    flush(&served).await;
+    let posts = webhook.finish(1_usize).await;
+    assert_eq!(posts.len(), 1_usize, "{posts:?}");
+    assert_eq!(posts[0].path, "/slack-default");
+    assert_eq!(posts[0].content_type.as_deref(), Some("application/json"));
+    assert_eq!(
+        posts[0].text,
+        format!(
+            "Alert type: `budget_alerts`\nLevel: `Low`\nTimestamp: `{START_TIMESTAMP}`\n\nMessage: This is a test slack alert message"
+        )
+    );
+    served.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_mounted_slack_probe_sends_the_daily_report_text() {
     let webhook = Webhook::start().await;
@@ -61,6 +143,7 @@ async fn the_mounted_slack_probe_sends_the_daily_report_text() {
     assert_eq!(posts[0].path, "/slack-daily");
     assert_eq!(posts[0].content_type.as_deref(), Some("application/json"));
     assert_eq!(posts[0].text, DAILY_TEXT);
+    served.shutdown().await;
 }
 
 // an empty Slack list still admits Teams, and the direct ms_teams probe posts its own card to the same URL
@@ -73,6 +156,7 @@ async fn the_mounted_probes_post_the_batched_and_the_direct_teams_cards() {
     let slack = send(&served, Method::GET, "/health/services?service=slack", "").await;
     assert_eq!(slack.status, StatusCode::OK, "{}", slack.text);
     flush(&served).await;
+    assert!(webhook.arrived(1_usize).await);
     let direct = send(
         &served,
         Method::GET,
@@ -83,56 +167,59 @@ async fn the_mounted_probes_post_the_batched_and_the_direct_teams_cards() {
     assert_eq!(direct.status, StatusCode::OK, "{}", direct.text);
     let posts = webhook.finish(2_usize).await;
     assert_eq!(posts.len(), 2_usize, "{posts:?}");
-    let batched = String::from_utf8(posts[0].body.clone()).unwrap();
     assert_eq!(posts[0].path, "/teams-daily");
     assert_eq!(posts[0].content_type.as_deref(), Some("application/json"));
-    assert!(batched.contains("AdaptiveCard"), "{batched}");
-    assert!(batched.contains("\"version\":\"1.4\""), "{batched}");
-    assert!(batched.contains(DAILY_TEXT), "{batched}");
-    let probe = String::from_utf8(posts[1].body.clone()).unwrap();
+    let batched: TeamsMessage = serde_json::from_slice(&posts[0].body).unwrap();
+    assert_eq!(batched, teams_card(DAILY_TEXT));
     assert_eq!(posts[1].path, "/teams-daily");
+    assert_eq!(posts[1].content_type.as_deref(), Some("application/json"));
+    // the direct probe stamps the server's local time, which the test does not control
+    let probe = card_text(&posts[1]);
+    let stamp = probe
+        .strip_prefix("Alert type: `budget_alerts`\nLevel: `Low`\nTimestamp: `")
+        .and_then(|rest| rest.strip_suffix("`\n\nMessage: This is a test MS Teams alert message"))
+        .unwrap();
+    let fields: Vec<&str> = stamp.split(':').collect();
+    assert_eq!(fields.len(), 3_usize, "{stamp}");
     assert!(
-        probe.contains("This is a test MS Teams alert message"),
-        "{probe}"
+        fields
+            .iter()
+            .all(|field| field.len() == 2_usize && field.bytes().all(|byte| byte.is_ascii_digit())),
+        "{stamp}"
     );
+    let direct_card: TeamsMessage = serde_json::from_slice(&posts[1].body).unwrap();
+    assert_eq!(direct_card, teams_card(&probe));
+    served.shutdown().await;
 }
 
-// Teams is queued before the Slack digest takes the report, so the card leaves on the next flush and the digest waits
+// the periodic flush sends the Teams card at once, holds the Slack digest while its window is open, and sends it once at the deadline
 #[tokio::test]
-async fn the_mounted_probe_sends_teams_first_and_holds_the_slack_digest() {
+async fn the_periodic_flush_sends_the_slack_digest_once_at_its_deadline() {
     let webhook = Webhook::start().await;
     let teams = format!("{}/teams-daily", webhook.base);
     let served = served(SLACK_AND_TEAMS, &[("MS_TEAMS_WEBHOOK_URL", teams.as_str())]).await;
     let slack = RawWebhookUrl::Single(format!("{}/slack-daily", webhook.base));
     let day_long = r#"{"daily_reports": {"digest": true, "digest_interval": 86400}}"#;
-    slack_and_teams(&served, slack.clone(), Some(day_long));
+    slack_and_teams(&served, slack, Some(day_long));
     let answer = send(&served, Method::GET, "/health/services?service=slack", "").await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
-    let delivery = served
-        .state
-        .shared
-        .proxy_logging
-        .slack_alerting()
-        .snapshot()
-        .delivery;
-    delivery.flush_digest_buckets();
-    let _teams_report = delivery.async_send_batch().await;
-    assert!(delivery.queue.pending().is_empty());
-    let immediate = r#"{"daily_reports": {"digest": true, "digest_interval": 0}}"#;
-    slack_and_teams(&served, slack, Some(immediate));
-    delivery.flush_digest_buckets();
-    let _digest_report = delivery.async_send_batch().await;
+    assert!(webhook.arrived(1_usize).await);
+    served.set_clock(BEFORE_DEADLINE);
+    sleep(FLUSH_ROUNDS).await;
+    assert_eq!(webhook.count(), 1_usize);
+    served.set_clock(DEADLINE);
+    assert!(webhook.arrived(2_usize).await);
+    sleep(FLUSH_ROUNDS).await;
     let posts = webhook.finish(2_usize).await;
     assert_eq!(posts.len(), 2_usize, "{posts:?}");
     assert_eq!(posts[0].path, "/teams-daily");
+    assert_eq!(card_text(&posts[0]), DAILY_TEXT);
     assert_eq!(posts[1].path, "/slack-daily");
-    let text = &posts[1].text;
-    assert!(
-        text.starts_with("Alert type: `daily_reports` (Digest)\nLevel: `Low`\nStart: `"),
-        "{text}"
+    assert_eq!(
+        posts[1].text,
+        format!(
+            "Alert type: `daily_reports` (Digest)\nLevel: `Low`\nStart: `2023-11-14 {START_TIMESTAMP}`\nEnd: `2023-11-14 {START_TIMESTAMP}`\nCount: `1`\n\nMessage: Daily Reports test alert"
+        )
     );
-    assert!(
-        text.ends_with("\nCount: `1`\n\nMessage: Daily Reports test alert"),
-        "{text}"
-    );
+    served.shutdown().await;
 }

@@ -13,7 +13,7 @@ use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 
@@ -45,6 +45,8 @@ struct Script {
     seen: Seen,
     status: StatusCode,
     reply: &'static str,
+    // a provider call that stays open until the test releases it
+    gate: Option<Arc<Notify>>,
 }
 
 // a local HTTP peer: it keeps every request and answers with its script
@@ -73,6 +75,9 @@ async fn record(State(script): State<Script>, request: Request) -> Response {
             text,
             body: bytes.to_vec(),
         });
+    if let Some(gate) = &script.gate {
+        gate.notified().await;
+    }
     (
         script.status,
         [(CONTENT_TYPE, "application/json")],
@@ -94,6 +99,17 @@ impl Webhook {
     }
 
     pub(super) async fn answering(status: StatusCode, reply: &'static str) -> Self {
+        Self::scripted(status, reply, None).await
+    }
+
+    // the reply waits for one notify_one on the returned gate
+    pub(super) async fn holding(reply: &'static str) -> (Self, Arc<Notify>) {
+        let gate = Arc::new(Notify::new());
+        let held = Self::scripted(StatusCode::OK, reply, Some(Arc::clone(&gate))).await;
+        (held, gate)
+    }
+
+    async fn scripted(status: StatusCode, reply: &'static str, gate: Option<Arc<Notify>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Seen::default();
@@ -101,6 +117,7 @@ impl Webhook {
             seen: seen.clone(),
             status,
             reply,
+            gate,
         });
         let (stop, stopped) = oneshot::channel::<()>();
         let tasks = TaskTracker::new();
@@ -120,26 +137,50 @@ impl Webhook {
     }
 
     // the runtime's own flush timer may hold a batch in flight, so the capture waits for the expected count
+    pub(super) async fn arrived(&self, expected: usize) -> bool {
+        let webhook = self;
+        polled(move || async move { (webhook.count() >= expected).then_some(()) })
+            .await
+            .is_some()
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.seen
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     pub(super) async fn finish(self, expected: usize) -> Vec<Captured> {
+        let arrived = self.arrived(expected).await;
         let Self {
             seen, stop, tasks, ..
         } = self;
-        let arrived = timeout(FIXTURE_WAIT, async {
-            loop {
-                let count = seen.0.lock().unwrap_or_else(PoisonError::into_inner).len();
-                if count >= expected {
-                    break;
-                }
-                sleep(Duration::from_millis(10_u64)).await;
-            }
-        })
-        .await;
         stop.send(()).unwrap();
         assert!(tasks.close());
         timeout(FIXTURE_WAIT, tasks.wait()).await.unwrap();
-        arrived.unwrap();
+        assert!(arrived, "the fixture saw fewer requests than expected");
         mem::take(&mut *seen.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
+}
+
+// the server's loggers and flushes run after the call that started them, so a test reads their effect once it shows, or gets None
+pub(super) async fn polled<Value, Read, Reading>(read: Read) -> Option<Value>
+where
+    Read: Fn() -> Reading,
+    Reading: Future<Output = Option<Value>>,
+{
+    timeout(FIXTURE_WAIT, async {
+        loop {
+            if let Some(value) = read().await {
+                return value;
+            }
+            sleep(Duration::from_millis(10_u64)).await;
+        }
+    })
+    .await
+    .ok()
 }
 
 // Slack on, the given types active and the routed types sent to one fixture URL, as a config reload sets them
