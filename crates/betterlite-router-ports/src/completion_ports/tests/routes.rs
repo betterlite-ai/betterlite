@@ -263,8 +263,12 @@ async fn authenticated_grants_screen_candidates(#[case] auth: &str, #[case] expe
     assert_eq!(picked_id(&result), Some(&text(expected)));
 }
 
+#[rstest]
+#[case::group("team-chat")]
+#[case::alias("alias")]
+#[case::default_fallback("missing")]
 #[tokio::test]
-async fn reservation_uses_the_selection_clock_and_model() {
+async fn reservation_uses_the_selection_clock_and_model(#[case] requested: &str) {
     let mut row = entry("team-chat", "only", "openai/gpt-4o");
     let window = r#"[{"start":"00:00","end":"00:30","timezone":"UTC","team_ids":["blue"]}]"#;
     row.model_info.insert(
@@ -277,18 +281,22 @@ async fn reservation_uses_the_selection_clock_and_model() {
         hidden: false,
     };
     settings.model_group_alias = IndexMap::from([("alias".to_owned(), alias)]);
+    if requested == "missing" {
+        let fallback = FallbackTarget::Model("team-chat".to_owned());
+        settings.settings.fallbacks = vec![BTreeMap::from([("*".to_owned(), vec![fallback])])];
+    }
     let router = Arc::new(ProxyRouter::build(settings).unwrap());
-    let error = pick(Arc::clone(&router), plain_config(), "alias")
+    let error = pick(Arc::clone(&router), plain_config(), requested)
         .await
         .unwrap_err();
     assert_eq!(error.class.metadata().status_code, 400);
-    assert_eq!(error.class.metadata().model.as_deref(), Some("alias"));
+    assert_eq!(error.class.metadata().model.as_deref(), Some(requested));
     assert_eq!(
         error.to_string(),
         "Deployment team-chat is reserved for another team until 00:30 UTC"
     );
     let mut later = plain_config();
     later.clock = Box::new(|| DateTime::from_timestamp_secs(1800).unwrap());
-    let row_after = pick(router, later, "team-chat").await.unwrap();
+    let row_after = pick(router, later, requested).await.unwrap();
     assert_eq!(picked_id(&row_after), Some(&text("only")));
 }

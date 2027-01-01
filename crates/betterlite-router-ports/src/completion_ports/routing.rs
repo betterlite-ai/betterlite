@@ -39,7 +39,7 @@ use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 pub mod eligibility;
@@ -117,7 +117,7 @@ impl RoutingAdapter {
         let aliases = indexes.alias_targets();
         let view = RoutingView {
             tag_group: Some(routing_helpers::TagGroup {
-                name: RefCell::new(inputs.model.to_owned()),
+                name: Cell::new(inputs.model.to_owned()),
                 grants: inputs.grants.as_ref(),
                 now: (self.config.clock)(),
             }),

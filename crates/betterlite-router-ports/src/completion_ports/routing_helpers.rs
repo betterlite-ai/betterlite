@@ -4,7 +4,7 @@ use betterlite_router::model_group_usage::access_filter::{
     AccessFilterRequest, KeyGrants, filter_by_access_groups,
 };
 use chrono::{DateTime, Utc};
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::router_weights::{Group, Weights};
@@ -42,7 +42,7 @@ pub(super) type SelectionClock = dyn Fn() -> DateTime<Utc> + Send + Sync;
 
 // Tags, access grants and reservations all follow the group after alias and fallback resolution.
 pub(super) struct TagGroup<'router> {
-    pub(super) name: RefCell<String>,
+    pub(super) name: Cell<String>,
     pub(super) grants: Option<&'router KeyGrants>,
     pub(super) now: DateTime<Utc>,
 }
@@ -58,7 +58,7 @@ impl CandidateView for RoutingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
         // The resolver has applied aliases here. A callable group keeps its own name for tag policy.
         if let Some(policy) = &self.tag_group {
-            model.clone_into(&mut policy.name.borrow_mut());
+            policy.name.set(model.to_owned());
         }
         let group = self.indexes.routing_groups.callable_group(model)?;
         let members = group.models.iter();
@@ -100,7 +100,7 @@ impl CandidateView for RoutingView<'_> {
         let Some(group) = &self.tag_group else {
             return Ok(deployments);
         };
-        let resolved = group.name.borrow();
+        let resolved = group.name.take();
         let model = resolved.as_str();
         // Direct ID resolution skips the group filter and names the backend in its refusal.
         let name = match deployments.as_slice() {
@@ -110,14 +110,16 @@ impl CandidateView for RoutingView<'_> {
             _ => model,
         };
         let zones = &self.router.timezones;
-        reserved_deployments(name, &deployments, team_id, group.now, zones)
+        let filtered = reserved_deployments(name, &deployments, team_id, group.now, zones);
+        group.name.set(resolved);
+        filtered
     }
 
     fn default_fallback(&self) -> Option<String> {
         let first = first_default_fallback(&self.router.settings.fallbacks)?;
         let fallback = target_model_group(first);
         if let Some(policy) = &self.tag_group {
-            fallback.clone_into(&mut policy.name.borrow_mut());
+            policy.name.set(fallback.to_owned());
         }
         Some(fallback.to_owned())
     }
