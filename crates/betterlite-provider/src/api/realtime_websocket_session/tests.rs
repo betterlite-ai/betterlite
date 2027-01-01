@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod bedrock_scope;
 mod support;
 
 use std::collections::BTreeMap;
@@ -433,7 +434,10 @@ async fn bedrock_branch_reaches_the_runtime_with_the_params_region() {
         .await
         .expect("the bedrock session did not end")
         .expect_err("the runtime does not connect");
-    assert!(matches!(error, RealtimeSessionError::Session(_)));
+    assert!(matches!(
+        error,
+        RealtimeSessionError::Bedrock { status: None, .. }
+    ));
     assert_eq!(fixture.runtime.regions(), vec![String::from("us-west-2")]);
     assert_eq!(fixture.resolver.regions(), vec![String::from("us-west-2")]);
     assert_eq!(attempts(&recorder), 0);
@@ -673,7 +677,10 @@ async fn bedrock_auth_params_carry_the_branch_values() {
         .await
         .expect("the bedrock session did not end")
         .expect_err("the runtime does not connect");
-    assert!(matches!(error, RealtimeSessionError::Session(_)));
+    assert!(matches!(
+        error,
+        RealtimeSessionError::Bedrock { status: None, .. }
+    ));
     let settings = fixture
         .resolver
         .settings()

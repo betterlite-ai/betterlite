@@ -265,6 +265,7 @@ impl Relay<'_> {
             verification: self.provider.verification.clone(),
             max_message_size_bytes: sections.openai_realtime.max_message_size_bytes,
             cancellation: CancellationToken::new(),
+            bedrock_scope: Arc::default(),
             bedrock_runtime: &self.runtime,
             bedrock_credentials: &self.credentials,
             ids: Box::new(UuidV4),

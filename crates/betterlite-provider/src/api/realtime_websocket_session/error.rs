@@ -36,6 +36,12 @@ pub enum RealtimeSessionError {
     // The composed pieces B2457, B1009, B1008 and B666 own stay typed where they are; the config, callback and runtime errors are generic here
     #[error(transparent)]
     Session(Box<dyn StdError + Send + Sync>),
+    #[error("{source}")]
+    Bedrock {
+        status: Option<u16>,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     #[error("the aws_session_tags parameter is not a tag list")]
     SessionTags(#[source] serde_json::Error),
 }

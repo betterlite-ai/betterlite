@@ -262,6 +262,7 @@ fn session_failure(error: &RealtimeSessionError) -> CallFailure {
         | RealtimeSessionError::Close(_)
         | RealtimeSessionError::UnexpectedClose { .. }
         | RealtimeSessionError::State(_)
+        | RealtimeSessionError::Bedrock { .. }
         | RealtimeSessionError::Session(_)
         | RealtimeSessionError::SessionTags(_) => {
             CallFailure::class("ValueError", error.to_string())
