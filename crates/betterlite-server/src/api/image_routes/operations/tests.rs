@@ -9,6 +9,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::Config;
 use betterlite_config::types::ProxyTrust;
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper as _;
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall as GenerationPort, ImageGenerationResult, ImageRouteFailure,
 };
@@ -30,6 +32,7 @@ use crate::api::image_routes::ImageCalls;
 use crate::server::chat_setup::chat_executor;
 
 use super::GenerationSetup;
+use super::mapper::RouteMapper;
 
 const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.example/1.png"}]}"#;
 const OPENAI_ANSWER: &str = r#"{
@@ -437,6 +440,28 @@ async fn route_azure_deployment_posts_to_the_dated_deployment_path() {
         panic!("the body is an object");
     };
     assert!(!entries.contains_key("model"), "{entries:?}");
+}
+
+#[rstest]
+#[case::titan(
+    "amazon.titan-image-generator-v1",
+    r#"{"imageGenerationConfig":{"width":512,"height":768,"numberOfImages":2}}"#
+)]
+#[case::nova(
+    "amazon.nova-canvas-v1:0",
+    r#"{"width":512,"height":768,"numberOfImages":2}"#
+)]
+#[case::stability_one("stability.stable-diffusion-xl", r#"{"width":512,"height":768}"#)]
+#[case::stability_three("stability.sd3-large-v1:0", "{}")]
+fn bedrock_family_preserves_provider_options(#[case] model: &str, #[case] expected: &str) {
+    let given = serde_json::from_str(r#"{"size":"512x768","n":2}"#).unwrap();
+    let options: Params = serde_json::from_str(r#"{"seed":7}"#).unwrap();
+    let mut wanted: Params = serde_json::from_str(expected).unwrap();
+    wanted.extend(options.clone());
+    let mapped = RouteMapper::Bedrock
+        .map_openai_params(&given, options, model, false)
+        .unwrap();
+    assert_eq!(mapped, wanted);
 }
 
 // a bearer key skips SigV4: the Titan body goes to the base's invoke path with Bearer the deployment key

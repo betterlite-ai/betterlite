@@ -137,11 +137,12 @@ impl OptionalParamsMapper for RouteMapper<'_> {
 
     fn map_openai_params(
         &self,
-        input: &Params,
+        non_default_params: &Params,
         optional_params: Params,
         model: &str,
         drop_params: bool,
     ) -> Result<Params, MapperError> {
+        let input = non_default_params;
         let optional = &optional_params;
         match self {
             Self::OpenAi(family) => merged(input, optional, |given, mut mapped| {
@@ -152,6 +153,7 @@ impl OptionalParamsMapper for RouteMapper<'_> {
                 modelscope::map_openai_params(given, &mut mapped, model, drop_params)
                     .map(|()| mapped)
             }),
+            // DashScope answers only the entries it mapped, not the optional params merged with them
             Self::Dashscope => merged(input, optional, |given, mapped| {
                 dashscope::map_openai_params(given, &mapped)
             }),
@@ -172,22 +174,13 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::OpenRouter => merged(input, optional, |given, mapped| {
                 openrouter_config(model).map_params(given, mapped, drop_params)
             }),
-            Self::Bedrock => bedrock_params(input, optional_params, model),
+            Self::Bedrock => match select_family(Some(model)) {
+                Family::Titan => merged(input, optional, titan::map_openai_params),
+                Family::Nova => merged(input, optional, nova::map_openai_params),
+                Family::Stability1 => merged(input, optional, stability1::map_openai_params),
+                Family::Stability3 => Ok(optional_params),
+            },
         }
-    }
-}
-
-fn bedrock_params(
-    input: &Params,
-    optional_params: Params,
-    model: &str,
-) -> Result<Params, MapperError> {
-    let optional = &optional_params;
-    match select_family(Some(model)) {
-        Family::Titan => merged(input, optional, titan::map_openai_params),
-        Family::Nova => merged(input, optional, nova::map_openai_params),
-        Family::Stability1 => merged(input, optional, stability1::map_openai_params),
-        Family::Stability3 => Ok(optional_params),
     }
 }
 
