@@ -36,12 +36,11 @@ use crate::routes::chat::provider_fields::provider_body;
 use crate::server::chat_setup::provider_call::{chat_error, posted_error};
 
 use self::header_order::encode_fields;
-use self::openai_operation::openai_operation;
 use super::bridge::{MISMATCHED, chat_bridge};
 use super::cached::cached_call;
 use super::error::{chat_call_failure, chat_reply, internal_failure, render, request_failure};
 use super::failed::pre_call_failed;
-use super::options::{call_input, parse_input};
+use super::options::{call_input, openai_operation, parse_input};
 use super::{CompletionCalls, CompletionEndpoint, CompletionState, read_through};
 
 const TEXT_CONTROLS: &str = "timeout max_retries base_model provider_specific_header \
@@ -266,5 +265,4 @@ async fn prepare(
 }
 
 mod header_order;
-mod openai_operation;
 mod tests;
