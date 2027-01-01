@@ -1,8 +1,9 @@
 # The Agents page's whole life of one LangGraph agent with an Entra identity, as the add form, AgentInfo and the
 # table send it. The identity fields read the trusted issuers from GET /v1/agents/identity/providers first. The add
 # form then POSTs /v1/agents with buildDynamicAgentData's card and litellm_params (template provider, the api_base
-# and api_key credential fields, the model filled from assistant_id), the outbound trace flags with their iteration
-# and budget caps inside litellm_params, the identity with execution_mode and enabled, and only the grants it has.
+# and api_key credential fields, the model filled from assistant_id), both trace flags with the outbound iteration
+# and budget caps and the selected guardrail names inside litellm_params, the identity with execution_mode and enabled,
+# and only the grants it has.
 # AgentIdentityDetails reads GET /v1/agents/{id}/identity once the agent has an identity.
 # AgentInfo's save PATCHes the edited fields. The api_key field still holds the redaction marker the detail read
 # showed, so the stored secret stays and no answer ever shows it. The MCP grant lists go empty on purpose, so the
@@ -60,9 +61,11 @@ steps:
           api_base: "http://127.0.0.1:9"
           api_key: lg-support-secret
           model: langgraph/support
+          require_trace_id_on_calls_to_agent: true
           require_trace_id_on_calls_by_agent: true
           max_iterations: 8
           max_budget_per_session: 2.5
+          guardrails: [support-pii-mask]
         identity:
           provider: microsoft_entra
           tenant_id: 3f2c9a1e-5b7d-4c8e-9a10-2b3c4d5e6f70
@@ -83,8 +86,8 @@ steps:
         - {pointer: /identity/agent_id, why: *id}
         - {pointer: /identity/revision, why: each peer stamps the binding with its own uuid4 revision}
         - {pointer: /object_permission/object_permission_id, why: each peer generates its own permission row id}
-        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL}
-        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /agent_card_params/supportedInterfaces, why: &interfaces betterlite stores the card without supportedInterfaces as docs/deviations/B4785.yaml lists}
+        - {pointer: /agent_card_params/provider/url, why: &base the card names each peer's own base URL}
         - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
         - {pointer: /updated_at, why: *clock}
   # AgentIdentityDetails reads the binding, its execution state and when it last authenticated
