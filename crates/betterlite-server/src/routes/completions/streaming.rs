@@ -8,7 +8,9 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_core::operation::text_completion::{TextCompletionCallInput, TextCompletionFailure};
-use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamResult};
+use betterlite_core::operation::text_stream::{
+    TextStreamAnswer, TextStreamFailure, TextStreamResult,
+};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
@@ -130,11 +132,11 @@ pub(super) async fn render(
 
 // The completions suite pumps a bare ChatChunks, so the trait keeps the plain form its wrapper-free reader needs.
 #[async_trait]
-impl FrameSource<TextCompletionFailure> for ChatChunks {
+impl FrameSource<TextStreamFailure> for ChatChunks {
     type Item = Json;
 
-    async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, TextCompletionFailure> {
-        self.fill_with(pending, None).await
+    async fn fill(&mut self, pending: &mut VecDeque<Json>) -> Result<bool, TextStreamFailure> {
+        self.fill_with(pending, None, false).await
     }
 }
 
@@ -243,7 +245,7 @@ fn include_usage(request: &CompletionRequest) -> bool {
 }
 
 pub(crate) mod chunks;
-mod frames;
+pub(crate) mod frames;
 pub(crate) mod pump;
 pub(crate) mod system_first;
 mod tests;

@@ -9,10 +9,9 @@ pub enum ProviderDefaultsError {
     UnknownProvider { provider: ProviderId },
     #[error("bedrock_mantle needs the endpoint policy from the Mantle input resolver")]
     MissingMantleEndpoint,
-    #[error("api_base {api_base} is not a URL LiteLLM accepts")]
+    #[error("invalid api_base: {source}")]
     InvalidApiBase {
-        api_base: String,
-        #[source]
+        #[from]
         source: UrlError,
     },
 }

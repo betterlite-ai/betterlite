@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_core::operation::chat::{ChatCompletionAnswer, ChatStreamAnswer};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use futures_util::StreamExt as _;
@@ -125,7 +125,7 @@ async fn chat_attempt(
 // the replayed chunks as the provider's SSE frames, so the stream generator handles a hit like any provider stream
 pub(crate) fn replayed_frames(
     chunks: &[JsonObject],
-) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+) -> BoxStream<'static, Result<Vec<u8>, StreamReadError>> {
     let mut frames = Vec::with_capacity(chunks.len().saturating_add(1));
     for chunk in chunks {
         let Ok(encoded) = serde_json::to_vec(chunk) else {

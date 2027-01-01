@@ -12,7 +12,7 @@ use betterlite_core::api::messages_chat_call::records::CompletionArguments;
 use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
@@ -66,7 +66,7 @@ enum CallMode {
 }
 enum Exchange {
     Complete(Vec<u8>),
-    Stream(BoxStream<'static, Result<Vec<u8>, HttpError>>),
+    Stream(BoxStream<'static, Result<Vec<u8>, StreamReadError>>),
 }
 struct ChatOverrides {
     api_base: Option<String>,

@@ -1,3 +1,4 @@
+mod default_keys;
 mod sdk;
 pub(crate) mod tests;
 
@@ -17,6 +18,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
+use self::default_keys::ManagedContext;
 use super::identity::{STARTUP_INDEX, r#override, position};
 use super::{RouterPortError, RouterSeam, attempt_exit};
 use crate::app::inference::attempt_logging::AttemptLogging;
@@ -25,7 +27,7 @@ pub(in crate::app::inference) use crate::app::inference::attempt_logging::record
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
-use crate::server::chat_setup::entry::{RowError, RowInputs};
+use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 use crate::state::ServerState;
@@ -59,7 +61,7 @@ impl LoggedTarget {
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         if model_info_id(&request).is_none() {
-            return self.picker.direct(request, logging, attempt).await;
+            return self.picker.invoke(request, logging, attempt).await;
         }
         let attempts = AttemptLogging {
             exit: Arc::clone(&self.failure),
@@ -143,6 +145,20 @@ impl DeploymentPick for ChatTarget {
     }
 
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
+        // A chat call has already resolved its row off the runtime. Other callers only need the picker.
+        if let Some(result) = &self.rows.prepared {
+            return result.clone();
+        }
+        self.pick_with(request, None)
+    }
+}
+
+impl ChatTarget {
+    fn pick_with(
+        &self,
+        request: &RequestMap,
+        context: Option<&ManagedContext<'_>>,
+    ) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
         let index = if request.contains_key(STARTUP_INDEX) {
@@ -152,10 +168,11 @@ impl DeploymentPick for ChatTarget {
         };
         let selected = index.and_then(|slot| startup.get(slot));
         let matching = selected.filter(|row| Some(row.model_id.as_str()) == wanted);
-        let declared = matching.and_then(|_| self.rows.declarations.get(index?)?.as_deref());
+        let original = matching.and_then(|_| self.rows.startup.get(index?));
+        let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
         let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
-            r#override::for_attempt(found, request)?
+            self.startup_attempt(found, request, original, context)?
         } else {
             let (model, arguments) = change.unzip();
             let params = arguments.as_ref().unwrap_or(request);
@@ -164,9 +181,12 @@ impl DeploymentPick for ChatTarget {
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
                 row.model_info.id = Some(self.direct_key(params, &row.litellm_params)?);
             }
-            let mut rebuilt = self.rows.resolve(&row, params).map_err(|error| {
-                row_error(&self.client, &row.model_name, error, wanted.is_some())
-            })?;
+            let mut rebuilt = match context {
+                Some(resolution) => EntrySections::of_row(params, &self.rows.environment)
+                    .and_then(|sections| self.rows.resolve_sections(&row, sections, resolution)),
+                None => self.rows.resolve(&row, params),
+            }
+            .map_err(|error| row_error(&self.client, &row.model_name, error, wanted.is_some()))?;
             if let Some(found) = matching {
                 r#override::apply_parameters(&mut rebuilt, found, request)?;
                 let mut pins = VertexPins::default();
