@@ -27,14 +27,16 @@ use crate::pre_call::step_port::PreCall;
 use self::operations::GenerationSetup;
 use self::success::ImageHooks;
 
-mod edit;
+pub(crate) mod edit;
 mod edit_outbound;
 mod edit_providers;
 mod error;
 mod generation;
 pub(crate) mod operations;
+pub(crate) mod provider;
 pub(crate) mod success;
 mod tests;
+pub mod transport;
 
 pub(crate) struct ImageState {
     pub(crate) calls: Arc<ImageCalls>,

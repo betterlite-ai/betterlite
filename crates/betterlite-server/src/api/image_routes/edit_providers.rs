@@ -35,7 +35,7 @@ use self::{edit_catalog::EditCatalog, fal::FalEdits, hosted_vllm::HostedVllmEdit
 use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
 use super::edit::uploaded;
 use super::operations::{answer::generated, count, seam::outbound_base, text};
-use super::{ImageCalls, error, success::ImageMetadata};
+use super::{ImageCalls, error, success::ImageMetadata, transport::RecordingClient};
 
 mod azure;
 mod bedrock;
@@ -68,32 +68,38 @@ impl<'call> RouteEditProviders<'call> {
         calls: &'call ImageCalls,
         deployment: &'call ChatDeployment,
         azure: Option<&'call AzureCredentials>,
-        catalog: EditCatalog<'call>,
+        catalog @ EditCatalog { client, .. }: EditCatalog<'call>,
         kept: &'call Mutex<Option<ImageEditResult>>,
     ) -> Self {
         Self {
             openai: OpenAiEdits {
-                calls,
+                client,
                 deployment,
                 kept,
             },
             azure: AzureEdits {
                 calls,
+                client,
                 credentials: azure,
                 kept,
             },
             stability: StabilityEdits { calls, catalog },
             bedrock: BedrockEdits { calls, catalog },
-            hosted_vllm: HostedVllmEdits { calls, kept },
-            recraft: RecraftEdits { calls },
+            hosted_vllm: HostedVllmEdits {
+                calls,
+                client,
+                kept,
+            },
+            recraft: RecraftEdits { calls, client },
             fal: FalEdits {
                 calls,
                 kept,
                 catalog,
             },
-            bfl: BflEdits { calls },
+            bfl: BflEdits { calls, client },
             openrouter: OpenRouterEdits {
                 calls,
+                client,
                 outcome: Mutex::new(Ok(ImageMetadata::default())),
             },
         }
@@ -182,7 +188,7 @@ impl ImageEditLogger for RouteEditLogger {
 
 // litellm.aimage_edit for the picked deployment: its model, key, base and timeout, the form's uploads and its options
 pub(super) async fn edit(
-    calls: &ImageCalls,
+    (calls, client): (&ImageCalls, &RecordingClient),
     deployment: &ChatDeployment,
     prompt: Option<&str>,
     files: ImageEditFiles<'_>,
@@ -194,6 +200,7 @@ pub(super) async fn edit(
     let snapshot = calls.executor.model_cost.load();
     let context = setup.context(&snapshot.catalog);
     let catalog = EditCatalog {
+        client,
         snapshot: &snapshot,
         resolution: &context,
     };
@@ -222,17 +229,14 @@ pub(super) async fn edit(
     let answer = operation.aimage_edit(&call).await;
     let sdk = kept.lock().unwrap_or_else(PoisonError::into_inner).take();
     let metadata = providers.openrouter.metadata(answer.as_ref().err())?;
-    finish(answer, sdk).map(|result| (result, metadata))
+    finish(answer, sdk, client).map(|result| (result, metadata))
 }
 
 fn chosen<Choice>(kwargs: &mut ImageParams, name: &str) -> Result<Option<Choice>, ImageRouteFailure>
 where
     Choice: DeserializeOwned,
 {
-    let Some(value) = kwargs.shift_remove(name) else {
-        return Ok(None);
-    };
-    serde_json::to_value(value)
+    serde_json::to_value(kwargs.shift_remove(name))
         .and_then(serde_json::from_value)
         .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
 }
@@ -269,8 +273,8 @@ fn edit_call(
         size: text(&mut kwargs, "size")?,
         user: text(&mut kwargs, "user")?,
         extra_headers: chosen(&mut kwargs, "extra_headers")?,
-        extra_query: None,
-        extra_body: None,
+        extra_query: chosen(&mut kwargs, "extra_query")?,
+        extra_body: chosen(&mut kwargs, "extra_body")?,
         timeout: Some(deployment.timeout_seconds),
         custom_llm_provider: None,
         kwargs,
@@ -282,6 +286,7 @@ fn edit_call(
 fn finish(
     answer: Result<ImageResponse, ImageEditException>,
     sdk: Option<ImageEditResult>,
+    client: &RecordingClient,
 ) -> Result<ImageEditResult, ImageRouteFailure> {
     match (answer, sdk) {
         (Ok(_response), Some(result)) => Ok(result),
@@ -289,9 +294,6 @@ fn finish(
             let ImageGenerationResult { reply, body } = generated(response)?;
             Ok(ImageEditResult { reply, body })
         }
-        (Err(exception), _sdk) => Err(error::provider_failure(
-            exception.class.metadata().status_code,
-            exception.message,
-        )),
+        (Err(exception), _sdk) => Err(client.mapped(exception.class, exception.message)),
     }
 }

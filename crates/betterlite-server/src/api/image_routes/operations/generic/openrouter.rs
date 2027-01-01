@@ -1,5 +1,5 @@
 use std::num::TryFromIntError;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_auth::auth_model_lists::parameters::CREDENTIAL_FIELDS;
 use betterlite_config::types::ModelDeployment;
@@ -9,7 +9,6 @@ use betterlite_core::api::request_intake::controls::UNTRUSTED_ROOT_CONTROL_FIELD
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
 use betterlite_core::cost::recording::{CostRequest, answer_parts::AnswerParts};
-use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::decisions::Json;
 use betterlite_models::image_cost::ImageUsageView;
@@ -37,9 +36,8 @@ use chrono::Utc;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
-use super::super::super::{Incoming, error, success::ImageMetadata};
+use super::super::super::{edit::routed_field, provider::ImageProvider, success::ImageMetadata};
 use super::super::seam::{Kept, RouteImageOperations, configured_secret, outbound_base};
-use crate::app::inference::router_completion::router_completion;
 use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
@@ -144,18 +142,17 @@ pub(super) async fn resolved_config<'call>(
     })
 }
 
-impl Incoming {
+impl ImageProvider {
     // Config rows and the executor's deployments have the same order, including fallback targets.
     pub(in crate::api::image_routes) fn deployment_slot(
-        &self,
+        server: &ServerState,
         deployment: &ChatDeployment,
-    ) -> Option<(&ServerState, usize)> {
-        let server = self.parts.extensions.get::<Arc<ServerState>>()?;
-        let deployments = &server.executor.deployments;
-        let slot = deployments
+    ) -> Option<usize> {
+        server
+            .executor
+            .deployments
             .iter()
-            .position(|row| row.model_id == deployment.model_id)?;
-        Some((server, slot))
+            .position(|row| row.model_id == deployment.model_id)
     }
 
     // An OpenRouter edit may fall back to Studio. The generic price policy has no Gemini edit adapter.
@@ -195,39 +192,23 @@ impl Incoming {
         flat_image_cost(Some(&info), response.image_count).ok()
     }
 
-    fn router_defaults(&self, edit: bool) -> Result<ImageParams, ImageRouteFailure> {
-        let mut defaults = ImageParams::new();
-        // Edit attempts already carry the router's arguments.
-        let server = self.parts.extensions.get::<Arc<ServerState>>();
-        if let Some(active) = server.filter(|state| {
-            let timeouts = &state.config.sections.routing_timeouts;
-            !edit && !timeouts.default_litellm_params.is_empty()
-        }) {
-            let router = router_completion(active)
-                .map_err(|source| error::provider_failure(500, source.to_string()))?;
-            router
-                .completion
-                .update_kwargs_with_default_litellm_params(&mut defaults, "metadata")
-                .map_err(|source| error::provider_failure(500, source.to_string()))?;
-        }
-        Ok(defaults)
-    }
-
     pub(in crate::api::image_routes) fn apply_defaults(
-        &self,
+        server: Option<&ServerState>,
         deployment: &ChatDeployment,
         options: &mut ImageParams,
         edit: bool,
-    ) -> Result<(), ImageRouteFailure> {
+    ) {
         let model = &deployment.litellm_model;
         if !(model.starts_with("openrouter/") || edit && model.starts_with(MODEL_PREFIX)) {
-            return Ok(());
+            return;
         }
-        let mut router = self.router_defaults(edit)?;
-        router.retain(|name, _| {
-            matches!(options.get(name), None | Some(Json::Null)) && provider_default(name)
+        // The SDK consumes the authorized mock before it sends any provider JSON.
+        let allowed = if edit { routed_field } else { provider_default };
+        options.retain(|name, _| {
+            matches!(name.as_str(), "litellm_call_id" | "prompt")
+                || !edit && name == "mock_response"
+                || allowed(name)
         });
-        options.extend(router);
         let mut fill = |name: &str, default: Option<Json>| {
             if matches!(options.get(name), None | Some(Json::Null))
                 && let Some(value) = default
@@ -236,14 +217,9 @@ impl Incoming {
             }
         };
         apply_image_fields(deployment, edit, &mut fill);
-        let policy = &deployment.drop_policy;
-        fill("drop_params", policy.drop_params.map(Json::Bool));
-        let names = &policy.additional_drop_params;
-        let keys = (!names.is_empty())
-            .then(|| Json::List(names.iter().cloned().map(Json::Text).collect()));
-        fill("additional_drop_params", keys);
-        let loaded = self.deployment_slot(deployment).and_then(|(server, slot)| {
-            let config = &server.config;
+        let loaded = server.and_then(|active| {
+            let slot = Self::deployment_slot(active, deployment)?;
+            let config = &active.config;
             let identity = &config.sections.deployment_identity;
             identity.loaded_params(&config.document, slot)
         });
@@ -253,7 +229,17 @@ impl Incoming {
                 fill(name, fields.shift_remove(name));
             }
         }
-        Ok(())
+    }
+
+    pub(crate) fn generation_defaults(request: &mut ImageParams, defaults: &ImageParams) {
+        for (name, value) in defaults {
+            if matches!(request.get(name), None | Some(Json::Null))
+                && !matches!(value, Json::Null)
+                && (matches!(name.as_str(), "headers" | "extra_headers") || provider_default(name))
+            {
+                request.insert(name.clone(), value.clone());
+            }
+        }
     }
 }
 
@@ -261,7 +247,8 @@ impl Incoming {
 fn provider_default(name: &str) -> bool {
     let reserved = "model prompt messages modalities base_url default_headers deployment_id organization \
                     user_config router_settings router_settings_override specific_deployment \
-                    model_group model_id litellm_params provider_config content_policy_fallbacks";
+                    model_group model_id litellm_params provider_config content_policy_fallbacks \
+                    original_function original_generic_function timeout file _betterlite_startup_index";
     let lower = name.to_ascii_lowercase();
     let key = lower.as_str();
     !reserved.split_whitespace().any(|field| field == key)
@@ -276,6 +263,12 @@ fn apply_image_fields<Fill>(deployment: &ChatDeployment, edit: bool, fill: &mut 
 where
     Fill: FnMut(&str, Option<Json>),
 {
+    let policy = &deployment.drop_policy;
+    fill("drop_params", policy.drop_params.map(Json::Bool));
+    let names = &policy.additional_drop_params;
+    let keys =
+        (!names.is_empty()).then(|| Json::List(names.iter().cloned().map(Json::Text).collect()));
+    fill("additional_drop_params", keys);
     let params = &deployment.request_params;
     fill("n", params.choice_count.map(Number::from).map(Json::Number));
     fill("user", params.user.clone().map(Json::Text));
