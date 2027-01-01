@@ -4,6 +4,7 @@ pub(crate) mod cached;
 pub(crate) mod direct;
 pub(crate) mod failure;
 pub(crate) mod handler;
+mod live_identity;
 mod operations;
 pub(crate) mod success;
 mod tests;

@@ -8,11 +8,11 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 
 // get_secret per name over the live manager and map; the withheld name is one the call's LiteLLM branch never reads
-pub(super) struct ManagedEnvironment {
-    pub(super) secrets: LiveSecrets,
-    pub(super) runtime: Handle,
-    pub(super) withheld: Option<&'static str>,
-    pub(super) asked: AtomicBool,
+pub(crate) struct ManagedEnvironment {
+    pub(crate) secrets: LiveSecrets,
+    pub(crate) runtime: Handle,
+    pub(crate) withheld: Option<&'static str>,
+    pub(crate) asked: AtomicBool,
 }
 
 // a failed read counts as unset, and the warning names the variable only
