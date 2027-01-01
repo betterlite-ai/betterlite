@@ -185,6 +185,9 @@ async fn own_log_a_cached_transcription_logs_its_hit_at_no_cost() {
     assert_eq!(hit_event.cost, Decimal::ZERO);
     assert_eq!(hit_event.call_id.as_deref(), Some(CALL_ID));
     assert_eq!(hit_event.call_type, "atranscription");
+    // the lookup records the provider it resolved and its read on the call's own object, and the metadata reads both
+    assert_eq!(hit_event.provider.as_deref(), Some("openai"));
+    assert!(hit_event.overhead);
 }
 
 // with no router the handler calls the SDK directly, whose @client builds the object before the provider lookup refuses the model

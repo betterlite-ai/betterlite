@@ -21,6 +21,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use uuid::Uuid;
 
@@ -31,9 +32,10 @@ use super::{CallExecutors, RouterSeam};
 use crate::api::audio_routes::calls::{AudioCallType, TranscriptionCallInput, text_field};
 use crate::api::audio_routes::production::ProviderCall;
 use crate::api::audio_routes::speech::speech_input;
-use crate::app::inference::attempt_logging::own_call::{OwnCallLoggingSlot, OwnRoute};
+use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot, OwnRoute};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
@@ -99,6 +101,40 @@ impl GenericCallExecutor for AudioExecutor {
             TRANSCRIPTION => AudioCallType::Transcription,
             other => return Err(GenericError::UnknownCallType(other.to_owned())),
         };
+        let set_up = self.setup(&server, &mut request, call_type, start);
+        let (picked, exits, logging) = set_up.await?;
+        let slot = Mutex::new(logging);
+        let invoked = self.attempt(&server, picked, &slot, call_type, &mut request);
+        let answered = invoked.await;
+        let written = slot.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let times = CallTimes {
+            start,
+            end: self.clock.now(),
+        };
+        match answered {
+            Ok(reply) => {
+                let own = exits.map(|call| (call, OwnCallLogging::handle(written)));
+                reply.finish(self, &request, times, own).await
+            }
+            Err(error) => {
+                if let Some(call) = exits {
+                    Box::pin(call.failed_call(written, &error, times.end)).await;
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+impl AudioExecutor {
+    // function_setup builds the call's own object before the router picks, so a pick that fails logs on it
+    async fn setup(
+        &self,
+        server: &ServerState,
+        request: &mut GenericRequest,
+        call_type: AudioCallType,
+        start: DateTime<FixedOffset>,
+    ) -> Result<((ChatDeployment, bool), Option<OwnCall>, LoggingState), GenericError> {
         let route = match call_type {
             AudioCallType::Speech => OwnRoute::Speech,
             AudioCallType::Transcription => OwnRoute::Transcription,
@@ -106,9 +142,9 @@ impl GenericCallExecutor for AudioExecutor {
         if route == OwnRoute::Transcription && request.logging.is_none() {
             self.handoff.stamp_checksum(&mut request.args);
         }
-        let opening = self.own.open_unhanded(&self.state, &request, route, start);
+        let opening = self.own.open_unhanded(&self.state, request, route, start);
         let opened = opening.await?;
-        let picked = match self.resolve(&mut request, call_type) {
+        let picked = match self.resolve(request, call_type) {
             Ok(resolved) => resolved,
             Err(error) => {
                 if let Some((call, state)) = opened {
@@ -125,34 +161,13 @@ impl GenericCallExecutor for AudioExecutor {
                 let model = &picked.0.litellm_model;
                 let blank =
                     logging_state(redactor, &request.call_type, model, "", &IndexMap::new());
-                (
-                    None,
-                    blank.map_err(|error| plain_error(&error.to_string()))?,
-                )
+                let unlogged = blank.map_err(|error| plain_error(&error.to_string()))?;
+                (None, unlogged)
             }
         };
-        let slot = Mutex::new(logging);
-        let invoked = self.attempt(&server, picked, &slot, call_type, &mut request);
-        let answered = invoked.await;
-        let written = slot.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let times = CallTimes {
-            start,
-            end: self.clock.now(),
-        };
-        let own = exits.map(|call| (call, written));
-        match answered {
-            Ok(reply) => reply.finish(self, &request, times, own).await,
-            Err(error) => {
-                if let Some((call, state)) = own {
-                    Box::pin(call.failed_call(state, &error, times.end)).await;
-                }
-                Err(error)
-            }
-        }
+        Ok((picked, exits, logging))
     }
-}
 
-impl AudioExecutor {
     async fn attempt(
         &self,
         state: &ServerState,

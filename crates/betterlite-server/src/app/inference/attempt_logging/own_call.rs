@@ -14,6 +14,7 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use chrono::{DateTime, FixedOffset};
@@ -176,12 +177,11 @@ impl OwnCall {
     // failure_handler and async_failure_handler on the call's own object, which the router's failure callback cools from
     pub(crate) async fn failed(
         self,
-        state: LoggingState,
+        handle: LoggingHandle,
         class: &ErrorClass,
         headers: Option<&ResponseHeaders>,
         end: DateTime<FixedOffset>,
     ) {
-        let handle = OwnCallLogging::handle(state);
         let mut raised = CallError::from(class.clone());
         raised.response_headers = headers.cloned().map(Box::new);
         self.logging
@@ -200,6 +200,7 @@ impl OwnCall {
             GenericError::Failed(failure) => failure.response_headers.as_deref(),
             GenericError::UnknownCallType(_) => None,
         };
-        self.failed(state, &error.class(), headers, end).await;
+        let handle = OwnCallLogging::handle(state);
+        self.failed(handle, &error.class(), headers, end).await;
     }
 }

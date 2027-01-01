@@ -13,7 +13,6 @@ use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_error::parse::extract_facts;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::status::status_error_class;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::Json;
@@ -26,6 +25,7 @@ use betterlite_sdk::call_wrapper::metadata::{
 };
 use betterlite_sdk::call_wrapper::ports::CallTimes;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use rust_decimal::Decimal;
@@ -39,7 +39,6 @@ use crate::api::audio_routes::calls::{
 };
 use crate::app::inference::attempt_logging::own_call::OwnCall;
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::own_call_logging::OwnCallLogging;
 
 pub(super) enum Answer {
     Speech(
@@ -57,10 +56,12 @@ impl Answer {
         executor: &AudioExecutor,
         request: &GenericRequest,
         times: CallTimes,
-        own: Option<(OwnCall, LoggingState)>,
+        own: Option<(OwnCall, LoggingHandle)>,
     ) -> Result<GenericOutcome, GenericError> {
+        // update_response_metadata reads the call's own object, where the lookup recorded a hit
+        let logged = own.as_ref().map(|(_call, handle)| handle);
         let update = MetadataUpdate {
-            logging: request.logging.as_ref(),
+            logging: request.logging.as_ref().or(logged),
             call_type: &request.call_type,
             model: text_field(&request.args, "model"),
             request: &request.args,
@@ -86,15 +87,14 @@ impl Answer {
         let mut result = Json::Object(body);
         update_answer(&executor.metadata, &mut result, update).await;
         let Self::Speech(speech, _, media, _) = self else {
-            if let Some((call, state)) = own {
-                let handle = OwnCallLogging::handle(state);
+            if let Some((call, handle)) = own {
                 call.logging
                     .served(&handle, SuccessResult::Typed(result.clone()), times.end);
             }
             return Ok(GenericOutcome::Json(result));
         };
-        let own_end = own.map(|(call, state)| (call, state, times.end));
-        speech_outcome(*speech, media, result, executor.limit, own_end).await
+        let clock = executor.clock.as_ref();
+        speech_outcome(*speech, media, result, executor.limit, own, clock).await
     }
 
     fn fields(&self) -> Result<(JsonObject, JsonObject), GenericError> {

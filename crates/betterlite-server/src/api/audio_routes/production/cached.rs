@@ -1,6 +1,9 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -12,6 +15,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::super::calls::{ServedTranscription, TranscriptionCallInput};
 use super::super::upload::NoFiles;
+use super::support::lend;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::AnswerShape;
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
@@ -32,11 +36,27 @@ pub(super) async fn lookup(
     server: Option<&ServerState>,
     deployment: &ChatDeployment,
     call: &TranscriptionCallInput<'_>,
+    logging: &Mutex<LoggingState>,
 ) -> Lookup {
     let Some(mut attempt) = transcription_attempt(slot, server, deployment, call).await else {
         return Lookup::Call(None);
     };
-    let Found::Hit { answer, cache_key } = attempt.found().await else {
+    // _async_get_cache records a hit on the call's own object, lent out around the read and put back after it
+    let blanked = server.map(|live| lend(&live.executor.redactor, logging));
+    let lent = blanked
+        .transpose()
+        .inspect_err(|error| tracing::warn!(%error, "the transcription lookup lent no state"))
+        .ok()
+        .flatten()
+        .map(|state| Arc::new(Mutex::new(state)));
+    attempt.logging.clone_from(&lent);
+    let found = attempt.found().await;
+    attempt.logging = None;
+    if let Some(back) = lent.and_then(Arc::into_inner) {
+        let mut held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = back.into_inner().unwrap_or_else(PoisonError::into_inner);
+    }
+    let Found::Hit { answer, cache_key } = found else {
         return Lookup::Call(Some(attempt));
     };
     let AnswerShape::Body(body) = answer.shape else {

@@ -162,7 +162,8 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             }
         };
         let (_, state) = self.executor.resources();
-        let attempt = match cached::lookup(self.cache, state, deployment, &call).await {
+        let found = cached::lookup(self.cache, state, deployment, &call, self.logging);
+        let attempt = match found.await {
             Lookup::Hit(cached_response) => return Ok(*cached_response),
             Lookup::Call(attempt) => attempt,
         };

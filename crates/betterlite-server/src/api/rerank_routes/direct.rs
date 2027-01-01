@@ -164,7 +164,10 @@ impl DirectRerank {
             Err(exception) => {
                 let mut class = exception.class.clone();
                 set_class_message(&mut class, exception.message.clone());
-                call.own.failed(state, &class, None, self.clock.now()).await;
+                let handle = OwnCallLogging::handle(state);
+                call.own
+                    .failed(handle, &class, None, self.clock.now())
+                    .await;
                 return Err(exception);
             }
         };

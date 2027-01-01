@@ -151,8 +151,8 @@ impl ImageExecutor {
                     Box::pin(failed).await;
                 }
                 if let Some((call, state)) = own {
-                    let ended = self.clock.now();
-                    Box::pin(call.failed(state, &error.class, None, ended)).await;
+                    let (handle, ended) = (OwnCallLogging::handle(state), self.clock.now());
+                    Box::pin(call.failed(handle, &error.class, None, ended)).await;
                 }
                 return Err(GenericError::from(error.class));
             }
@@ -228,7 +228,8 @@ impl ImageExecutor {
         }
         if let Some((own, state)) = attempt.own {
             let headers = recorded.headers.as_ref();
-            Box::pin(own.failed(state, &class, headers, attempt.times.end)).await;
+            let handle = OwnCallLogging::handle(state);
+            Box::pin(own.failed(handle, &class, headers, attempt.times.end)).await;
         }
         let failure = GenericError::from(class);
         match recorded.headers {
