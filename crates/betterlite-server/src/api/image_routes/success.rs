@@ -178,9 +178,8 @@ async fn complete(
     {
         finish_body(fields, &answer.data);
     }
-    let request_headers = &incoming.parts.headers;
     let view = with_hidden(final_body.clone(), &hidden);
-    let added = hooks.headers_hook(&answer.data, key, &view, request_headers);
+    let added = hooks.headers_hook(&answer.data, key, &view, &incoming.parts.headers);
     response_headers.extend(added.await);
     Ok((StatusCode::OK, response_headers, AxumJson(final_body)).into_response())
 }

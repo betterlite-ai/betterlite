@@ -67,9 +67,7 @@ struct Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if self.armed
-            && let Some(reply) = self.reply.take()
-        {
+        if let (true, Some(reply)) = (self.armed, self.reply.take()) {
             self.exit.log_full_reply(&self.logging, reply);
         }
     }
@@ -152,7 +150,12 @@ async fn served(
         })?;
         Ok::<ProviderOutcome, LlmApiFailure>(outcome)
     };
-    let call_type = hook_call_type(operation);
+    let call_type = match operation {
+        ProviderOperation::InputItems => HookCallType::Known(CallType::AlistInputItems),
+        ProviderOperation::Get | ProviderOperation::Delete | ProviderOperation::Cancel => {
+            HookCallType::Unlisted(<&'static str>::from(operation.route_type()))
+        }
+    };
     let logs = &state.hooks.logging;
     let called = RouteHooks::during_call(logs, auth, call_type, &mut read.data, invoked).await;
     let mut outcome = match called {
@@ -188,15 +191,6 @@ async fn refused(read: &mut ReadCall<'_>, failure: LlmApiFailure) -> Box<Respons
     Box::new(response)
 }
 
-fn hook_call_type(operation: ProviderOperation) -> HookCallType {
-    match operation {
-        ProviderOperation::InputItems => HookCallType::Known(CallType::AlistInputItems),
-        ProviderOperation::Get | ProviderOperation::Delete | ProviderOperation::Cancel => {
-            HookCallType::Unlisted(<&'static str>::from(operation.route_type()))
-        }
-    }
-}
-
 async fn post_call(
     read: &mut ReadCall<'_>,
     body: &ProviderBody,
@@ -219,19 +213,25 @@ async fn post_call(
     reparsed.map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))
 }
 
-// served_output_texts: the output_text blocks of the message items, joined, for a Responses object
+// served_output_texts: nothing unless every item and block validates as LiteLLM's _ResponsesResponse
 fn served_text(answered: &JsonValue) -> Option<Vec<Option<String>>> {
-    let texts: Vec<&str> = answered
-        .get("output")?
-        .as_array()?
-        .iter()
-        .filter(|item| item.get("type").and_then(JsonValue::as_str) == Some("message"))
-        .filter_map(|item| item.get("content")?.as_array())
-        .flatten()
-        .filter(|block| block.get("type").and_then(JsonValue::as_str) == Some("output_text"))
-        .filter_map(|block| block.get("text")?.as_str())
-        .collect();
-    let response = answered.get("object").and_then(JsonValue::as_str) == Some("response");
+    let mut texts = Vec::new();
+    for item in answered.get("output")?.as_array()? {
+        let message = item.get("type")?.as_str()? == "message";
+        let blocks = match item.get("content") {
+            Some(content) => content.as_array()?.as_slice(),
+            None => &[],
+        };
+        for block in blocks {
+            let output_text = block.get("type")?.as_str()? == "output_text";
+            let text = match block.get("text") {
+                None | Some(JsonValue::Null) => None,
+                Some(value) => Some(value.as_str()?),
+            };
+            texts.extend(text.filter(|_| message && output_text));
+        }
+    }
+    let response = answered.get("object")?.as_str()? == "response";
     (response && !texts.is_empty()).then(|| vec![Some(texts.concat())])
 }
 
