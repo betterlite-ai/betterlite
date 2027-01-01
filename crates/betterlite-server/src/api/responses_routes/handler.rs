@@ -125,6 +125,7 @@ pub(super) async fn execute(
         background: planned.create.background == Some(true),
         client_model: caller.client_model.as_deref(),
         counter: caller.counter.as_ref(),
+        deployment,
     };
     let step = cache_step(&state.cache, &state.server).await;
     let outcome = Box::pin(hooked::call(planned, prepared, step)).await;

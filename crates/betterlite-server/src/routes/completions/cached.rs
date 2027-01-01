@@ -167,7 +167,8 @@ async fn hit_response(
         upstream_time: Duration::ZERO,
     };
     if let (Some(exit), Some(step)) = (&call.exit, &call.stepped) {
-        log_hit(exit, &step.logging, answer.hidden, SuccessResult::Other);
+        // the caching handler answers a text hit as a TextCompletionResponse, so its hidden params reach the log
+        log_hit(exit, &step.logging, answer.hidden, SuccessResult::Typed);
     }
     Box::pin(completion_answer(
         replayed,

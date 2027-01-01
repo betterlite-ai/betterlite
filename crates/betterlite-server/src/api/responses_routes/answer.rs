@@ -25,6 +25,7 @@ use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json as LogValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
@@ -36,6 +37,7 @@ pub(super) struct AnswerRequest<'request> {
     pub(super) background: bool,
     pub(super) client_model: Option<&'request str>,
     pub(super) counter: Option<&'request Arc<Counter>>,
+    pub(super) deployment: &'request ChatDeployment,
 }
 
 // the request's logging state after the call, B10346's and B10353's exits that log on it, what a bridged call answered, and the cache write a stream miss ends with
@@ -107,24 +109,32 @@ impl RequestLog {
         true
     }
 
-    // the wrapper's exit logs the call's own reply, or a bridged call's chat answer, before the route restamps or encrypts it
+    // the wrapper's exit logs the call's own ResponsesAPIResponse, or a bridged call's chat answer, before the route restamps or encrypts it
     fn full_reply(
         &self,
         response: &ResponsesApiResponse,
         hidden: &Object,
+        deployment: &ChatDeployment,
         answered_at: DateTime<FixedOffset>,
     ) -> Result<FullReply, ResponseRewriteError> {
         if let Some(chat) = self.take_bridged() {
             return Ok(chat);
         }
         let mut logged: JsonObject = transcode(response)?;
-        // SuccessExit reads cache_hit from the logged copy only. The client body stays unchanged.
-        if let Some(JsonValue::Bool(hit)) = hidden.get("cache_hit") {
-            let verdict = JsonObject::from([("cache_hit".to_owned(), LogValue::Bool(*hit))]);
-            logged.insert("_hidden_params".to_owned(), LogValue::Object(verdict));
+        let mut params: JsonObject = transcode(hidden)?;
+        // the router stamps the picked deployment on its answer; this route picks it itself, so it fills what the answer lacks
+        params
+            .entry("model_id".to_owned())
+            .or_insert_with(|| LogValue::Text(deployment.model_id.clone()));
+        if !deployment.api_base.is_empty() {
+            params
+                .entry("api_base".to_owned())
+                .or_insert_with(|| LogValue::Text(deployment.api_base.clone()));
         }
+        // only the logged copy carries the hidden params; the client body stays unchanged
+        logged.insert("_hidden_params".to_owned(), LogValue::Object(params));
         Ok(FullReply {
-            result: SuccessResult::Other(LogValue::Object(logged)),
+            result: SuccessResult::Typed(LogValue::Object(logged)),
             answered_at,
         })
     }
@@ -152,7 +162,7 @@ async fn hooked_reply(
         ..
     } = called;
     let reply = log
-        .full_reply(response, hidden, hooked.answered_at)
+        .full_reply(response, hidden, request.deployment, hooked.answered_at)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let post_call = async {
         let body = plain_body(state, response, request, hidden, &hooked.data)?;

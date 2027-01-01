@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -12,12 +13,17 @@ use betterlite_core::api::response_id_codecs::response::decode_response_id;
 use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_models::decisions::Json;
+use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_vertex::gemini_response::logging::transform;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use tokio::task::yield_now;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -73,7 +79,7 @@ fn serving(upstream_reply: (&str, &str, &str)) -> (Serving, Arc<ServerState>) {
     )
     .unwrap();
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\n    model_info: {{id: logged-deployment}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
     let state = assembling_state(&config);
     (upstream, state)
@@ -94,24 +100,34 @@ async fn post(state: &Arc<ServerState>, request: &str) -> Response {
     .unwrap()
 }
 
-// one create through the booted router against a canned upstream, and every success the logger saw once the server drained
+// one create through the booted router against a canned upstream, answered once the server drained every success the recorder saw
+async fn recorded_exchange<Recorder>(
+    upstream_reply: (&str, &str, &str),
+    request: &str,
+    seen: &Arc<Recorder>,
+) -> (StatusCode, HeaderMap, String)
+where
+    Recorder: CallbackLogger + 'static,
+{
+    let (upstream, state) = serving(upstream_reply);
+    record_successes(&state, seen);
+    let response = post(&state, request).await;
+    let answered = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    drain_tasks(&state).await;
+    upstream.finish().unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    (answered, headers, body)
+}
+
 async fn logged_exchange(
     upstream_reply: (&str, &str, &str),
     request: &str,
 ) -> (StatusCode, String, Vec<Logged>) {
-    let (upstream, state) = serving(upstream_reply);
     let seen = Arc::new(SeenSuccesses::default());
-    record_successes(&state, &seen);
-    let response = post(&state, request).await;
-    let answered = response.status();
-    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    drain_tasks(&state).await;
-    upstream.finish().unwrap();
-    (
-        answered,
-        String::from_utf8(bytes.to_vec()).unwrap(),
-        seen.logged(),
-    )
+    let (answered, _headers, body) = recorded_exchange(upstream_reply, request, &seen).await;
+    (answered, body, seen.logged())
 }
 
 fn logged_response(logged: &[Logged]) -> &IndexMap<String, Json> {
@@ -145,9 +161,9 @@ async fn responses_success_log_full_create_reaches_the_logger_once_with_the_resp
     );
 }
 
+// the stream's result stays the terminal event's response, which the assembler unwraps from an Other object
 #[tokio::test]
-async fn responses_success_log_streamed_create_reaches_the_logger_once_with_the_terminal_response()
-{
+async fn responses_typed_log_streamed_create_still_logs_the_terminal_response_once() {
     let stream = format!(
         "data: {{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{RESPONSE}}}\n\ndata: {{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{RESPONSE}}}\n\n"
     );
@@ -347,4 +363,57 @@ async fn responses_deferred_log_disconnect_after_text() {
         Some(&Json::Text("chat.completion".to_owned()))
     );
     assert!(logged[0].guardrails.is_empty());
+}
+
+const DEPLOYMENT_ID: &str = "logged-deployment";
+
+// every success event the logger got, whole, so a test reads the payload's hidden params and the merged metadata
+#[derive(Default)]
+struct TypedEvents(Mutex<Vec<Arc<LoggerEvent>>>);
+
+#[async_trait]
+impl CallbackLogger for TypedEvents {
+    fn callback_name(&self) -> &'static str {
+        "typed_events"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn responses_typed_log_full_create_carries_the_deployment_and_the_answered_cost() {
+    let seen = Arc::new(TypedEvents::default());
+    let (status, headers, body) = recorded_exchange(
+        ("200 OK", "application/json", RESPONSE),
+        r#"{"model":"gpt-4o","input":"hello"}"#,
+        &seen,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("_hidden_params"), "{body}");
+    let events = seen.0.lock().unwrap().clone();
+    let [event] = events.as_slice() else {
+        panic!("expected one success log, got {}", events.len());
+    };
+    let hidden = &event.payload.hidden_params;
+    assert_eq!(hidden.model_id.as_deref(), Some(DEPLOYMENT_ID));
+    let api_base = hidden.api_base.as_deref().unwrap();
+    assert!(api_base.starts_with("http://127.0.0.1:"), "{api_base}");
+    let Some(Json::Number(hidden_cost)) = &hidden.response_cost else {
+        panic!("the hidden params should carry the answered cost: {hidden:?}");
+    };
+    let answered = parse_decimal_lexeme(&hidden_cost.to_string()).unwrap();
+    assert_eq!(answered, Decimal::new(35, 6));
+    assert_eq!(event.payload.response_cost, answered);
+    let header = headers["x-litellm-response-cost"].to_str().unwrap();
+    assert_eq!(parse_decimal_lexeme(header).unwrap(), answered);
+    // the success step merges only a typed result's hidden params into the call's metadata
+    let Some(Json::Object(merged)) = event.litellm_metadata.get("hidden_params") else {
+        panic!("no hidden params in {:?}", event.litellm_metadata);
+    };
+    let deployment = Json::Text(DEPLOYMENT_ID.to_owned());
+    assert_eq!(merged.get("model_id"), Some(&deployment));
 }

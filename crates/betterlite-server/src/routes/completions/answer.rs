@@ -7,9 +7,12 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::text_completion::TextCompletionResult;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::decisions::Json as LogValue;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
+use chrono::{DateTime, FixedOffset};
 
 use crate::app::inference::success_logging::FullReply;
 use crate::routes::chat::call_hooks::RouteCall;
@@ -41,14 +44,9 @@ pub(super) async fn completion_answer(
         Ok(value) => value,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
     };
-    // the call's own result, read before the post-call hook rewrites the body
-    let own = match serde_json::from_slice(&body) {
-        Ok(parsed) => SuccessResult::Other(parsed),
+    let reply = match own_reply(&body, deployment, step.answered_at) {
+        Ok(reply) => reply,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
-    };
-    let reply = FullReply {
-        result: own,
-        answered_at: step.answered_at,
     };
     let logging = Arc::clone(&step.logging);
     let post_call = step.post_call(value, &mut headers);
@@ -64,6 +62,26 @@ pub(super) async fn completion_answer(
         exit: None,
     };
     Box::pin(hook_answer(refused, false, deployment, unhooked)).await
+}
+
+// the call's own TextCompletionResponse, read before the post-call hook rewrites the body; the router would stamp the picked deployment on it
+fn own_reply(
+    body: &[u8],
+    deployment: &ChatDeployment,
+    answered_at: DateTime<FixedOffset>,
+) -> Result<FullReply, serde_json::Error> {
+    let mut logged: JsonObject = serde_json::from_slice(body)?;
+    let model_id = LogValue::Text(deployment.model_id.clone());
+    let mut hidden = JsonObject::from([("model_id".to_owned(), model_id)]);
+    if !deployment.api_base.is_empty() {
+        let api_base = LogValue::Text(deployment.api_base.clone());
+        hidden.insert("api_base".to_owned(), api_base);
+    }
+    logged.insert("_hidden_params".to_owned(), LogValue::Object(hidden));
+    Ok(FullReply {
+        result: SuccessResult::Typed(LogValue::Object(logged)),
+        answered_at,
+    })
 }
 
 // the body as its endpoint writes it; the handler leaves get_custom_headers no provider header, so a text answer has only x-litellm-*

@@ -1,14 +1,22 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_models::decisions::Json;
+use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use futures_util::StreamExt as _;
+use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
 use super::ANSWER;
+use super::text_defaults::with_local_cache;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::failure_hook::proxy_only::is_proxy_only_error;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -46,8 +54,9 @@ async fn completions_log_full_reply_reaches_the_logger_once_with_the_call_id() {
     assert_eq!(response["id"], "cmpl-1");
 }
 
+// the stream logs the chat response the end of stream assembles, never the text reply
 #[tokio::test]
-async fn completions_log_stream_logs_once_at_its_end_with_the_summed_usage() {
+async fn completions_typed_log_stream_still_logs_the_assembled_response_once() {
     let answer = reply(
         "200 OK",
         &[("content-type", "text/event-stream")],
@@ -69,6 +78,7 @@ async fn completions_log_stream_logs_once_at_its_end_with_the_summed_usage() {
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id, "client-call");
     let response: JsonValue = serde_json::to_value(&logged[0].response).unwrap();
+    assert_eq!(response["object"], "chat.completion");
     assert_eq!(response["usage"]["prompt_tokens"], 3_i64);
     assert_eq!(response["usage"]["completion_tokens"], 2_i64);
     assert_eq!(response["usage"]["total_tokens"], 5_i64);
@@ -144,4 +154,107 @@ async fn completions_log_pre_call_rejection_reaches_the_hook_as_a_proxy_only_err
     assert!(matches!(failure.error, ProxyHookError::Proxy(_)));
     let route = failure.request_route.as_deref();
     assert!(is_proxy_only_error(&failure.error, None, route));
+}
+
+const DEPLOYMENT: &str = "    model_info:\n      id: text-deployment\n";
+const ASKED: &str = r#"{"model":"routed","prompt":"hi"}"#;
+
+// what one success log carried: the payload's hidden model id and cost, its cost and cache verdict, and the metadata's merged hidden params
+#[derive(Clone, Debug)]
+struct TextLogged {
+    model_id: Option<String>,
+    hidden_cost: Option<Json>,
+    response_cost: Decimal,
+    cache_hit: Option<bool>,
+    merged: Option<Json>,
+}
+
+#[derive(Default)]
+struct TextLogs(Mutex<Vec<TextLogged>>);
+
+#[async_trait]
+impl CallbackLogger for TextLogs {
+    fn callback_name(&self) -> &'static str {
+        "text_logs"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        let payload = &event.payload;
+        let logged = TextLogged {
+            model_id: payload.hidden_params.model_id.clone(),
+            hidden_cost: payload.hidden_params.response_cost.clone(),
+            response_cost: payload.response_cost,
+            cache_hit: payload.cache_hit,
+            merged: event.litellm_metadata.get("hidden_params").cloned(),
+        };
+        self.0.lock().unwrap().push(logged);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, DEPLOYMENT).await;
+    let seen = Arc::new(TextLogs::default());
+    record_successes(&state, &seen);
+    let exchange = exchanged(app, posted("/v1/completions", ASKED), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    assert!(
+        !exchange.body.contains("_hidden_params"),
+        "{}",
+        exchange.body
+    );
+    drain_tasks(&state).await;
+    let logs = seen.0.lock().unwrap().clone();
+    let [logged] = logs.as_slice() else {
+        panic!("expected one success log: {logs:?}");
+    };
+    assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
+    // gpt-3.5-turbo-instruct's 1.5e-6 a prompt token and 2e-6 a completion token over 3 and 2 tokens
+    assert_eq!(logged.response_cost, Decimal::new(85, 7));
+    let Some(Json::Number(hidden_cost)) = &logged.hidden_cost else {
+        panic!("the hidden params should carry the cost: {logged:?}");
+    };
+    let hidden = parse_decimal_lexeme(&hidden_cost.to_string()).unwrap();
+    assert_eq!(hidden, logged.response_cost);
+    let Some(Json::Object(merged)) = &logged.merged else {
+        panic!("the metadata should hold the hidden params: {logged:?}");
+    };
+    let deployment = Json::Text(String::from("text-deployment"));
+    assert_eq!(merged.get("model_id"), Some(&deployment));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, DEPLOYMENT).await;
+    with_local_cache(&state);
+    let seen = Arc::new(TextLogs::default());
+    record_successes(&state, &seen);
+    let first = exchanged(app.clone(), posted("/v1/completions", ASKED), upstream).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let writes = &state.shared.cache_writes.tasks;
+    writes.close();
+    writes.wait().await;
+    writes.reopen();
+    let second = app.oneshot(posted("/v1/completions", ASKED)).await.unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    assert!(second.headers().contains_key("x-litellm-cache-key"));
+    drain_tasks(&state).await;
+    let logs = seen.0.lock().unwrap().clone();
+    assert_eq!(logs.len(), 2_usize, "{logs:?}");
+    let hits: Vec<&TextLogged> = logs
+        .iter()
+        .filter(|logged| logged.cache_hit == Some(true))
+        .collect();
+    let [hit] = hits.as_slice() else {
+        panic!("expected one logged hit: {logs:?}");
+    };
+    let Some(Json::Object(merged)) = &hit.merged else {
+        panic!("the hit's metadata should hold its hidden params: {hit:?}");
+    };
+    assert_eq!(merged.get("cache_hit"), Some(&Json::Bool(true)));
 }
