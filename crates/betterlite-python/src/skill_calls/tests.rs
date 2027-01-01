@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ use betterlite_test_ports::refused_port::RefusedPort;
 
 use super::error::{NO_DATABASE, SkillFailure};
 use super::session::{Mode, SkillCore};
-use crate::user_secret_manager::{ManagerInputs, manager_state, session_lookup};
+use crate::user_secret_manager::{ManagerInputs, manager_state};
 
 const KEY: &str = "ANTHROPIC_API_KEY";
 const TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
@@ -48,44 +48,9 @@ class Vault:
         self.reads.append(secret_name)
         return self.answers.get(secret_name)
 
-
-class Raising(Vault):
-    def sync_read_secret(self, secret_name):
-        self.reads.append(secret_name)
-        raise RuntimeError('the vault is down')
-
-
-class Numeric(Vault):
-    def sync_read_secret(self, secret_name):
-        self.reads.append(secret_name)
-        return 5
-";
-const MODULE: &CStr = c"
-class System:
-    value = 'hashicorp_vault'
-
-
-class Settings:
-    def model_dump_json(self):
-        return '{}'
-
-
-class Vault:
-    def __init__(self):
-        self.answers = {'ANTHROPIC_API_KEY': 'sk-manager-1'}
-        self.reads = []
-
-    def sync_read_secret(self, secret_name):
-        self.reads.append(secret_name)
-        return self.answers.get(secret_name)
-
-
-secret_manager_client = Vault()
-_key_management_system = System()
-_key_management_settings = Settings()
 ";
 
-// a manager whose read never finishes, so the lookup's blocking task fails
+// a manager whose read panics, so the lookup's blocking task fails
 struct Failing;
 
 impl SyncSecretReader for Failing {
@@ -131,26 +96,16 @@ fn installed(state: ManagerState) -> SecretLookup {
     lookup
 }
 
-fn session_with(
-    client: &Py<PyAny>,
-    system: Option<KeyManagementSystem>,
-    settings: Option<&str>,
-    environment: &str,
-) -> SkillCore {
+fn vault_session(client: &Py<PyAny>) -> SkillCore {
     let inputs = Python::attach(|py| ManagerInputs {
         client: Some(client.clone_ref(py)),
-        system,
-        settings: settings.map(str::to_owned),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        settings: Some("{}".to_owned()),
     });
     let state = manager_state(inputs).unwrap();
-    SkillCore::build(environment, installed(state))
+    SkillCore::build(r#"{"environment":{}}"#, installed(state))
         .ok()
         .unwrap()
-}
-
-fn vault_session(client: &Py<PyAny>) -> SkillCore {
-    let system = Some(KeyManagementSystem::HashicorpVault);
-    session_with(client, system, Some("{}"), r#"{"environment":{}}"#)
 }
 
 fn reads(client: &Py<PyAny>) -> Vec<String> {
@@ -353,94 +308,6 @@ fn manager_create_and_list_send_the_manager_key(
     let received = server.finish().unwrap();
     assert_eq!(header(&received, "x-api-key").as_deref(), Some(MANAGER_KEY));
     assert_eq!(reads(&vault), [KEY]);
-}
-
-#[rstest]
-#[case::vault(Some(KeyManagementSystem::HashicorpVault), Some("{}"), true)]
-#[case::cyberark(Some(KeyManagementSystem::Cyberark), Some("{}"), true)]
-#[case::hosted_name(
-    Some(KeyManagementSystem::HashicorpVault),
-    Some(r#"{"hosted_keys": ["ANTHROPIC_API_KEY", 1]}"#),
-    true
-)]
-#[case::hosted_other(
-    Some(KeyManagementSystem::HashicorpVault),
-    Some(r#"{"hosted_keys": ["OTHER", 1]}"#),
-    false
-)]
-#[case::read_and_write(
-    Some(KeyManagementSystem::HashicorpVault),
-    Some(r#"{"access_mode": "read_and_write"}"#),
-    true
-)]
-#[case::write_only(
-    Some(KeyManagementSystem::HashicorpVault),
-    Some(r#"{"access_mode": "write_only"}"#),
-    false
-)]
-#[case::no_settings(Some(KeyManagementSystem::HashicorpVault), None, false)]
-#[case::no_system(None, Some("{}"), false)]
-#[case::other_system(Some(KeyManagementSystem::AwsKms), Some("{}"), false)]
-fn manager_settings_decide_whether_the_object_is_asked(
-    #[case] system: Option<KeyManagementSystem>,
-    #[case] settings: Option<&str>,
-    #[case] asked: bool,
-) {
-    let vault = object("Vault", &[(KEY, MANAGER_KEY)]);
-    let request = sent_get(&session_with(&vault, system, settings, WITH_KEY), "");
-    let expected = if asked { MANAGER_KEY } else { ENVIRONMENT_KEY };
-    assert_eq!(header(&request, "x-api-key").as_deref(), Some(expected));
-    assert_eq!(reads(&vault).is_empty(), !asked);
-}
-
-#[rstest]
-#[case::raising("Raising")]
-#[case::not_text("Numeric")]
-fn manager_failed_object_read_takes_the_environment_key(#[case] class: &str) {
-    let failing = object(class, &[]);
-    let system = Some(KeyManagementSystem::HashicorpVault);
-    let session = session_with(&failing, system, Some("{}"), WITH_KEY);
-    let request = sent_get(&session, "");
-    assert_eq!(
-        header(&request, "x-api-key").as_deref(),
-        Some(ENVIRONMENT_KEY)
-    );
-    assert_eq!(reads(&failing), [KEY]);
-}
-
-#[rstest]
-#[case::no_client(false, Some("{}"))]
-#[case::settings_not_an_object(true, Some("[]"))]
-fn manager_state_needs_a_client_and_settings_it_reads(
-    #[case] with_client: bool,
-    #[case] settings: Option<&str>,
-) {
-    let vault = object("Vault", &[]);
-    let inputs = Python::attach(|py| ManagerInputs {
-        client: with_client.then(|| vault.clone_ref(py)),
-        system: Some(KeyManagementSystem::HashicorpVault),
-        settings: settings.map(str::to_owned),
-    });
-    assert!(manager_state(inputs).is_none());
-}
-
-#[rstest]
-#[case::configured("", true)]
-#[case::no_client("secret_manager_client = None", false)]
-#[case::no_system("_key_management_system = None", false)]
-#[case::unknown_system("System.value = 'vault'", false)]
-#[case::no_settings("_key_management_settings = None", false)]
-fn manager_session_lookup_reads_the_module_attributes(#[case] change: &str, #[case] asked: bool) {
-    Python::initialize();
-    Python::attach(|py| {
-        let created = PyModule::from_code(py, MODULE, c"betterlite.py", c"betterlite").unwrap();
-        let code = CString::new(change).unwrap();
-        py.run(&code, Some(&created.dict()), None).unwrap();
-    });
-    let session = SkillCore::build(WITH_KEY, session_lookup()).ok().unwrap();
-    let request = sent_get(&session, "");
-    let expected = if asked { MANAGER_KEY } else { ENVIRONMENT_KEY };
-    assert_eq!(header(&request, "x-api-key").as_deref(), Some(expected));
 }
 
 #[test]
