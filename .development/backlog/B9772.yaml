@@ -1,7 +1,7 @@
 id: B9772
 milestone: M10 admin ui
 title: Logging alerting and router-settings HTTP acceptance
-status: todo
+status: done
 depends_on: [B8594, B8595, B8596, B8675, B4447, B8540, B8389, B066, B116, B004, B310, B8350, B1630, B860, B9942, B9735]
 file: tasks/B9772-dashboard-logging-http.yaml
 covers:
@@ -12,7 +12,7 @@ covers:
   - "ui/litellm-dashboard/src/components/Settings/AdminSettings/{LoggingSettings,PluginSettings}/**"
 parent: B150
 split_from: B150
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5151
