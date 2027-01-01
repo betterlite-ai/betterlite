@@ -17,7 +17,6 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_models::params::ParameterError;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -73,14 +72,6 @@ fn prepare(
     Provider::SelfHosted(SelfHosted::HostedVllm).prepare(request, deployment, &catalog)
 }
 
-fn rejects_user(deployment: &Deployment, request: &OperationRequest) -> bool {
-    matches!(
-        prepare(deployment, request),
-        Err(OperationError::Parameters { source: ParameterError::Unsupported { names, .. } })
-            if names == ["user"]
-    )
-}
-
 fn sent_user(deployment: &Deployment, request: &OperationRequest) -> Option<Json> {
     let Ok(PreparedRequest::Chat(prepared) | PreparedRequest::Stream(prepared)) =
         prepare(deployment, request)
@@ -101,14 +92,9 @@ fn self_hosted_runtime_follows_a_swapped_cost_map() {
     let store = Arc::new(CatalogStore::default());
     let deployment = local_deployment(&store);
     let [chat, stream] = user_requests();
-    assert!(
-        rejects_user(&deployment, &chat),
-        "the current model rejects user on a chat"
-    );
-    assert!(
-        rejects_user(&deployment, &stream),
-        "the current model rejects user on a stream"
-    );
+    // get_optional_params drops an unsupported user instead of raising, so a model outside the openai set sends none
+    assert_eq!(sent_user(&deployment, &chat), None);
+    assert_eq!(sent_user(&deployment, &stream), None);
     store_catalog(
         &store,
         br#"{"local":{"litellm_provider":"openai","mode":"chat"}}"#,
