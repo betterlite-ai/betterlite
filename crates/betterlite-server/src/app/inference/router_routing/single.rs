@@ -196,8 +196,20 @@ impl Single {
         let answer = Box::pin(self.calls.async_call(&model, call, args, &self.scope))
             .await
             .map_err(generic_failure)?;
+        self.routed_answer(answer)
+    }
+
+    fn routed_answer(&self, answer: AsyncAnswer) -> Outcome {
         let tracker = &self.state.shared.http.tracker;
-        completion_outcome(answer, tracker, &self.state.redactor)
+        let mut outcome = completion_outcome(answer, tracker, &self.state.redactor)?;
+        // Only a routed answer can trust the group in the attempt metadata.
+        let hidden = outcome.hidden_mut();
+        if let Some(group) = hidden.get("model_group").cloned()
+            && let Some(JsonValue::Object(headers)) = hidden.get_mut("additional_headers")
+        {
+            headers.insert("x-litellm-model-group".to_owned(), group);
+        }
+        Ok(outcome)
     }
 }
 

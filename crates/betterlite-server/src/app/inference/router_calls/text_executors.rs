@@ -27,6 +27,7 @@ use betterlite_openai::text_completion_request::{
     CUSTOM_PROMPT_PARAMS, extra_body::EXTRA_BODY_PARAMS,
 };
 use betterlite_provider::provider::Provider;
+use betterlite_router::router_observations::logged::request_facts;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
@@ -103,12 +104,10 @@ impl ProviderCall<'_> {
         let provider = ResponseHeaders::from(headers);
         let additional = process_response_headers(HeaderSource::Upstream(&provider.0));
         let millis = Number::from_f64(time.as_secs_f64().mul_add(1000.0, 0.0));
-        let group = Json::Text(row.model_group.clone());
         let duration = millis.map_or(Json::Null, Json::Number);
         HiddenParams::from([
             ("model_id".to_owned(), Json::Text(row.model_id.clone())),
             ("api_base".to_owned(), Json::Text(row.api_base.clone())),
-            ("model_group".to_owned(), group),
             ("additional_headers".to_owned(), Json::Object(additional)),
             ("_response_ms".to_owned(), duration),
         ])
@@ -239,14 +238,12 @@ impl TextExecutor {
             times,
             answer: body.as_ref(),
         };
+        // The attempt's public group can be an alias for the deployment or cached group.
+        if let Some(group) = request_facts(&request.args).model_group {
+            hidden.insert("model_group".to_owned(), Json::Text(group.to_owned()));
+        }
         self.metadata.update(Some(&mut hidden), update).await;
         if let Some(stream) = stream {
-            let group = hidden.get("model_group").cloned();
-            if let (Some(model_group), Some(Json::Object(headers))) =
-                (group, hidden.get_mut("additional_headers"))
-            {
-                headers.insert("x-litellm-model-group".to_owned(), model_group);
-            }
             return Ok(GenericOutcome::Stream(Box::new(TextChunks {
                 body: stream.body,
                 hidden,
