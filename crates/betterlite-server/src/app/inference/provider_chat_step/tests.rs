@@ -264,7 +264,7 @@ async fn empty_callbacks_send_the_request_once_unchanged() {
 }
 
 #[tokio::test]
-async fn followup_drops_the_tool_choice_the_patch_left_out() {
+async fn openai_followup_drops_the_tool_choice_the_patch_left_out() {
     let (answer, sent, callback) = chat(FORCED, &[SEARCH, ANSWER], "", Some(Run::Forward)).await;
     assert!(answer.contains("sunny"), "{answer}");
     assert_eq!(sent.len(), 2);
