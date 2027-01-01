@@ -1,13 +1,13 @@
 id: B10510
 milestone: M8 platform
 title: Responses create attempts read the OpenAI, hosted_vllm and JSON-provider default names per attempt through LiveSecrets
-status: todo
+status: done
 depends_on: [B10470, B10471, B10421, B10580]
 file: tasks/B10510-responses-read-openai-names-live.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5138

@@ -16,6 +16,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::ExposeSecret as _;
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
@@ -30,7 +31,7 @@ pub(crate) type AttemptContext<'call> = ResolutionContext<'call, dyn Environment
 type Prepared = Result<ChatDeployment, CallError>;
 type Resolved = (ChatTarget, RequestMap, bool);
 
-// the LiteLLM entry whose branch reads the attempt's defaults: completion()'s chat chain, embedding(), text_completion() or the audio calls
+// the LiteLLM entry whose branch reads the attempt's defaults: completion()'s chat chain, embedding(), text_completion(), responses() or the audio calls
 pub(crate) enum AttemptCall<'call> {
     Completion,
     Embedding,
@@ -39,6 +40,7 @@ pub(crate) enum AttemptCall<'call> {
     TextCompletion {
         execution: &'call CompletionExecutor,
     },
+    Responses,
 }
 
 // the attempt's deployment, resolved per call over the live manager and map, with the chat bridge's arguments
@@ -60,6 +62,8 @@ pub(crate) async fn attempt_deployment(
         AttemptCall::TextCompletion { execution } => {
             (true, Some(Withheld::Organization), false, Some(execution))
         }
+        // responses() takes no organization and no Responses config reads OPENAI_ORGANIZATION
+        AttemptCall::Responses => (false, Some(Withheld::Organization), false, None),
     };
     if own_organization && let Some(Json::Text(org)) = request.get("organization") {
         Arc::make_mut(&mut picker.rows).defaults.organization = Some(org.clone());
@@ -78,16 +82,26 @@ pub(crate) async fn attempt_deployment(
         return Err(CallError::from(error));
     };
     let (mut ready, arguments, asked) = resolved?;
-    // _complete_text_completion_openai never reads OPENAI_ORGANIZATION, and the chat chain a chat model runs does
     if let Some(execution) = deferred
         && asked
-        && let Some(Ok(deployment)) = &mut Arc::make_mut(&mut ready.rows).prepared
+    {
+        read_deferred_organization(&mut ready, execution, secrets).await;
+    }
+    Ok((ready, arguments))
+}
+
+// _complete_text_completion_openai never reads OPENAI_ORGANIZATION, and the chat chain a chat model runs does
+async fn read_deferred_organization(
+    ready: &mut ChatTarget,
+    execution: &CompletionExecutor,
+    secrets: &LiveSecrets,
+) {
+    if let Some(Ok(deployment)) = &mut Arc::make_mut(&mut ready.rows).prepared
         && execution.endpoint(deployment) == CompletionEndpoint::Chat
     {
         let organization = read_default(secrets, OPENAI_ORGANIZATION).await;
         deployment.organization = organization.map(|value| value.expose_secret().to_owned());
     }
-    Ok((ready, arguments))
 }
 
 fn resolve_attempt(
