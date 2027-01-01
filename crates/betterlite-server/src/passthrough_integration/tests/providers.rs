@@ -11,83 +11,92 @@ use crate::proxy_logging::testing::RecordingProxyHooks;
 
 const CHAT: &str = "/openai/v1/chat/completions";
 const PROMPT: &str = r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}"#;
-const VERTEX: &str = "/vertex_ai/v1/projects/oracle/locations/us-central1/publishers/google/models/text-embedding-005:predict";
-const GEMINI: &str =
-    "/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=sk-b102-master&alt=sse";
 const JSON: &str = "application/json";
+const SSE: &str = "text/event-stream";
 
-async fn anthropic(app: &mut App) {
-    let request = r#"{"model":"claude-sonnet-4-5-20250929","max_tokens":500,"messages":[{"role":"user","content":"hello"}]}"#;
-    let message = r#"{"id":"msg_test","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[{"type":"text","text":"Hello!"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":100}}"#;
+struct Exchange {
+    route: &'static str,
+    headers: &'static [(&'static str, &'static str)],
+    request: &'static str,
+    mime: &'static str,
+    reply: &'static str,
+    host: &'static str,
+    path: &'static str,
+}
+
+const ANTHROPIC: Exchange = Exchange {
+    route: "/anthropic/v1/messages",
+    headers: &[("authorization", AUTH)],
+    request: r#"{"model":"claude-sonnet-4-5-20250929","max_tokens":500,"messages":[{"role":"user","content":"hello"}]}"#,
+    mime: JSON,
+    reply: r#"{"id":"msg_test","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[{"type":"text","text":"Hello!"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":100}}"#,
+    host: "api.anthropic.com",
+    path: "/v1/messages",
+};
+
+const OPENAI: Exchange = Exchange {
+    route: CHAT,
+    headers: &[("authorization", AUTH)],
+    request: PROMPT,
+    mime: JSON,
+    reply: r#"{"id":"chatcmpl-test","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}"#,
+    host: "api.openai.com",
+    path: "/v1/chat/completions",
+};
+
+const VERTEX: Exchange = Exchange {
+    route: "/vertex_ai/v1/projects/oracle/locations/us-central1/publishers/google/models/text-embedding-005:predict",
+    headers: &[
+        ("authorization", AUTH),
+        ("x-goog-api-key", "upstream-vertex"),
+    ],
+    request: r#"{"instances":[{"content":"Hello"}]}"#,
+    mime: JSON,
+    reply: r#"{"predictions":[{"embeddings":{"values":[0.5],"statistics":{"token_count":1000,"truncated":false}}}]}"#,
+    host: "us-central1-aiplatform.googleapis.com",
+    path: "/v1/projects/oracle/locations/us-central1/publishers/google/models/text-embedding-005:predict",
+};
+
+const GEMINI: Exchange = Exchange {
+    // Only the public Gemini mount reads the proxy credential from the query.
+    route: "/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=sk-b102-master&alt=sse",
+    headers: &[],
+    request: r#"{"contents":[{"role":"user","parts":[{"text":"Hello"}]}]}"#,
+    mime: SSE,
+    reply: concat!(
+        r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":100,"totalTokenCount":1100},"modelVersion":"gemini-2.5-flash","responseId":"gemini-reply"}"#,
+        "\n\n"
+    ),
+    host: "generativelanguage.googleapis.com",
+    path: "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+};
+
+async fn relay(app: &mut App, exchange: &Exchange) {
     app.upstream
-        .reply(StatusCode::OK, JSON, Body::from(message));
-    let response = app.post("/anthropic/v1/messages", request).await;
-    let _body = success_body(response).await;
+        .reply(StatusCode::OK, exchange.mime, Body::from(exchange.reply));
+    let mut builder = Request::post(exchange.route).header(header::CONTENT_TYPE, JSON);
+    for &(name, value) in exchange.headers {
+        builder = builder.header(name, value);
+    }
+    let request = builder.body(Body::from(exchange.request)).unwrap();
+    let received = success_body(app.send(request).await).await;
+    if exchange.mime == SSE {
+        assert_eq!(received.as_ref(), exchange.reply.as_bytes());
+    }
     let sent = app.upstream.requests.try_recv().unwrap();
-    assert_eq!(sent.host, "api.anthropic.com");
-    assert_eq!(sent.path, "/v1/messages");
+    assert_eq!(sent.host, exchange.host);
+    assert_eq!(sent.path, exchange.path);
     assert!(!sent.body.is_empty());
 }
 
-async fn openai(app: &mut App) {
-    let completion = r#"{"id":"chatcmpl-test","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}"#;
-    app.upstream
-        .reply(StatusCode::OK, JSON, Body::from(completion));
-    let response = app.post(CHAT, PROMPT).await;
-    let _body = success_body(response).await;
-    let sent = app.upstream.requests.try_recv().unwrap();
-    assert_eq!(sent.host, "api.openai.com");
-    assert_eq!(sent.path, "/v1/chat/completions");
-}
-
-async fn vertex(app: &mut App) {
-    let embeddings = r#"{"predictions":[{"embeddings":{"values":[0.5],"statistics":{"token_count":1000,"truncated":false}}}]}"#;
-    app.upstream
-        .reply(StatusCode::OK, JSON, Body::from(embeddings));
-    let request = Request::post(VERTEX)
-        .header(header::AUTHORIZATION, AUTH)
-        .header("x-goog-api-key", "upstream-vertex")
-        .header(header::CONTENT_TYPE, JSON)
-        .body(Body::from(r#"{"instances":[{"content":"Hello"}]}"#))
-        .unwrap();
-    let _body = success_body(app.send(request).await).await;
-    let sent = app.upstream.requests.try_recv().unwrap();
-    assert_eq!(sent.host, "us-central1-aiplatform.googleapis.com");
-    assert!(sent.path.ends_with("/text-embedding-005:predict"));
-}
-
-async fn gemini(app: &mut App) {
-    let event = concat!(
-        r#"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":100,"totalTokenCount":1100},"modelVersion":"gemini-2.5-flash","responseId":"gemini-reply"}"#,
-        "\n\n"
-    );
-    app.upstream
-        .reply(StatusCode::OK, "text/event-stream", Body::from(event));
-    // Only the public Gemini mount reads the proxy credential from the query.
-    let request = Request::post(GEMINI)
-        .header(header::CONTENT_TYPE, JSON)
-        .body(Body::from(
-            r#"{"contents":[{"role":"user","parts":[{"text":"Hello"}]}]}"#,
-        ))
-        .unwrap();
-    let bytes = success_body(app.send(request).await).await;
-    assert_eq!(bytes.as_ref(), event.as_bytes());
-    let sent = app.upstream.requests.try_recv().unwrap();
-    assert_eq!(sent.host, "generativelanguage.googleapis.com");
-    assert!(
-        sent.path
-            .ends_with("/gemini-2.5-flash:streamGenerateContent")
-    );
-}
-
 pub(super) async fn successes(app: &mut App) {
-    anthropic(app).await;
+    relay(app, &ANTHROPIC).await;
     let runtime = Arc::clone(app.runtime());
-    openai(app).await;
+    relay(app, &OPENAI).await;
     assert!(Arc::ptr_eq(&runtime, app.runtime()));
-    vertex(app).await;
+    relay(app, &VERTEX).await;
     assert!(Arc::ptr_eq(&runtime, app.runtime()));
-    gemini(app).await;
+    relay(app, &GEMINI).await;
     assert!(Arc::ptr_eq(&runtime, app.runtime()));
     // The callbacks can complete in either order. Each charge distinguishes its provider.
     let expected = [
