@@ -44,11 +44,6 @@ use betterlite_router::routing_value_store::{RoutingValueStore, StoreError, loca
 // get_secret_str has no bound in LiteLLM; here registration holds the reconcile lock while it waits
 const SECRET_WAIT: Duration = Duration::from_secs(30);
 
-enum Phase {
-    Startup,
-    Edit,
-}
-
 pub(super) struct AdaptiveObservations {
     pub feedback: Arc<Mutex<AdaptiveFeedback>>,
     pub service: Installed,

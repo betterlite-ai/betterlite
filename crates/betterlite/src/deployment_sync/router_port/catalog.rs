@@ -30,7 +30,7 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
-use super::{Admission, HandleRouter, UpsertError, invalidate_router_caches, split_deployment};
+use super::{Admission, HandleRouter, UpsertError, invalidate_router_caches, upsert_row};
 use cost_map::refresh_live_cost;
 
 mod cost_map;
@@ -157,20 +157,6 @@ impl CatalogEditOutcome {
             None => self,
         }
     }
-
-    fn into_upsert(self) -> Option<UpsertOutcome> {
-        match self {
-            Self::Upserted(outcome) => outcome,
-            Self::Deleted(_removed) => None,
-        }
-    }
-
-    fn into_deleted(self) -> Option<DeploymentSpec> {
-        match self {
-            Self::Deleted(removed) => removed,
-            Self::Upserted(_outcome) => None,
-        }
-    }
 }
 
 struct LiveContext<'router> {
@@ -191,7 +177,7 @@ impl LiveContext<'_> {
         }
     }
 
-    fn apply(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, edit: CatalogEdit<'_>) -> CatalogEditOutcome {
+    fn apply(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, edit: CatalogEdit<'_>, admission: Admission) -> CatalogEditOutcome {
         let cost_snapshot = self.router.lookup.model_cost.load();
         let resolution = self.router.lookup.resolution(&cost_snapshot);
         let lookup = LiveLookup { router: self.router };
@@ -207,7 +193,7 @@ impl LiveContext<'_> {
         let runtime = LiveRuntime {
             router: self.router, router_handle: &self.port.handle, environment,
             timezones: &self.port.timezones, resolution: &resolution, strategies: self.port.strategies.get(),
-            admission: Admission::default(),
+            admission,
         };
         let outcome = {
             let mut updater = CatalogUpdater {
@@ -233,31 +219,52 @@ impl LiveContext<'_> {
     }
 }
 
-#[rustfmt::skip]
-pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> Result<bool, UpsertError> {
-    let Some(parts) = split_deployment(deployment) else {
-        return Ok(false);
-    };
-    let spec = DeploymentSpec::new(parts.model_name, parts.litellm_params, parts.model_info, parts.extra, || Uuid::new_v4().to_string())?;
+pub(super) fn upsert_live(
+    port: &HandleRouter,
+    deployment: JsonObject,
+) -> Result<bool, UpsertError> {
+    upsert_row(port, deployment)
+        .now_or_never()
+        .unwrap_or_else(|| {
+            tracing::warn!("the deployment needs asynchronous secret resolution; skipping it");
+            Ok(false)
+        })
+}
+
+pub(super) fn commit_upsert(
+    port: &HandleRouter,
+    router: &ProxyRouter,
+    spec: DeploymentSpec,
+    admission: Admission,
+) -> Result<bool, UpsertError> {
     let id = spec.id().unwrap_or_default();
-    let Some(router) = port.handle.get() else {
-        tracing::debug!(id, "no router is installed; skipping the deployment upsert");
+    let Some(environment) = port.environment_snapshot(format_args!("upsert deployment {id}"))
+    else {
         return Ok(false);
     };
-    let Some(environment) = port.environment_snapshot(format_args!("upsert deployment {id}")) else {
-        return Ok(false);
+    let context = LiveContext {
+        router,
+        port,
+        environment: &environment,
     };
-    let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut registry = router
+        .registry
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, port, environment: &environment };
-    let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
+    let edit = context.apply(
+        &mut registry,
+        &catalog,
+        CatalogEdit::Upsert(Box::new(spec)),
+        admission,
+    );
     drop(registry);
-    let Some(outcome) = edit.into_upsert() else {
+    let CatalogEditOutcome::Upserted(Some(outcome)) = edit else {
         tracing::warn!("the deployment update would wait; skipping it");
         return Ok(false);
     };
-    publish(router.as_ref(), &catalog);
+    publish(router, &catalog);
     Ok(outcome?.is_some())
 }
 
@@ -274,10 +281,9 @@ pub(super) fn delete_live(port: &HandleRouter, id: &str) {
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
     let context = LiveContext { router: &router, port, environment: &environment };
-    let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
+    let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id), Admission::default());
     drop(registry);
-    let removed = edit.into_deleted();
-    if removed.is_some() {
+    if matches!(edit, CatalogEditOutcome::Deleted(Some(_))) {
         publish(router.as_ref(), &catalog);
     } else {
         tracing::debug!(id = id, "the deployment is not in the router");

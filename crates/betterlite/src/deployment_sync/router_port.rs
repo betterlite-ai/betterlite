@@ -24,6 +24,7 @@ use thiserror::Error;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::block_in_place;
+use uuid::Uuid;
 
 use super::ports::{DeploymentRouter, RouterBuild};
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
@@ -70,7 +71,38 @@ impl Admission {
     }
 }
 
-// The synchronous port has to finish a write in order. Let the proxy runtime hand off its worker while it runs.
+async fn upsert_row(port: &HandleRouter, deployment: JsonObject) -> Result<bool, UpsertError> {
+    let Some(parts) = split_deployment(deployment) else {
+        return Ok(false);
+    };
+    let spec = DeploymentSpec::new(
+        parts.model_name,
+        parts.litellm_params,
+        parts.model_info,
+        parts.extra,
+        || Uuid::new_v4().to_string(),
+    )?;
+    let id = spec.id().unwrap_or_default();
+    let Some(router) = port.handle.get() else {
+        tracing::debug!(id, "no router is installed; skipping the deployment upsert");
+        return Ok(false);
+    };
+    let mut admission = Admission::default();
+    if let Some(live) = port.strategies.get() {
+        admission.strategies =
+            strategies::Admission::prefetch(live, &router.catalog_snapshot(), &spec)
+                .await
+                .map_err(UpsertError::Rejected)?;
+    }
+    reconcile(|| catalog::commit_upsert(port, &router, spec, admission))
+}
+
+fn upsert_failed(error: UpsertError) -> bool {
+    tracing::warn!(%error, "the deployment could not be upserted");
+    false
+}
+
+// A catalog write must finish in order. Let the proxy runtime hand off its worker while it runs.
 fn reconcile<T, F>(write: F) -> T
 where
     F: FnOnce() -> T,
@@ -162,10 +194,11 @@ impl DeploymentRouter for HandleRouter {
     }
 
     fn upsert_deployment(&self, deployment: JsonObject) -> bool {
-        reconcile(|| catalog::upsert_live(self, deployment)).unwrap_or_else(|error| {
-            tracing::warn!(%error, "the deployment could not be upserted");
-            false
-        })
+        catalog::upsert_live(self, deployment).unwrap_or_else(upsert_failed)
+    }
+
+    async fn upsert_row(&self, deployment: JsonObject) -> bool {
+        upsert_row(self, deployment).await.unwrap_or_else(upsert_failed)
     }
 
     fn delete_deployment(&self, id: &str) {

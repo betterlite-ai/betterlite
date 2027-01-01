@@ -81,6 +81,8 @@ pub struct ComplexityStrategy {
     pub default_model: String,
     pub resolved: Resolved,
     pub classifier: Classifier,
+    // Rollback must rebuild the previous deployment even when its manager is unavailable.
+    pub typesafe: gateway::TypesafeSecrets,
     // the resolved scoring config the classifier was built from, which the placement gates read too
     pub scoring: ScoringConfig,
     pub fallback: ClassifierFallback,
@@ -105,15 +107,7 @@ where
     E: RouteEmbedder + 'static,
 {
     let resolved = resolve_config(declared)?;
-    let default_model = declared
-        .default_model
-        .clone()
-        .or_else(|| derived_default(&resolved.tiers).filter(|_model| declared.configured))
-        .ok_or(RegistrationError::MissingComplexityDefault)?;
-    let fallback = ClassifierFallback::from(declared.classifier.classifier_fallback);
-    if fallback == ClassifierFallback::DefaultModel && default_model.is_empty() {
-        return Err(RegistrationError::FallbackWithoutDefault);
-    }
+    let (default_model, fallback) = resolve_fallback(declared, &resolved.tiers)?;
     let (built, scoring) = classifier(ports, declared, &resolved)?;
     // a pin key names the tier pools it was decided over, so an edited pool never replays an old pin
     let pools = serde_json::to_vec(&declared.tiers.tier_models)?;
@@ -127,6 +121,7 @@ where
         default_model,
         resolved,
         classifier: built,
+        typesafe: declared.typesafe.clone(),
         scoring,
         fallback,
         tier_affinity_config: hex::encode(Sha256::digest(pools)),
@@ -137,6 +132,22 @@ where
         turns,
         adaptive,
     })
+}
+
+fn resolve_fallback(
+    declared: &ComplexityDeclaration,
+    tiers: &TierSet,
+) -> Result<(String, ClassifierFallback), RegistrationError> {
+    let default_model = declared
+        .default_model
+        .clone()
+        .or_else(|| derived_default(tiers).filter(|_model| declared.configured))
+        .ok_or(RegistrationError::MissingComplexityDefault)?;
+    let fallback = ClassifierFallback::from(declared.classifier.classifier_fallback);
+    if fallback == ClassifierFallback::DefaultModel && default_model.is_empty() {
+        return Err(RegistrationError::FallbackWithoutDefault);
+    }
+    Ok((default_model, fallback))
 }
 
 // the adaptive placement a complexity router with adaptive: true keeps for its whole life

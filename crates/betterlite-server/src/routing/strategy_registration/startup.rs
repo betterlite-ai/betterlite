@@ -12,9 +12,9 @@ use betterlite_router::strategy_registration::declarations::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 
+use super::LiveStrategies;
 use super::adaptive::{config_failures, prepare};
 use super::catalog::{CatalogError, strategy_model};
-use super::{LiveStrategies, Phase};
 
 type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
 type Failure<'row> = (Row<'row>, CatalogError);
@@ -111,7 +111,11 @@ fn register_marker(
             .registration
             .finalize_adaptive(slice::from_ref(deployment), facts),
         Marker::Semantic(_) | Marker::Complexity(_) | Marker::Quality(_) => {
-            live.prefetch(&mut deployment.marker, Phase::Startup)?;
+            if let Marker::Complexity(declared) = &mut deployment.marker {
+                declared.typesafe = live
+                    .runtime
+                    .block_on(live.prefetch(declared.jev.as_ref()))?;
+            }
             live.registration.upsert(None, deployment, facts).map(drop)
         }
     }

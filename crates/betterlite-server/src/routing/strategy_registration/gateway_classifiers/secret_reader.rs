@@ -1,91 +1,105 @@
-use std::sync::mpsc::sync_channel;
-
+use betterlite_config::sections::jev_classifier::Config;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::strategy_registration::complexity::gateway::{
     GatewayError, TypesafeSecrets,
 };
 use betterlite_router::strategy_registration::declarations::Marker;
 use betterlite_router::strategy_registration::error::RegistrationError;
+use betterlite_router::strategy_router_kind::StrategyRouterKind;
 use betterlite_router::tier_definitions::checks::ClassifierKind;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
-use tokio::runtime::{Builder, RuntimeFlavor};
-use tokio::task::block_in_place;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
-use super::super::{LiveStrategies, Phase, SECRET_WAIT};
+use super::super::adaptive::prepare;
+use super::super::catalog::{Admission, CatalogError, strategy_model};
+use super::super::{LiveStrategies, SECRET_WAIT};
 
 const KEY: &str = "TYPESAFE_API_KEY";
 const BASE: &str = "TYPESAFE_API_BASE";
 
 impl LiveStrategies {
-    pub(in crate::routing::strategy_registration) fn prefetch(
+    pub(in crate::routing::strategy_registration) async fn prefetch(
         &self,
-        marker: &mut Marker,
-        phase: Phase,
-    ) -> Result<(), RegistrationError> {
-        let Marker::Complexity(declared) = marker else {
-            return Ok(());
-        };
-        let Some(config) = &declared.jev else {
-            return Ok(());
+        classifier: Option<&Config>,
+    ) -> Result<TypesafeSecrets, RegistrationError> {
+        let Some(config) = classifier else {
+            return Ok(TypesafeSecrets::default());
         };
         if config.deployment_name.is_some() || config.api_base.is_some() {
-            return Ok(());
+            return Ok(TypesafeSecrets::default());
         }
-        let read_key = config.api_key.is_none();
         let deadline = Instant::now()
             .checked_add(SECRET_WAIT)
             .unwrap_or_else(Instant::now);
-        let resolve = || {
-            self.runtime
-                .block_on(snapshot(&self.secrets, read_key, deadline))
-        };
-        let prepared = match phase {
-            Phase::Startup => resolve(),
-            Phase::Edit if self.runtime.runtime_flavor() == RuntimeFlavor::CurrentThread => {
-                self.synchronous_edit(read_key, deadline)
+        snapshot(&self.secrets, config.api_key.is_none(), deadline)
+            .await
+            .map_err(|source| RegistrationError::Gateway {
+                kind: ClassifierKind::Jev,
+                source,
+            })
+    }
+}
+
+#[derive(Default)]
+pub(in crate::routing::strategy_registration) struct EditSecrets {
+    current: TypesafeSecrets,
+    previous: TypesafeSecrets,
+}
+
+impl EditSecrets {
+    fn retain_previous(&mut self, live: &LiveStrategies, old: &DeploymentSpec) {
+        if let Some((_, StrategyRouterKind::Complexity)) = strategy_model(old) {
+            let tags = deployment_tags(&old.to_json());
+            let current = live.registration.published.load();
+            let entries = current.complexity.entries.get(&old.model_name);
+            if let Some(entry) = entries.and_then(|rows| rows.iter().find(|row| row.tags == tags)) {
+                self.previous.clone_from(&entry.strategy.typesafe);
             }
-            Phase::Edit => block_in_place(resolve),
-        };
-        declared.typesafe = prepared.map_err(|source| RegistrationError::Gateway {
-            kind: ClassifierKind::Jev,
-            source,
-        })?;
-        Ok(())
+        }
     }
 
-    // The database port still requires an immediate Result on a current-thread runtime, even for rollback.
-    fn synchronous_edit(
+    pub(in crate::routing::strategy_registration) fn apply(
         &self,
-        read_key: bool,
-        deadline: Instant,
-    ) -> Result<TypesafeSecrets, GatewayError> {
-        let first = if read_key { KEY } else { BASE };
-        let secrets = self.secrets.clone();
-        let (sender, receiver) = sync_channel(1);
-        let reading = self.tasks.spawn_blocking_on(
-            move || {
-                let result = Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|source| GatewayError::SecretRuntime {
-                        name: first,
-                        source,
-                    })
-                    .and_then(|own| own.block_on(snapshot(&secrets, read_key, deadline)));
-                let _answered = sender.send(result);
-            },
-            &self.runtime,
-        );
-        receiver
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|source| {
-                reading.abort();
-                GatewayError::SecretReceive {
-                    name: first,
-                    source,
-                }
-            })?
+        marker: &mut Marker,
+        restore: bool,
+    ) {
+        if let Marker::Complexity(declared) = marker {
+            declared.typesafe.clone_from(if restore {
+                &self.previous
+            } else {
+                &self.current
+            });
+        }
+    }
+}
+
+impl Admission {
+    pub async fn prefetch(
+        live: &LiveStrategies,
+        published: &DeploymentCatalog,
+        spec: &DeploymentSpec,
+    ) -> Result<Self, CatalogError> {
+        let mut admission = Self::default();
+        let replaced = spec.id().and_then(|id| published.id_index.get(id));
+        if let Some(old) = replaced.and_then(|index| published.models.get(*index)) {
+            if old == spec {
+                return Ok(admission);
+            }
+            admission.secrets.retain_previous(live, old);
+        }
+        if let Some((_, StrategyRouterKind::Complexity)) = strategy_model(spec) {
+            let index = replaced.copied().unwrap_or(published.models.len());
+            let declared = prepare([(index, spec)], None)?.declared;
+            if let Some(Marker::Complexity(candidate)) =
+                declared.markers.last().map(|row| &row.marker)
+            {
+                admission.secrets.current = live.prefetch(candidate.jev.as_ref()).await?;
+            }
+        }
+        Ok(admission)
     }
 }
 
@@ -113,7 +127,8 @@ async fn read(
     if Instant::now() >= deadline {
         return Err(GatewayError::SecretExpired { name });
     }
-    timeout_at(deadline, secrets.secret_str(name))
+    secrets
+        .secret_str_until(name, deadline)
         .await
         .map_err(|source| GatewayError::SecretWait { name, source })?
         .map_err(|source| GatewayError::Secret { name, source })

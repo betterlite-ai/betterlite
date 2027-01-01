@@ -1,6 +1,4 @@
-use std::io;
 use std::sync::Arc;
-use std::sync::mpsc::RecvTimeoutError;
 
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::SecretString;
@@ -64,16 +62,4 @@ pub enum GatewayError {
     },
     #[error("{name} was not read within the secret wait")]
     SecretExpired { name: &'static str },
-    #[error("{name} was not read within the secret wait: {source}")]
-    SecretReceive {
-        name: &'static str,
-        #[source]
-        source: RecvTimeoutError,
-    },
-    #[error("{name} could not be read: the secret lookup runtime did not start: {source}")]
-    SecretRuntime {
-        name: &'static str,
-        #[source]
-        source: io::Error,
-    },
 }

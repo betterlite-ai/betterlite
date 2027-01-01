@@ -1,4 +1,4 @@
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,10 +21,11 @@ use betterlite_secret_managers::secret_read_dispatch::protocols::{
 };
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::yield_now;
 use tokio::time::{Instant, advance, resume, timeout};
 use tokio_util::task::TaskTracker;
@@ -32,7 +33,7 @@ use tokio_util::task::TaskTracker;
 use super::classifier_registration::{classified_router, installed, startup_log};
 use super::{database_row, with_catalog};
 use crate::app::inference::evals::tests::capture;
-use crate::routing::strategy_registration::catalog::Admission;
+use crate::routing::strategy_registration::catalog::{Admission, release};
 use crate::routing::strategy_registration::gateway_classifiers::secret_reader::snapshot;
 use crate::routing::strategy_registration::{SECRET_WAIT, start};
 use crate::server::ServerError;
@@ -162,6 +163,26 @@ async fn jev_secret_worker_started_past_its_deadline_polls_nothing() {
     assert!(reader.reads.lock().unwrap().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn jev_expired_read_does_not_start_a_manager_after_waiting() {
+    let reader = Arc::new(RecordingReader::default());
+    let live = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let deadline = Instant::now().checked_add(SECRET_WAIT).unwrap();
+    let mut read = pin!(snapshot(&live, true, deadline));
+    let held = live.environment.lock().await;
+    assert!(read.as_mut().now_or_never().is_none());
+    drop(held);
+    advance(Duration::from_secs(31)).await;
+    assert!(matches!(
+        read.await,
+        Err(GatewayError::SecretWait {
+            name: "TYPESAFE_API_KEY",
+            ..
+        })
+    ));
+    assert!(reader.reads.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn jev_missing_key_skips_the_base_lookup() {
     let reader = Arc::new(RecordingReader::default());
@@ -236,10 +257,18 @@ async fn jev_key_and_base_share_one_deadline() {
     assert!(Instant::now().saturating_duration_since(deadline) < Duration::from_secs(1));
 }
 
-// a custom manager whose read runs on a blocking worker, so its lookup yields before it answers
+// Both entry points take the same receiver so the sender can detect whether a timed-out read survived.
 struct BlockedRead {
     started: Arc<Notify>,
-    release: Mutex<Receiver<()>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl BlockedRead {
+    fn begin(&self) -> oneshot::Receiver<()> {
+        let wait = self.release.lock().unwrap().take().unwrap();
+        self.started.notify_one();
+        wait
+    }
 }
 
 struct TypesafeManager {
@@ -257,8 +286,14 @@ impl CustomSecretManager for TypesafeManager {
         secret_name: &'borrowed str,
         optional_params: Option<&'borrowed CustomParams>,
     ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
-        let result = self.sync_read_secret(secret_name, optional_params);
-        Box::pin(async move { result })
+        Box::pin(async move {
+            if let Some(blocked) = &self.blocked {
+                let _released = blocked.begin().await;
+                return Ok(None);
+            }
+            yield_now().await;
+            self.sync_read_secret(secret_name, optional_params)
+        })
     }
 
     fn sync_read_secret(
@@ -267,8 +302,7 @@ impl CustomSecretManager for TypesafeManager {
         _optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
         if let Some(blocked) = &self.blocked {
-            blocked.started.notify_one();
-            let _released = blocked.release.lock().unwrap().recv();
+            let _released = blocked.begin().blocking_recv();
         }
         Ok(match secret_name {
             "TYPESAFE_API_KEY" => Some(SecretString::from("secret-key")),
@@ -280,7 +314,7 @@ impl CustomSecretManager for TypesafeManager {
 
 // A reused connection needs its original runtime to make progress.
 struct LiveVault {
-    original: Option<Handle>,
+    original: Handle,
     tasks: TaskTracker,
     manager: TypesafeManager,
 }
@@ -288,10 +322,8 @@ struct LiveVault {
 impl ManagerSecretReader for LiveVault {
     fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
         Box::pin(async move {
-            let current = Handle::current();
-            let runtime = self.original.as_ref().unwrap_or(&current);
-            assert_eq!(current.id(), runtime.id());
-            let work = self.tasks.spawn_on(yield_now(), runtime);
+            assert_eq!(Handle::current().id(), self.original.id());
+            let work = self.tasks.spawn_on(yield_now(), &self.original);
             timeout(Duration::from_secs(2), work)
                 .await
                 .unwrap()
@@ -328,7 +360,7 @@ async fn install_typesafe_secrets(state: &ServerState, source: TypesafeSource, b
         ),
         TypesafeSource::TimedManager => (
             SecretManagerClient::Vault(Arc::new(LiveVault {
-                original: None,
+                original: Handle::current(),
                 tasks: TaskTracker::new(),
                 manager,
             })),
@@ -367,7 +399,8 @@ async fn jev_deployment_update_on_a_current_thread_runtime_registers(
     let live = state.shared.strategies.get().unwrap();
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let started = Instant::now();
-    Admission::default().admit(live, &catalog, &spec).unwrap();
+    let admission = Admission::prefetch(live, &catalog, &spec).await.unwrap();
+    admission.admit(live, &catalog, &spec).unwrap();
     assert!(started.elapsed() < Duration::from_secs(5_u64));
     assert_database_classifier(&state);
 }
@@ -401,7 +434,7 @@ async fn jev_database_startup_uses_the_original_runtime() {
 
 fn install_live_vault(state: &ServerState) {
     let vault = LiveVault {
-        original: Some(Handle::current()),
+        original: Handle::current(),
         tasks: TaskTracker::new(),
         manager: TypesafeManager {
             base: "https://example.test".to_owned(),
@@ -424,7 +457,8 @@ async fn jev_database_edit_reads_from_the_server_runtime() {
     let live = state.shared.strategies.get().unwrap();
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let spec = database_row("jev-db", "jev-db", JEV_PARAMS);
-    Admission::default().admit(live, &catalog, &spec).unwrap();
+    let admission = Admission::prefetch(live, &catalog, &spec).await.unwrap();
+    admission.admit(live, &catalog, &spec).unwrap();
     assert_database_classifier(&state);
 }
 
@@ -434,12 +468,12 @@ async fn jev_registration_drains_while_custom_read_is_blocked() {
     let (state, _provider) = installed(SYSTEMONE, &|_address| router.clone());
     let tasks = state.audit_sink.parts.tasks.lock().unwrap().clone();
     let started = Arc::new(Notify::new());
-    let (release, blocked) = sync_channel(1);
+    let (sender, blocked) = oneshot::channel();
     let manager = TypesafeManager {
         base: String::new(),
         blocked: Some(BlockedRead {
             started: Arc::clone(&started),
-            release: Mutex::new(blocked),
+            release: Mutex::new(Some(blocked)),
         }),
     };
     install_manager(
@@ -453,7 +487,7 @@ async fn jev_registration_drains_while_custom_read_is_blocked() {
     advance(Duration::from_secs(31)).await;
     resume();
     timeout(Duration::from_secs(2), tasks.wait()).await.unwrap();
-    release.send(()).unwrap();
+    assert!(sender.is_closed(), "a read survived registration");
     let ServerError::StrategyRegistration(error) = registration.await.unwrap().unwrap_err() else {
         panic!("expected the registration error");
     };
@@ -467,4 +501,22 @@ async fn jev_registration_drains_while_custom_read_is_blocked() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn jev_rollback_uses_the_previously_registered_secrets() {
+    let state = database_state();
+    install_live_vault(&state);
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let previous = &catalog.models[0];
+    let replacement = database_row("other", "jev-db", r#"{"model":"openai/gpt-4o"}"#);
+    *state.shared.live_secrets.lookup.manager.write().unwrap() = None;
+    let admission = Admission::prefetch(live, &catalog, &replacement)
+        .await
+        .unwrap();
+    release(live, previous);
+    admission.admit(live, &catalog, previous).unwrap();
+    assert_database_classifier(&state);
 }
