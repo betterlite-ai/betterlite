@@ -48,7 +48,8 @@ use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, re
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::failure_hook::hook::FailureHookInput;
-use crate::failure_hook::ports::RequestStatus;
+use crate::failure_hook::lift::NO_UPSTREAM_LLM_CALL_KEY;
+use crate::failure_hook::ports::{FailureLogging as _, RequestStatus};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
@@ -735,6 +736,28 @@ async fn read_hooks_a_dropped_read_frees_the_limiter_stash_it_holds(#[case] stal
     drain_tasks(&rig.server).await;
     // the success log settled its half, and the drop released the half the hook never reached
     assert!(limiter.stashes.is_empty());
+}
+
+// the failure path writes into the read's call details, and the success log of a refused read reads them as the provider left them
+#[tokio::test]
+async fn read_hooks_a_refused_read_logs_over_the_call_details_the_provider_left() {
+    let rig = rig(FakeReply::Get, no_cache_store());
+    rig.test.hooks.set_success(Err(refusal()));
+    let logger = Arc::new(CallDetailsLogger::default());
+    record_successes(&rig.server, &logger);
+    let stalled_request = read_until_stalled(&rig, Stall::Failure).await;
+    let handed = rig.test.hooks.failure_logging();
+    let [failure_logging] = handed.as_slice() else {
+        panic!("the failure hook got {} logging objects", handed.len());
+    };
+    failure_logging.mark_no_upstream_llm_call();
+    drop(stalled_request);
+    drain_tasks(&rig.server).await;
+    let calls = logger.calls.lock().unwrap().clone();
+    let [Some(call)] = calls.as_slice() else {
+        panic!("the success log ran {} times", calls.len());
+    };
+    assert!(!call.call_details.contains_key(NO_UPSTREAM_LLM_CALL_KEY));
 }
 
 #[tokio::test]
