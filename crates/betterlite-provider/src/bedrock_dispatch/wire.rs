@@ -139,8 +139,8 @@ impl SignCall<'_> {
     pub(super) async fn send(self) -> Result<Signed, OperationError> {
         let inputs = self.inputs;
         let runtime = inputs.runtime;
-        let settings = attempt_settings(runtime, inputs.index, inputs.deployment);
-        let settings = settings.ok_or_else(unavailable)?;
+        let attempt = attempt_settings(runtime, inputs.index, inputs.deployment);
+        let settings = attempt.ok_or_else(unavailable)?;
         let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
         if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
             return self.agent(settings, region_inputs).await;
