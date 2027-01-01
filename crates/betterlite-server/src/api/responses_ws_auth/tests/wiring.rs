@@ -120,6 +120,28 @@ async fn model_denials() {
     assert_eq!(missing.to_string(), "Model access checks unavailable");
 }
 
+// is_valid_fallback_model passes a model route_request routes, the router's own aliases included
+#[tokio::test]
+async fn fallback_probe_plans_on_the_router() {
+    let server = network::server("http://127.0.0.1:1");
+    let source = ModelSource {
+        state: &server,
+        rule: None,
+        route: PATH,
+    };
+    source.probe("gpt-4o").await.unwrap();
+    source.probe("gpt-alias").await.unwrap();
+    let denial = source.probe("missing").await.unwrap_err();
+    assert!(
+        denial
+            .0
+            .message
+            .contains("Invalid model name passed in model=missing"),
+        "{}",
+        denial.0.message
+    );
+}
+
 #[test]
 fn native_defaults() {
     let metadata: JsonObject =

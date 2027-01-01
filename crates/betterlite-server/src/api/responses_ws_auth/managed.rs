@@ -84,7 +84,7 @@ pub(super) async fn serve(
     call: &Call<'_>,
     deployment: &ChatDeployment,
     router: &Router,
-    state: &ServerState,
+    state: &Arc<ServerState>,
 ) {
     let first_message = call.data.get("first_message").and_then(JsonValue::as_str);
     let connection = Connection {

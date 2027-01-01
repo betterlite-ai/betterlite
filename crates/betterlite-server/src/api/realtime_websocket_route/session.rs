@@ -2,11 +2,12 @@ use super::Routes;
 use super::provider::{Provider, RelayError};
 use super::resources::Resources;
 use super::socket::Client;
+use crate::app::inference::router_routing::realtime::request_calls;
+use crate::app::inference::router_routing::selection::{routed_row, row_deployment};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
-use crate::routing::simple_shuffle::pick_deployment;
 use axum::extract::ws::WebSocket;
 use axum::http::{HeaderMap, HeaderValue, request::Parts};
 use betterlite_config::sections::settings::JsonValue;
@@ -24,10 +25,20 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
+use betterlite_sdk::call_setup::RequestMap;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
-use std::{ptr::addr_eq, sync::Arc};
+use serde::Deserialize;
+use std::sync::Arc;
 use tokio::sync::Mutex;
+
+// the selected row's transport, as the generic call merges the row's litellm_params into the kwargs
+#[derive(Deserialize)]
+struct RowTransport {
+    api_base: Option<String>,
+    api_version: Option<String>,
+    timeout: Option<f64>,
+}
 
 pub(super) struct Session {
     pub(super) routes: Arc<Routes>,
@@ -167,8 +178,15 @@ impl Session {
             .get("model")
             .and_then(JsonValue::as_str)
             .unwrap_or(&self.model);
-        let deployment = pick_deployment(&server.executor, target)?;
-        let params = self.parameters(&output.data, deployment)?;
+        let calls = request_calls(server).await?;
+        let request: RequestMap = serde_json::from_value(JsonValue::Object(output.data.clone()))?;
+        let caller = Some(&self.resources.key);
+        let row = routed_row(server, &calls, target, &request, caller)
+            .await
+            .map_err(Box::new)?;
+        let deployment = row_deployment(&calls, &row.litellm_params, &row.model_info)?;
+        let transport = serde_json::from_value(serde_json::to_value(&row.litellm_params)?)?;
+        let params = self.parameters(&output.data, &deployment, &transport)?;
         let mut logged = output.logging.litellm_params.clone();
         let info = JsonObject::from([("id".to_owned(), Json::Text(deployment.model_id.clone()))]);
         logged.insert("model_info".to_owned(), Json::Object(info));
@@ -193,24 +211,15 @@ impl Session {
         &self,
         data: &Object,
         deployment: &ChatDeployment,
+        row: &RowTransport,
     ) -> Result<RealtimeConnectParams, RelayError> {
         let mut params = connection_options(data)?;
-        let server = &self.routes.server;
-        let entry = server
-            .executor
-            .deployments
-            .iter()
-            .position(|row| addr_eq(row, deployment))
-            .and_then(|index| server.config.model_list.get(index));
         params.api_key.clone_from(&deployment.api_key);
-        if let Some(row) = entry {
-            let config = &row.litellm_params;
-            if params.api_base.is_none() {
-                params.api_base.clone_from(&config.api_base);
-            }
-            params.api_version.clone_from(&config.api_version);
-            params.timeout = params.timeout.or(config.timeout);
+        if params.api_base.is_none() {
+            params.api_base.clone_from(&row.api_base);
         }
+        params.api_version.clone_from(&row.api_version);
+        params.timeout = params.timeout.or(row.timeout);
         params.user_api_key_dict = Some(serde_json::from_value(serde_json::to_value(
             &self.resources.key,
         )?)?);

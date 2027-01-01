@@ -33,7 +33,6 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::chat::execution::ChatError;
 use betterlite_provider::api::realtime_provider_configs::arm::RealtimeProviderConfig;
 use betterlite_provider::api::realtime_provider_configs::{
     ProviderRealtimeConfigs, ProviderRealtimeSettings,
@@ -45,11 +44,14 @@ use betterlite_provider::api::realtime_websocket_session::{
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::router_completion::types::RouterError;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+use crate::app::inference::router_routing::realtime::RequestCallsError;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::server::logging_start::SuccessInputsError;
@@ -70,7 +72,11 @@ pub(super) enum RelayError {
     #[error(transparent)]
     Session(#[from] RealtimeSessionError),
     #[error(transparent)]
-    Deployment(#[from] ChatError),
+    Calls(#[from] RequestCallsError),
+    #[error(transparent)]
+    Selection(#[from] Box<RouterError>),
+    #[error(transparent)]
+    Deployment(#[from] CallError),
     #[error(transparent)]
     Data(#[from] serde_json::Error),
 }

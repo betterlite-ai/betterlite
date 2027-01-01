@@ -27,6 +27,7 @@ use betterlite_openai::api::responses_shapes::websocket::{
     ResponsesClientWebSocket, WsRequestDefaults,
 };
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_sdk::call_setup::RequestMap;
 use futures_util::{
     SinkExt as _, StreamExt as _,
     stream::{SplitSink, SplitStream},
@@ -39,7 +40,9 @@ use url::Url;
 
 use super::relay::{Backend, NoGuard};
 use super::{Call, Socket, SocketError};
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_routing::realtime::request_calls;
+use crate::app::inference::router_routing::selection::{routed_row, row_deployment};
 use crate::state::ServerState;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -104,25 +107,12 @@ impl ResponsesClientWebSocket for Frontend<'_> {
 }
 
 pub(super) async fn dispatch(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     limits: &ApiLimits,
     call: &Call<'_>,
     router: &Router,
 ) -> Result<Option<Failure>, Failure> {
-    let model = call
-        .data
-        .get("model")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default();
-    let route = <&str>::from(call.route_type);
-    let deployment = pick_deployment(&state.executor, model).map_err(|_missing| {
-        let endpoint = route_endpoint(route).unwrap_or(route);
-        let error = ProxyModelNotFoundError::new(endpoint, model, true);
-        Failure {
-            status: Status::Integer(400),
-            message: format!("400: {{'error': '{error}'}}"),
-        }
-    })?;
+    let deployment = selected(state, call).await?;
     let (provider, name) = match &deployment.provider {
         Provider::OpenAi { model: upstream } => {
             ("openai", strip_responses_routing_prefix(upstream))
@@ -131,7 +121,7 @@ pub(super) async fn dispatch(
             if let Some(azure) = other.strip_prefix("azure/") {
                 ("azure", azure.to_owned())
             } else {
-                managed::serve(call, deployment, router, state).await;
+                managed::serve(call, &deployment, router, state).await;
                 return Ok(None);
             }
         }
@@ -144,10 +134,41 @@ pub(super) async fn dispatch(
             status: Status::Integer(500),
             message: error.to_string(),
         })?;
-    let mut backend = open(deployment, &name, provider, limits, Arc::new(tls))
+    let mut backend = open(&deployment, &name, provider, limits, Arc::new(tls))
         .await
         .map_err(|error| connect_failure(&error))?;
     relay(&mut backend, provider, &name, state, call).await
+}
+
+// _aresponses_websocket's deployment: the router's pick over the request kwargs, resolved as its own attempt would be
+async fn selected(state: &Arc<ServerState>, call: &Call<'_>) -> Result<ChatDeployment, Failure> {
+    let internal = |message: String| Failure {
+        status: Status::Integer(500),
+        message,
+    };
+    let model = call
+        .data
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    let calls = request_calls(state)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let request: RequestMap =
+        converted(&call.data).map_err(|class| internal(class_message(&class)))?;
+    let row = routed_row(state, &calls, model, &request, Some(call.key))
+        .await
+        .map_err(|_unrouted| {
+            let route = <&str>::from(call.route_type);
+            let endpoint = route_endpoint(route).unwrap_or(route);
+            let error = ProxyModelNotFoundError::new(endpoint, model, true);
+            Failure {
+                status: Status::Integer(400),
+                message: format!("400: {{'error': '{error}'}}"),
+            }
+        })?;
+    row_deployment(&calls, &row.litellm_params, &row.model_info)
+        .map_err(|error| internal(error.to_string()))
 }
 
 fn connect_failure(error: &WebSocketClientError) -> Failure {

@@ -23,6 +23,7 @@ use betterlite_auth::reservation_settlement::entry::ReservationEntry;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::realtime_contracts::cache::RealtimeRequestBodyCache;
@@ -78,6 +79,7 @@ impl server::Callback for CaptureRequest<'_> {
 fn gateway_config(base: SocketAddr) -> Config {
     let yaml = format!("general_settings: {{master_key: sk-test}}
 litellm_settings: {{gemini_live_defer_setup: true, ssl_verify: false}}
+router_settings: {{model_group_alias: {{realtime-alias: realtime-a}}}}
 model_list:
   - model_name: live
     litellm_params: {{model: gemini/gemini-2.5-flash, api_base: 'http://{base}', api_key: sk-studio}}
@@ -110,6 +112,14 @@ impl Gateway {
         let base = provider.local_addr().unwrap();
         let config = gateway_config(base);
         let state = state_for(&config);
+        // startup installs the router the session selects through
+        let construction = RouterConstruction::default();
+        let router = &state.shared.router;
+        assert!(
+            router
+                .install_from_config(&state.config, false, construction)
+                .unwrap()
+        );
         let app = if step.is_none() && key.is_none() {
             router(Arc::clone(&state), Router::new(), Router::new())
         } else {
@@ -701,6 +711,31 @@ async fn live_provider_key_after_mount() {
     .unwrap();
 }
 
+// the old pick answered a model only the router knows as unknown
+#[tokio::test]
+async fn router_alias_reaches_its_row() {
+    let gateway = Gateway::start(None, None).await;
+    let relayed = gateway.relay(
+        "/v1/realtime?model=realtime-alias",
+        &[KEY],
+        None,
+        "model=realtime-a",
+    );
+    timeout(LIMIT, relayed).await.unwrap();
+}
+
+#[derive(Deserialize)]
+struct ErrorFrame {
+    error: ErrorBody,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    #[serde(rename = "type")]
+    kind: String,
+    message: String,
+}
+
 #[tokio::test]
 async fn upstream_internal_failure() {
     let gateway = Gateway::start(None, None).await;
@@ -714,23 +749,18 @@ async fn upstream_internal_failure() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(
-        event,
-        Message::text(
-            r#"{"type":"error","error":{"type":"server_error","message":"no model_list entry is named REDACTED failed"}}"#
-        )
-    );
+    let frame: ErrorFrame = serde_json::from_str(event.to_text().unwrap()).unwrap();
+    assert_eq!(frame.error.kind, "server_error");
+    assert!(!frame.error.message.contains("abcdefgh"));
     let close = timeout(LIMIT, client.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(
-        close,
-        Message::Close(Some(CloseFrame {
-            code: CloseCode::Error,
-            reason: Utf8Bytes::from("no model_list entry is named REDACTED failed")
-        }))
-    );
+    let Message::Close(Some(closed)) = close else {
+        panic!("expected a close frame, got {close:?}");
+    };
+    assert_eq!(closed.code, CloseCode::Error);
+    assert!(!closed.reason.as_str().contains("abcdefgh"));
     assert!(gateway.provider.accept().now_or_never().is_none());
 }

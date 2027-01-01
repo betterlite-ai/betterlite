@@ -8,6 +8,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{SinkExt as _, Stream, StreamExt as _};
 use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
@@ -39,14 +40,23 @@ type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub(super) fn server(base: &str) -> Arc<ServerState> {
     let source = format!(
-        "general_settings:\n  master_key: sk-fixed\nmodel_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {base}/v1\n      api_key: sk-provider\n  - model_name: managed\n    litellm_params:\n      model: anthropic/claude-sonnet-4-5\n      api_key: sk-provider\n      api_base: {base}\n"
+        "general_settings:\n  master_key: sk-fixed\nrouter_settings:\n  model_group_alias: {{gpt-alias: gpt-4o}}\nmodel_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {base}/v1\n      api_key: sk-provider\n  - model_name: managed\n    litellm_params:\n      model: anthropic/claude-sonnet-4-5\n      api_key: sk-provider\n      api_base: {base}\n"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(&source)
     .unwrap();
-    state_for(&config)
+    let state = state_for(&config);
+    // startup installs the router the transport selects through
+    let construction = RouterConstruction::default();
+    let router = &state.shared.router;
+    assert!(
+        router
+            .install_from_config(&state.config, false, construction)
+            .unwrap()
+    );
+    state
 }
 
 pub(super) async fn denied(path: &str, auth: Option<&str>, expected: &str) {
@@ -237,6 +247,16 @@ async fn warmup_event(client: &mut Client, kind: &str) {
         response.get("id").unwrap(),
         "resp_warmup_0000000000000000000000000000001a"
     );
+}
+
+// the old pick answered a model only the router knows as unknown
+#[tokio::test]
+async fn router_alias_reaches_its_row() {
+    let mut tasks = JoinSet::new();
+    let first = r#"{"type":"response.create"}"#;
+    let (_client, mut backend) = native_pair("/responses?model=gpt-alias", first, &mut tasks).await;
+    assert!(matches!(receive(&mut backend).await, Message::Text(_)));
+    tasks.shutdown().await;
 }
 
 #[tokio::test]
