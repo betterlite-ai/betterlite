@@ -130,7 +130,7 @@ fn stream_deployment(
     };
     let client = Client::over_calls(server, server.chat_calls()?);
     let mut deployment = client.deployment(&lookup).map_err(Box::new)?;
-    deployment.model_id = id.to_owned();
+    id.clone_into(&mut deployment.model_id);
     Ok((deployment, None))
 }
 
