@@ -1,0 +1,19 @@
+name: health-readiness-public-details-flag
+config: |
+  model_list: []
+  general_settings:
+    allow_public_health_readiness_details: true
+env: {}
+request:
+  method: GET
+  path: /health/readiness
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /litellm_version
+      why: betterlite reports its own version

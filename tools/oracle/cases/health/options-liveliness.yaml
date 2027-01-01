@@ -1,0 +1,15 @@
+name: health-options-liveliness
+config: |
+  model_list: []
+env: {}
+request:
+  method: OPTIONS
+  path: /health/liveliness
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [allow, access-control-allow-methods, access-control-allow-headers]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

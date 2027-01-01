@@ -2,6 +2,7 @@
 
 mod build;
 mod catalog;
+mod encoders;
 mod ensure;
 mod error;
 mod extract;

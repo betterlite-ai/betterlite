@@ -1,0 +1,20 @@
+task: B10621
+deviations:
+  - what: >-
+      A startup or first-reload build that the lifespan asks for before the server state exists logs "MCP Semantic
+      Tool Filter enabled" when its hook registers, and when the build then fails at install the failure line and
+      "Semantic tool filter hook was configured but failed to initialize" follow it, so such a failed build logs one
+      info line that LiteLLM does not.
+    why: >-
+      The router and the MCP manager exist only once the server state is built, after the lifespan steps that ask
+      for the build. The hook registers over a waiting index and the build runs before the listener opens, so the
+      hooks that serve requests are the ones LiteLLM ends with; only the order of the log lines differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L517-L536
+  - what: >-
+      With no router, the build logs "Failed to initialize MCP semantic tool filter: llm_router is None" after
+      LiteLLM's warning "Cannot initialize semantic filter: llm_router is None".
+    why: >-
+      The runtime answers the missing router as a build error, so B8201's hook logs its failure line for it as for
+      any other; LiteLLM returns None before its try block and logs only the warning. No hook registers either way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L497-L499
+kept_bugs: []
