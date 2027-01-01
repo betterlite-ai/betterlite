@@ -97,6 +97,10 @@ description: >-
   requests, as the routing cases do.
 scope:
   paths:
+  - "crates/betterlite/src/lifespan/startup/runner.rs"
+  - "crates/betterlite/src/lifespan/startup/model_sync/deployment.rs"
+  - "crates/betterlite/src/lifespan/sync_wiring/deployment.rs"
+  - "crates/betterlite/src/lifespan/sync_wiring/tests.rs"
   - "crates/betterlite-pyhost/src/callable_handle.rs"
   - "crates/betterlite-server-management/src/python_hooks/secret_manager.rs"
   - "crates/betterlite-server-management/src/python_hooks/secret_manager/**"
