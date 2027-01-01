@@ -39,4 +39,8 @@ async fn generic_fallback_cooldown_walk(#[case] logged: bool, #[case] failures: 
         cooldowns.counters.failures_for_minute("backup-one"),
         failures
     );
+    let cooling = cooldowns
+        .local_cooling_ids(&[String::from("backup-one")])
+        .unwrap();
+    assert_eq!(cooling.len(), usize::try_from(failures).unwrap());
 }

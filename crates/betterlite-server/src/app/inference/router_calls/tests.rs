@@ -9,6 +9,8 @@ mod batch;
 mod call_types_vector;
 mod compaction;
 mod containers;
+#[path = "attempt_executor/cooled_tests.rs"]
+mod generic_fallback_cooldown_cases;
 #[path = "image_executors/tests.rs"]
 mod image_executors_cases;
 #[path = "responses_read_executors/tests/read_executors_cases.rs"]
