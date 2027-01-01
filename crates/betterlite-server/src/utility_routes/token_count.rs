@@ -25,7 +25,7 @@ use super::provider_counter::{ProviderChoice, SelectedDeployment, provider_token
 use super::token_counter as route_token_counter;
 use super::{TokenCountRequest, TokenCountResponse, UtilityRouteError, error_response, internal};
 use crate::app::inference::router_calls::realtime_executors::credential_order::load_credentials;
-use crate::app::inference::router_routing::request_calls;
+use crate::app::inference::router_routing::realtime::request_calls;
 use crate::state::ServerState;
 
 const DISABLED_MESSAGE: &str = "Token counting is disabled and no provider API result available";
