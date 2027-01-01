@@ -99,7 +99,6 @@ struct Fallthrough {
     upgrades: bool,
 }
 
-// Native methods and relay methods can have different auth layers on the same path.
 #[derive(Clone, Copy)]
 pub enum Side<'routes> {
     Native(&'routes Arc<Router>),
@@ -111,7 +110,6 @@ struct NativePath {
     item: bool,
     served: MethodFilter,
     unserved: MethodFilter,
-    // every method the path answers across both key auth stacks
     allowed: &'static [&'static str],
 }
 
@@ -124,7 +122,6 @@ pub(crate) fn intake_methods(path: &MatchedPath) -> Option<&'static [&'static st
         .map(|native| native.allowed)
 }
 
-// the mounted provider whose prefix a path or template starts with
 fn mounted(path: &str) -> Option<Provider> {
     let (prefix, _rest) = path.strip_prefix('/')?.split_once('/')?;
     KEYED
