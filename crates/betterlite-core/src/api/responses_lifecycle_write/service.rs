@@ -81,7 +81,8 @@ where
         call: &ResponsesLifecycleWriteCall,
         state: &mut LoggingState,
     ) -> Result<(), ResponsesLifecycleWriteError> {
-        self.update_marked(&call.decoded(&resolve(call)), state)
+        let resolved = resolve(call);
+        self.update_marked(&call.decoded(&resolved), state)
     }
 
     fn update_marked(

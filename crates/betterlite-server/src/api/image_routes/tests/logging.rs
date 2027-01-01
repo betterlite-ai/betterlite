@@ -72,23 +72,19 @@ router_settings: {{num_retries: 0}}"
 }
 
 fn art_edit() -> Request<Body> {
-    let mut request = edit_form();
-    request.headers_mut().insert(
-        HeaderName::from_static("x-litellm-call-id"),
-        HeaderValue::from_static(CALL_ID),
-    );
-    request
-}
-
-fn edit_form() -> Request<Body> {
-    edit_request(
+    let mut request = edit_request(
         "/images/edits",
         &[
             ("model", None, "art"),
             ("prompt", None, "paint"),
             ("image", Some("new.png"), "original"),
         ],
-    )
+    );
+    request.headers_mut().insert(
+        HeaderName::from_static("x-litellm-call-id"),
+        HeaderValue::from_static(CALL_ID),
+    );
+    request
 }
 
 #[tokio::test]
