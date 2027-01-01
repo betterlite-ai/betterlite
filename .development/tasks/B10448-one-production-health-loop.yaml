@@ -83,6 +83,7 @@ scope:
     - crates/betterlite-server/src/app/health.rs
     - crates/betterlite-server/src/app/health/**
     - crates/betterlite-server/src/health_shared.rs
+    - crates/betterlite-http/src/proxy/handoff.rs
     - crates/betterlite-server/src/health_shared/database_probe.rs
     - crates/betterlite-server/src/health_shared/database_probe/**
     - crates/betterlite-server/src/health_shared/tests/**
