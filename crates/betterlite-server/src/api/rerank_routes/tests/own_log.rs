@@ -21,6 +21,7 @@ use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged};
 use crate::routes::rerank::routes as routed_routes;
 
 const CALL_ID: &str = "rerank-call";
+const HIT_ID: &str = "rerank-hit";
 const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 // cohere prices the search unit it bills, so a miss costs something and a hit nothing
 const BILLED: &str = r#"{"id":"provider-id","results":[{"index":1,"relevance_score":0.2,"document":{"text":"b"}},{"index":0,"relevance_score":0.9}],"meta":{"billed_units":{"search_units":1}},"usage":{"total_tokens":5}}"#;
@@ -65,14 +66,16 @@ async fn own_log_a_direct_rerank_logs_once_with_the_call_id() {
     assert!(logged.failures().is_empty());
 }
 
-// the same rerank twice with the local cache on: the miss logs once with its input, model and timing, the hit logs at no cost
+// the same rerank twice with the local cache on: the miss logs once with its input, model, timing and deployment, the hit logs on its own id at no cost
 #[rstest]
-#[case::direct(false, "cohere/rerank-english-v3.0")]
-#[case::routed(true, "hosted_vllm/test-rerank")]
+#[case::direct(false, "cohere/rerank-english-v3.0", "cohere", None)]
+#[case::routed(true, "hosted_vllm/test-rerank", "hosted_vllm", Some("rank-one"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
     #[case] routed: bool,
     #[case] model: &str,
+    #[case] provider: &str,
+    #[case] model_id: Option<&str>,
 ) {
     let upstream = serve(reply("200 OK", &HEADERS, BILLED), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1/rerank", upstream.address);
@@ -101,8 +104,15 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
         .await
         .unwrap();
     assert_eq!(missed.status(), StatusCode::OK);
+    let stamped = missed.headers();
+    let served_base = format!("http://{}", upstream.address);
+    let base_header = stamped.get("x-litellm-model-api-base").unwrap();
+    let api_base = base_header.to_str().unwrap();
+    assert!(api_base.starts_with(&served_base), "{api_base}");
+    let id = stamped.get("x-litellm-model-id");
+    assert_eq!(id.map(|value| value.to_str().unwrap()), model_id);
     cache_written(&state).await;
-    let exchange = exchanged(app, request(PATH, &body, Some(CALL_ID)), upstream).await;
+    let exchange = exchanged(app, request(PATH, &body, Some(HIT_ID)), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert!(exchange.headers.contains_key("x-litellm-cache-key"));
     drain_tasks(&state).await;
@@ -115,8 +125,11 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
     assert!(miss.response_time > Decimal::ZERO);
     // the hosted_vllm deployment has no price, so only the cohere miss costs anything
     assert_eq!(miss.cost > Decimal::ZERO, !routed, "{}", miss.cost);
-    assert_eq!(hit.call_id.as_deref(), Some(CALL_ID));
+    assert_eq!(hit.call_id.as_deref(), Some(HIT_ID));
     assert_eq!(hit.call_type, "arerank");
     assert_eq!(hit.cost, Decimal::ZERO);
+    assert_eq!(hit.provider.as_deref(), Some(provider));
+    // the cache read stands in for the provider call, so the hit's overhead is its window less that read
+    assert!(hit.overhead);
     assert!(logged.failures().is_empty());
 }

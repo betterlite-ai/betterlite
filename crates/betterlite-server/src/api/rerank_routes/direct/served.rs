@@ -11,47 +11,31 @@ use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::CallTimes;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use chrono::{DateTime, FixedOffset};
-use serde_json::Number;
 
 use super::{ARERANK, DirectRerank, HIDDEN_PARAMS, answer_body, logging_failure};
+use crate::api::rerank_routes::cached::{hit_response, stamp_deployment};
 use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnRoute};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
-use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::app::inference::response_cache::Found;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::route_ports::router_metadata;
 
-// the call's own object and the metadata step, opened before the provider or the cache answers
+// the call's own object and the metadata step, opened before the cache lookup and the provider
 pub(super) struct Opened<'call> {
     metadata: &'call AttemptMetadata,
     pub(super) own: OwnCall,
-    pub(super) state: LoggingState,
     model: &'call str,
     request: &'call RequestMap,
     start: DateTime<FixedOffset>,
 }
 
 impl DirectRerank {
-    // the caching handler logs a hit on the call's own object, and update_response_metadata prices a hit at nothing
-    pub(crate) async fn served_hit(
-        &self,
-        model: &str,
-        request: &RequestMap,
-        response: &mut RerankResponse,
-        lookup: Option<&LoggingHandle>,
-    ) -> Result<(), RerankException> {
-        let call = self.opened(model, request).await?;
-        let hidden = &mut response.hidden_params;
-        hidden.insert("cache_hit".to_owned(), Json::Bool(true));
-        let free = Number::from_f64(0.0_f64).map_or(Json::Null, Json::Number);
-        hidden.insert("response_cost".to_owned(), free);
-        self.served(call, response, lookup).await
-    }
-
     // function_setup raises before the provider call when it cannot build the object, and so does the metadata step's token counter
     pub(super) async fn opened<'call>(
         &'call self,
         model: &'call str,
         request: &'call RequestMap,
-    ) -> Result<Opened<'call>, RerankException> {
+    ) -> Result<(Opened<'call>, LoggingState), RerankException> {
         let start = self.clock.now();
         let built = self
             .metadata
@@ -62,26 +46,28 @@ impl DirectRerank {
         let server = Arc::downgrade(&self.server);
         let opened = OwnCall::open(&self.own, &server, request, OwnRoute::Rerank, start).await;
         let (own, state) = opened.map_err(|error| logging_failure(model, &error))?;
-        Ok(Opened {
+        let call = Opened {
             metadata,
             own,
-            state,
             model,
             request,
             start,
-        })
+        };
+        Ok((call, state))
     }
 
-    // update_response_metadata, then the success exit over the body it stamped; the record keeps the stamps for the route's headers
+    // set_hidden_params and update_response_metadata on the object the call logs on, then the success exit over the body it stamped
     pub(super) async fn served(
         &self,
         call: Opened<'_>,
+        handle: LoggingHandle,
         response: &mut RerankResponse,
-        lookup: Option<&LoggingHandle>,
+        handed: Option<&LoggingHandle>,
     ) -> Result<(), RerankException> {
         let end = self.clock.now();
+        stamp_deployment(response, &self.api_base, call.model, call.request);
         let update = MetadataUpdate {
-            logging: lookup,
+            logging: Some(handed.unwrap_or(&handle)),
             call_type: ARERANK,
             model: Some(call.model),
             request: call.request,
@@ -99,10 +85,28 @@ impl DirectRerank {
         {
             response.hidden_params = hidden.clone().into_iter().collect();
         }
-        let handle = OwnCallLogging::handle(call.state);
         call.own
             .logging
             .served(&handle, SuccessResult::Typed(body), end);
         Ok(())
     }
+}
+
+// _async_get_cache over the lent object: a hit records its read there and answers without the provider
+pub(super) async fn looked_up(
+    lookup: &mut CacheAttempt,
+    lent: &LoggingHandle,
+) -> Option<RerankResponse> {
+    lookup.logging = Some(Arc::clone(&lent.state));
+    let found = lookup.found().await;
+    lookup.logging = None;
+    let Found::Hit { answer, cache_key } = found else {
+        return None;
+    };
+    let mut response = hit_response(answer, cache_key)?;
+    // the caching handler marks the hit before update_response_metadata, and the replay's read time is no provider call
+    let hidden = &mut response.hidden_params;
+    hidden.insert("cache_hit".to_owned(), Json::Bool(true));
+    hidden.remove("_response_ms");
+    Some(response)
 }

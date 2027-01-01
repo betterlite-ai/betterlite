@@ -34,6 +34,7 @@ pub(crate) struct OwnEvent {
     pub(crate) model_name: Option<String>,
     pub(crate) overhead: bool,
     pub(crate) response_time: Decimal,
+    pub(crate) provider: Option<String>,
 }
 
 impl From<&LoggerEvent> for OwnEvent {
@@ -52,6 +53,7 @@ impl From<&LoggerEvent> for OwnEvent {
             model_name: payload.hidden_params.litellm_model_name.clone(),
             overhead: payload.hidden_params.litellm_overhead_time_ms.is_some(),
             response_time: payload.response_time,
+            provider: payload.custom_llm_provider.clone(),
         }
     }
 }

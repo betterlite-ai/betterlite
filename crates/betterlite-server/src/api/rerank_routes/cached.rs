@@ -13,9 +13,9 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::response_cache::cache_step;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
-use crate::app::inference::response_cache::{Found, cache_step};
 
 use super::{RerankCache, RerankRouteState};
 
@@ -25,21 +25,13 @@ pub(super) async fn direct_rerank(
     args: AsyncRerankArgs,
     hooked: &RequestData,
 ) -> Result<RerankResponse, RerankException> {
-    let mut attempt = rerank_attempt(state.cache.as_ref(), hooked, &args.model).await;
+    let attempt = rerank_attempt(state.cache.as_ref(), hooked, &args.model).await;
     if let Some(route) = state.cache.as_ref()
-        && let Some(cache) = attempt.as_mut()
-        && let Found::Hit { answer, cache_key } = cache.found().await
-        && let Some(mut response) = hit_response(answer, cache_key)
+        && attempt.is_some()
     {
-        let hit = route
-            .direct
-            .served_hit(&args.model, hooked, &mut response, None);
-        hit.await?;
-        return Ok(response);
+        return route.direct.attempt(args, None, attempt).await;
     }
-    let response = state.sdk.arerank(args).await?;
-    store_rerank(attempt.as_deref(), &response);
-    Ok(response)
+    state.sdk.arerank(args).await
 }
 
 // without a router the kwargs are the request alone, so the lookup runs whenever a cache exists
@@ -87,16 +79,14 @@ pub(crate) fn hit_response(
     Some(response)
 }
 
-// set_hidden_params on a routed hit: get_llm_provider strips the provider first, so get_api_base reads the bare model
-pub(crate) fn stamp_routed_hit(
+// set_hidden_params: get_llm_provider strips the provider first, so get_api_base reads the bare model
+pub(crate) fn stamp_deployment(
     response: &mut RerankResponse,
     lookup: &RuntimeApiBase,
     model: &str,
     request: &RequestMap,
 ) {
     let hidden = &mut response.hidden_params;
-    // the replay's read time is no provider call, so the timing takes the cache read instead
-    hidden.remove("_response_ms");
     let provider = ResolutionRequest {
         model,
         custom_llm_provider: request.get("custom_llm_provider").and_then(as_text),

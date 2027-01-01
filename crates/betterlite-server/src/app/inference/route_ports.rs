@@ -3,7 +3,7 @@ pub(crate) mod router_rerank;
 mod tests;
 pub(crate) mod vector_store;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
@@ -12,11 +12,7 @@ use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::message::set_class_message;
-use betterlite_models::decisions::Json;
-use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use betterlite_provider::api::rerank_operations::logging::logging_state;
-use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
@@ -26,13 +22,12 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
-use crate::api::rerank_routes::cached::{hit_response, stamp_routed_hit, store_rerank};
 use crate::api::rerank_routes::direct::{DirectRerank, HIDDEN_PARAMS, answer_body};
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::step::{FormedCall, ResponseCacheStep};
-use crate::app::inference::response_cache::{CacheStepSlot, Found};
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
@@ -50,8 +45,6 @@ struct RerankExecutor {
 struct RerankTarget {
     direct: DirectRerank,
     cache: CacheStepSlot,
-    // get_api_base over the formed kwargs, the api_base set_hidden_params writes on a cache hit
-    api_base: RuntimeApiBase,
 }
 
 pub(crate) fn rerank_executor(
@@ -69,9 +62,6 @@ fn rerank_target(state: &Arc<ServerState>) -> RerankTarget {
     RerankTarget {
         direct: DirectRerank::from_server(state),
         cache: Arc::clone(&state.shared.chat_calls.1),
-        api_base: RuntimeApiBase {
-            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
-        },
     }
 }
 
@@ -151,44 +141,21 @@ impl RerankTarget {
             set_class_message(&mut class, exception.message);
             CallError::from(class)
         };
-        let mut attempt = self.cache_attempt(request, logging, &args.model).await;
-        if let Some((lookup, held)) = attempt.as_mut()
-            && let Found::Hit { answer, cache_key } = lookup.found().await
-            && let Some(mut response) = hit_response(answer, cache_key)
-        {
-            stamp_routed_hit(&mut response, &self.api_base, &args.model, request);
-            let hit = self
-                .direct
-                .served_hit(&args.model, request, &mut response, Some(&*held));
-            hit.await.map_err(raised)?;
-            return Ok(response);
-        }
-        let response = self.direct.attempt(args, logging).await.map_err(raised)?;
-        let stored = attempt.as_ref().map(|(cache, _held)| cache.as_ref());
-        store_rerank(stored, &response);
-        Ok(response)
+        let attempt = self.cache_attempt(request).await;
+        let answered = self.direct.attempt(args, logging, attempt).await;
+        answered.map_err(raised)
     }
 
     // the client decorator around the litellm.arerank Router._arerank calls keys it on the kwargs the router formed
-    async fn cache_attempt(
-        &self,
-        request: &RequestMap,
-        logging: Option<&LoggingHandle>,
-        model: &str,
-    ) -> Option<(Box<CacheAttempt>, LoggingHandle)> {
-        let server = &self.direct.server;
-        server.shared.response_cache.get()?;
+    async fn cache_attempt(&self, request: &RequestMap) -> Option<Box<CacheAttempt>> {
+        self.direct.server.shared.response_cache.get()?;
         let step = self.step().await?;
-        let held = match logging {
-            Some(handle) => handle.clone(),
-            None => hit_logging(server, request, model)?,
-        };
-        let attempt = step.begin_formed(FormedCall {
+        // the call's own object, or the router's handed one, is lent to the lookup
+        step.begin_formed(FormedCall {
             call_type: CachingSupportedCallType::Arerank,
             args: request,
-            logging: Some(Arc::clone(&held.state)),
-        })?;
-        Some((attempt, held))
+            logging: None,
+        })
     }
 
     // the shared step is built once a cache is on, off the async worker
@@ -215,25 +182,6 @@ impl RerankTarget {
             .await;
         built.as_ref()
     }
-}
-
-// the router's rerank attempt carries no logging object, so the lookup records its hit and cache read on one of its own
-fn hit_logging(server: &ServerState, request: &RequestMap, model: &str) -> Option<LoggingHandle> {
-    let call_id = if let Some(Json::Text(id)) = request.get("litellm_call_id") {
-        id.as_str()
-    } else {
-        ""
-    };
-    let state = logging_state(&server.executor.redactor, ARERANK, model, call_id, request)
-        .inspect_err(
-            |error| tracing::warn!(%error, "the rerank cache lookup has no logging object"),
-        )
-        .ok()?;
-    Some(LoggingHandle {
-        state: Arc::new(Mutex::new(state)),
-        correlation: Arc::default(),
-        deferred: Arc::default(),
-    })
 }
 
 // LiteLLM raises PermissionDeniedError with an empty provider for a fully blocked model.
