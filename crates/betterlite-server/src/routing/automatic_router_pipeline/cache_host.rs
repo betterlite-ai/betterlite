@@ -91,11 +91,9 @@ impl CacheRoutingSources {
         let rule = production_rule(state, caller, &state.auth_key_lookup.tasks, Some(&catalog))
             .map_err(CacheHostError::Access)?;
         let transforms = logging.request_transforms(&state.sdk_callbacks);
+        let serving = shared.router.get();
         Ok(Self {
-            shared_router: shared
-                .router
-                .get()
-                .is_some_and(|serving| Arc::ptr_eq(&serving, &router)),
+            shared_router: serving.is_some_and(|live| Arc::ptr_eq(&live, &router)),
             request_transforms: has_request_transforms(&transforms),
             snapshot: cost.lookup.model_cost.load(),
             cost: Arc::clone(cost),

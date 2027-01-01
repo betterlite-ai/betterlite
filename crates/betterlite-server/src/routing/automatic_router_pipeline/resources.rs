@@ -65,7 +65,8 @@ pub(super) fn slot(live: &LiveStrategies, strategy: &Arc<ComplexityStrategy>) ->
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     slots.0.retain(|(instance, _)| instance.strong_count() > 0);
-    if let Some((_, existing)) = slots.0.iter().find(|(instance, _)| instance.ptr_eq(&owner)) {
+    let held = slots.0.iter().find(|(instance, _)| instance.ptr_eq(&owner));
+    if let Some((_, existing)) = held {
         return Arc::clone(existing);
     }
     let entry = Arc::new(Resources {

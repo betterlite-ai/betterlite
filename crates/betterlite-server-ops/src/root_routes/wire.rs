@@ -65,7 +65,6 @@ impl From<(StateSnapshot, RouterLive)> for SnapshotWire {
             model_costs,
             cells,
         } = snapshot;
-        let queue = live.queue;
         Self {
             feedback_contexts_live: live.feedback_contexts_live,
             feedback_attributed_total: live.feedback.attributed,
@@ -73,10 +72,10 @@ impl From<(StateSnapshot, RouterLive)> for SnapshotWire {
             cross_model_feedback_total: live.feedback.cross_model,
             response_signal_updates_total: live.feedback.response_updates,
             queue: QueueWire {
-                state_pending: queue.state_pending,
-                session_pending: queue.session_pending,
-                max_state_seen: queue.max_state_seen,
-                max_session_seen: queue.max_session_seen,
+                state_pending: live.queue.state_pending,
+                session_pending: live.queue.session_pending,
+                max_state_seen: live.queue.max_state_seen,
+                max_session_seen: live.queue.max_session_seen,
             },
             router_name,
             available_models,

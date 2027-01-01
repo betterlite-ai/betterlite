@@ -20,7 +20,7 @@ use betterlite_router::adaptive_feedback::observation::{
 use betterlite_router::adaptive_feedback::record::{BanditDelta, RecordedTurn};
 use betterlite_router::bandit_math::{BanditCell, apply_delta};
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::strategy_registration::registry::{AdaptiveEntry, StrategyKey};
+use betterlite_router::strategy_registration::registry::AdaptiveEntry;
 use betterlite_router::tag_routing::request::CONSUMED_REQUEST_TAGS_KEY;
 use indexmap::IndexMap;
 
@@ -150,14 +150,8 @@ fn selected(
             .find(|row| row.tags.iter().any(|tag| tag == "default"))
             .or_else(|| entries.first())?
     };
-    let key = StrategyKey {
-        model_name: name.to_owned(),
-        tags: entry.tags.clone(),
-    };
-    Some((
-        Arc::clone(&entry.strategy),
-        live.observations(&key, &entry.strategy)?,
-    ))
+    let source = live.observations(name, &entry.tags, &entry.strategy)?;
+    Some((Arc::clone(&entry.strategy), source))
 }
 
 fn observed_call(

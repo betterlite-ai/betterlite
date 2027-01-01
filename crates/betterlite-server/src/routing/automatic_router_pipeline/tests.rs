@@ -179,18 +179,19 @@ const ADAPTIVE: &str = r#"[
 #[tokio::test]
 async fn tagged_feedback_is_isolated_and_expires() {
     use betterlite_router::adaptive_feedback::observation::CallObservation;
-    use betterlite_router::strategy_registration::registry::StrategyKey;
 
     let state = installed(ADAPTIVE).await;
     let live = state.shared.strategies.get().unwrap();
     let registry = live.registration.published.load_full();
     let tagged = &registry.adaptive.entries["smart"];
-    let key = StrategyKey {
-        model_name: "smart".to_owned(),
-        tags: vec!["blue".to_owned()],
-    };
-    let blue = live.observations(&key, &tagged[1].strategy).unwrap();
-    assert!(live.observations(&key, &tagged[0].strategy).is_none());
+    let tags = vec!["blue".to_owned()];
+    let blue = live
+        .observations("smart", &tags, &tagged[1].strategy)
+        .unwrap();
+    assert!(
+        live.observations("smart", &tags, &tagged[0].strategy)
+            .is_none()
+    );
     let observation = CallObservation {
         litellm_params: Some(serde_json::from_str(r#"{"litellm_session_id":"turn","metadata":{"adaptive_router_chosen_model":"fast"}}"#).unwrap()),
         messages: Vec::new(),

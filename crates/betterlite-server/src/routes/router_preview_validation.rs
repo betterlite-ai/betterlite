@@ -208,6 +208,20 @@ pub(crate) enum Check<'call> {
     Inference(&'call JsonObject, &'call JsonObject),
 }
 
+impl Check<'_> {
+    async fn authorize(self, services: &AutoRouterServices<'_>) -> Result<(), PreviewError> {
+        match self {
+            Check::Preview(key, team, config) => {
+                Box::pin(authorize_member(config, None, key, team, services)).await?;
+            }
+            Check::Inference(marker, kwargs) => {
+                Box::pin(authorize_member_router(Some(marker), kwargs, services)).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) async fn check(state: &Arc<ServerState>, check: Check<'_>) -> Result<(), PreviewError> {
     let router = state.shared.router.get().ok_or(PreviewError::NoAccess)?;
     let indexes = router.indexes_snapshot();
@@ -239,14 +253,6 @@ pub(crate) async fn check(state: &Arc<ServerState>, check: Check<'_>) -> Result<
         dependencies: &dependencies,
         now: now(),
     };
-    match check {
-        Check::Preview(key, team, config) => {
-            Box::pin(authorize_member(config, None, key, team, &services)).await?;
-        }
-        Check::Inference(marker, kwargs) => {
-            Box::pin(authorize_member_router(Some(marker), kwargs, &services)).await?;
-        }
-    }
-    Ok(())
+    check.authorize(&services).await
 }
 mod tests;

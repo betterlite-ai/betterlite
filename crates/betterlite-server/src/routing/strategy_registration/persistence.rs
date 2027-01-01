@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use betterlite_cache::write_completion::tracker::CACHE_WRITE_FLUSH_TIMEOUT;
 use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
@@ -32,9 +33,9 @@ pub(in crate::routing) struct QueueStore(Option<PostgresAdaptiveStore>);
 impl AdaptiveStore for QueueStore {
     type Error = AdaptiveStoreError;
 
-    async fn find_state_rows(&self, router: &str) -> Result<Vec<StateRow>, Self::Error> {
+    async fn find_state_rows(&self, router_name: &str) -> Result<Vec<StateRow>, Self::Error> {
         match &self.0 {
-            Some(store) => store.find_state_rows(router).await,
+            Some(store) => store.find_state_rows(router_name).await,
             None => Ok(Vec::new()),
         }
     }
@@ -71,7 +72,7 @@ enum Work {
 #[derive(Default)]
 pub(super) struct Persistence {
     work: Mutex<Work>,
-    logger: OnceLock<()>,
+    logger: AtomicBool,
     pub(super) entries: Mutex<BTreeMap<StrategyKey, Binding>>,
 }
 
@@ -96,15 +97,20 @@ impl AdaptiveObservations {
 impl LiveStrategies {
     pub(in crate::routing) fn observations(
         &self,
-        key: &StrategyKey,
+        model_name: &str,
+        tags: &[String],
         strategy: &Arc<AdaptiveEntry>,
     ) -> Option<AdaptiveObservations> {
+        let key = StrategyKey {
+            model_name: model_name.to_owned(),
+            tags: tags.to_vec(),
+        };
         let entries = self
             .persistence
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let binding = entries.get(key)?;
+        let binding = entries.get(&key)?;
         if !Weak::ptr_eq(&binding.instance, &Arc::downgrade(strategy)) {
             return None;
         }
@@ -120,11 +126,7 @@ impl LiveStrategies {
         for (model_name, tagged) in &published.adaptive.entries {
             let mut rows = Vec::new();
             for entry in tagged {
-                let key = StrategyKey {
-                    model_name: model_name.clone(),
-                    tags: entry.tags.clone(),
-                };
-                let live = match self.observations(&key, &entry.strategy) {
+                let live = match self.observations(model_name, &entry.tags, &entry.strategy) {
                     Some(source) => source.live(now).await,
                     None => FRESH_ROUTER,
                 };
@@ -244,9 +246,9 @@ impl LiveStrategies {
             }
             start(&installed);
         }
-        self.persistence
-            .logger
-            .get_or_init(|| feedback::register(state));
+        if !self.persistence.logger.swap(true, Ordering::AcqRel) {
+            feedback::register(state);
+        }
         let binding = Binding {
             instance: Arc::downgrade(strategy),
             feedback: AdaptiveFeedback::new(key.model_name.clone())
