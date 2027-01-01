@@ -1,3 +1,4 @@
+use futures_util::{StreamExt as _, stream};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,7 +24,9 @@ use betterlite_router::static_eligibility::optional::PreCallError;
 use betterlite_router::static_eligibility::tokens::ContextWindowExceeded;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::ChatStream;
-use betterlite_sdk::router_completion::ports::{Schedulers as _, StreamWrappers as _};
+use betterlite_sdk::router_completion::ports::{
+    ErrorStamps as _, Schedulers as _, StreamWrappers as _,
+};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, DeploymentSlot, FallbackRun, RouterError, RouterStream,
     StreamTakeover,
@@ -31,14 +34,16 @@ use betterlite_sdk::router_completion::types::{
 use futures_util::FutureExt as _;
 use rstest::rstest;
 
-use super::NO_ROUTER;
 use super::support::{
     Absent, chat_request, fallbacks_adapter, lock, router_timeouts, server_error, text,
-    two_deployments,
+    two_deployments, with_backup,
 };
+use super::{NO_ROUTER, stamped_deployment};
 use crate::completion_ports::error_classes::{pre_call_error, scheduler_error};
 use crate::completion_ports::fallback_support::{fallback_error, provider_failure};
 use crate::completion_ports::scheduler::{SchedulerAdapter, SchedulerConfig};
+use crate::completion_ports::stamps::StampsAdapter;
+use crate::completion_ports::stream_codec::ChunkError;
 use crate::completion_ports::stream_wrapper::{PrimarySource, RouterFallbackStream};
 use crate::completion_ports::streams::StreamsAdapter;
 
@@ -350,7 +355,9 @@ fn stream_chunk() -> Json {
 #[tokio::test]
 async fn primary_failure_keeps_output() {
     let mut primary = PrimarySource {
-        items: vec![stream_chunk(), Json::Null, stream_chunk()].into_iter(),
+        items: stream::iter([stream_chunk(), Json::Null, stream_chunk()])
+            .map(Ok)
+            .boxed(),
         model: String::from("gpt-4o"),
         provider: Some(String::from("openai")),
         produced: String::new(),
@@ -366,6 +373,42 @@ async fn primary_failure_keeps_output() {
     assert_eq!(details.generated_content, "hi");
     primary.close().await;
     assert_eq!(primary.next_item().await.unwrap(), None);
+}
+
+// _handle_stream_fallback_error raises as mapped when the status the provider sent is a non-429 4xx, whatever the mapped class says
+#[rstest]
+#[case::below_the_range(Some(399_u16), true)]
+#[case::lowest_client_error(Some(400_u16), false)]
+#[case::too_large(Some(413_u16), false)]
+#[case::rate_limited(Some(429_u16), true)]
+#[case::highest_client_error(Some(499_u16), false)]
+#[case::server_error(Some(500_u16), true)]
+#[case::no_status(None, true)]
+#[tokio::test]
+async fn primary_error_status_decides_the_fallback(
+    #[case] original_status: Option<u16>,
+    #[case] falls_back: bool,
+) {
+    let failed = ChunkError {
+        error: Box::new(RouterError::from(server_error())),
+        original_status,
+    };
+    let mut primary = PrimarySource {
+        items: stream::iter([Err(failed)]).boxed(),
+        model: String::from("gpt-4o"),
+        provider: Some(String::from("openai")),
+        produced: String::new(),
+        emitted: false,
+    };
+    let failure = primary.next_item().await.unwrap_err();
+    assert_eq!(
+        matches!(failure.class, ErrorClass::MidStreamFallback(_)),
+        falls_back
+    );
+    assert_eq!(failure.original.is_some(), falls_back);
+    if !falls_back {
+        assert_eq!(failure.class, server_error());
+    }
 }
 
 #[tokio::test]
@@ -413,7 +456,7 @@ fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
         slot: Some(Box::new(Slot(releases))),
         run: FallbackRun {
             request,
-            fallbacks: Json::Null,
+            fallbacks: serde_json::from_str(r#"[{"chat":["backup"]}]"#).unwrap(),
             context_window_fallbacks: Json::Null,
             content_policy_fallbacks: Json::Null,
             include_fallback_errors: false,
@@ -425,7 +468,7 @@ fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
 
 #[tokio::test]
 async fn failed_stream_hands_over_slot() {
-    let router = two_deployments();
+    let router = with_backup();
     let adapter = StreamsAdapter {
         source: Arc::new(Arc::clone(&router)),
         fallbacks: Arc::new(fallbacks_adapter(router)),
@@ -439,7 +482,12 @@ async fn failed_stream_hands_over_slot() {
     };
     let mut stream = adapter.wrap(takeover(Arc::clone(&releases), replacement));
     assert_eq!(releases.load(Ordering::SeqCst), 0);
-    assert_eq!(stream.next_chunk().await.unwrap(), Some(stream_chunk()));
+    let Some(Json::Object(mut chunk)) = stream.next_chunk().await.unwrap() else {
+        panic!("missing replacement chunk");
+    };
+    let hidden = chunk.shift_remove("_hidden_params");
+    assert_eq!(hidden, Some(Json::Object(stream.hidden_params())));
+    assert_eq!(Json::Object(chunk), stream_chunk());
     assert_eq!(releases.load(Ordering::SeqCst), 1);
     assert_eq!(
         stream.hidden_params().get("model_id"),
@@ -478,4 +526,25 @@ async fn missing_router_releases_slot(#[values(false, true)] close_first: bool) 
     assert_eq!(releases.load(Ordering::SeqCst), 1);
     stream.close().await;
     assert_eq!(releases.load(Ordering::SeqCst), 1);
+}
+
+#[rstest]
+#[case::absent(None, "45.5")]
+#[case::existing(Some("12"), "12")]
+fn provider_timeout_defaults_to_the_selected_attempt(
+    #[case] prior: Option<&str>,
+    #[case] expected: &str,
+) {
+    let stamps = StampsAdapter {
+        source: Arc::new(two_deployments()),
+    };
+    let mut request = chat_request("chat");
+    request.insert("timeout".to_owned(), serde_json::from_str("45.5").unwrap());
+    let mut error = RouterError::from(server_error());
+    error.timeout = prior.map(|raw| Box::new(serde_json::from_str(raw).unwrap()));
+    stamps.stamp(&mut error, &stamped_deployment(None), &request);
+    assert_eq!(
+        error.timeout.as_deref(),
+        Some(&serde_json::from_str::<Json>(expected).unwrap())
+    );
 }
