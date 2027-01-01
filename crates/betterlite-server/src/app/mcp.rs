@@ -35,6 +35,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         server_management(state, &mcp),
         rest::router(&mcp, state),
         toolsets::routes(state),
+        gateway_sessions::routes(state),
         user_routes::routes(&mcp, state),
     ];
     keyed.into_iter().fold(router, Router::merge)
@@ -65,8 +66,8 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
         any(move |mut request: Request| {
             let _previous = request.extensions_mut().remove::<MatchedPath>();
             let is_oauth = request.method() == method;
-            let routes = if is_oauth { named } else { stream };
-            routes.oneshot(request)
+            let matched = if is_oauth { named } else { stream };
+            matched.oneshot(request)
         })
     };
     router

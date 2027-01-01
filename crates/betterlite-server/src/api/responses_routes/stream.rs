@@ -11,40 +11,29 @@ use axum::http::HeaderMap;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::response_synthetic_events::{
     // ast-grep-ignore: no-long-names - reuse the B915 builder under a short alias
     builder::build_synthetic_response_events as synthetic_events,
     error::SyntheticEventsError,
 };
 use betterlite_core::api::responses_create_http::service::{CreateLive, CreateSynthetic};
-use betterlite_core::api::responses_id_security::{
-    ResponsesIdSecurity, error::ResponsesIdSecurityError,
-};
+use betterlite_core::api::responses_id_security::ResponsesIdSecurity;
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 use betterlite_core::api::responses_stream_driver::source::SourceFailure;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json;
-use betterlite_openai::api::responses_event_records::records::{
-    GenericEvent, ResponsesAPIStreamingResponse,
-};
-use betterlite_openai::response_events::event_decode::{
-    DecodedStreamResponse, EventClass, KnownClass, ResponseEventDecodeError, decode_response_event,
-};
-use betterlite_openai::volcengine_responses::error::VolcengineResponsesError;
-use betterlite_openai::volcengine_responses::stream::decode_stream_event;
-use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
-use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 
 pub(super) mod cache;
 mod cost;
 mod estimate;
+mod event;
 mod failure;
 mod state;
 mod success;
 use self::cost::StreamCost;
+pub(super) use self::event::EventError;
+use self::event::{protect, provider_event};
 use self::failure::logged_failure;
 use self::state::stream_state;
 use self::success::{StreamLog, log_terminal};
@@ -76,22 +65,13 @@ pub(super) async fn answer(
     called: &CalledRequest,
 ) -> ProducedResponse {
     let request_data = stream_data(request, called);
-    let native = NativeLog {
-        route_type: RouteType::Responses,
-        success: Arc::new(StreamSuccess {
-            state: Arc::clone(&called.log.state),
-            exit: called.log.exit.clone(),
-        }),
-    };
-    let key = &called.hooked.hooks.key;
-    let armed = native
-        .arm(&state.server, request.counter, key, &request_data)
-        .await;
+    let armed = armed_stream(state, request, called, &request_data).await;
     let log = StreamLog {
         request: called.log.clone(),
         parking: armed.as_ref().map(|stream| Arc::clone(&stream.parking)),
     };
     let server = Arc::clone(&state.server);
+    let key = &called.hooked.hooks.key;
     let tools = request_tool_calls(&server, Some(key));
     let cost = StreamCost::new(&server, &live.setup, request.counter.cloned(), tools);
     let items = events(live, server, request.context.cloned(), cost, log);
@@ -111,6 +91,26 @@ pub(super) async fn answer(
     };
     let emitted = generate(state, input, key, armed).await;
     first_chunk_answer(emitted, HeaderMap::new(), None, false).await
+}
+
+// the native success log, parked on the request's logging object until the stream ends
+async fn armed_stream(
+    state: &CreateState,
+    request: &AnswerRequest<'_>,
+    called: &CalledRequest,
+    request_data: &BTreeMap<String, JsonValue>,
+) -> Option<ArmedStream> {
+    let native = NativeLog {
+        route_type: RouteType::Responses,
+        success: Arc::new(StreamSuccess {
+            state: Arc::clone(&called.log.state),
+            exit: called.log.exit.clone(),
+        }),
+    };
+    let key = &called.hooked.hooks.key;
+    native
+        .arm(&state.server, request.counter, key, request_data)
+        .await
 }
 
 fn stream_data(request: &AnswerRequest<'_>, called: &CalledRequest) -> BTreeMap<String, JsonValue> {
@@ -203,53 +203,6 @@ fn events(
     }.boxed()
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(super) enum EventError {
-    #[error(transparent)]
-    Decode(#[from] ResponseEventDecodeError),
-    #[error(transparent)]
-    Rewrite(#[from] ResponseRewriteError),
-    #[error(transparent)]
-    Security(#[from] ResponsesIdSecurityError),
-    #[error(transparent)]
-    Raw(#[from] serde_json::Error),
-    #[error(transparent)]
-    Volcengine(#[from] VolcengineResponsesError),
-}
-
-fn protect<N, D>(
-    mut body: IndexMap<String, Json>,
-    policy: &ResponsesIdSecurity<'_, N, D>,
-    context: Option<&AuthContext>,
-    rewritten: &mut BTreeMap<String, String>,
-) -> Result<IndexMap<String, Json>, EventError>
-where
-    N: NonceSource,
-    D: SecretDiagnostics,
-{
-    if let Some(auth) = context {
-        let kind = match body.shift_remove("type") {
-            Some(Json::Text(name)) => name,
-            None
-            | Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
-            ) => String::new(),
-        };
-        let mut record = ResponsesAPIStreamingResponse::Generic(GenericEvent {
-            r#type: kind,
-            extra: body.into_iter().collect(),
-        });
-        policy.rewrite_stream_chunk(
-            Some("/v1/responses"),
-            &mut record,
-            &auth.principal,
-            rewritten,
-        )?;
-        body = transcode(&record)?;
-    }
-    Ok(body)
-}
-
 pub(super) async fn synthetic(
     mut value: CreateSynthetic,
 ) -> Result<CreateLive, SyntheticEventsError> {
@@ -264,32 +217,4 @@ pub(super) async fn synthetic(
         setup: value.setup,
         source: Box::new(PrefetchedSource::new(items)),
     })
-}
-
-// Volcengine's config decodes its own events and fills the fields one omits, so its record is what LiteLLM sends
-fn provider_event(
-    bytes: &[u8],
-    provider: &str,
-) -> Result<(IndexMap<String, Json>, bool), EventError> {
-    let volcengine = provider == "volcengine";
-    let decoded = if volcengine {
-        decode_stream_event(bytes)?
-    } else {
-        decode_response_event(bytes)?
-    };
-    let error_event = decoded.class() == EventClass::Known(KnownClass::Error);
-    // LiteLLM re-serializes a provider event without the fields it never set; only the error code is coalesced.
-    let mut body = match decoded {
-        DecodedStreamResponse::Known { record, .. } if error_event || volcengine => {
-            transcode(&record)?
-        }
-        DecodedStreamResponse::Known { .. } => {
-            serde_json::from_slice::<IndexMap<String, Json>>(bytes)?
-        }
-        DecodedStreamResponse::Generic(record) => transcode(&record)?,
-        DecodedStreamResponse::Lax { fields, .. } => fields,
-    };
-    let terminal = restates_terminal_event(body.get("type"));
-    restate_stream_event(provider, terminal, &mut body)?;
-    Ok((body, terminal))
 }
