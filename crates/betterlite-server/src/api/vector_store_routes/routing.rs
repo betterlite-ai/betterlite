@@ -52,7 +52,7 @@ impl Call<'_> {
         } else {
             match Box::pin(self.direct(action, fields, source, &logging)).await {
                 Ok(result) => Reply::Direct(result),
-                Err(refused) => return refused,
+                Err(refused) => return *refused,
             }
         };
         let Some(owned) = Arc::into_inner(logging) else {
@@ -69,7 +69,7 @@ impl Call<'_> {
         fields: Object,
         source: Source,
         logging: &Mutex<LoggingState>,
-    ) -> Result<Result<Json, Failure>, Response>
+    ) -> Result<Result<Json, Failure>, Box<Response>>
     where
         Source: ClientSource<Client: WriteTransport>,
     {
@@ -80,7 +80,7 @@ impl Call<'_> {
         let args = match Arguments::bind(self.stores, action, JsonValue::Object(fields)) {
             Ok(Ok(args)) => args,
             Ok(Err(failure)) => return Ok(Err(failure)),
-            Err(error) => return Err(detail_response(400, &error.to_string())),
+            Err(error) => return Err(Box::new(detail_response(400, &error.to_string()))),
         };
         Ok(Box::pin(args.invoke(&provider, action, logging)).await)
     }
