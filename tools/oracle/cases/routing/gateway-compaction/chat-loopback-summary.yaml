@@ -1,0 +1,68 @@
+name: gateway-compaction-chat-loopback-summary
+# An over-budget chat on a complexity router with context_compaction: the summary goes through a loopback child to /v1/messages, then the tier gets the summary and the kept tail.
+# The four long turns exceed the tier's 500-token budget and fit the compactor's 3088-token budget.
+config: |-
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  model_list:
+    - model_name: auto-compact
+      litellm_params:
+        model: auto_router/complexity_router
+        complexity_router_config:
+          tiers: {SIMPLE: tier-model, MEDIUM: tier-model, COMPLEX: tier-model, REASONING: tier-model}
+          context_compaction: {model: compactor-model, trigger_ratio: 0.5, max_tokens: 512}
+    - model_name: tier-model
+      model_info: {max_input_tokens: 1200, max_output_tokens: 200}
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: compactor-model
+      model_info: {max_input_tokens: 4000}
+      litellm_params:
+        model: anthropic/claude-sonnet-4-6
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: auto-compact
+    max_tokens: 100
+    messages:
+      - {role: system, content: "You are the harbor assistant."}
+      - {role: user, content: "Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon."}
+      - {role: assistant, content: "The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today."}
+      - {role: user, content: "Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon. Please review the harbor schedule for the northern pier and list every vessel that docks before noon."}
+      - {role: assistant, content: "The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today. The northern pier schedule shows the ferry, two cargo ships and a fishing boat docking before noon today."}
+      - {role: user, content: "Which vessel docks first?"}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_oracle_summary
+      type: message
+      role: assistant
+      model: claude-sonnet-4-6
+      content: [{type: compaction, content: "The user asked which northern pier vessels dock before noon: the ferry, two cargo ships and a fishing boat.", signature: sig-oracle-1}]
+      stop_reason: compaction
+      stop_sequence: null
+      usage: {input_tokens: 900, output_tokens: 30}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-tier
+      object: chat.completion
+      created: 1741476542
+      model: gpt-4o-mini
+      choices: [{index: 0, message: {role: assistant, content: "The ferry docks first."}, finish_reason: stop}]
+      usage: {prompt_tokens: 60, completion_tokens: 5, total_tokens: 65}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [anthropic-beta, content-type]
+  ignore: []

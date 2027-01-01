@@ -35,6 +35,7 @@ use super::inputs::Inputs;
 use super::source::CheckedSource;
 use super::{RouterPortError, RouterSeam};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::gateway_compaction::LoopbackCompaction;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::RouterServices;
 use crate::spend::estimates::counter::TokenizerCounter;
@@ -156,7 +157,9 @@ fn source_ports(
             source: Arc::clone(&base.source),
             params: Arc::clone(&inputs.params),
         }),
-        compaction: Arc::new(inputs.compaction(Arc::clone(&base.source), Arc::clone(summary))),
+        compaction: Arc::new(LoopbackCompaction {
+            adapter: inputs.compaction(Arc::clone(&base.source), Arc::clone(summary)),
+        }),
         metrics: Arc::new(MetricsAdapter {
             source: Arc::clone(&base.source),
             counters: router_counters,
