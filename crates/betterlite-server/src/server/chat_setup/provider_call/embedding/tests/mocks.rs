@@ -80,6 +80,19 @@ async fn mock_checks_named_parameters_before_returning_a_response(
     assert_mock_response(response, expected, name).await;
 }
 
+// utils.py checks Volcengine's OpenAI names alone, so extra_body passes under either drop policy
+#[rstest]
+#[tokio::test]
+async fn volcengine_mocks_accept_extra_body_under_either_policy(
+    #[values("", r#","drop_params":true"#)] policy: &str,
+    #[values(false, true)] routed: bool,
+) {
+    let list = "- model_name: emb\n  litellm_params: {model: volcengine/doubao-embedding, mock_response: [0.1]}\n";
+    let body = format!(r#"{{"model":"emb","input":"a","extra_body":{{"user":"u"}}{policy}}}"#);
+    let response = posted(list, routed, &body).await;
+    assert_mock_response(response, StatusCode::OK, "user").await;
+}
+
 #[rstest]
 #[case::unsupported("", StatusCode::BAD_REQUEST)]
 #[case::drop(", drop_params: true", StatusCode::OK)]

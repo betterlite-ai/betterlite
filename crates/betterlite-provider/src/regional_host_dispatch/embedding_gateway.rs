@@ -29,6 +29,7 @@ use crate::regional_host_dispatch::gigachat::{GigachatTokenBearer, live_call};
 use self::transport::{
     dashscope_error, gigachat_error, send, volcengine_params_error, volcengine_reply_error,
 };
+use super::compatible_gateway::flatten_extra;
 use super::gateway::runtime::RegionalRuntime;
 use super::gateway::{
     Call, EmbeddingGatewayCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
@@ -129,7 +130,9 @@ async fn volcengine(
     call: &EmbeddingCall,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
-    let non_default: OpenAiObject = body::convert(call.optional_params.clone())?;
+    let mut params = call.optional_params.clone();
+    let extra = params.shift_remove("extra_body");
+    let non_default: OpenAiObject = body::convert(params)?;
     let mut optional = OpenAiObject::new();
     volcengine_params::map_openai_params(&non_default, &mut optional, drop_params(deployment))
         .map_err(volcengine_params_error)?;
@@ -137,8 +140,14 @@ async fn volcengine(
     let headers = volcengine_request::validate_environment(&caller, call.api_key.as_ref())
         .map_err(volcengine_params_error)?;
     let url = volcengine_request::get_complete_url(call.api_base.as_deref());
-    let payload =
+    let transformed =
         volcengine_request::transform_embedding_request(&call.model, &call.input, &optional);
+    let mut payload: Object = body::convert(transformed)?;
+    // llm_http_handler.py merges extra_body over the transformed request
+    if let Some(fields) = extra {
+        payload.insert(String::from("extra_body"), fields);
+        flatten_extra(&mut payload)?;
+    }
     send(client, &url, &headers, &payload, call.timeout).await
 }
 

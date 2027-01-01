@@ -152,6 +152,10 @@ fn embedding_uses_openai_transport() {
     br#"{"model":"alias","input":"a","encoding_format":"int8"}"#,
     Some("int8")
 )]
+#[case::none_literal(
+    br#"{"model":"alias","input":"a","encoding_format":"none"}"#,
+    Some("none")
+)]
 #[case::dropped(
     br#"{"model":"alias","input":"a","encoding_format":"int8","additional_drop_params":["encoding_format"]}"#,
     None

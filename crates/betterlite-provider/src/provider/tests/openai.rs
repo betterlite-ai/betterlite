@@ -567,6 +567,7 @@ fn the_transport_headers_reach_the_prepared_embedding() {
         token: None,
         extra_headers: None,
         headers: BTreeMap::from([(String::from("x-row"), String::from("1"))]),
+        caller: BTreeMap::new(),
     };
     let applied = transport.apply(prepared).expect("the headers apply");
     let PreparedRequest::Embedding(embedding) = applied else {
@@ -586,6 +587,7 @@ fn embedding_headers_leave_prepared_chat_requests_unchanged() {
         token: None,
         extra_headers: None,
         headers: BTreeMap::from([(String::from("x-row"), String::from("1"))]),
+        caller: BTreeMap::new(),
     };
     let PreparedRequest::Chat(chat) = transport.apply(prepared).unwrap() else {
         panic!("expected the original chat request");
@@ -728,13 +730,28 @@ fn copilot_maps_only_dimensions_left_after_call_drops() {
     assert!(!sent.contains_key("dimensions"));
 }
 
-#[test]
-fn voyage_contextual_query_keeps_native_options_without_document_chunking() {
+// utils.py lays native options over the mapped dimensions, and llm_http_handler.py merges extra_body over the finished body
+#[rstest]
+#[case::contextual_query(
+    br#"{"input":"hi","input_type":"query","dimensions":8}"#,
+    r#"{"model":"voyage-context-3","inputs":["hi"],"input_type":"query","output_dimension":8}"#
+)]
+#[case::native_dimension_wins(
+    br#"{"input":"hi","input_type":"query","dimensions":1024,"output_dimension":512}"#,
+    r#"{"model":"voyage-context-3","inputs":["hi"],"input_type":"query","output_dimension":512}"#
+)]
+#[case::extra_body_at_the_top(
+    br#"{"input":"hi","extra_body":{"chunk_size":1024}}"#,
+    r#"{"model":"voyage-context-3","inputs":["hi"],"enable_auto_chunking":true,"chunk_size":1024,"input_type":"document"}"#
+)]
+fn voyage_lays_native_options_and_extra_body_over_the_request(
+    #[case] input: &[u8],
+    #[case] wire: &str,
+) {
     let adapter = EmbeddingRerank::from_slug("voyage").unwrap();
     let mut entry = regional_deployment(None);
     entry.model = String::from("voyage-context-3");
-    let given =
-        EmbeddingRequest::parse(br#"{"input":"hi","input_type":"query","dimensions":8}"#).unwrap();
+    let given = EmbeddingRequest::parse(input).unwrap();
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: entry.model.clone(),
         request: checked_request(&given, "voyage", &entry).unwrap(),
@@ -745,11 +762,7 @@ fn voyage_contextual_query_keeps_native_options_without_document_chunking() {
     };
     let http = OutboundRequest::from(&call).into_http().unwrap();
     let sent: JsonValue = serde_json::from_slice(http.body()).unwrap();
-    let expected: JsonValue = serde_json::from_str(
-        r#"{"model":"voyage-context-3","inputs":["hi"],"input_type":"query","output_dimension":8}"#,
-    )
-    .unwrap();
-    assert_eq!(sent, expected);
+    assert_eq!(sent, serde_json::from_str::<JsonValue>(wire).unwrap());
 }
 
 async fn recorded_embedding(
@@ -810,6 +823,40 @@ async fn volcengine_drops_the_invalid_format_under_the_calls_policy() {
     let sent = recorded_embedding(&provider, "volcengine", "doubao-embedding", input).await;
     assert!(!sent.body.contains("encoding_format"), "{}", sent.body);
     assert!(!sent.body.contains("drop_params"), "{}", sent.body);
+}
+
+// utils.py checks Volcengine's OpenAI names only, and llm_http_handler.py merges extra_body over the finished body
+#[rstest]
+#[case::strict("")]
+#[case::dropping(r#","drop_params":true"#)]
+#[tokio::test]
+async fn volcengine_lays_extra_body_over_the_checked_request(#[case] policy: &str) {
+    let provider = Provider::Regional(Regional::Volcengine);
+    let input = format!(r#"{{"input":"hi","user":"call","extra_body":{{"user":"u"}}{policy}}}"#);
+    let sent = recorded_embedding(
+        &provider,
+        "volcengine",
+        "doubao-embedding",
+        input.as_bytes(),
+    )
+    .await;
+    let body: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    let expected = r#"{"model":"doubao-embedding","input":["hi"],"user":"u"}"#;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(expected).unwrap());
+}
+
+// main.py's Mistral arm sends the mapped format text as given, so the OpenAI none sentinel never applies
+#[tokio::test]
+async fn mistral_sends_a_literal_none_format() {
+    let provider = Provider::XaiMistral(XaiMistral);
+    let input = br#"{"input":"hi","encoding_format":"none"}"#;
+    let sent = recorded_embedding(&provider, "mistral", "mistral/mistral-embed", input).await;
+    assert!(
+        sent.body.contains(r#""encoding_format":"none""#),
+        "{}",
+        sent.body
+    );
+    assert!(!sent.body.contains("extra_body"), "{}", sent.body);
 }
 
 fn answer(status: u16, body: &str) -> Upstream {

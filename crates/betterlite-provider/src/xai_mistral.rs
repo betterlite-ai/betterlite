@@ -112,12 +112,14 @@ fn prepare_embedding(
     embedding.request.user = None;
     embedding.request.dimensions = None;
     embedding.request.passthrough.clear();
-    // the SDK sends the format text as given, so a value the typed field cannot hold travels in the passthrough
+    // main.py's Mistral arm sends the mapped text as given, none included, so it rides in extra_body past OpenAI's none filter
     if !dropped("encoding_format")
         && let Some(format) = mapped.remove("encoding_format")
     {
-        let name = String::from("encoding_format");
-        embedding.request.passthrough.insert(name, convert(format)?);
+        let mut extra = Object::new();
+        extra.insert(String::from("encoding_format"), format);
+        let name = String::from("extra_body");
+        embedding.request.passthrough.insert(name, convert(extra)?);
     }
     OpenAi.prepare(
         &OperationRequest::Embedding(Box::new(embedding)),

@@ -384,6 +384,33 @@ async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
     assert!(!sent.body.contains("row-token"), "{}", sent.body);
 }
 
+// router.py spreads the row's litellm_params under the call, so a Voyage row's chunk_size replaces the contextual default
+#[rstest]
+#[case::inherited(r#"{"model":"emb","input":"hello"}"#, 1024)]
+#[case::call_wins(r#"{"model":"emb","input":"hello","chunk_size":2048}"#, 2048)]
+#[tokio::test]
+async fn a_voyage_row_sends_its_own_chunk_size_under_the_call(
+    #[case] body: &str,
+    #[case] chunk_size: u32,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = json_server(AZURE_ANSWER);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: voyage/voyage-context-3, api_base: 'http://{}/v1', api_key: own-key, chunk_size: 1024, input_cost_per_token: 0.5, aws_region_name: us-east-1}}\n",
+        upstream.address
+    );
+    let _answer = posted(&list, routed, body).await;
+    let sent = upstream.finish().unwrap().body;
+    assert!(
+        sent.contains(&format!(r#""chunk_size":{chunk_size}"#)),
+        "{sent}"
+    );
+    assert!(!sent.contains("32000"), "{sent}");
+    assert!(!sent.contains("input_cost"), "{sent}");
+    assert!(!sent.contains("aws_region"), "{sent}");
+    assert!(!sent.contains("own-key"), "{sent}");
+}
+
 const BASE64_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":"AAAAAA==","index":0}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
 // router.py spreads the row's litellm_params under the call before main.py builds the OpenAI request

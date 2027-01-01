@@ -98,7 +98,9 @@ impl Wire {
                 fields.insert(name, convert(value)?);
             }
         }
-        let format = fields.get("encoding_format").and_then(|v| v.as_str());
+        let format = fields
+            .get("encoding_format")
+            .and_then(|value| value.as_str());
         if openai
             && sent.encoding_format.is_none()
             && format.is_none_or(str::is_empty)
@@ -176,7 +178,8 @@ impl Supported {
             Slug::Gemini => Self(&VERTEX, Native, Rechecked),
             Slug::Bedrock => Self(bedrock_params(model)?, Native, Adapter),
             Slug::Watsonx | Slug::Triton => Self(&[], Config, Adapter),
-            Slug::LmStudio => Self(&STUDIO, Native, Adapter),
+            // the self-hosted check rebuilds encoding_format from the typed field alone, so a free-text row format is checked here
+            Slug::LmStudio => Self(&STUDIO, Native, Standard),
             Slug::Sagemaker => Self(sagemaker(model), Config, Adapter),
             Slug::Oci => Self(&OCI, Config, Adapter),
             Slug::SapGenerativeAiHub if model.contains("text-embedding-3") => {
@@ -276,11 +279,16 @@ pub fn checked_request(
         mapper: Some(&support),
         supported: names.as_deref(),
     })?;
+    // utils.py maps only the OpenAI names; the provider extras and extra_body join after the check
     if provider == "volcengine" {
+        let (openai, extras): (Params, Params) = returned
+            .into_iter()
+            .partition(|(name, _value)| TYPED.contains(&name.as_str()));
         let mut mapped = Object::new();
-        volcengine::map_openai_params(&convert(&returned)?, &mut mapped, call_drop)
+        volcengine::map_openai_params(&convert(&openai)?, &mut mapped, call_drop)
             .map_err(|error| supplied_error(serde_json::Error::custom(error)))?;
         returned = convert(mapped)?;
+        returned.extend(extras);
     }
     wire.sent_request(request, returned, deployment)
 }

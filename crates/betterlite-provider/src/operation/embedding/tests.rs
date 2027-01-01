@@ -14,7 +14,7 @@ use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
 use super::{Supported, checked_request};
-use crate::openai_dispatch::headers::merged_request;
+use crate::openai_dispatch::headers::{is_row_option, merged_request};
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::deployment::Deployment;
 
@@ -466,14 +466,22 @@ fn the_merged_map_reaches_only_the_branches_main_py_gives_it(
     #[case] as_extra_headers: bool,
     #[case] kept: bool,
 ) {
-    let body = r#"{"input":"a","headers":{"x-shared":"base"},"extra_headers":{"x-shared":"extra","x-call":"1"}}"#;
-    let (mut merged, mut transport) =
-        merged_request(&request(body), EmbeddingRow::default()).unwrap();
+    let body = r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","x-call":"1"}}"#;
+    let row = EmbeddingRow {
+        default_headers: Some(Headers::from([(
+            String::from("x-default"),
+            String::from("1"),
+        )])),
+        ..EmbeddingRow::default()
+    };
+    let (mut merged, mut transport) = merged_request(&request(body), row).unwrap();
     assert!(!merged.passthrough.contains_key("extra_headers"));
     transport.route(slug, &mut merged).unwrap();
     let sent = merged.passthrough.get("extra_headers");
+    // default_headers configure the OpenAI and Azure SDK clients only, so no extra_headers branch receives them
     let expected = Headers::from([
         (String::from("x-shared"), String::from("extra")),
+        (String::from("x-base"), String::from("1")),
         (String::from("x-call"), String::from("1")),
     ]);
     let encoded = serde_json::to_value(expected).unwrap();
@@ -482,6 +490,7 @@ fn the_merged_map_reaches_only_the_branches_main_py_gives_it(
         as_extra_headers.then_some(encoded)
     );
     assert_eq!(transport.headers.is_empty(), !kept);
+    assert_eq!(transport.headers.contains_key("x-default"), kept);
 }
 
 #[test]
@@ -667,7 +676,6 @@ fn a_provider_outside_the_check_has_no_support_list() {
 #[case::sagemaker_hf("sagemaker", "hf", None, None)]
 #[case::ollama("ollama", NEWER, Some(8), None)]
 #[case::hosted_vllm("hosted_vllm", NEWER, Some(8), Some("int8"))]
-#[case::lm_studio("lm_studio", NEWER, None, None)]
 #[case::watsonx("watsonx", NEWER, None, None)]
 #[case::triton("triton", NEWER, None, None)]
 #[case::custom("custom_endpoint", NEWER, None, None)]
@@ -691,6 +699,53 @@ fn mocks_use_the_models_support_list_without_changing_live_adapter_selection(
             .and_then(|value| value.as_str()),
         format
     );
+}
+
+#[rstest]
+#[case::native_option("chunk_size", true)]
+#[case::input_type("input_type", true)]
+#[case::model("model", false)]
+#[case::owned_connection("api_key", false)]
+#[case::named_argument("dimensions", false)]
+#[case::secret_name("client_secret", false)]
+#[case::price("input_cost_per_token", false)]
+#[case::aws_scope("aws_region_name", false)]
+#[case::vertex_scope("vertex_project", false)]
+fn a_row_spreads_only_its_provider_options(#[case] name: &str, #[case] spread: bool) {
+    assert_eq!(is_row_option(name), spread);
+}
+
+// LM Studio supports no OpenAI name, so a row's free-text format is refused before dispatch or dropped under drop_params
+#[rstest]
+#[case::strict(r#"{"input":"hi"}"#, false)]
+#[case::dropping(r#"{"input":"hi","drop_params":true}"#, true)]
+fn lm_studio_checks_a_rows_free_text_format_before_the_adapter(
+    #[case] body: &str,
+    #[case] dropping: bool,
+) {
+    assert!(Supported::should_check("lm_studio", NEWER, false));
+    let row = EmbeddingRow {
+        encoding_format: Some(String::from("int8")),
+        ..EmbeddingRow::default()
+    };
+    let (merged, _) = merged_request(&request(body), row).unwrap();
+    assert!(merged.passthrough.contains_key("encoding_format"));
+    match checked_request(&merged, "lm_studio", &deployment(NEWER)) {
+        Ok(sent) => {
+            assert!(dropping);
+            assert!(!sent.passthrough.contains_key("encoding_format"));
+        }
+        Err(OperationError::Parameters {
+            source: ParameterError::Unsupported { names, .. },
+        }) => {
+            assert!(!dropping);
+            assert!(
+                names.contains(&String::from("encoding_format")),
+                "{names:?}"
+            );
+        }
+        Err(other) => panic!("a format refusal was expected: {other}"),
+    }
 }
 
 #[test]

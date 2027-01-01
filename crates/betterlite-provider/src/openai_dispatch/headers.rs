@@ -1,3 +1,4 @@
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::request::{EmbeddingRow, passthrough_headers};
@@ -6,6 +7,7 @@ use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::azure_dispatch::{call_environment::PrepareWithSecrets as _, prepare_with_deployment};
+use crate::operation::embedding::EXCLUDED;
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::body::authorization_value;
@@ -76,6 +78,19 @@ pub fn embedding_headers(
     Ok(headers)
 }
 
+// router.py spreads the row's remaining litellm_params under the call; credentials, prices and gateway controls stay out
+#[must_use]
+pub fn is_row_option(name: &str) -> bool {
+    let secret = ["key", "secret", "token", "password", "credential", "cost"]
+        .into_iter()
+        .any(|part| name.contains(part));
+    let scoped = ["aws_", "vertex_", "watsonx_", "azure_", "oci_"]
+        .into_iter()
+        .any(|prefix| name.starts_with(prefix));
+    let control = EXCLUDED.split_whitespace().any(|arg| arg == name);
+    !secret && !scoped && !control && name != "model" && !is_litellm_owned_kwarg(name)
+}
+
 #[must_use]
 pub const fn present_text(value: Option<&str>) -> Option<&str> {
     match value {
@@ -89,6 +104,8 @@ pub const fn present_text(value: Option<&str>) -> Option<&str> {
 pub struct Transport {
     pub token: Option<SecretString>,
     pub headers: Headers,
+    // main.py's merged headers and extra_headers, without the SDK's default_headers
+    pub caller: Headers,
     pub extra_headers: Option<Headers>,
 }
 
@@ -101,12 +118,9 @@ pub fn merged_request(
     let fields = &mut merged.passthrough;
     let token = fields.shift_remove("azure_ad_token");
     let given: Option<String> = token.map(convert).transpose()?.flatten();
-    let headers = passthrough_headers(
-        fields,
-        row.default_headers,
-        [row.headers, row.extra_headers.clone()],
-    )
-    .map_err(supplied_error)?;
+    let maps = [row.headers, row.extra_headers.clone()];
+    let caller = passthrough_headers(fields, None, maps.clone()).map_err(supplied_error)?;
+    let headers = passthrough_headers(fields, row.default_headers, maps).map_err(supplied_error)?;
     let extra = fields.shift_remove("extra_headers");
     let supplied: Option<Headers> = extra.map(convert).transpose()?.flatten();
     for key in ["headers", "default_headers"] {
@@ -115,6 +129,7 @@ pub fn merged_request(
     let transport = Transport {
         token: given.map(SecretString::from).or(row.azure_ad_token),
         headers,
+        caller,
         extra_headers: supplied.or(row.extra_headers),
     };
     Ok((merged, transport))
@@ -129,7 +144,7 @@ impl Transport {
     ) -> Result<(), OperationError> {
         let map = match slug {
             "gemini" | "vertex_ai" | "hosted_vllm" | "oci" | "bedrock" | "openai_like"
-            | "llamafile" | "lm_studio" => Some(&self.headers),
+            | "llamafile" | "lm_studio" => Some(&self.caller),
             "volcengine" | "dashscope" | "qwencloud" | "qwen_ai_platform" => {
                 self.extra_headers.as_ref()
             }

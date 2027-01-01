@@ -220,8 +220,8 @@ pub(super) fn embedding_prepared(
         }
     }
     // the SDK merges extra_body over the body it built, so its keys win over the typed ones; utils.py's EXTRA_BODY_ROUTING_KEYS keep the selected model
-    if let Some(JsonValue::Object(extra)) = fields.get_mut("extra_body") {
-        let mut overrides = std::mem::take(extra);
+    if let Some(JsonValue::Object(extra)) = fields.get("extra_body") {
+        let mut overrides = extra.clone();
         overrides.shift_remove("model");
         fields.shift_remove("extra_body");
         fields.extend(overrides);

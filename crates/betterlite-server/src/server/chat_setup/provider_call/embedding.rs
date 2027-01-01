@@ -20,7 +20,7 @@ use betterlite_openai::request::EmbeddingRow;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::openai_dispatch::OpenAi;
-use betterlite_provider::openai_dispatch::headers::{Transport, merged_request};
+use betterlite_provider::openai_dispatch::headers::{Transport, is_row_option, merged_request};
 use betterlite_provider::operation::embedding::{Supported, checked_request};
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
@@ -226,23 +226,25 @@ pub(crate) struct RowSource {
     pub client: Extra,
 }
 
+// A later flattened map wins a shared key, so the typed defaults replace the row's raw values.
 #[derive(Serialize)]
 struct Options<'row> {
+    #[serde(flatten)]
+    client: &'row Extra,
     #[serde(flatten)]
     params: &'row DeploymentRequestParams,
     #[serde(flatten)]
     defaults: &'row EmbeddingDefaults,
-    #[serde(flatten)]
-    client: &'row Extra,
 }
 
 impl RowSource {
-    // Both sources use the router's resolved parameters for options outside EmbeddingDefaults.
+    // Both sources spread the router's resolved row, with two call controls, under the typed defaults.
     pub(crate) fn client_options(params: &Extra) -> Extra {
-        ["allowed_openai_params", "max_retries"]
-            .into_iter()
-            .filter_map(|name| Some((name.to_owned(), params.get(name)?.clone())))
-            .collect()
+        let mut kept = params.clone();
+        kept.retain(|name, _value| {
+            matches!(name.as_str(), "allowed_openai_params" | "max_retries") || is_row_option(name)
+        });
+        kept
     }
 
     pub(crate) fn startup(config: &Config, index: usize) -> Option<Self> {
