@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 
-use super::{ANSWER, STREAM};
+use super::{ANSWER, CHAT_ANSWER, STREAM};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
 use crate::routes::embeddings::tests::router_logging_calls::{Endpoint, routed_app};
 
@@ -93,8 +93,13 @@ async fn router_streams_text() {
 
 #[tokio::test]
 async fn router_overrides_generation_options_on_fallback() {
-    TEXT.fallback("max_tokens", 20, 4, "context_window_fallbacks")
-        .await;
+    TEXT.fallback(
+        "max_tokens",
+        JsonValue::from(20_i64),
+        JsonValue::from(4_i64),
+        "context_window_fallbacks",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -143,5 +148,47 @@ async fn router_agent_authorization(#[case] name: &str, #[case] expected: Status
     let body = TEXT.request.replace("routed", &format!("a2a/{name}"));
     let response = app.oneshot(posted(TEXT.path, &body)).await.unwrap();
     assert_eq!(response.status(), expected);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let reply: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["error"]["type"], "None");
+    assert_eq!(reply["error"]["param"], "None");
+    assert_eq!(reply["error"]["code"], expected.as_str());
     drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_chat_model_and_context_fallback() {
+    let chat = Endpoint {
+        model: "openai/gpt-4o",
+        answer: CHAT_ANSWER,
+        ..TEXT
+    };
+    chat.raw_model().await;
+    chat.fallback(
+        "temperature",
+        JsonValue::from(0.5_f64),
+        JsonValue::from(0.2_f64),
+        "context_window_fallbacks",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn router_replaces_prompt_on_fallback() {
+    TEXT.fallback(
+        "prompt",
+        JsonValue::from(vec!["first", "second"]),
+        JsonValue::from("replacement"),
+        "fallbacks",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn router_refresh_before_agent_lookup() {
+    let endpoint = Endpoint {
+        request: r#"{"model":"a2a/new","prompt":"hi"}"#,
+        ..TEXT
+    };
+    endpoint.empty_handle(true).await;
 }

@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use tower::ServiceExt as _;
 
-use super::EMBEDDING_ANSWER;
+use super::{EMBEDDING_ANSWER, adapters::AWS};
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
 use crate::state::ServerState;
@@ -139,7 +139,11 @@ impl Endpoint {
             Duration::ZERO,
         )
         .unwrap();
-        let second = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
+        let second = serve(
+            reply("200 OK", &JSON, &self.provider_answer()),
+            Duration::ZERO,
+        )
+        .unwrap();
         let settings = format!(
             "      weight: 1\n    model_info: {{id: first}}\n  - model_name: routed\n    model_info: {{id: second}}\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1, weight: 0}}\n{RETRIES}",
             self.model, second.address
@@ -258,6 +262,7 @@ pub(crate) fn ensure_router(state: &ServerState) {
 }
 
 struct InstallFirst {
+    group: String,
     handle: Arc<RouterHandle>,
     config: Config,
 }
@@ -265,7 +270,7 @@ struct InstallFirst {
 #[async_trait]
 impl ModelReadThrough for InstallFirst {
     async fn attempt_model(&self, name: &str) -> bool {
-        assert_eq!(name, "routed");
+        assert_eq!(name, self.group);
         assert!(self.handle.get().is_none());
         self.handle
             .install_from_config(&self.config, false, RouterConstruction::default())
@@ -274,11 +279,17 @@ impl ModelReadThrough for InstallFirst {
 }
 
 impl Endpoint {
+    fn provider_answer(&self) -> String {
+        let mut answer: JsonValue = serde_json::from_str(self.answer).unwrap();
+        answer["model"] = JsonValue::from("provider-revision");
+        answer.to_string()
+    }
+
     pub(crate) async fn fallback(
         &self,
         field: &str,
-        original: u32,
-        replacement: u32,
+        original: JsonValue,
+        replacement: JsonValue,
         policy: &str,
     ) {
         let context = r#"{"error":{"message":"This model's maximum context length is 4096 tokens.","type":"invalid_request_error","code":"context_length_exceeded","param":"prompt"}}"#;
@@ -294,14 +305,18 @@ impl Endpoint {
             reply("400 Bad Request", &JSON, detail)
         };
         let first = serve(error, Duration::ZERO).unwrap();
-        let second = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
+        let second = serve(
+            reply("200 OK", &JSON, &self.provider_answer()),
+            Duration::ZERO,
+        )
+        .unwrap();
         let extra = format!(
             "  - model_name: backup\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1}}\nrouter_settings:\n  num_retries: 0\n  {policy}: [{{routed: [{{model: backup, {field}: {replacement}}}]}}]",
             self.model, second.address
         );
         let (app, state, _) = routed_app(self.model, first.address, &extra).await;
         let mut request: JsonValue = serde_json::from_str(self.request).unwrap();
-        request[field] = JsonValue::from(original);
+        request[field] = original.clone();
         let response = exchanged(app, posted(self.path, &request.to_string()), second).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
@@ -311,14 +326,13 @@ impl Endpoint {
         assert_eq!(backup[field], replacement);
         assert!(backup.get("api_key").is_none());
         let body: JsonValue = serde_json::from_str(&response.body).unwrap();
-        let expected: JsonValue = serde_json::from_str(self.answer).unwrap();
-        assert_eq!(body["model"], expected["model"]);
+        assert_eq!(body["model"], "provider-revision");
         drain_tasks(&state).await;
     }
 
-    fn startup(&self, address: SocketAddr) -> Config {
+    fn startup(&self, address: SocketAddr, group: &str) -> Config {
         let source = format!(
-            "model_list:\n  - model_name: routed\n    litellm_params: {{model: {}, api_key: deployment, api_base: http://{}/v1}}",
+            "model_list:\n  - model_name: {group}\n    litellm_params: {{model: {}, api_key: deployment, api_base: http://{}/v1}}",
             self.model, address
         );
         ConfigLoader {
@@ -330,12 +344,14 @@ impl Endpoint {
 
     pub(crate) async fn empty_handle(&self, refresh: bool) {
         let upstream = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
-        let config = self.startup(upstream.address);
+        let mut body: JsonValue = serde_json::from_str(self.request).unwrap();
+        let group = body["model"].as_str().unwrap().to_owned();
+        let config = self.startup(upstream.address, &group);
         let mut state = state_for(&config);
         assert!(state.shared.router.get().is_none());
-        let mut body: JsonValue = serde_json::from_str(self.request).unwrap();
         let port: Option<Arc<dyn ModelReadThrough>> = if refresh {
             let installer = InstallFirst {
+                group,
                 handle: Arc::clone(&state.shared.router),
                 config,
             };
@@ -365,7 +381,11 @@ impl Endpoint {
     }
 
     pub(crate) async fn raw_model(&self) {
-        let upstream = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
+        let upstream = serve(
+            reply("200 OK", &JSON, &self.provider_answer()),
+            Duration::ZERO,
+        )
+        .unwrap();
         let (app, state, _) = routed_app(self.model, upstream.address, "").await;
         let mut request: JsonValue = serde_json::from_str(self.request).unwrap();
         request["metadata"] =
@@ -373,8 +393,7 @@ impl Endpoint {
         let response = exchanged(app, posted(self.path, &request.to_string()), upstream).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         let answer: JsonValue = serde_json::from_str(&response.body).unwrap();
-        let expected: JsonValue = serde_json::from_str(self.answer).unwrap();
-        assert_eq!(answer["model"], expected["model"]);
+        assert_eq!(answer["model"], "provider-revision");
         drain_tasks(&state).await;
     }
 }
@@ -382,7 +401,12 @@ impl Endpoint {
 #[tokio::test]
 async fn router_overrides_embedding_dimensions_on_fallback() {
     EMBEDDING
-        .fallback("dimensions", 512, 256, "fallbacks")
+        .fallback(
+            "dimensions",
+            JsonValue::from(512_i64),
+            JsonValue::from(256_i64),
+            "fallbacks",
+        )
         .await;
 }
 
@@ -481,6 +505,55 @@ async fn router_forwards_embedding_provider_key() {
 #[tokio::test]
 async fn router_content_policy_fallback() {
     EMBEDDING
-        .fallback("dimensions", 512, 256, "content_policy_fallbacks")
+        .fallback(
+            "dimensions",
+            JsonValue::from(512_i64),
+            JsonValue::from(256_i64),
+            "content_policy_fallbacks",
+        )
         .await;
+}
+
+#[tokio::test]
+async fn router_embedding_deadline() {
+    let upstream = serve(
+        reply("200 OK", &JSON, EMBEDDING.answer),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let extra = "      timeout: 0.2\nrouter_settings: {num_retries: 0}";
+    let (app, state, _) = routed_app(EMBEDDING.model, upstream.address, extra).await;
+    let response = app
+        .oneshot(posted(EMBEDDING.path, EMBEDDING.request))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(response.headers()["x-litellm-timeout"], "0.2");
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer["error"]["code"], "408");
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_marengo_fallback_options() {
+    let first = serve(
+        reply("500 Internal Server Error", &JSON, BROKEN),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let body = r#"{"data":[{"embedding":[0.25,0.5]}]}"#;
+    let backup = serve(reply("200 OK", &JSON, body), Duration::ZERO).unwrap();
+    let extra = format!(
+        "  - model_name: backup\n    litellm_params: {{model: 'bedrock/twelvelabs.marengo-embed-2-7-v1:0', api_base: 'http://{}', {AWS}}}\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{routed: [{{model: backup, textTruncate: none}}]}}]",
+        backup.address
+    );
+    let (app, state, _) = routed_app(EMBEDDING.model, first.address, &extra).await;
+    let response = exchanged(app, posted(EMBEDDING.path, EMBEDDING.request), backup).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
+    assert!(first.finish().unwrap().body.contains("input"));
+    let sent: JsonValue = serde_json::from_str(&response.sent).unwrap();
+    assert_eq!(sent["textTruncate"], "none");
+    drain_tasks(&state).await;
 }

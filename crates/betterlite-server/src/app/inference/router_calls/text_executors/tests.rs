@@ -159,3 +159,20 @@ async fn effective_embedding_timeout() {
     };
     assert_eq!(class_status(&error.cause.class()), Some(408));
 }
+
+#[test]
+fn sdk_marengo_native_options() {
+    let args = r#"{"model":"bedrock/twelvelabs.marengo-embed-2-7-v1:0","input":"hello","textTruncate":"none","embeddingOption":["visual-text"],"api_key":"secret","num_retries":2}"#;
+    let request = GenericRequest {
+        call_type: String::from("aembedding"),
+        args: serde_json::from_str(args).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let (fields, data) = super::parameters(&request, None).unwrap();
+    assert_eq!(fields["textTruncate"], "none");
+    assert_eq!(fields["embeddingOption"][0], "visual-text");
+    assert_eq!(data["embeddingOption"], fields["embeddingOption"]);
+    assert!(!fields.contains_key("api_key"));
+    assert!(!fields.contains_key("num_retries"));
+}
