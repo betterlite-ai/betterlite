@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
 use betterlite_logging::otel::content_projections::{
     OutputResponse, StreamOutputAssembler, response_output,
@@ -9,9 +11,12 @@ use betterlite_logging::otel::content_projections::{
 use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
 use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
 use betterlite_logging::registry::error::RegistryError;
+use serde::Deserialize;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use super::support::boot;
+use crate::app::callbacks::telemetry::LangfuseStreamAssembler;
 use crate::routes::tests::state_in;
 
 const OTEL: &str = "litellm_settings:\n  callbacks: [otel]\n";
@@ -29,6 +34,40 @@ data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"outpu
 data: {"type":"message_stop"}
 
 "#;
+
+struct FixedIds;
+
+#[derive(Deserialize)]
+struct Observation {
+    id: String,
+    created: i64,
+}
+
+impl IdSource for FixedIds {
+    fn next_id(&self) -> Uuid {
+        Uuid::nil()
+    }
+}
+
+#[test]
+fn stream_observations_use_injected_defaults_and_keep_provider_fields() {
+    let assembler = LangfuseStreamAssembler {
+        now: || 1_800_000_000,
+        ids: FixedIds,
+    };
+    let sse = assembler
+        .assemble_sse(&[FRAMES.as_bytes().to_vec()])
+        .unwrap();
+    let generated: Observation = transcode(&sse).unwrap();
+    assert_eq!(generated.id, format!("chatcmpl-{}", Uuid::nil()));
+    assert_eq!(generated.created, 1_800_000_000);
+
+    let chunks: Vec<OtelModelValue> = serde_json::from_str(CHAT).unwrap();
+    let chat = assembler.assemble_chat(&chunks, None).unwrap();
+    let observed: Observation = transcode(&chat).unwrap();
+    assert_eq!(observed.id, "demo");
+    assert_eq!(observed.created, 1_700_000_000);
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_otel_runtime() {

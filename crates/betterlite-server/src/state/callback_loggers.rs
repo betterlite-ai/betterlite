@@ -12,28 +12,25 @@ use crate::app::callbacks::telemetry::{self, LangfuseStreamAssembler, Management
 use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
+use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
-use betterlite_logging::generic_api_logger::compat_callbacks::{
-    CompatibleCallbacks, is_callback_compatible,
-};
+use betterlite_logging::generic_api_logger::compat_callbacks::{self, CompatibleCallbacks};
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
 use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
 use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
-use betterlite_logging::registry::catalog::otel::{
-    attributes::AttributeSettings, otlp_http_clients,
-};
+use betterlite_logging::registry::catalog::otel::{self, attributes::AttributeSettings};
 use betterlite_logging::registry::catalog::{
     CatalogError, CatalogInputs, CatalogSources, LoggerCatalog,
 };
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
-use chrono::Local;
+use chrono::{Local, Utc};
 use opentelemetry::global;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use tokio::runtime::Handle;
@@ -101,7 +98,7 @@ impl LoggerResolver for Slot {
             || HookName::try_from(name).is_ok()
             || InterceptionName::from_name(name).is_some()
             || self.server.generic_only.contains(name)
-            || is_callback_compatible(&self.server.compatible, name)
+            || compat_callbacks::is_callback_compatible(&self.server.compatible, name)
         {
             return Ok(None);
         }
@@ -132,10 +129,13 @@ fn configured_runtime(
     let runtime = build_proxy_runtime(ProxyRuntimeInputs {
         config: &inputs.config,
         environment: Arc::clone(&inputs.env),
-        http_clients: otlp_http_clients(inputs)?,
+        http_clients: otel::otlp_http_clients(inputs)?,
         callback_settings: Arc::new(AttributeSettings::from_settings(settings)),
         configured_exclusions: settings.configured_excluded_services.clone(),
-        assembler: Arc::new(LangfuseStreamAssembler),
+        assembler: Arc::new(LangfuseStreamAssembler {
+            now: || Utc::now().timestamp(),
+            ids: UuidV4,
+        }),
         utc_offset: *Local::now().offset(),
         sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
     })?;

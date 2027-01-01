@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_anthropic::stream_state::state::UuidV4;
+use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::otel_settings::FeatureFlag;
 use betterlite_config::tls::Verification;
@@ -33,9 +33,7 @@ use betterlite_logging::otel::content_projections::StreamOutputAssembler;
 use betterlite_logging::otel::legacy_exporters::{
     error::LegacyExporterError, tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS,
 };
-use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
-    LegacyLifecycle, LegacyLifecycleOptions,
-};
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::{self, LegacyLifecycle};
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
 use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
 use betterlite_logging::otel::plumbing::exporters::HttpClients;
@@ -58,7 +56,6 @@ use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_streaming::streamed_response_assembly::response::Response;
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::count::request::Message;
-use chrono::Utc;
 use futures_util::FutureExt as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
@@ -204,7 +201,7 @@ fn build_lifecycle(
         max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
     };
     let otel = init_legacy_otel(init, &otel_environment).map_err(TelemetryError::Init)?;
-    let options = LegacyLifecycleOptions::default();
+    let options = lifecycle::LegacyLifecycleOptions::default();
     Ok(LegacyLifecycle::from_otel(otel, options))
 }
 
@@ -239,14 +236,17 @@ fn exporter_client(
         .map_err(TelemetryError::Client)
 }
 
-pub(crate) struct LangfuseStreamAssembler;
+pub(crate) struct LangfuseStreamAssembler<I> {
+    pub(crate) now: fn() -> i64,
+    pub(crate) ids: I,
+}
 
-impl StreamOutputAssembler for LangfuseStreamAssembler {
+impl<I: IdSource> StreamOutputAssembler for LangfuseStreamAssembler<I> {
     fn assemble_sse(&self, frames: &[Vec<u8>]) -> Option<OtelModelValue> {
         let items: Vec<_> = frames.iter().cloned().map(StreamItem::Bytes).collect();
-        let output = AnthropicOutput(Mutex::new(None));
+        let output = AnthropicOutput((self.now)(), &self.ids, Mutex::new(None));
         assemble_anthropic_sse_stream(&items, &output, false).now_or_never()??;
-        output.0.into_inner().ok()?
+        output.2.into_inner().ok()?
     }
 
     fn assemble_chat(
@@ -265,7 +265,7 @@ impl StreamOutputAssembler for LangfuseStreamAssembler {
             costs: &NoCosts,
             counter: &counter,
             metadata: None,
-            now: Utc::now().timestamp(),
+            now: (self.now)(),
         };
         let hooks = silent_hooks().ok()?;
         let response = stream_chunk_builder(&request, &hooks)
@@ -279,9 +279,9 @@ impl StreamOutputAssembler for LangfuseStreamAssembler {
 }
 
 // ResponseRecord is a read-only projection, so keep the full chat output for the observation.
-struct AnthropicOutput(Mutex<Option<OtelModelValue>>);
+struct AnthropicOutput<'a>(i64, &'a dyn IdSource, Mutex<Option<OtelModelValue>>);
 
-impl SseAssembler for AnthropicOutput {
+impl SseAssembler for AnthropicOutput<'_> {
     async fn assemble(&self, sse_stream: &str, _model: &str) -> Option<ResponseRecord> {
         let events = parsed_sse_events(sse_stream);
         let counter = CollectedCounter::bundled()?;
@@ -289,12 +289,12 @@ impl SseAssembler for AnthropicOutput {
             costs: &NoCosts,
             counter: &counter,
             redactor: silent_hooks().ok()?.redactor,
-            ids: &UuidV4,
-            now: Utc::now().timestamp(),
+            ids: self.1,
+            now: self.0,
         };
         let chat = assemble_anthropic_chat(&events, &services).await?;
         let record = transcode(&chat).ok()?;
-        *self.0.lock().ok()? = Some(transcode(&chat).ok()?);
+        *self.2.lock().ok()? = Some(transcode(&chat).ok()?);
         Some(record)
     }
 }
