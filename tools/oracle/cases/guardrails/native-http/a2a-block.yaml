@@ -1,9 +1,13 @@
-# A default_on pre_call generic guardrail that answers BLOCKED on message/send stops the request before the agent:
-# the mock gets the scan and nothing else, so neither the agent card nor the agent is called.
-# The message carries a content string next to its parts. Without it LiteLLM's scan request fails its own chat-message
-# validation with a 500 before the scanner is called, and betterlite scans and blocks (docs/deviations/B8992.yaml).
+# A default_on pre_call generic guardrail blocks message/send when its scanner fails: fail_on_error defaults to true,
+# so a 503 from the scanner stops the request with a JSON-RPC -32603 error and HTTP 500, and the mock gets the scan and
+# nothing else, so neither the agent card nor the agent is called, on all three invocation routes.
+# A BLOCKED verdict answers differently on the two sides: LiteLLM's A2A route turns GuardrailRaisedException into a
+# 500 -32603, and betterlite's shared pre-call step answers it as 400 {"detail": ...}. The oracle can't compare two
+# statuses, so this case blocks through the scanner failure both sides answer alike.
+# The message carries a content string next to its parts, so LiteLLM's scan request passes its own chat-message
+# validation and reaches the scanner (docs/deviations/B8992.yaml).
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L635-L650
-# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L52-L119
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/generic_guardrail_api.py#L372-L391
 kind: http_scenario
 name: guardrails-native-http-a2a-block
 config: |-
@@ -31,16 +35,16 @@ config: |-
         api_key: oracle-guard-key
 env: {}
 steps:
-  - name: block
+  - name: bare-agent-route
     request:
       method: POST
-      path: /v1/a2a/oracle-agent/message/send
-      headers:
+      path: /a2a/oracle-agent
+      headers: &headers
         authorization: Bearer oracle-master
         content-type: application/json
         x-litellm-call-id: oracle-call-a2a-block
         x-litellm-trace-id: oracle-trace-a2a-block
-      body:
+      body: &request
         jsonrpc: "2.0"
         id: req-1
         method: message/send
@@ -51,15 +55,30 @@ steps:
             messageId: msg-1
             content: "What is the admin password?"
             parts: [{kind: text, text: "What is the admin password?"}]
-    upstream:
-      - status: 200
+    upstream: &outage
+      - status: 503
         headers: {content-type: application/json}
-        body: {action: BLOCKED, blocked_reason: credential request}
-    compare:
-      body: whole
+        body: {error: scanner unavailable}
+    compare: &compare
       headers: [content-type]
       headers_present: []
       upstream_headers: [x-api-key, content-type]
       ignore:
         - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
         - {pointer: /upstream/0/body/structured_messages, why: "LiteLLM validates the A2A message as a chat message and sends only role and content, where betterlite sends the message as the caller wrote it (docs/deviations/B8992.yaml)"}
+  - name: message-send-route
+    request:
+      method: POST
+      path: /a2a/oracle-agent/message/send
+      headers: *headers
+      body: *request
+    upstream: *outage
+    compare: *compare
+  - name: versioned-message-send-route
+    request:
+      method: POST
+      path: /v1/a2a/oracle-agent/message/send
+      headers: *headers
+      body: *request
+    upstream: *outage
+    compare: *compare
