@@ -74,7 +74,6 @@ use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedd
 use crate::state::ServerState;
 
 const BLOCKING_EMBEDDING: &str = "embedding";
-const ASYNC_EMBEDDING: &str = "aembedding";
 
 // The call types a generic or single call can name, in lookup order.
 pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
@@ -136,19 +135,12 @@ pub(crate) fn calls_over(
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
     executors.extend(responses_read_executors(state, seam)?);
-    let fallback = cache_executor(state, seam);
-    executors.push(blocking_embedding(&executors, fallback));
+    // Router.embedding, which the semantic tool filter's blocking encoder calls, runs the provider call the semantic cache runs
+    executors.push((
+        String::from(BLOCKING_EMBEDDING),
+        cache_executor(state, seam),
+    ));
     assemble(state, seam, assembled, executors, sdk_call)
-}
-
-// Router.embedding, which the semantic tool filter's blocking encoder calls, runs the provider call Router.aembedding runs, and the semantic cache's call until one is registered
-fn blocking_embedding(
-    executors: &CallExecutors,
-    fallback: Arc<dyn GenericCallExecutor>,
-) -> (String, Arc<dyn GenericCallExecutor>) {
-    let aembedding = executors.iter().find(|(name, _)| name == ASYNC_EMBEDDING);
-    let executor = aembedding.map_or(fallback, |(_, same)| Arc::clone(same));
-    (String::from(BLOCKING_EMBEDDING), executor)
 }
 
 fn assemble(
@@ -172,7 +164,7 @@ fn assemble(
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
-    let cache = vec![(String::from(ASYNC_EMBEDDING), Arc::clone(&embedding))];
+    let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
     let semantic = single_calls(&ports, cache)?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {

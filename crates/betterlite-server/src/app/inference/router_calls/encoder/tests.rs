@@ -18,8 +18,8 @@ use serde::Deserialize;
 use super::{EncoderCall, RouterEncoder, router_failure};
 use crate::app::inference::router_calls::tests::{installed, sdk_call};
 use crate::app::inference::router_calls::{
-    CallExecutors, RouterCalls, assemble, blocking_embedding, cache_executor, completion_parts,
-    proxy_seam, router_calls,
+    CallExecutors, RouterCalls, assemble, cache_executor, completion_parts, proxy_seam,
+    router_calls,
 };
 use crate::state::ServerState;
 
@@ -211,27 +211,4 @@ fn encoder_failure_without_a_status_is_other(#[case] error: GenericError, #[case
         panic!("a failure without a status became an HTTP error");
     };
     assert_eq!(message, text);
-}
-
-#[tokio::test]
-async fn blocking_embedding_runs_the_registered_aembedding_call() {
-    let state = installed(&config(SocketAddr::from(([127, 0, 0, 1], 1))));
-    let seam = proxy_seam(&state).unwrap();
-    let aembedding = cache_executor(&state, &seam);
-    let executors: CallExecutors = vec![(String::from("aembedding"), Arc::clone(&aembedding))];
-    let (name, executor) = blocking_embedding(&executors, cache_executor(&state, &seam));
-    assert_eq!(name, "embedding");
-    assert!(Arc::ptr_eq(&executor, &aembedding));
-}
-
-#[tokio::test]
-async fn blocking_embedding_falls_back_to_the_cache_call() {
-    let state = installed(&config(SocketAddr::from(([127, 0, 0, 1], 1))));
-    let seam = proxy_seam(&state).unwrap();
-    let other = cache_executor(&state, &seam);
-    let fallback = cache_executor(&state, &seam);
-    let executors: CallExecutors = vec![(String::from("atext_completion"), other)];
-    let (name, executor) = blocking_embedding(&executors, Arc::clone(&fallback));
-    assert_eq!(name, "embedding");
-    assert!(Arc::ptr_eq(&executor, &fallback));
 }
