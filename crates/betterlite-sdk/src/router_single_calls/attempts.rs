@@ -289,6 +289,7 @@ impl AsyncAttempt for AsyncExecutorAttempt {
             RetryFailure {
                 error: Box::new(router_from_generic(error)),
                 retry_skip_deployment_id,
+                pre_routing_selection: None,
             }
         })
     }

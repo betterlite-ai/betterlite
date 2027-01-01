@@ -13,8 +13,8 @@ use super::support::{
     optional_text_removed, provider_name, release_slot, text_field,
 };
 use super::types::{
-    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RouterError,
-    RouterService, Selection, StreamTakeover,
+    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RetryFailure,
+    RouterError, RouterService, Selection, StreamTakeover,
 };
 use super::{CountKind, INCLUDE_FALLBACK_ERRORS, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
@@ -35,9 +35,27 @@ impl AsyncAttempt for RouterAsyncAttempt {
     }
 
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        self.router
-            .acompletion_attempt(request, &self.compaction, &self.scope)
+        self.call_for_retry(request)
             .await
+            .map_err(|failure| *failure.error)
+    }
+
+    // Router._acompletion, whose failure hands the walk the pick the attempt's pre-routing hook stamped
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        let router = &self.router;
+        let mut context = begin_attempt(router, &self.compaction, &self.scope, request).await?;
+        let outcome = complete_attempt(router, &self.compaction, &mut context).await;
+        outcome.map_err(|error| {
+            let deployed = text_field(&context.deployment.litellm_params, "model").ok();
+            let model_name = context.model_name.as_ref().and(deployed);
+            let deployment = Some(&context.deployment);
+            let failed = attempt_error(router, error, deployment, model_name, &context.request);
+            RetryFailure {
+                error: Box::new(failed),
+                retry_skip_deployment_id: None,
+                pre_routing_selection: router.parts.stamps.pre_routing_selection(&context.request),
+            }
+        })
     }
 }
 

@@ -137,6 +137,8 @@ pub struct RetryFailure {
     #[source]
     pub error: Box<RouterError>,
     pub retry_skip_deployment_id: Option<String>,
+    // the pre-routing pick the attempt stamped into its metadata, a dict Python's attempt shares with the fallback walk
+    pub pre_routing_selection: Option<String>,
 }
 
 impl From<RouterError> for RetryFailure {
@@ -144,6 +146,7 @@ impl From<RouterError> for RetryFailure {
         Self {
             error: Box::new(error),
             retry_skip_deployment_id: None,
+            pre_routing_selection: None,
         }
     }
 }

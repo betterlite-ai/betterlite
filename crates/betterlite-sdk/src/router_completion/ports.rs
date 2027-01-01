@@ -42,6 +42,11 @@ pub trait Routing: Send + Sync {
 // B017's _set_deployment_num_retries_on_exception and _set_failed_deployment_id_on_exception.
 pub trait ErrorStamps: Send + Sync {
     fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap);
+
+    // get_pre_routing_selection over the attempt's request, which the fallback walk's lookup reads after a failure
+    fn pre_routing_selection(&self, _request: &RequestMap) -> Option<String> {
+        None
+    }
 }
 
 // The router's effective settings before default_litellm_params, in seconds.

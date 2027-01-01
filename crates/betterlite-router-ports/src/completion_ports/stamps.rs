@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::fallback_attempts::metadata::request_metadata;
+use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::ErrorStamps;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
@@ -55,5 +57,9 @@ impl ErrorStamps for StampsAdapter {
         if error.failed_deployment_id.is_none() {
             error.failed_deployment_id = Self::failed_id(deployment, request).map(str::to_owned);
         }
+    }
+
+    fn pre_routing_selection(&self, request: &RequestMap) -> Option<String> {
+        get_pre_routing_selection(&request_metadata(request)).map(str::to_owned)
     }
 }

@@ -584,6 +584,7 @@ impl AsyncAttempt for RetryOnly {
         Err(RetryFailure {
             error: Box::new(RouterError::from(ErrorClass::Api(Box::new(details)))),
             retry_skip_deployment_id: Some(PRIMARY.to_owned()),
+            pre_routing_selection: None,
         })
     }
 }

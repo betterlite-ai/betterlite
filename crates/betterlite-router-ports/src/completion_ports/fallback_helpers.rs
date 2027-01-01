@@ -83,11 +83,17 @@ pub(super) struct Source {
     pub(super) kind: AttemptKind,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) stash: Mutex<Option<Answer>>,
-    // Only the last retry can supply facts when the successor selects this hop.
-    pub(super) pending: Arc<Mutex<Option<RouterError>>>,
+    pub(super) pending: Arc<Mutex<Pending>>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) chains: Arc<ParsedChains>,
+}
+
+// Only the last retry can supply facts when the successor selects this hop; the last pick any attempt stamped is the hop's selection.
+#[derive(Default)]
+pub(super) struct Pending {
+    pub(super) error: Option<RouterError>,
+    pub(super) selection: Option<String>,
 }
 
 pub(super) struct Dispatch<'hop, Shared> {
@@ -153,14 +159,18 @@ where
 {
     fn retry_failure(&self, failure: RetryFailure) -> AttemptFailure {
         let error = *failure.error;
-        if self.retain_facts {
-            let mut pending = self
-                .source
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *pending = Some(error.clone());
+        let mut pending = self
+            .source
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(selected) = failure.pre_routing_selection {
+            pending.selection = Some(selected);
         }
+        if self.retain_facts {
+            pending.error = Some(error.clone());
+        }
+        drop(pending);
         // The retry engine has one ID slot, so pending preserves the provider stamp.
         let mut provider = provider_failure(error);
         if let Some(skip) = failure.retry_skip_deployment_id {
