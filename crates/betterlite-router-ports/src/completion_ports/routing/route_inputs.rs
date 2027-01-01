@@ -53,8 +53,10 @@ pub(super) struct RouteInputs<'route> {
 }
 impl RouteInputs<'_> {
     pub(super) fn tag_group(&self) -> Option<Cell<String>> {
-        let async_route = self.shape.kind != RouteKind::Blocking;
-        async_route.then(|| Cell::new(self.model.to_owned()))
+        match self.shape.kind {
+            RouteKind::Blocking => None,
+            RouteKind::Selection | RouteKind::HealthProbe => Some(Cell::new(self.model.to_owned())),
+        }
     }
     pub(super) fn request(&self) -> RouteRequest<'_> {
         RouteRequest {

@@ -3,13 +3,14 @@ use betterlite_router::model_group_usage::access_filter::{
     AccessFilterRequest, KeyGrants, filter_by_access_groups,
 };
 use chrono::{DateTime, Utc};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::router_weights::{Group, Weights};
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_catalog::types::CandidateView;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::targets::target_model_group;
@@ -38,7 +39,7 @@ const ROUTER_WEIGHTS: &str = "_router_weights";
 
 pub(super) struct RoutingView<'router> {
     pub(super) grants: Option<&'router KeyGrants>,
-    pub(super) access_model: RefCell<String>,
+    pub(super) access_model: Cell<String>,
     pub(super) now: DateTime<Utc>,
     pub(super) tag_group: Option<Cell<String>>,
     pub(super) indexes: &'router RouterIndexes,
@@ -68,7 +69,7 @@ impl CandidateView for RoutingView<'_> {
         deployments: Vec<DeploymentSpec>,
         team_id: Option<&str>,
     ) -> Vec<DeploymentSpec> {
-        model.clone_into(&mut self.access_model.borrow_mut());
+        self.access_model.set(model.to_owned());
         let Some(key) = self.grants else {
             return deployments;
         };
@@ -90,9 +91,19 @@ impl CandidateView for RoutingView<'_> {
         deployments: Vec<DeploymentSpec>,
         team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        let group = self.access_model.borrow();
+        let group = self.access_model.take();
+        // Direct ID resolution skips the group filter and names the backend in its refusal.
+        let name = match deployments.as_slice() {
+            [row]
+                if row.id() == Some(group.as_str())
+                    && !self.snapshot.model_names.contains(group.as_str()) =>
+            {
+                litellm_model(row)
+            }
+            _ => group.as_str(),
+        };
         reserved_deployments(
-            &group,
+            name,
             &deployments,
             team_id,
             self.now,

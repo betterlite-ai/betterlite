@@ -42,7 +42,7 @@ use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, 
 use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 pub(crate) mod eligibility;
@@ -121,7 +121,7 @@ impl RoutingAdapter {
         let view = RoutingView {
             grants: inputs.grants.as_ref(),
             now: (self.config.clock)(),
-            access_model: RefCell::new(inputs.model.to_owned()),
+            access_model: Cell::new(inputs.model.to_owned()),
             tag_group: inputs.tag_group(),
             router,
             snapshot: &inputs.snapshot,

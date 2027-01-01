@@ -69,9 +69,8 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
         }
         RoutingError::Catalog(CatalogLookupError::Reserved { .. }) => bad_request(message, ""),
         RoutingError::Eligibility(EligibilityError::Blocked { model }) => {
-            RouterError::from(ErrorClass::ServiceUnavailable(Box::new(context(
-                message, Some(&model), Some(""),
-            ))))
+            let paused = context(message, Some(&model), Some(""));
+            RouterError::from(ErrorClass::ServiceUnavailable(Box::new(paused)))
         }
         RoutingError::Catalog(CatalogLookupError::UnindexedCandidate { .. })
         | RoutingError::Eligibility(

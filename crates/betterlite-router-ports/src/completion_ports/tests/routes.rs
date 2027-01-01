@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -57,7 +58,7 @@ fn provider_and_retry_candidates() {
     let snapshot = router.catalog_snapshot();
     let view = RoutingView {
         grants: None,
-        access_model: Default::default(),
+        access_model: Cell::default(),
         now: (plain_config().clock)(),
         tag_group: None,
         indexes: &router.indexes_snapshot(),
