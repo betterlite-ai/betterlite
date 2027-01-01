@@ -56,15 +56,15 @@ struct Session {
     stream: TcpStream,
 }
 
-async fn open(tasks: &mut JoinSet<()>, params: &str, retries: u32) -> Session {
-    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = upstream.local_addr().unwrap();
+fn session_state(address: SocketAddr, params: &str, retries: Option<u32>) -> Arc<ServerState> {
     let primary = params.replace("PROVIDER", &address.to_string());
+    let setting = retries.map_or_else(String::new, |count| format!("num_retries: {count}, "));
     let source = format!(
         "general_settings: {{master_key: sk-fixed}}
-router_settings: {{num_retries: {retries}, fallbacks: [{{primary: [backup]}}]}}
+router_settings: {{{setting}fallbacks: [{{primary: [backup]}}]}}
 model_list:
   - model_name: primary
+    model_info: {{id: primary-id}}
     litellm_params: {{{primary}}}
   - model_name: backup
     model_info: {{id: backup-id}}
@@ -86,6 +86,13 @@ model_list:
     .unwrap();
     let state = state_in(&config, lookup);
     assert!(install_router(&state, false));
+    state
+}
+
+async fn open(tasks: &mut JoinSet<()>, params: &str, retries: Option<u32>) -> Session {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = upstream.local_addr().unwrap();
+    let state = session_state(address, params, retries);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let mut client = connect("/v1/responses?model=primary", app, tasks, "beta").await;
     client.send(Message::text(FIRST)).await.unwrap();
@@ -108,7 +115,7 @@ async fn walk_fallback_after_raise(#[case] params: &str) {
     let mut tasks = JoinSet::new();
     let Session {
         mut client, stream, ..
-    } = open(&mut tasks, params, 0).await;
+    } = open(&mut tasks, params, Some(0)).await;
     let mut captured = None;
     let mut backend = accept_hdr_async(stream, CaptureRequest(&mut captured))
         .await
@@ -144,16 +151,18 @@ async fn walk_fallback_after_raise(#[case] params: &str) {
 }
 
 #[rstest]
-#[case::router_retries(2, 0, 1)]
-#[case::deployment_retries(0, 1, 2)]
+#[case::router_retries(Some(2), Some(0), 1)]
+#[case::deployment_retries(Some(0), Some(1), 2)]
+#[case::default_retries(None, None, 3)]
 #[tokio::test]
 async fn walk_deployment_retries(
-    #[case] router_count: u32,
-    #[case] deployment: u32,
+    #[case] router_count: Option<u32>,
+    #[case] deployment: Option<u32>,
     #[case] expected: u64,
 ) {
     let mut tasks = JoinSet::new();
-    let params = format!("model: azure/gpt-4o, api_key: sk-first, num_retries: {deployment}");
+    let setting = deployment.map_or_else(String::new, |count| format!(", num_retries: {count}"));
+    let params = format!("model: azure/gpt-4o, api_key: sk-first{setting}");
     let Session {
         state,
         stream,
@@ -169,6 +178,15 @@ async fn walk_deployment_retries(
         assert_eq!(counts.get("primary").unwrap().fail, expected);
         assert_eq!(counts.get("openai/gpt-4o").unwrap().total, 1);
     }
+    let runtime = state.token_limits.as_ref().unwrap();
+    let ids = ["primary-id".to_owned()];
+    assert!(
+        runtime
+            .cooldowns
+            .local_cooling_ids(&ids)
+            .unwrap()
+            .is_empty()
+    );
     client.close(None).await.unwrap();
     tasks.shutdown().await;
 }
@@ -183,7 +201,7 @@ async fn walk_refusal_not_retried() {
         client,
         upstream,
         mut stream,
-    } = open(&mut tasks, OPENAI, 2).await;
+    } = open(&mut tasks, OPENAI, Some(2)).await;
     stream
         .write_all(b"HTTP/1.1 429 Error\r\nContent-Length: 0\r\n\r\n")
         .await
@@ -202,7 +220,7 @@ async fn walk_dial_failure() {
         mut client,
         upstream,
         stream,
-    } = open(&mut tasks, OPENAI, 2).await;
+    } = open(&mut tasks, OPENAI, Some(2)).await;
     drop(stream);
     let Message::Close(Some(close)) = receive(&mut client).await else {
         panic!("expected close without an error frame")
@@ -223,7 +241,7 @@ async fn walk_azure_handshake(#[case] auth: &str, #[case] bearer: &str, #[case] 
     let params = format!("model: azure/gpt-4o, api_base: http://PROVIDER, {auth}");
     let Session {
         stream, mut client, ..
-    } = open(&mut tasks, &params, 0).await;
+    } = open(&mut tasks, &params, Some(0)).await;
     let mut captured = None;
     let mut backend = accept_hdr_async(stream, CaptureRequest(&mut captured))
         .await
@@ -248,7 +266,7 @@ async fn walk_backend_message_limit() {
     let mut tasks = JoinSet::new();
     let Session {
         stream, mut client, ..
-    } = open(&mut tasks, OPENAI, 0).await;
+    } = open(&mut tasks, OPENAI, Some(0)).await;
     let mut backend = accept_async(stream).await.unwrap();
     let _first = receive(&mut backend).await;
     let exact = Message::text("a".repeat(1024));
@@ -348,7 +366,7 @@ async fn walk_native_logging(#[case] fail: bool, #[case] event: &str) {
         stream,
         mut client,
         ..
-    } = open(&mut tasks, OPENAI, 0).await;
+    } = open(&mut tasks, OPENAI, Some(0)).await;
     let calls = state.shared.router_calls.get().unwrap();
     let attempt = {
         let sessions = calls.websockets.responses.files.lock().unwrap();
