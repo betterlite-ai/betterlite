@@ -22,6 +22,14 @@ const TRANSCRIPTION: &str = "/v1/audio/transcriptions";
 const SPEECH: &str = "/v1/audio/speech";
 const AUTH: Option<&str> = Some("Bearer sk-test");
 const JSON: [(&str, &str); 1] = [("content-type", "application/json")];
+const XAI_READS: &[&str] = &["XAI_API_KEY", "XAI_API_KEY"];
+// per request the attempt reads the key once and the transport reads only the organization, as LiteLLM's openai branch does
+const OPENAI_READS: &[&str] = &[
+    "OPENAI_API_KEY",
+    "OPENAI_ORGANIZATION",
+    "OPENAI_API_KEY",
+    "OPENAI_ORGANIZATION",
+];
 
 // whisper and tts groups of one keyless row each over a startup environment, with the reader as the Vault manager in Shared.secrets' cell
 fn served(
@@ -68,27 +76,42 @@ fn bearer(sent: &Captured) -> Option<&str> {
 }
 
 #[rstest]
-#[case::xai("xai/grok-stt", "XAI_API_KEY", TRANSCRIPTION, "POST /v1/stt ")]
+#[case::xai(
+    "xai/grok-stt",
+    "XAI_API_KEY",
+    TRANSCRIPTION,
+    "POST /v1/stt ",
+    XAI_READS
+)]
 #[case::openai(
     "openai/whisper-1",
     "OPENAI_API_KEY",
     TRANSCRIPTION,
-    "POST /v1/audio/transcriptions "
+    "POST /v1/audio/transcriptions ",
+    OPENAI_READS
 )]
-#[case::openai_speech("openai/tts-1", "OPENAI_API_KEY", SPEECH, "POST /v1/audio/speech ")]
+#[case::openai_speech(
+    "openai/tts-1",
+    "OPENAI_API_KEY",
+    SPEECH,
+    "POST /v1/audio/speech ",
+    OPENAI_READS
+)]
 #[tokio::test]
 async fn live_attempt_manager_key_beats_the_startup_copy_and_rotates(
     #[case] model: &str,
     #[case] name: &str,
     #[case] uri: &str,
     #[case] line: &str,
+    #[case] reads: &[&str],
 ) {
     let answer = reply("200 OK", &JSON, r#"{"text":"hello"}"#);
     let mock = serve_each(vec![answer; 2]).unwrap();
     let base = format!("http://{}", mock.address);
     let reader = Arc::new(RecordingReader::default());
     *reader.answers.lock().unwrap() = BTreeMap::from([(name.to_owned(), "managed".to_owned())]);
-    let (_, routes) = served(model, &base, (name, "startup"), &[name], &reader);
+    let hosted = [name, "OPENAI_ORGANIZATION"];
+    let (_, routes) = served(model, &base, (name, "startup"), &hosted, &reader);
     send(&routes, uri).await;
     *reader.answers.lock().unwrap() = BTreeMap::from([(name.to_owned(), "rotated".to_owned())]);
     send(&routes, uri).await;
@@ -97,8 +120,7 @@ async fn live_attempt_manager_key_beats_the_startup_copy_and_rotates(
     assert!(sent[0].line.starts_with(line), "{}", sent[0].line);
     assert_eq!(bearer(&sent[0]), Some("Bearer managed"));
     assert_eq!(bearer(&sent[1]), Some("Bearer rotated"));
-    // the attempt reads the key once per request, and the transport sends that key without asking again
-    assert_eq!(*reader.reads.lock().unwrap(), [name, name]);
+    assert_eq!(*reader.reads.lock().unwrap(), reads);
 }
 
 #[tokio::test]

@@ -116,12 +116,12 @@ pub(super) async fn fill_live(
     request: &OperationRequest,
     deployment: &mut Deployment,
 ) -> Result<(), OperationError> {
-    let arm = deployment
+    let served = deployment
         .model
         .split_once('/')
         .and_then(|(slug, _)| Arm::of(slug));
     let regional = deployment.regional.as_deref();
-    let (Some(arm), Some(purpose), Some(runtime)) = (arm, Purpose::of(request), regional) else {
+    let (Some(arm), Some(purpose), Some(runtime)) = (served, Purpose::of(request), regional) else {
         return Ok(());
     };
     let resolved = resolve_live(deployment, arm, purpose, &runtime.secrets).await?;

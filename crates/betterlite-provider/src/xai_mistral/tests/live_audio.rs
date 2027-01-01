@@ -32,21 +32,28 @@ fn pairs(list: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+const GROK: &str = "model_list:\n  - model_name: voice\n    litellm_params: {model: xai/grok-stt}";
+
+// the first row of a config loaded over the startup pairs, with its key left unset
+fn loaded(yaml: &str, startup: &[(&str, &str)]) -> (Config, ChatDeployment) {
+    let config = ConfigLoader {
+        lookup: pairs(startup),
+    }
+    .load(yaml)
+    .unwrap();
+    let entry = config.model_list.first().unwrap();
+    let mut deployment = ChatDeployment::resolve(entry, &OpenAiDefaults::default()).unwrap();
+    deployment.api_key = None;
+    (config, deployment)
+}
+
 // a row the config loaded over the startup copies, aimed at the listener, with the reader behind the live lookup
 fn row(model: &str, server: &Serving, litellm: &str) -> (Config, ChatDeployment) {
     let yaml = format!(
         "model_list:\n  - model_name: voice\n    litellm_params: {{model: {model}, api_base: 'http://{}/v1'}}\n{litellm}",
         server.address
     );
-    let config = ConfigLoader {
-        lookup: pairs(STARTUP),
-    }
-    .load(&yaml)
-    .unwrap();
-    let entry = config.model_list.first().unwrap();
-    let mut deployment = ChatDeployment::resolve(entry, &OpenAiDefaults::default()).unwrap();
-    deployment.api_key = None;
-    (config, deployment)
+    loaded(&yaml, STARTUP)
 }
 
 fn live(reader: &Arc<RecordingReader>, hosted: &[&str], map: &[(&str, &str)]) -> LiveSecrets {
@@ -59,20 +66,6 @@ fn transport() -> (ProxiedClient, Redactor) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     (client, Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap())
-}
-
-// a grok row with no key and no base, loaded over an empty startup environment
-fn keyless_grok() -> (Config, ChatDeployment) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("model_list:\n  - model_name: voice\n    litellm_params: {model: xai/grok-stt}")
-    .unwrap();
-    let entry = config.model_list.first().unwrap();
-    let mut deployment = ChatDeployment::resolve(entry, &OpenAiDefaults::default()).unwrap();
-    deployment.api_base.clear();
-    deployment.api_key = None;
-    (config, deployment)
 }
 
 // one speech or transcription call through a freshly bound Audio
@@ -166,7 +159,8 @@ async fn live_audio_grok_empty_base_reads_the_live_map_base() {
 #[tokio::test]
 async fn live_audio_grok_missing_key_fails_before_the_base() {
     let (client, redactor) = transport();
-    let (config, deployment) = keyless_grok();
+    let (config, mut deployment) = loaded(GROK, &[]);
+    deployment.api_base.clear();
     let reader = manager(&[]);
     let secrets = live(&reader, &["XAI_API_KEY", "XAI_API_BASE"], &[]);
     let audio = Audio::bind(&client, &redactor, &config, &deployment, &secrets);
@@ -230,7 +224,7 @@ async fn live_audio_voxtral_reads_the_key_only_without_one(
 #[test]
 fn live_audio_secret_failure_is_a_500_naming_the_variable() {
     let (client, redactor) = transport();
-    let (config, deployment) = keyless_grok();
+    let (config, deployment) = loaded(GROK, &[]);
     let secrets = live(&manager(&[]), &[], &[]);
     let audio = Audio::bind(&client, &redactor, &config, &deployment, &secrets);
     let error = AudioError::Secret {

@@ -533,25 +533,24 @@ async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
     *reader.answers.lock().unwrap() = strings(&[("XAI_API_KEY", "second")]);
     let (second, _) = pick(&state, request, AttemptCall::Audio).await;
     assert_eq!(second.api_key.unwrap().expose_secret(), "second");
-    let reads = reader.reads.lock().unwrap().clone();
-    assert!(
-        reads.len() >= 2 && reads.iter().all(|name| name == "XAI_API_KEY"),
-        "{reads:?}"
+    assert_eq!(
+        *reader.reads.lock().unwrap(),
+        ["XAI_API_KEY", "XAI_API_KEY"]
     );
 }
 
-// the call's organization stays out of the audio deployment, and no chat bridge rewrites the call
+// neither the call's organization nor OPENAI_ORGANIZATION reaches the audio deployment, and no chat bridge rewrites the call
 #[tokio::test]
 async fn default_key_audio_openai_row_takes_the_manager_key() {
     let state = server(
         "model: openai/whisper-1, api_base: 'http://127.0.0.1:1/v1'",
         &[],
     );
-    let reader = install(
-        &state,
-        Some(&["OPENAI_API_KEY"]),
-        &[("OPENAI_API_KEY", "managed")],
-    );
+    let answers = [
+        ("OPENAI_API_KEY", "managed"),
+        ("OPENAI_ORGANIZATION", "org"),
+    ];
+    let reader = install(&state, Some(&answers.map(|(name, _)| name)), &answers);
     let request = attempt("openai/whisper-1", r#""organization":"team","#);
     let (picked, arguments) = pick(&state, request, AttemptCall::Audio).await;
     assert_eq!(picked.api_key.unwrap().expose_secret(), "managed");
