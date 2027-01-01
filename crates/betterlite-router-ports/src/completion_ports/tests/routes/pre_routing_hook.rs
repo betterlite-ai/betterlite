@@ -12,6 +12,7 @@ use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -173,6 +174,44 @@ async fn the_sync_pick_never_runs_the_hook() {
     let deployment = routing.select_sync(&selection).await.unwrap();
     assert_eq!(deployment.model_info.get("id"), Some(&text("dep-marker")));
     assert!(lock(&hook.models).is_empty());
+}
+
+// A missing group fails in the catalog. Only a native async selector runs the hook before that lookup.
+#[rstest]
+#[case::usage(RoutingStrategy::UsageBasedRouting, false)]
+#[case::budget(RoutingStrategy::ProviderBudgetRouting, false)]
+#[case::lar1(RoutingStrategy::Lar1, false)]
+#[case::shuffle(RoutingStrategy::SimpleShuffle, true)]
+#[case::usage_v2(RoutingStrategy::UsageBasedRoutingV2, true)]
+#[case::cost(RoutingStrategy::CostBasedRouting, true)]
+#[case::latency(RoutingStrategy::LatencyBasedRouting, true)]
+#[case::least_busy(RoutingStrategy::LeastBusy, true)]
+#[tokio::test]
+async fn only_async_selectors_run_the_hook_before_lookup(
+    #[case] strategy: RoutingStrategy,
+    #[case] runs_hook: bool,
+) {
+    let hook = tier_hook(None, None);
+    let mut routing = routed(tiers(), Hooked(Arc::clone(&hook)));
+    Arc::get_mut(&mut routing.config).unwrap().strategy = strategy;
+    let request = chat_request("missing");
+    let handle = Arms::default();
+    let selection = Selection(
+        "missing",
+        &request["messages"],
+        None,
+        &request,
+        None,
+        Some(&handle),
+    );
+    routing.select(&selection).await.unwrap_err();
+    if runs_hook {
+        assert_eq!(*lock(&hook.models), [(String::from("missing"), true)]);
+        assert!(lock(&handle.0).is_empty());
+    } else {
+        assert!(lock(&hook.models).is_empty());
+        assert_eq!(*lock(&handle.0), ["missing"]);
+    }
 }
 
 // the hook arms the call by its own pick, the arming table only arms a router with no hook, and either way once
