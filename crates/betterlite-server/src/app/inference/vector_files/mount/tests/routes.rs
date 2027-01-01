@@ -281,8 +281,7 @@ async fn a_post_ending_in_search_is_a_search_of_the_path_valued_store(
     assert!(sent.body.contains("hello"), "{}", sent.body);
 }
 
-// the production admission stage refuses these two methods on a path ending in search
-// (auth/route_match.rs), so this reaches the mount without it
+// route_match::stage refuses these methods on a path ending in search, so this skips admission
 #[rstest]
 #[case::retrieve("GET")]
 #[case::delete("DELETE")]
