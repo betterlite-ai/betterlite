@@ -7,15 +7,19 @@ use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::cooldown_policy::failed_call::requested_model_group;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use serde_json::Number;
 
 use super::{
     ANSWER_JSON, environment, hidden_model_id, json_request, object_fields, response_body,
     response_hidden, router_completion, state_from,
 };
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::routing::strategy_registration::start;
 use crate::state::ServerState;
 
@@ -98,6 +102,16 @@ async fn tiered(upstream: &str, settings: &str) -> Arc<ServerState> {
     state
 }
 
+// the last attempt's metadata on the call's logging object, with the model group x-litellm-model-group reads from it
+fn logged(handle: &LoggingHandle) -> (Option<String>, JsonObject) {
+    let state = handle.state.lock().unwrap();
+    let group = requested_model_group(&state.litellm_params);
+    (
+        group,
+        object_fields(&state.litellm_params["metadata"]).clone(),
+    )
+}
+
 fn answers(replies: &[(&str, &str)]) -> Vec<Vec<u8>> {
     replies
         .iter()
@@ -113,12 +127,25 @@ async fn pre_routing_sends_the_call_to_the_tier_with_its_pinned_params() {
     let request = json_request(
         r#"{"model":"smart","messages":[{"role":"user","content":"hello"}],"max_tokens":500,"metadata":{}}"#,
     );
-    let body = response_body(completion.acompletion(request, None, None).await.unwrap());
-    // the selected tier's deployment and litellm model are the two model headers the route sends
+    let handle = logging(0.0_f64);
+    let answer = completion.acompletion(request, Some(&handle), None).await;
+    let body = response_body(answer.unwrap());
+    // x-litellm-model-id and x-litellm-model-name carry the tier, x-litellm-model-group the marker the caller asked for
     assert_eq!(hidden_model_id(&body), Some("fast-id"));
     assert_eq!(
         response_hidden(&body).get("litellm_model_name"),
         Some(&Json::Text(String::from("openai/gpt-4o-mini")))
+    );
+    let (group, metadata) = logged(&handle);
+    assert_eq!(group.as_deref(), Some("smart"));
+    assert_eq!(
+        metadata.get("pre_routing_selected_model"),
+        Some(&Json::Text(String::from("fast")))
+    );
+    let decision = object_fields(&metadata["routing_decision"]);
+    assert_eq!(
+        decision.get("router_type"),
+        Some(&Json::Text(String::from("complexity")))
     );
     let calls = upstream.finish().unwrap();
     let [call] = calls.as_slice() else {
@@ -142,10 +169,17 @@ async fn pre_routing_without_an_answer_keeps_the_group_and_restores_the_callers_
     let state = tiered(&upstream.address.to_string(), "").await;
     let completion = router_completion(&state).unwrap().completion;
     let request = json_request(
-        r#"{"model":"strong","messages":[{"role":"user","content":"hi"}],"max_tokens":64,"metadata":{"_client_output_ceiling":{"max_tokens":500}}}"#,
+        r#"{"model":"strong","messages":[{"role":"user","content":"hi"}],"max_tokens":64,"metadata":{"_client_output_ceiling":{"max_tokens":500},"routing_decision":{"router_type":"complexity"}}}"#,
     );
-    let body = response_body(completion.acompletion(request, None, None).await.unwrap());
+    let handle = logging(0.0_f64);
+    let answer = completion.acompletion(request, Some(&handle), None).await;
+    let body = response_body(answer.unwrap());
     assert_eq!(hidden_model_id(&body), Some("strong-id"));
+    // the hook's unrouted answer clears a decision no strategy made for this call
+    let (group, metadata) = logged(&handle);
+    assert_eq!(group.as_deref(), Some("strong"));
+    assert_eq!(metadata.get("routing_decision"), None);
+    assert_eq!(metadata.get("pre_routing_selected_model"), None);
     let calls = upstream.finish().unwrap();
     let [call] = calls.as_slice() else {
         panic!("the plain group should be called once");
@@ -184,10 +218,19 @@ async fn pre_routing_arms_once() {
     let request = json_request(&format!(
         r#"{{"model":"smart","metadata":{{}},"messages":[{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"latest question"}}]}}"#
     ));
-    let body = response_body(completion.acompletion(request, None, None).await.unwrap());
+    let handle = logging(0.0_f64);
+    let answer = completion.acompletion(request, Some(&handle), None).await;
+    let body = response_body(answer.unwrap());
     assert_eq!(
         object_fields(&body).get("id"),
         Some(&Json::Text(String::from("answer")))
+    );
+    // the retry's own selection writes one decision in place of the first attempt's
+    let (_, metadata) = logged(&handle);
+    let decision = object_fields(&metadata["routing_decision"]);
+    assert_eq!(
+        decision.get("router_type"),
+        Some(&Json::Text(String::from("complexity")))
     );
     let calls = upstream.finish().unwrap();
     let [compactor, first, retry] = calls.as_slice() else {
