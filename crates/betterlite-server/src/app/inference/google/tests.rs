@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
@@ -200,22 +201,10 @@ async fn the_agent_list_with_the_master_key_reaches_the_handler() {
     assert!(sent.line.starts_with("GET /v1beta/agents"), "{}", sent.line);
 }
 
-// the oracle's SSE parser drops [DONE] and the frame breaks, so the raw body shows the native framing: the frames as sent, then only a block's one error event
-#[rstest]
-#[case::rewrite_ignored(REWRITE, false)]
-#[case::late_block(BLOCK, true)]
-#[tokio::test]
-async fn a_guardrailed_stream_keeps_the_native_frames(
-    #[case] verdict: &str,
-    #[case] blocked: bool,
-) {
-    let stream_type = [("content-type", "text/event-stream")];
-    let gemini = serve(reply("200 OK", &stream_type, FRAMES), Duration::ZERO).unwrap();
-    let json_type = [("content-type", "application/json")];
-    let scanner = serve(reply("200 OK", &json_type, verdict), Duration::ZERO).unwrap();
+// one post_call generic_guardrail_api scan of the whole stream, with the guardrails, callbacks and router started the way the server's startup starts them
+async fn guarded_gemini(gemini: SocketAddr, scanner: SocketAddr) -> Arc<ServerState> {
     let yaml = format!(
-        "{CONFIG}      api_base: http://{}\nrouter_settings:\n  num_retries: 0\nguardrails:\n  - guardrail_name: native-scan\n    litellm_params:\n      guardrail: generic_guardrail_api\n      mode: post_call\n      default_on: true\n      api_base: http://{}\n      streaming_end_of_stream_only: true\n",
-        gemini.address, scanner.address
+        "{CONFIG}      api_base: http://{gemini}\nrouter_settings:\n  num_retries: 0\nguardrails:\n  - guardrail_name: native-scan\n    litellm_params:\n      guardrail: generic_guardrail_api\n      mode: post_call\n      default_on: true\n      api_base: http://{scanner}\n      streaming_end_of_stream_only: true\n"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -229,7 +218,45 @@ async fn a_guardrailed_stream_keeps_the_native_frames(
         .unwrap();
     start(&state).await.unwrap();
     assert!(install_router(&state, false));
-    let request = Request::post("/v1beta/models/gemini-2.0-flash:streamGenerateContent")
+    state
+}
+
+// the oracle's SSE parser drops [DONE] and the frame breaks, so the raw body shows the native framing: the frames as sent, then only a block's one error event
+fn assert_native_frames(text: &str, blocked: bool) {
+    assert!(!text.contains("[DONE]"), "{text}");
+    let tail = text.strip_prefix(FRAMES).unwrap();
+    if !blocked {
+        assert!(tail.is_empty(), "{tail}");
+        return;
+    }
+    let event = tail
+        .strip_prefix("data: ")
+        .unwrap()
+        .strip_suffix("\n\n")
+        .unwrap();
+    assert!(!event.contains("\n\n"), "{tail}");
+    let frame: ErrorFrame = serde_json::from_str(event).unwrap();
+    let message = frame.error.message;
+    assert!(message.contains("credential in output"), "{message}");
+}
+
+#[rstest]
+#[case::v1beta_rewrite_ignored("/v1beta/models", REWRITE, false)]
+#[case::v1beta_late_block("/v1beta/models", BLOCK, true)]
+#[case::unversioned_rewrite_ignored("/models", REWRITE, false)]
+#[case::unversioned_late_block("/models", BLOCK, true)]
+#[tokio::test]
+async fn a_guardrailed_stream_keeps_the_native_frames(
+    #[case] prefix: &str,
+    #[case] verdict: &str,
+    #[case] blocked: bool,
+) {
+    let stream_type = [("content-type", "text/event-stream")];
+    let gemini = serve(reply("200 OK", &stream_type, FRAMES), Duration::ZERO).unwrap();
+    let json_type = [("content-type", "application/json")];
+    let scanner = serve(reply("200 OK", &json_type, verdict), Duration::ZERO).unwrap();
+    let state = guarded_gemini(gemini.address, scanner.address).await;
+    let request = Request::post(format!("{prefix}/gemini-2.0-flash:streamGenerateContent"))
         .header(AUTHORIZATION, "Bearer sk-master")
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(
@@ -239,22 +266,7 @@ async fn a_guardrailed_stream_keeps_the_native_frames(
     let response = google_router(&state).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let text = from_utf8(&body).unwrap();
-    assert!(!text.contains("[DONE]"), "{text}");
-    let tail = text.strip_prefix(FRAMES).unwrap();
-    if blocked {
-        let event = tail
-            .strip_prefix("data: ")
-            .unwrap()
-            .strip_suffix("\n\n")
-            .unwrap();
-        assert!(!event.contains("\n\n"), "{tail}");
-        let frame: ErrorFrame = serde_json::from_str(event).unwrap();
-        let message = frame.error.message;
-        assert!(message.contains("credential in output"), "{message}");
-    } else {
-        assert!(tail.is_empty(), "{tail}");
-    }
+    assert_native_frames(from_utf8(&body).unwrap(), blocked);
     let scan = capture(scanner).await.unwrap();
     let scanned: Scanned = serde_json::from_str(&scan.body).unwrap();
     assert_eq!(scanned.texts, ["Call Ana at 555-0100."]);

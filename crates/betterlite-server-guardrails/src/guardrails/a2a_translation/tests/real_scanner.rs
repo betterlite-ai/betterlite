@@ -8,6 +8,7 @@ use betterlite_guardrails::generic_guardrail_api::contract::{
 use betterlite_guardrails::generic_guardrail_api::{DEFAULT_TIMEOUT, GenericGuardrailAPI};
 use betterlite_guardrails::generic_guardrail_contracts::GenericGuardrailAPISettings;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use tokio::task::JoinSet;
@@ -15,11 +16,15 @@ use tokio::task::JoinSet;
 use super::support::{body, value};
 use crate::guardrails::a2a_translation::A2aTranslationError;
 use crate::guardrails::a2a_translation::input::process_input_messages;
+use crate::guardrails::a2a_translation::stream::process_streaming_response;
 
 // an A2A message has parts and no content, which LiteLLM's GenericGuardrailAPIRequest rejects as a chat message
 const MESSAGE: &str = r#"{"model":"a2a_agent/oracle-agent","params":{"message":{"kind":"message","messageId":"msg-1","role":"user","parts":[{"kind":"text","text":"My SSN is 123-45-6789."},{"kind":"data","data":{"ticket":"7"}}]}}}"#;
 const SENT_MESSAGES: &str = r#"[{"role":"user","kind":"message","messageId":"msg-1","parts":[{"kind":"text","text":"My SSN is 123-45-6789."},{"kind":"data","data":{"ticket":"7"}}]}]"#;
 const SCAN_LINE: &str = "POST /beta/litellm_basic_guardrail_api ";
+const WORKING: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"kind":"status-update","taskId":"task-1","contextId":"ctx-1","status":{"state":"working","message":{"kind":"message","role":"agent","messageId":"status-1","parts":[{"kind":"text","text":"Call Ana "}]}},"final":false}}"#;
+const ARTIFACT: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"kind":"artifact-update","taskId":"task-1","contextId":"ctx-1","artifact":{"artifactId":"artifact-1","parts":[{"kind":"text","text":"at 555-0100."},{"kind":"data","data":{"ticket":"7"}}]},"append":false,"lastChunk":false}}"#;
+const COMPLETED: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"kind":"status-update","taskId":"task-1","contextId":"ctx-1","status":{"state":"completed"},"final":true}}"#;
 
 fn scanner(address: SocketAddr) -> GenericApiGuardrail {
     GenericApiGuardrail {
@@ -87,4 +92,34 @@ async fn pre_call_blocks_an_a2a_message_without_content() {
         }
     }
     assert_eq!(data, body(MESSAGE));
+}
+
+// the whole rewrite lands in the first text location and every later text is cleared; ids, states and the data part stay
+#[tokio::test]
+async fn stream_rewrite_puts_the_scanned_text_in_the_first_update_and_clears_the_rest() {
+    let headers = [("content-type", "application/json")];
+    let answer = r#"{"action":"GUARDRAIL_INTERVENED","texts":["Call [NAME] at [PHONE]."]}"#;
+    let upstream = serve(reply("200 OK", &headers, answer), Duration::ZERO).unwrap();
+    let mut responses = [WORKING, ARTIFACT, COMPLETED].map(|event| StreamItem::Json(value(event)));
+    process_streaming_response(&mut responses, &scanner(upstream.address), None, None, None)
+        .await
+        .unwrap();
+    let mut finishing = JoinSet::new();
+    finishing.spawn_blocking(move || upstream.finish());
+    let request = finishing.join_next().await.unwrap().unwrap().unwrap();
+    assert!(request.line.starts_with(SCAN_LINE), "{}", request.line);
+    let sent = body(&request.body);
+    assert_eq!(
+        sent.get("texts"),
+        Some(&value(r#"["Call Ana at 555-0100."]"#))
+    );
+    let rewritten = [
+        WORKING.replace("Call Ana ", "Call [NAME] at [PHONE]."),
+        ARTIFACT.replace("at 555-0100.", ""),
+        COMPLETED.to_owned(),
+    ];
+    assert_eq!(
+        responses,
+        rewritten.map(|event| StreamItem::Json(value(&event)))
+    );
 }
