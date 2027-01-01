@@ -1,4 +1,5 @@
 use betterlite_mcp::wire_compat::result_conversion::GatewayTool;
+use betterlite_router::semantic_math::DIMENSION_PROBE_TEXT;
 use betterlite_router::semantic_router::select::TOP_K;
 use indexmap::IndexMap;
 
@@ -7,6 +8,7 @@ use super::error::{SemanticFilterError, ToolFilterContextWindowError, is_context
 use super::filter_failed;
 use super::router::ToolRouter;
 use super::tool::{SemanticTool, tools_by_names};
+use crate::mcp::search_handlers::ports::RouterEmbedders;
 
 pub(super) async fn has_tools_missing_from_index<T>(
     filter: &SemanticMCPToolFilter,
@@ -78,7 +80,12 @@ where
         names.push(name.clone());
         descriptions.push(tool.description());
     }
-    let vectors = embed_texts(filter, &descriptions).await?;
+    // an empty SemanticRouter learns its index width through the blocking encoder before aadd embeds through the async one
+    if filter.state.lock().await.tool_router.is_none() {
+        probe_width(filter).await?;
+    }
+    let aembedding = filter.encoders.aembedding.as_ref();
+    let vectors = embed_texts(filter, aembedding, &descriptions).await?;
     let mut state = filter.state.lock().await;
     let refreshed = match state.tool_router.as_mut() {
         Some(router) => {
@@ -115,9 +122,14 @@ pub(super) async fn install_tools(
     // _build_router fills its tool map before the router embeds, so a failed build still records the names it saw
     state.tool_names = names.iter().cloned().collect();
     drop(state);
-    let built = embed_texts(filter, &descriptions)
-        .await
-        .and_then(|vectors| ToolRouter::new(&names, vectors, TOP_K, filter.similarity_threshold));
+    // SemanticRouter's constructor embeds the probe and then the utterances, both through the blocking encoder
+    let built = async {
+        probe_width(filter).await?;
+        let embedding = filter.encoders.embedding.as_ref();
+        let vectors = embed_texts(filter, embedding, &descriptions).await?;
+        ToolRouter::new(&names, vectors, TOP_K, filter.similarity_threshold)
+    }
+    .await;
     match built {
         Ok(router) => {
             let mut installed = filter.state.lock().await;
@@ -149,11 +161,19 @@ async fn fail_install(
     if context_window { Ok(()) } else { Err(error) }
 }
 
+// the probe's vector is dropped: semantic-router keeps only its width, and the routes' own rows are compared when an add meets them
+async fn probe_width(filter: &SemanticMCPToolFilter) -> Result<(), SemanticFilterError> {
+    let probe = [DIMENSION_PROBE_TEXT.to_owned()];
+    let _probe = embed_texts(filter, filter.encoders.embedding.as_ref(), &probe).await?;
+    Ok(())
+}
+
 async fn embed_texts(
     filter: &SemanticMCPToolFilter,
+    encoder: &dyn RouterEmbedders,
     texts: &[String],
 ) -> Result<Vec<Vec<f64>>, SemanticFilterError> {
-    let embedder = filter.embedders.embedder(&filter.embedding_model);
+    let embedder = encoder.embedder(&filter.embedding_model);
     let vectors = embedder.embed(texts).await?;
     if vectors.len() != texts.len() {
         return Err(SemanticFilterError::VectorCount {
@@ -170,7 +190,8 @@ async fn matched_names(
     available_names: &[String],
     limit: usize,
 ) -> Result<Vec<String>, SemanticFilterError> {
-    let mut vectors = embed_texts(filter, &[query.to_owned()]).await?;
+    let embedding = filter.encoders.embedding.as_ref();
+    let mut vectors = embed_texts(filter, embedding, &[query.to_owned()]).await?;
     let query_vector = vectors.pop().ok_or(SemanticFilterError::VectorCount {
         expected: 1,
         returned: 0,

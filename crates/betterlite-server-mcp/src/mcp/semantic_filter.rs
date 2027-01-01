@@ -46,6 +46,13 @@ impl SemanticFilterSettings {
     }
 }
 
+// LiteLLMRouterEncoder's two router calls: SemanticRouter's blocking __call__ runs Router.embedding, aadd runs Router.aembedding
+#[derive(Clone)]
+pub struct FilterEncoders {
+    pub embedding: Arc<dyn RouterEmbedders>,
+    pub aembedding: Arc<dyn RouterEmbedders>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FilterStatus {
     pub router_built: bool,
@@ -64,7 +71,7 @@ pub struct SemanticMCPToolFilter {
     top_k: usize,
     similarity_threshold: f64,
     prefix_separator: String,
-    embedders: Arc<dyn RouterEmbedders>,
+    encoders: FilterEncoders,
     state: Mutex<FilterState>,
     index_sync_lock: Mutex<()>,
 }
@@ -83,14 +90,14 @@ impl fmt::Debug for SemanticMCPToolFilter {
 
 impl SemanticMCPToolFilter {
     #[must_use]
-    pub fn new(settings: SemanticFilterSettings, embedders: Arc<dyn RouterEmbedders>) -> Self {
+    pub fn new(settings: SemanticFilterSettings, encoders: FilterEncoders) -> Self {
         Self {
             enabled: settings.enabled,
             embedding_model: settings.embedding_model,
             top_k: settings.top_k,
             similarity_threshold: settings.similarity_threshold,
             prefix_separator: settings.prefix_separator,
-            embedders,
+            encoders,
             state: Mutex::new(FilterState {
                 tool_router: None,
                 tool_names: BTreeSet::new(),
@@ -118,6 +125,14 @@ impl SemanticMCPToolFilter {
             router_built: state.tool_router.is_some(),
             context_window_error: state.context_window_error.clone(),
         }
+    }
+
+    // _is_mcp_tool: a named tool in the tool map, which a failed build still filled; an unnamed one never counts, even when the registry listed one
+    pub async fn indexes_tool(&self, name: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        self.state.lock().await.tool_names.contains(name)
     }
 
     // LiteLLM's build_router_from_mcp_registry: no auth, every registry server in parallel, no tools means no router, and an encoding failure leaves tool_router None while a context window failure is remembered.
