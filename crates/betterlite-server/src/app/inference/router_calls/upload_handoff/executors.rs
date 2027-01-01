@@ -9,7 +9,6 @@ use crate::app::inference::skill_calls::Blobs;
 use crate::app::inference::skill_calls::executors::skill_executors;
 use crate::state::ServerState;
 
-// the files a skill create and an OCR document leave in the handoff for the router's executors, beside the image edit's
 pub(crate) struct Uploads {
     pub(crate) skills: Arc<UploadHandoff<Blobs>>,
     pub(crate) ocr: Arc<UploadHandoff<OcrDocumentInput>>,

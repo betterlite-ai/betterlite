@@ -19,7 +19,6 @@ use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::state::ServerState;
 
-// the SDK function route_request calls when no router is involved, run on the call's own logging state
 pub(super) struct SkillDirect {
     pub(super) calls: Arc<SkillCalls>,
     pub(super) state: Arc<ServerState>,
@@ -65,7 +64,6 @@ impl MessagesDispatch for SkillDirect {
             call_id.as_deref(),
         )
         .map_err(generic_failure)?;
-        // the call runs on the handle's state; nothing fails between the two swaps
         let mut own = swapped(&handle, placeholder).map_err(generic_failure)?;
         let reply = match self.operation {
             SkillOperation::Create => self.calls.create(args, &mut own, self.blobs.clone()).await,

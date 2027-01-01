@@ -63,7 +63,6 @@ struct SkillExecutor {
     parts: Arc<Parts>,
 }
 
-// router.py's acreate_skill, alist_skills, aget_skill and adelete_skill factory functions over the SDK calls
 pub(crate) fn skill_executors(
     state: &Arc<ServerState>,
     uploads: &Arc<UploadHandoff<Blobs>>,
@@ -165,7 +164,6 @@ impl GenericCallExecutor for SkillExecutor {
             .get("litellm_call_id")
             .and_then(Json::optional_str);
         let mut logging = blank(&parts.runtime, &parts.redactor, &request.call_type, call_id)?;
-        // the provider call runs on the handle's state; nothing fails between the two swaps
         if let Some(handle) = &request.logging {
             logging = swapped(handle, logging)?;
         }

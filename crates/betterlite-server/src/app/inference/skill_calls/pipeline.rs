@@ -55,7 +55,6 @@ impl SkillOperation {
         }
     }
 
-    // LiteLLM's during-call hook knows acreate_skill as a call type and the other three only by name
     const fn hook_call_type(self) -> HookCallType {
         match self {
             Self::Create => HookCallType::Known(CallType::AcreateSkill),
@@ -81,14 +80,12 @@ pub struct SkillProcessor {
     calls: Arc<SkillCalls>,
 }
 
-// what the call steps need besides the call: the route's base for the direct branch, the shared logging state and the router's calls
 struct Routed<'step> {
     base: Option<JsonValue>,
     logging: &'step Arc<Mutex<LoggingState>>,
     calls: &'step RouterCalls,
 }
 
-// What _handle_llm_api_exception reads off the processor when a step fails: self.data as it stands and the call id
 struct Held {
     data: JsonMap,
     call_id: Option<String>,
@@ -104,7 +101,6 @@ impl SkillProcessor {
         }
     }
 
-    // base_process_llm_request for one skill call; a failure is the answer handle_llm_api_exception gave
     pub async fn run<Body>(&self, call: SkillCall<'_>) -> Result<JsonAnswer<Body>, Response>
     where
         Body: DeserializeOwned,
@@ -250,7 +246,6 @@ impl SkillProcessor {
         Ok(outcome)
     }
 
-    // _handle_llm_api_exception over the data, with the call id common_processing_pre_call_logic stamped on it
     async fn failed(&self, failure: LlmApiFailure, key: &UserAPIKeyAuth, held: Held) -> Response {
         let state = &self.state;
         let call = FailureCall {
