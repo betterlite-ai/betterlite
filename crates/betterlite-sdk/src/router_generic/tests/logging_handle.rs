@@ -4,12 +4,13 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::support::{GROUP, Harness, VIDEO, harness, lock, text};
-use super::video_request;
+use super::{executor, video_request};
 use crate::call_wrapper::state::LoggingHandle;
 use crate::rag_query_call::pipeline::tests::logging_handle;
 use crate::router_call_contract::GenericRequest;
 use crate::router_completion::tests::logging_handle::{handle_counts, request_handles};
 use crate::router_completion::types::RouterError;
+use crate::router_generic::ports::MessagesAttempt;
 
 // generic_call with the video request and the given handle, then its retry and a fallback hop through the walk's attempt
 async fn walk_three_attempts(test_harness: &Harness, logging: Option<LoggingHandle>) {
@@ -93,6 +94,37 @@ async fn walk_handle_is_the_attempts_own_handle_or_none(#[case] given: bool) {
             logging: given.then(|| handle.clone()),
             caller: None,
         })
+        .await
+        .expect("the first attempt answers");
+    let attempt = Arc::clone(&lock(&test_harness.fakes.fallbacks.runs)[0].attempt);
+    match attempt.logging() {
+        Some(walked) => assert!(given && Arc::ptr_eq(&walked.state, &handle.state)),
+        None => assert!(!given),
+    }
+}
+
+// a messages call's walk attempt wraps the plain one and reports the same handle
+#[rstest]
+#[case::given(true)]
+#[case::none(false)]
+#[tokio::test]
+async fn walk_handle_of_a_wrapped_attempt_is_the_plain_attempts_handle(#[case] given: bool) {
+    let test_harness = harness();
+    let handle = logging_handle();
+    let messages = Arc::clone(&test_harness.fakes.attempt);
+    let wrapped: Arc<dyn MessagesAttempt> = messages;
+    test_harness
+        .router
+        .generic_call_with_fallbacks(
+            executor(&test_harness),
+            Some(wrapped),
+            GenericRequest {
+                call_type: String::from(VIDEO),
+                args: video_request(),
+                logging: given.then(|| handle.clone()),
+                caller: None,
+            },
+        )
         .await
         .expect("the first attempt answers");
     let attempt = Arc::clone(&lock(&test_harness.fakes.fallbacks.runs)[0].attempt);
