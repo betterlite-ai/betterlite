@@ -24,8 +24,10 @@ use betterlite_models::request_pricing::register::CustomPricingRequest;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_openai::groq_chat::options::{SupportedParams, get_supported_openai_params};
 use betterlite_openai::openai_base_config::{
-    CatalogCapabilities, ModelFamily, Object, model_family,
+    CatalogCapabilities, ConfigFamily, Headers, ModelFamily, Object, OpenAiConfig, OpenAiSettings,
+    model_family,
 };
 use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
 use betterlite_sdk::completion_call::ports::{ModelFacts, Sleeper};
@@ -84,6 +86,26 @@ fn capabilities(
     flags
 }
 
+fn groq_params(
+    model: &str,
+    sets: &CatalogCapabilities,
+    catalog: &ModelCatalog,
+) -> Option<Vec<&'static str>> {
+    let config = OpenAiConfig {
+        family: ConfigFamily::Other,
+        api_key: None,
+        headers: Headers::new(),
+        settings: OpenAiSettings::default(),
+    };
+    get_supported_openai_params(&SupportedParams {
+        model,
+        config: &config,
+        catalog: sets,
+        capabilities: catalog,
+    })
+    .ok()
+}
+
 pub(super) fn listed_params(
     client: &SdkSuggestModel,
     model: &str,
@@ -101,6 +123,9 @@ pub(super) fn listed_params(
         };
         known
     };
+    if identity == ProviderId::Groq {
+        return groq_params(model, &sets, &snapshot.catalog);
+    }
     let name = model.strip_prefix("openai/").unwrap_or(model);
     let config = match model_family(name, &sets) {
         ModelFamily::Gpt | ModelFamily::Audio => OpenAiConfigTag::Gpt,
