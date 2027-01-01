@@ -57,7 +57,8 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use tokio_postgres::NoTls;
+use tokio::time::sleep;
+use tokio_postgres::{Config as PostgresConfig, NoTls};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -594,7 +595,7 @@ async fn lens_loopback_chat_hands_the_worker_compaction_target_to_the_chat_call(
 }
 
 async fn slow_route(Path(seconds): Path<u64>) -> StatusCode {
-    tokio::time::sleep(Duration::from_secs(seconds)).await;
+    sleep(Duration::from_secs(seconds)).await;
     StatusCode::OK
 }
 
@@ -913,7 +914,7 @@ async fn lens_store_keys_answer_no_database_without_a_connected_store() {
 
 #[tokio::test]
 async fn lens_pool_database_reports_a_failed_checkout_as_a_query_error() {
-    let mut settings = tokio_postgres::Config::new();
+    let mut settings = PostgresConfig::new();
     settings
         .host("127.0.0.1")
         .port(1_u16)

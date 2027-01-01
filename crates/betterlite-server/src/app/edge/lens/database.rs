@@ -3,6 +3,7 @@ use betterlite_db::lens_repository::database::{
     Database, DatabaseError, ExecuteFuture, QueryFuture, WriterDatabase,
 };
 use deadpool_postgres::{HookError, Object, Pool, PoolError};
+use tokio_postgres::Error as PostgresError;
 
 // LiteLLM's WriterDatabase holds one Prisma client, so each Lens call checks a client out of the serving pool
 pub struct PoolDatabase {
@@ -23,9 +24,7 @@ async fn session(pool: &Pool) -> Result<WriterDatabase<Object>, DatabaseError> {
             | PoolError::PostCreateHook(HookError::Message(_))),
         ) => {
             tracing::error!(error = %failure, "the Lens repository could not check out a database client");
-            Err(DatabaseError::Query(
-                tokio_postgres::Error::__private_api_timeout(),
-            ))
+            Err(DatabaseError::Query(PostgresError::__private_api_timeout()))
         }
     }
 }

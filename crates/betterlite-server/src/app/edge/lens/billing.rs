@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
+use axum::http::{Error as HttpError, HeaderMap, HeaderName, HeaderValue, Uri};
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
@@ -63,7 +63,7 @@ pub enum OutboundError {
         source: InvalidHeaderValue,
     },
     #[error("the in-process request URI could not be built")]
-    Uri(#[source] axum::http::Error),
+    Uri(#[source] HttpError),
 }
 
 impl From<OutboundError> for BillingError {

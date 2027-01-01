@@ -9,6 +9,7 @@ use betterlite_server_base::error_body::json_error;
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
+use tokio::time::timeout;
 
 use crate::app::inference::native_compaction::target::LoopbackTarget;
 
@@ -30,7 +31,7 @@ pub async fn bound_worker_call(request: Request, next: Next) -> Response {
     let scoped = next
         .run(request)
         .with_context(Context::current_with_value(call));
-    tokio::time::timeout(WORKER_DEADLINE, scoped)
+    timeout(WORKER_DEADLINE, scoped)
         .await
         .unwrap_or_else(|_elapsed| {
             json_error(
