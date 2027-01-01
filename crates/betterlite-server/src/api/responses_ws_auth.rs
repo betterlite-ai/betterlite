@@ -1,9 +1,7 @@
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::entity_model_access::EntityModelRule;
-use betterlite_logging::logging_state::correlation::CorrelationContext;
-use betterlite_logging::passthrough_stream_logging::object::{
-    StreamLoggingObject, StreamLoggingState,
-};
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,6 +19,7 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCall;
 
 mod admission;
+pub(crate) mod attempt;
 pub(crate) mod live;
 mod managed;
 mod relay;
@@ -59,12 +58,14 @@ enum SocketError {
 trait Socket: Send + Sync {
     async fn receive(&self) -> Result<String, SocketError>;
     async fn send(&self, text: &str) -> Result<(), SocketError>;
-    async fn close(&self, code: u16, reason: &'static str);
+    async fn close(&self, code: u16, reason: &str);
 }
 
-struct Call<'session> {
-    socket: &'session dyn Socket,
-    key: &'session UserAPIKeyAuth,
+#[derive(Clone)]
+struct Call {
+    socket: Arc<dyn Socket>,
+    key: UserAPIKeyAuth,
+    state: Arc<Mutex<LoggingState>>,
     context: Option<AuthContext>,
     rule: Option<Arc<EntityModelRule>>,
     logging: Arc<StreamLoggingObject>,
@@ -79,8 +80,8 @@ trait Services: Send + Sync {
         request: &Request<Bytes>,
         key: &mut UserAPIKeyAuth,
     ) -> Result<(), AdmissionError>;
-    async fn route_request(&self, call: &Call<'_>) -> Result<Option<Failure>, Failure>;
-    async fn failed(&self, call: &mut Call<'_>, failure: &Failure);
+    async fn route_request(&self, call: &Call) -> Result<Option<Failure>, Failure>;
+    async fn failed(&self, call: &mut Call, failure: &Failure);
     fn log(&self, message: &'static str);
 }
 
@@ -125,12 +126,12 @@ impl Gateway {
 
     async fn session(
         &self,
-        socket: &dyn Socket,
+        socket: Arc<dyn Socket>,
         parts: Parts,
         mut key: UserAPIKeyAuth,
         query: Option<String>,
     ) {
-        let Some(text) = self.first_message(socket).await else {
+        let Some(text) = self.first_message(socket.as_ref()).await else {
             return;
         };
         let context = parts.extensions.get::<AuthContext>().cloned();
@@ -138,21 +139,19 @@ impl Gateway {
         let output = match admission::prepare(self, parts, &mut key, query, text).await {
             Ok(data) => data,
             Err(error) => {
-                self.reject(socket, &error).await;
+                self.reject(socket.as_ref(), &error).await;
                 return;
             }
         };
         let mut call = Call {
-            socket,
-            key: &key,
+            socket: Arc::clone(&socket),
+            key,
+            state: Arc::new(Mutex::new(output.logging)),
             data: output.data,
             context,
             rule,
             logging: Arc::new(StreamLoggingObject {
-                slot: Mutex::new(Some(StreamLoggingState {
-                    logging: output.logging,
-                    correlation: CorrelationContext::default(),
-                })),
+                slot: Mutex::new(None),
                 dispatch: Arc::new(managed::TurnLogging),
             }),
             route_type: RouteType::ResponsesWebsocket,

@@ -1,4 +1,6 @@
+use super::attempt::RealtimeAttempt;
 use super::settings::settings;
+use aws_credential_types::provider::error::CredentialsError;
 use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -9,7 +11,6 @@ use betterlite_config::api::realtime_connect::RealtimeConnectionSettings;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError, Verification};
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::realtime_backend_transport::protocol::ClientHandle;
 use betterlite_core::api::realtime_connect::dispatch::arealtime;
 use betterlite_core::api::realtime_connect::token::VertexTokenError;
 use betterlite_core::api::realtime_connect::{
@@ -33,7 +34,6 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::chat::execution::ChatError;
 use betterlite_provider::api::realtime_provider_configs::arm::RealtimeProviderConfig;
 use betterlite_provider::api::realtime_provider_configs::{
     ProviderRealtimeConfigs, ProviderRealtimeSettings,
@@ -69,10 +69,6 @@ pub(super) enum RelayError {
     Connect(#[from] RealtimeConnectError<VertexTokenError>),
     #[error(transparent)]
     Session(#[from] RealtimeSessionError),
-    #[error(transparent)]
-    Deployment(#[from] ChatError),
-    #[error(transparent)]
-    Data(#[from] serde_json::Error),
 }
 
 pub(super) struct Provider {
@@ -129,14 +125,20 @@ impl Provider {
 
     pub(super) async fn run(
         &self,
-        server: &ServerState,
-        client: ClientHandle,
+        attempt: &RealtimeAttempt,
         mut state: LoggingState,
         call: &RealtimeConnectCall<'_>,
-    ) -> Result<(RealtimeLoggingObject, Result<(), RealtimeSessionError>), RelayError> {
-        let connection = self.connect(server, &mut state, call).await?;
+    ) -> Option<(LoggingState, Result<(), RelayError>)> {
+        let server = &attempt.server;
+        let connection = match self.connect(server, &mut state, call).await {
+            Ok(connection) => connection,
+            Err(error) => return Some((state, Err(RelayError::Connect(error)))),
+        };
         let trace_id = state.litellm_trace_id.clone();
-        let worker = Arc::new(LoggingWorker::start(WorkerSettings::default())?);
+        let worker = match LoggingWorker::start(WorkerSettings::default()) {
+            Ok(worker) => Arc::new(worker),
+            Err(error) => return Some((state, Err(RelayError::Worker(error)))),
+        };
         let (logging, ports) = self.log_ports(server, state, &worker);
         let context = Relay {
             server,
@@ -145,7 +147,7 @@ impl Provider {
             credentials: Chain(&server.shared.aws_credentials),
             runtime: SdkRuntime::new(AwsDuplexClient::from_proxied(&server.shared.http)),
         };
-        let deps = context.deps(client, ports);
+        let deps = context.deps(attempt, ports);
         let outcome = Box::pin(run_realtime_session(
             connection,
             self.dispatch.configs.as_ref(),
@@ -153,7 +155,7 @@ impl Provider {
         ))
         .await;
         let _report = worker.stop().await;
-        Ok((logging, outcome))
+        Some((logging.take_state()?, outcome.map_err(RelayError::Session)))
     }
 
     async fn connect(
@@ -247,7 +249,7 @@ struct Relay<'call> {
 impl Relay<'_> {
     fn deps(
         &self,
-        client: ClientHandle,
+        attempt: &RealtimeAttempt,
         logging: RealtimeLoggingPorts,
     ) -> RealtimeSessionDeps<'_, Infallible, SdkRuntime, Chain<'_>> {
         let sections = &self.server.config.sections;
@@ -255,7 +257,7 @@ impl Relay<'_> {
             dialer: Arc::new(WebSocketDialer {
                 proxy: Arc::clone(&self.server.shared.http.policy),
             }),
-            client,
+            client: attempt.client.clone(),
             logging_session_id: self.session_id,
             logged_event_types: (*sections.realtime_session_state.logged_real_time_event_types)
                 .clone(),
@@ -265,7 +267,7 @@ impl Relay<'_> {
             verification: self.provider.verification.clone(),
             max_message_size_bytes: sections.openai_realtime.max_message_size_bytes,
             cancellation: CancellationToken::new(),
-            bedrock_scope: Arc::default(),
+            bedrock_scope: Arc::clone(&attempt.bedrock_scope),
             bedrock_runtime: &self.runtime,
             bedrock_credentials: &self.credentials,
             ids: Box::new(UuidV4),
@@ -284,7 +286,13 @@ impl RealtimeCredentials for Chain<'_> {
     ) -> Result<Option<Credentials>, CredentialError> {
         match self.0.resolve_with_region(settings, Some(region)).await {
             Ok(credentials) => Ok(Some(credentials)),
-            Err(CredentialError::Source(SourceError::MissingProvider)) => Ok(None),
+            Err(
+                CredentialError::MissingCredentials
+                | CredentialError::Source(
+                    SourceError::MissingProvider
+                    | SourceError::Provider(CredentialsError::CredentialsNotLoaded(_)),
+                ),
+            ) => Ok(None),
             Err(error) => Err(error),
         }
     }

@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod router_walk;
+use crate::app::inference::router_completion::tests::install_router;
+
 use super::resources::Resources;
 use super::settings::settings;
 use super::{Handshake, denied, mount, synthetic};
@@ -62,7 +65,7 @@ const UPDATE: &str = r#"{"type":"session.update"}"#;
 const GA_UPDATE: &str = r#"{"type":"session.update","session":{"type":"realtime"}}"#;
 const LIMIT: Duration = Duration::from_secs(12);
 
-struct CaptureRequest<'call>(&'call mut Option<server::Request>);
+pub(crate) struct CaptureRequest<'call>(pub(crate) &'call mut Option<server::Request>);
 
 impl server::Callback for CaptureRequest<'_> {
     fn on_request(
@@ -110,6 +113,15 @@ impl Gateway {
         let base = provider.local_addr().unwrap();
         let config = gateway_config(base);
         let state = state_for(&config);
+        Self::mounted(provider, state, step, key).await
+    }
+    async fn mounted(
+        provider: TcpListener,
+        state: Arc<ServerState>,
+        step: Option<Arc<dyn PreCall<UserAPIKeyAuth>>>,
+        key: Option<UserAPIKeyAuth>,
+    ) -> Self {
+        assert!(install_router(&state, false));
         let app = if step.is_none() && key.is_none() {
             router(Arc::clone(&state), Router::new(), Router::new())
         } else {
@@ -538,9 +550,13 @@ async fn alternate_auth(#[case] header: (&str, &str), #[case] selected: Option<&
 #[case::unavailable(503, CloseCode::Error)]
 #[tokio::test]
 async fn upstream_handshake_refusal(#[case] status: u16, #[case] code: CloseCode) {
-    use tokio::io::AsyncWriteExt as _;
     let gateway = Gateway::start(None, None).await;
-    let (mut client, response) = gateway.connect(URL, &[KEY]).await.unwrap();
+    refusal(&gateway, URL, status, code).await;
+}
+
+async fn refusal(gateway: &Gateway, path: &str, status: u16, code: CloseCode) {
+    use tokio::io::AsyncWriteExt as _;
+    let (mut client, response) = gateway.connect(path, &[KEY]).await.unwrap();
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
     let (mut stream, _peer) = timeout(LIMIT, gateway.provider.accept())
         .await
@@ -717,7 +733,7 @@ async fn upstream_internal_failure() {
     assert_eq!(
         event,
         Message::text(
-            r#"{"type":"error","error":{"type":"server_error","message":"no model_list entry is named REDACTED failed"}}"#
+            r#"{"type":"error","error":{"type":"server_error","message":"400: {'error': '_arealtime: Invalid model name passed in model=REDACTED failed. Call `/v1/models` to view available models for your key.'}"}}"#
         )
     );
     let close = timeout(LIMIT, client.next())
@@ -729,7 +745,9 @@ async fn upstream_internal_failure() {
         close,
         Message::Close(Some(CloseFrame {
             code: CloseCode::Error,
-            reason: Utf8Bytes::from("no model_list entry is named REDACTED failed")
+            reason: Utf8Bytes::from(
+                "400: {'error': '_arealtime: Invalid model name passed in model=REDACTED failed. Call `/v1/models` to view available models "
+            )
         }))
     );
     assert!(gateway.provider.accept().now_or_never().is_none());

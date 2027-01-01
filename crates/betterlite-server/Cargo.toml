@@ -16,6 +16,7 @@ testing = ["betterlite-server-base/testing", "betterlite-server-management/testi
 arc-swap = "1.9.2"
 async-stream = "0.3.6"
 async-trait = "0.1.92"
+aws-credential-types = "=1.3.1"
 aws-lc-rs = "1.19.0"
 axum = { workspace = true, features = ["query", "ws"] }
 base64 = "0.23.1"

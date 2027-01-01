@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use super::{connection_options, scope};
+use super::super::attempt::connection_options;
+use super::scope;
 use axum::http::HeaderMap;
 use betterlite_core::api::realtime_backend_transport::protocol::client_wants_beta;
 use betterlite_models::decisions::Json;

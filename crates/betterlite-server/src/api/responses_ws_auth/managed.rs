@@ -81,14 +81,14 @@ impl ProviderResolution for Selected {
 }
 
 pub(super) async fn serve(
-    call: &Call<'_>,
+    call: &Call,
     deployment: &ChatDeployment,
     router: &Router,
     state: &ServerState,
 ) {
     let first_message = call.data.get("first_message").and_then(JsonValue::as_str);
     let connection = Connection {
-        websocket: Frames(call.socket),
+        websocket: Frames(call.socket.as_ref()),
         model: deployment.model_group.clone(),
         logging_obj: Arc::clone(&call.logging),
         user_api_key_dict: Some(call.key.clone()),
@@ -114,14 +114,14 @@ pub(super) async fn serve(
         router,
         context: call.context.as_ref(),
         authorized: &deployment.model_group,
-        key: call.key,
+        key: &call.key,
         source: ModelSource {
             state,
             rule: call.rule.as_deref(),
             route: PATH,
         },
     };
-    run(&mut handler, &provider, Frames(call.socket)).await;
+    run(&mut handler, &provider, Frames(call.socket.as_ref())).await;
 }
 
 pub(super) struct Turns<'session> {

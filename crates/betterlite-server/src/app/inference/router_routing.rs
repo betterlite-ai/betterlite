@@ -229,7 +229,9 @@ impl MessagesRouting for RouterRouting {
                 deferred: Arc::default(),
             }),
             caller: match (&self.agents, self.route_type) {
-                (Some(agents), GENERATE | EDIT) => agents.key.clone().map(Arc::new),
+                (Some(agents), GENERATE | EDIT | "_arealtime" | "_aresponses_websocket") => {
+                    agents.key.clone().map(Arc::new)
+                }
                 _ => None,
             },
         };

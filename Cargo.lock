@@ -5031,6 +5031,7 @@ dependencies = [
  "arc-swap",
  "async-stream",
  "async-trait",
+ "aws-credential-types",
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",

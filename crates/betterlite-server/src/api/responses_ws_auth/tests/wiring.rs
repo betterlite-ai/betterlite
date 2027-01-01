@@ -282,7 +282,7 @@ impl ProxyHooks for Records {
 
 #[tokio::test]
 async fn live_failure() {
-    let state = state_for(&empty_config());
+    let state = network::server("http://127.0.0.1:1");
     let record = Records::default();
     let _guard = subscriber::set_default(Registry::default().with(record.clone()));
     install_hooks_service(&state.shared.proxy_logging, Arc::new(record.clone()));
@@ -291,7 +291,7 @@ async fn live_failure() {
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let request = Request::get(PATH).body(()).unwrap();
     Box::pin(live.session(
-        socket.as_ref(),
+        socket,
         request.into_parts().0,
         key,
         Some("unlisted".to_owned()),

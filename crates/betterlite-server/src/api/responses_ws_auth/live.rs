@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -26,8 +26,10 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header, request::Parts};
 
 use super::admission::Access;
-use super::transport::{Client, dispatch};
+use super::attempt::ResponsesAttempt;
+use super::transport::Client;
 use super::{ALIAS, AdmissionError, Call, Gateway, PATH, Services, protocol, scope_path};
+use crate::app::inference::router_calls::websocket_executors::websocket;
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
 use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::entity_model_access::EntityModelRule;
@@ -80,7 +82,7 @@ pub(crate) async fn upgrade(
     }
     Ok(upgrade.on_upgrade(move |socket| async move {
         let client = Client::from(socket);
-        Box::pin(gateway.session(&client, parts, key, query)).await;
+        Box::pin(gateway.session(Arc::new(client), parts, key, query)).await;
     }))
 }
 
@@ -153,11 +155,30 @@ impl Services for Live {
         Ok(())
     }
 
-    async fn route_request(&self, call: &Call<'_>) -> Result<Option<Failure>, Failure> {
-        dispatch(&self.state, &self.limits, call, &self.managed).await
+    async fn route_request(&self, call: &Call) -> Result<Option<Failure>, Failure> {
+        let returned = Arc::new(Mutex::new(None));
+        let attempt = ResponsesAttempt {
+            server: Arc::clone(&self.state),
+            call: call.clone(),
+            router: self.managed.clone(),
+            limits: self.limits,
+            returned: Arc::clone(&returned),
+        };
+        let walk = websocket(
+            &self.state,
+            &call.key,
+            call.data.clone(),
+            Arc::clone(&call.state),
+            attempt,
+        );
+        Box::pin(walk).await?;
+        Ok(returned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take())
     }
 
-    async fn failed(&self, call: &mut Call<'_>, failure: &Failure) {
+    async fn failed(&self, call: &mut Call, failure: &Failure) {
         let raised = ProxyHookError::Http {
             status: u16::try_from(failure.code()).unwrap_or(500),
             detail: failure.message.clone(),
@@ -165,10 +186,10 @@ impl Services for Live {
         let input = FailureCall {
             request_data: &mut call.data,
             error: &raised,
-            auth: call.key,
+            auth: &call.key,
             key: FailureKey {
                 request_route: Some(PATH.to_owned()),
-                team_id: team_id(call.key).map(str::to_owned),
+                team_id: team_id(&call.key).map(str::to_owned),
                 logged_key_metadata: Object::new(),
             },
             route: Some(PATH),

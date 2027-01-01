@@ -1,22 +1,26 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::attempt::ResponsesAttempt;
 use super::managed;
 use async_trait::async_trait;
-use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
 use betterlite_azure::responses::url::websocket_url;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::realtime_contracts::{
+    close::{close_after_handshake_refusal, websocket_close_reason},
+    error::WebSocketError,
+    transport::{ClientWebSocket, ScopedWebSocket, WebSocketScope},
+};
 use betterlite_core::api::responses_provider_selection::prefixes::strip_responses_routing_prefix;
 use betterlite_core::api::responses_ws_auth::{Failure, Status};
 use betterlite_core::api::responses_ws_native::relay::{
     RelaySetup, ResponsesWsRelay, forward::ForwardRelay as _,
 };
 use betterlite_core::api::responses_ws_native::request::{routed_first_frame, ws_request_defaults};
-use betterlite_error::error::class_message;
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http::tls::{TlsError, websocket_client_config};
 use betterlite_http::websocket_client::connect;
 use betterlite_http::websocket_client::error::WebSocketClientError;
@@ -27,19 +31,18 @@ use betterlite_openai::api::responses_shapes::websocket::{
     ResponsesClientWebSocket, WsRequestDefaults,
 };
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use futures_util::{
     SinkExt as _, StreamExt as _,
     stream::{SplitSink, SplitStream},
 };
 use http::{HeaderValue, header};
-use rustls::ClientConfig;
 use secrecy::ExposeSecret as _;
 use tokio::{sync::Mutex, time::timeout};
 use url::Url;
 
 use super::relay::{Backend, NoGuard};
-use super::{Call, Socket, SocketError};
-use crate::routing::simple_shuffle::pick_deployment;
+use super::{Call, INTERNAL, Socket, SocketError};
 use crate::state::ServerState;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -81,7 +84,7 @@ impl Socket for Client {
         Ok(())
     }
 
-    async fn close(&self, code: u16, reason: &'static str) {
+    async fn close(&self, code: u16, reason: &str) {
         let message = Message::Close(Some(CloseFrame {
             code,
             reason: Utf8Bytes::from(reason),
@@ -91,7 +94,33 @@ impl Socket for Client {
     }
 }
 
-struct Frontend<'session>(&'session dyn Socket);
+struct Frontend<'session>(&'session dyn Socket, WebSocketScope);
+
+impl ScopedWebSocket for Frontend<'_> {
+    fn scope(&self) -> &WebSocketScope {
+        &self.1
+    }
+}
+
+#[async_trait]
+impl ClientWebSocket for Frontend<'_> {
+    async fn send_text(&mut self, data: &str) -> Result<(), WebSocketError> {
+        self.0.send(data).await.map_err(|error| WebSocketError {
+            message: error.to_string(),
+        })
+    }
+
+    async fn receive_text(&mut self) -> Result<String, WebSocketError> {
+        self.0.receive().await.map_err(|error| WebSocketError {
+            message: error.to_string(),
+        })
+    }
+
+    async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), WebSocketError> {
+        self.0.close(code, reason.unwrap_or_default()).await;
+        Ok(())
+    }
+}
 
 impl ResponsesClientWebSocket for Frontend<'_> {
     type Error = SocketError;
@@ -103,26 +132,22 @@ impl ResponsesClientWebSocket for Frontend<'_> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum SessionError {
+    #[error(transparent)]
+    Tls(#[from] TlsError),
+    #[error(transparent)]
+    Dial(#[from] WebSocketClientError),
+    #[error(transparent)]
+    Relay(#[from] Failure),
+}
+
 pub(super) async fn dispatch(
-    state: &ServerState,
-    limits: &ApiLimits,
-    call: &Call<'_>,
-    router: &Router,
-) -> Result<Option<Failure>, Failure> {
-    let model = call
-        .data
-        .get("model")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default();
-    let route = <&str>::from(call.route_type);
-    let deployment = pick_deployment(&state.executor, model).map_err(|_missing| {
-        let endpoint = route_endpoint(route).unwrap_or(route);
-        let error = ProxyModelNotFoundError::new(endpoint, model, true);
-        Failure {
-            status: Status::Integer(400),
-            message: format!("400: {{'error': '{error}'}}"),
-        }
-    })?;
+    attempt: &ResponsesAttempt,
+    deployment: &ChatDeployment,
+) -> Result<Option<Failure>, ErrorClass> {
+    let state = &attempt.server;
+    let call = &attempt.call;
     let (provider, name) = match &deployment.provider {
         Provider::OpenAi { model: upstream } => {
             ("openai", strip_responses_routing_prefix(upstream))
@@ -131,54 +156,53 @@ pub(super) async fn dispatch(
             if let Some(azure) = other.strip_prefix("azure/") {
                 ("azure", azure.to_owned())
             } else {
-                managed::serve(call, deployment, router, state).await;
+                managed::serve(call, deployment, &attempt.router, state).await;
                 return Ok(None);
             }
         }
     };
-    // LiteLLM's realtime SSL context reads only the global ssl_verify, never a deployment's
-    let tls = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
-        .map_err(TlsError::from)
-        .and_then(|policy| websocket_client_config(&policy.verification))
-        .map_err(|error| Failure {
-            status: Status::Integer(500),
-            message: error.to_string(),
-        })?;
-    let mut backend = open(deployment, &name, provider, limits, Arc::new(tls))
-        .await
-        .map_err(|error| connect_failure(&error))?;
-    relay(&mut backend, provider, &name, state, call).await
-}
-
-fn connect_failure(error: &WebSocketClientError) -> Failure {
-    let code = if let WebSocketClientError::Status { status } = error {
-        i64::from(*status)
-    } else {
-        500
+    let url = target_url(deployment, &name, provider)?;
+    let result = match open(state, deployment, url, &attempt.limits).await {
+        Ok(mut backend) => relay(&mut backend, provider, &name, state, call)
+            .await
+            .map_err(SessionError::Relay),
+        Err(error) => Err(error),
     };
-    Failure {
-        status: Status::Integer(code),
-        message: error.to_string(),
+    match result {
+        Ok(returned) => return Ok(returned),
+        Err(SessionError::Dial(WebSocketClientError::Status { status })) => {
+            let mut socket = Frontend(call.socket.as_ref(), WebSocketScope::default());
+            let _closed = close_after_handshake_refusal(&mut socket, status).await;
+        }
+        Err(error) => {
+            let redactor = &state.executor.redactor;
+            let reason = redactor.redact_string(&format!("{INTERNAL}: {error}"));
+            let bounded = websocket_close_reason(&reason, INTERNAL);
+            call.socket.close(1011, &bounded).await;
+        }
     }
+    Ok(None)
 }
 
 pub(super) fn target_url(
     deployment: &ChatDeployment,
     model: &str,
     provider: &str,
-) -> Result<Url, WebSocketClientError> {
+) -> Result<Url, ErrorClass> {
     if provider == "azure" {
-        let target = websocket_url(Some(&deployment.api_base))
-            .map_err(|_invalid| WebSocketClientError::Url)?;
-        Url::parse(&target).map_err(|_invalid| WebSocketClientError::Url)
+        let target = websocket_url(
+            (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str()),
+        )
+        .map_err(|error| plain_error(&error.to_string()))?;
+        Url::parse(&target).map_err(|error| plain_error(&error.to_string()))
     } else {
         let mut target = deployment
             .endpoint_for("responses")
-            .map_err(|_invalid| WebSocketClientError::Url)?;
+            .map_err(|error| plain_error(&error.to_string()))?;
         let secure = target.scheme() == "https";
         target
             .set_scheme(if secure { "wss" } else { "ws" })
-            .map_err(|()| WebSocketClientError::Url)?;
+            .map_err(|()| plain_error(&WebSocketClientError::Url.to_string()))?;
         if !target.query_pairs().any(|(key, _value)| key == "model") {
             target.query_pairs_mut().append_pair("model", model);
         }
@@ -187,13 +211,15 @@ pub(super) fn target_url(
 }
 
 async fn open(
+    state: &ServerState,
     deployment: &ChatDeployment,
-    model: &str,
-    provider: &str,
+    url: Url,
     limits: &ApiLimits,
-    tls: Arc<ClientConfig>,
-) -> Result<Backend, WebSocketClientError> {
-    let url = target_url(deployment, model, provider)?;
+) -> Result<Backend, SessionError> {
+    // The realtime SSL context reads only the global ssl_verify.
+    let policy = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
+        .map_err(TlsError::from)?;
+    let tls = websocket_client_config(&policy.verification)?;
     let mut headers = Vec::new();
     if let Some(secret) = deployment.credential() {
         let mut value = HeaderValue::from_str(secret.expose_secret())
@@ -204,7 +230,7 @@ async fn open(
     let connection = connect(WebSocketRequest {
         url,
         headers: &headers,
-        tls: Some(tls),
+        tls: Some(Arc::new(tls)),
         max_message_size: limits.max_json_bytes,
         open_timeout: deployment.timeout,
         keepalive: None,
@@ -219,7 +245,7 @@ async fn relay(
     provider: &'static str,
     name: &str,
     state: &ServerState,
-    call: &Call<'_>,
+    call: &Call,
 ) -> Result<Option<Failure>, Failure> {
     let raw = JsonValue::Object(call.data.clone());
     let mut fields: JsonObject = serde_json::from_value(raw).map_err(|error| Failure {
@@ -236,12 +262,12 @@ async fn relay(
     fields.shift_remove("input");
     fields.shift_remove("previous_response_id");
     let defaults = request_defaults(&fields)?;
-    let client = Frontend(call.socket);
+    let client = Frontend(call.socket.as_ref(), WebSocketScope::default());
     let relay = ResponsesWsRelay::<NoGuard, _, _>::new(RelaySetup {
         websocket: &client,
         backend,
         logging: None,
-        user_api_key_dict: Some(call.key),
+        user_api_key_dict: Some(&call.key),
         request_data: Some(fields),
         first_message: Some(first),
         guardrail_callbacks: None,
