@@ -18,7 +18,7 @@ use betterlite_vertex::credential_sources::sdk::{
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::super::host::GatewayHost;
+use super::super::host::GatewayHosts;
 use super::super::port::NativeRequest;
 use super::super::port::stream::StreamServices;
 use super::super::standins::SummaryTarget;
@@ -124,7 +124,7 @@ impl GatewayParts {
 
     pub(in super::super) fn native_request(
         &self,
-        host: Arc<GatewayHost>,
+        hosts: Arc<GatewayHosts>,
         logging: Option<Arc<Mutex<LoggingState>>>,
         superseded: Arc<AtomicBool>,
     ) -> NativeRequest {
@@ -132,7 +132,7 @@ impl GatewayParts {
             .bridge_logging()
             .map(|wiring| Arc::clone(&wiring.streams));
         NativeRequest {
-            host,
+            host: hosts.current(),
             logging,
             shared: Weak::clone(&self.shared),
             superseded,

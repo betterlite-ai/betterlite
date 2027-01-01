@@ -54,15 +54,15 @@ pub(super) async fn dispatch_with(
     let model = text_field(&data, "model").unwrap_or_default();
     let provider = text_field(&data, "custom_llm_provider");
     let (context, errors) = tracking(&parts.redactor, &model, provider.as_deref());
-    let host = parts
+    let hosts = parts
         .host
         .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?
-        .current();
+        .map_err(|error| render::plain(error.to_string()))?;
+    let native = parts.native_request(Arc::clone(hosts), logging, Arc::default());
     let request = projection::entry_request(data, parts.settings.default_max_tokens)?;
     let seams = MessagesEntrySeams {
-        cache: &*host,
-        provider_resolution: &host.anthropic,
+        cache: &*native.host,
+        provider_resolution: &native.host.anthropic,
         pre_request_hooks: &hooks.sdk.pre_request,
         search_short_circuits: &hooks.sdk.search,
         interceptors: hooks.interceptors,
@@ -78,7 +78,7 @@ pub(super) async fn dispatch_with(
     let call = GatewayCall {
         parts,
         attempt: hooks.attempt,
-        native: parts.native_request(host, logging, Arc::default()),
+        native,
     };
     let dispatch_result = dispatch_outcome(&call, mcp, &context, &continuation.dispatch).await?;
     let resumed = continuation

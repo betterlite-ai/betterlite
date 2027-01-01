@@ -175,7 +175,7 @@ fn native_request(server: &Arc<ServerState>, model: &str) -> NativeRequest {
     });
     let dispatch = gateway(server);
     dispatch.parts.native_request(
-        dispatch.parts.host.as_ref().unwrap().current(),
+        dispatch.parts.host.clone().unwrap(),
         Some(Arc::new(Mutex::new(state))),
         Arc::default(),
     )
