@@ -163,11 +163,7 @@ async fn own_reply(
         // the wrapper logs the provider's answer, before the proxy names the client's model on it
         let model = own.model.map_or(LogValue::Null, LogValue::Text);
         fields.insert("model".to_owned(), model);
-        // the text handler keeps the provider's JSON as the answer's original_response
-        if matches!(own.endpoint, CompletionEndpoint::Text) {
-            let original = LogValue::Text(serde_json::to_string(&*fields)?);
-            hidden.insert("original_response".to_owned(), original);
-        }
+        // the SDK dump stays on the logging object's original_response, since the payload's response keeps these hidden params
         fields.insert("_hidden_params".to_owned(), LogValue::Object(hidden));
     }
     let stamped = Stamped {
@@ -190,7 +186,19 @@ pub(super) async fn stamp_metadata(
     stamped: Stamped<'_>,
 ) -> Result<(), serde_json::Error> {
     let step = stamped.step;
-    let pricing = deployment_cost(server, logged, stamped.deployment, &step.data);
+    let (start, recorded, call_type) = {
+        let state = step.logging.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            state.start_time,
+            state.model.clone(),
+            state.call_type.clone(),
+        )
+    };
+    let times = CallTimes {
+        start,
+        end: stamped.end,
+    };
+    let pricing = deployment_cost(server, logged, stamped.deployment, &step.data, times);
     Box::pin(pricing).await;
     let Some(metadata) = text_metadata(server) else {
         return Ok(());
@@ -200,14 +208,6 @@ pub(super) async fn stamp_metadata(
     let id = LogValue::Text(stamped.deployment.model_id.clone());
     let model_info = JsonObject::from([("id".to_owned(), id)]);
     request.insert("model_info".to_owned(), LogValue::Object(model_info));
-    let (start, recorded, call_type) = {
-        let state = step.logging.lock().unwrap_or_else(PoisonError::into_inner);
-        (
-            state.start_time,
-            state.model.clone(),
-            state.call_type.clone(),
-        )
-    };
     let handle = LoggingHandle {
         state: Arc::clone(&step.logging),
         correlation: Arc::default(),
@@ -218,10 +218,7 @@ pub(super) async fn stamp_metadata(
         call_type: &call_type,
         model: Some(stamped.model.unwrap_or(recorded.as_str())),
         request: &request,
-        times: CallTimes {
-            start,
-            end: stamped.end,
-        },
+        times,
         answer: None,
     };
     update_answer(&metadata, logged, update).await;

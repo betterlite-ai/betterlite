@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -11,7 +11,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
@@ -29,7 +29,7 @@ use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::{
     Exchanged, drain_tasks, exchanged, hooked_app, posted,
 };
-use crate::routes::completions::hidden::deployment_hidden;
+use crate::routes::completions::hidden::{bridged_hidden, deployment_hidden};
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
 
@@ -175,7 +175,17 @@ const MASKED_BASE: &str = "https://upstream.test/v1?key=*****";
 // the deployment's own token rates, far from the catalog's gpt-3.5-turbo-instruct prices
 const PRICED_DEPLOYMENT: &str = "      input_cost_per_token: 0.001\n      output_cost_per_token: 0.002\n    model_info:\n      id: text-deployment\n";
 
-// what one success log carried: the payload's response, hidden model id and cost, its cost, cache verdict and key, and the metadata's merged hidden params
+// a text reply whose provider sent a null usage, which TextCompletionResponse fills with zero counts
+const NULL_USAGE_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":null}"#;
+const REDACTED_DEPLOYMENT: &str = "    model_info:\n      id: text-deployment\nlitellm_settings:\n  turn_off_message_logging: true\n";
+const PER_SECOND_DEPLOYMENT: &str =
+    "      cost_per_second: 1\n    model_info:\n      id: text-deployment\n";
+const PRIORITY_DEPLOYMENT: &str =
+    "      service_tier: priority\n    model_info:\n      id: text-deployment\n";
+// a chat reply that names no tier, so the bill falls back to the one the call asked for
+const MINI_ANSWER: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":" hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+
+// what one success log carried: the payload's response, hidden model id and cost, its cost, cache verdict and key, the metadata's merged hidden params, the logging object's original_response and the payload as JSON
 #[derive(Debug)]
 struct TextLogged {
     response: Option<Json>,
@@ -186,6 +196,8 @@ struct TextLogged {
     cache_hit: Option<bool>,
     cache_key: Option<String>,
     merged: Option<Json>,
+    original: Option<Json>,
+    serialized: String,
 }
 
 #[derive(Default)]
@@ -197,7 +209,15 @@ impl CallbackLogger for TextLogs {
         "text_logs"
     }
 
-    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+    fn reads_call_details(&self) -> bool {
+        true
+    }
+
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
         let payload = &event.payload;
         let logged = TextLogged {
             response: payload.response.clone(),
@@ -208,17 +228,24 @@ impl CallbackLogger for TextLogs {
             cache_hit: payload.cache_hit,
             cache_key: payload.cache_key.clone(),
             merged: event.litellm_metadata.get("hidden_params").cloned(),
+            original: call.call_details.get("original_response").cloned(),
+            serialized: serde_json::to_string(&**payload).unwrap(),
         };
         self.0.lock().unwrap().push(logged);
         Ok(())
     }
 }
 
-// one logged text completion, with the client's exchange and the merged hidden params the log carried
-async fn logged_text(body: &str, extra: &str) -> (Exchanged, TextLogged, JsonObject) {
+// one logged completion on a deployment of `model` whose upstream answers after `delay`, with the client's exchange and the merged hidden params the log carried
+async fn logged_call(
+    model: &str,
+    body: &str,
+    extra: &str,
+    delay: Duration,
+) -> (Exchanged, TextLogged, JsonObject) {
     let answer = reply("200 OK", &[("content-type", "application/json")], body);
-    let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, extra).await;
+    let upstream = serve(answer, delay).unwrap();
+    let (app, state, _test) = hooked_app(model, upstream.address, extra).await;
     let seen = Arc::new(TextLogs::default());
     record_successes(&state, &seen);
     let exchange = exchanged(app, posted("/v1/completions", ASKED), upstream).await;
@@ -247,7 +274,14 @@ fn decimal(value: Option<&Json>) -> Decimal {
 
 #[tokio::test]
 async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() {
-    let (exchange, logged, merged) = logged_text(ANSWER, DEPLOYMENT).await;
+    let (exchange, logged, merged) =
+        logged_call(TEXT_MODEL, ANSWER, DEPLOYMENT, Duration::ZERO).await;
+    // a payload with message logging on carries the provider's text, so the redacted test below reads the same field
+    assert!(
+        logged.serialized.contains(" hello"),
+        "{}",
+        logged.serialized
+    );
     let client: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(client["model"], "routed");
     assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
@@ -277,10 +311,11 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
     assert_eq!(merged.get("litellm_model_name"), Some(&named));
 }
 
-// TextCompletionResponse starts a fresh HiddenParams: the provider's own map names no deployment, cost or hit, and original_response holds the provider's JSON
+// TextCompletionResponse starts a fresh HiddenParams: the provider's own map names no deployment, cost or hit, and the SDK's dump stays on the logging object
 #[tokio::test]
 async fn completions_typed_log_drops_the_provider_hidden_params_and_keeps_its_original_response() {
-    let (_exchange, logged, merged) = logged_text(CONFLICTING_ANSWER, DEPLOYMENT).await;
+    let (_exchange, logged, merged) =
+        logged_call(TEXT_MODEL, CONFLICTING_ANSWER, DEPLOYMENT, Duration::ZERO).await;
     let priced = Decimal::new(85, 7);
     assert_eq!(logged.response_cost, priced);
     assert_eq!(decimal(merged.get("response_cost")), priced);
@@ -292,23 +327,108 @@ async fn completions_typed_log_drops_the_provider_hidden_params_and_keeps_its_or
     let api_base = logged.api_base.as_deref().unwrap();
     assert!(!api_base.contains("secret"), "{api_base}");
     assert!(api_base.ends_with("/v1"), "{api_base}");
-    let Some(Json::Text(original)) = merged.get("original_response") else {
-        panic!("the hidden params should keep the provider's JSON: {merged:?}");
+    // the payload's response keeps the hidden params, so the provider's JSON rides only on the logging object
+    assert_eq!(merged.get("original_response"), None);
+    let original: JsonValue = serde_json::to_value(&logged.original).unwrap();
+    assert_eq!(original["id"], "cmpl-1");
+    assert_eq!(original["model"], "gpt-3.5-turbo-instruct");
+}
+
+// post_call logs the SDK's dump before TextCompletionResponse fills the usage, so the provider's null usage stays null
+#[tokio::test]
+async fn completions_typed_log_keeps_the_sdk_dump_with_its_null_usage() {
+    let (_exchange, logged, merged) =
+        logged_call(TEXT_MODEL, NULL_USAGE_ANSWER, DEPLOYMENT, Duration::ZERO).await;
+    let Some(Json::Object(original)) = &logged.original else {
+        panic!("the logging object should keep the SDK's dump: {logged:?}");
     };
-    let provider: JsonValue = serde_json::from_str(original).unwrap();
-    assert_eq!(provider["id"], "cmpl-1");
-    assert_eq!(provider["model"], "gpt-3.5-turbo-instruct");
-    assert_eq!(provider.get("_hidden_params"), None);
+    assert_eq!(original.get("usage"), Some(&Json::Null));
+    let id = Json::Text(String::from("cmpl-1"));
+    assert_eq!(original.get("id"), Some(&id));
+    assert_eq!(merged.get("original_response"), None);
+    // the payload's response is the normalized answer, with the zero counts TextCompletionResponse fills
+    let response: JsonValue = serde_json::to_value(&logged.response).unwrap();
+    assert_eq!(response["usage"]["prompt_tokens"], 0_i64);
+}
+
+// turn_off_message_logging redacts the payload's choices, and no copy of the provider's answer rides beside them
+#[tokio::test]
+async fn completions_typed_log_keeps_the_provider_text_out_of_a_redacted_payload() {
+    let (_exchange, logged, _merged) =
+        logged_call(TEXT_MODEL, ANSWER, REDACTED_DEPLOYMENT, Duration::ZERO).await;
+    assert!(
+        !logged.serialized.contains("hello"),
+        "{}",
+        logged.serialized
+    );
+    assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
 }
 
 // the router hands the call the deployment's own rates, so the log prices 3 prompt tokens at 0.001 and 2 completion tokens at 0.002
 #[tokio::test]
 async fn completions_typed_log_prices_the_full_reply_with_the_deployment_rates() {
-    let (_exchange, logged, merged) = logged_text(ANSWER, PRICED_DEPLOYMENT).await;
+    let (_exchange, logged, merged) =
+        logged_call(TEXT_MODEL, ANSWER, PRICED_DEPLOYMENT, Duration::ZERO).await;
     let priced = Decimal::new(7, 3);
     assert_eq!(logged.response_cost, priced);
     assert_eq!(decimal(merged.get("response_cost")), priced);
     assert_eq!(decimal(logged.hidden_cost.as_ref()), priced);
+}
+
+// a reply with no response_ms bills the logging object's start to end at the deployment's cost_per_second
+#[tokio::test]
+async fn completions_typed_log_prices_a_per_second_deployment_over_the_call() {
+    let delay = Duration::from_millis(300);
+    let (_exchange, logged, merged) =
+        logged_call(TEXT_MODEL, ANSWER, PER_SECOND_DEPLOYMENT, delay).await;
+    let hidden = decimal(merged.get("response_cost"));
+    assert_eq!(logged.response_cost, hidden);
+    // the call waited 300ms on the upstream, and a local call ends well inside a minute
+    assert!(hidden >= Decimal::new(3, 1), "{hidden}");
+    assert!(hidden < Decimal::from(60_i64), "{hidden}");
+}
+
+// the router hands the call the deployment's service_tier, and the bill falls back to it when the request and reply name none
+#[tokio::test]
+async fn completions_typed_log_prices_a_chat_backed_completion_at_the_deployment_tier() {
+    let model = "openai/gpt-4o-mini";
+    let (_exchange, logged, merged) =
+        logged_call(model, MINI_ANSWER, PRIORITY_DEPLOYMENT, Duration::ZERO).await;
+    // gpt-4o-mini's priority rates, 2.5e-7 a prompt token and 1e-6 a completion token, over 3 and 2 tokens; the standard ones give 1.65e-6
+    let priority = Decimal::new(275, 8);
+    assert_eq!(decimal(merged.get("response_cost")), priority);
+    assert_eq!(logged.response_cost, priority);
+}
+
+// completion() copies the deployment's own aws_region_name, and an AWS_REGION_NAME environment names no region for it
+#[tokio::test]
+async fn completions_typed_log_region_is_the_deployment_argument_not_the_environment() {
+    let source = "model_list:\n  - model_name: routed\n    litellm_params:\n      model: openai/gpt-4\n      api_key: sk-test\n    model_info:\n      id: unset-region\n  - model_name: routed\n    litellm_params:\n      model: openai/gpt-4\n      api_key: sk-test\n      aws_region_name: us-west-2\n    model_info:\n      id: explicit-region\n";
+    let environment = BTreeMap::from([(
+        String::from("AWS_REGION_NAME"),
+        String::from("eu-central-1"),
+    )]);
+    let loader = ConfigLoader {
+        lookup: environment.clone(),
+    };
+    let config = loader.load(source).unwrap();
+    // the legacy Bedrock settings fill the environment's region in for the first deployment
+    let legacy = &config.sections.bedrock_settings.deployments[0];
+    assert_eq!(legacy.region_name.as_deref(), Some("eu-central-1"));
+    let (executor, shared) = executor_and_shared(&config, environment, None);
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let regions: Vec<Option<Json>> = state
+        .executor
+        .deployments
+        .iter()
+        .map(|row| {
+            bridged_hidden(&HeaderMap::new(), row, &state)
+                .get("region_name")
+                .cloned()
+        })
+        .collect();
+    let explicit = Json::Text(String::from("us-west-2"));
+    assert_eq!(regions, [Some(Json::Null), Some(explicit)]);
 }
 
 #[tokio::test]

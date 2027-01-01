@@ -10,4 +10,15 @@ deviations:
       This security fix keeps secrets out of logs. A base written with userinfo or a key in
       its query reaches LiteLLM's hidden params unmasked through get_api_base.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L126
+  - what: >-
+      A full text completion from the text endpoint doesn't put original_response on its hidden
+      params, so litellm_params.metadata.hidden_params has no original_response key. The SDK's
+      own dump still reaches model_call_details["original_response"] through post_call, with the
+      provider's fields as sent, a null usage included.
+    why: >-
+      The standard payload's response keeps the answer's hidden params in betterlite, so a
+      hidden original_response would put the provider's text in the payload after
+      turn_off_message_logging redacted its choices. LiteLLM's model_dump leaves the private
+      hidden params out of the payload's response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L207
 kept_bugs: []

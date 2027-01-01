@@ -1,12 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::HeaderMap;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::cost::context::response_time::ResponseTiming;
 use betterlite_core::cost::recording::answer_parts::answer_view;
 use betterlite_core::cost::usage::ResponseKind;
 use betterlite_core::routes::CallType;
+use betterlite_logging::fields::timestamps::Moment;
+use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::outage_alerts::ports::{OutageApiBase as _, OutageDeployments as _};
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::decisions::Json;
@@ -14,11 +18,51 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
+use betterlite_openai::text_completion_transport::logging::{
+    CompletionLogger, PostCallRecord, PreCallRecord, StreamDefaults,
+};
 use betterlite_provider::provider::Provider;
+use betterlite_sdk::call_wrapper::ports::CallTimes;
 
 use crate::app::callbacks::alerting::outage::router::RouterOutagePorts;
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::state::ServerState;
+
+// the text handler's post_call keeps the SDK's own dump on the logging object, before TextCompletionResponse fills its defaults
+pub(super) struct DumpLog<'call> {
+    pub(super) logging: Option<&'call Mutex<LoggingState>>,
+}
+
+impl CompletionLogger for DumpLog<'_> {
+    fn pre_call(&mut self, record: PreCallRecord) -> Result<(), PrePostError> {
+        TracingCompletionLog.pre_call(record)
+    }
+
+    fn post_call(&mut self, record: PostCallRecord) {
+        let Some(logging) = self.logging else {
+            return;
+        };
+        let Ok(original) = serde_json::from_value::<Json>(record.original_response) else {
+            return;
+        };
+        let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
+        let details = &mut state.model_call_details;
+        details.insert("original_response".to_owned(), original);
+    }
+
+    fn stream_defaults(&self) -> StreamDefaults {
+        TracingCompletionLog.stream_defaults()
+    }
+}
+
+// a reservation shares its public row's generated id, so the group tells them apart
+fn deployment_slot(server: &ServerState, deployment: &ChatDeployment) -> Option<usize> {
+    let rows = &server.executor.deployments;
+    rows.iter().position(|row| {
+        row.model_id == deployment.model_id && row.model_group == deployment.model_group
+    })
+}
 
 // the chat answer's hidden params the text answer copies: completion() names the provider and the aws region, and the handler keeps the raw and projected headers
 pub(super) fn bridged_hidden(
@@ -29,13 +73,10 @@ pub(super) fn bridged_hidden(
     let mut hidden = JsonObject::new();
     let provider = Json::Text(Provider::slug(deployment).to_owned());
     hidden.insert(CUSTOM_LLM_PROVIDER.to_owned(), provider);
-    let rows = &server.executor.deployments;
-    // a reservation shares its public row's generated id, so the group tells them apart
-    let slot = rows.iter().position(|row| {
-        row.model_id == deployment.model_id && row.model_group == deployment.model_group
-    });
-    let aws = &server.config.sections.bedrock_settings.deployments;
-    let region = slot.and_then(|index| aws.get(index)?.region_name.clone());
+    // completion() reads the deployment's own aws_region_name, never the AWS_REGION_NAME environment
+    let explicit = &server.config.sections.bedrock_settings.embedding_targets;
+    let slot = deployment_slot(server, deployment);
+    let region = slot.and_then(|index| explicit.get(index)?.0.clone());
     hidden.insert(
         "region_name".to_owned(),
         region.map_or(Json::Null, Json::Text),
@@ -81,22 +122,33 @@ pub(super) fn deployment_hidden(
     hidden.insert("api_base".to_owned(), logged);
 }
 
-// _response_cost_calculator prices with the deployment's own rates, which the router hands the call among its litellm_params
+// the router hands the call its deployment's options under the ones the request names, and a null one leaves the option in place
+fn pricing_params(deployment: &ChatDeployment, data: &JsonMap) -> Option<JsonObject> {
+    let mut params = transcode::<_, JsonObject>(&deployment.request_params).ok()?;
+    let asked = transcode::<_, JsonObject>(data).ok()?;
+    params.extend(
+        asked
+            .into_iter()
+            .filter(|(_, value)| !matches!(value, Json::Null)),
+    );
+    Some(params)
+}
+
+// _response_cost_calculator prices with the deployment's own rates over the logging object's start and end, which the router hands the call among its litellm_params
 pub(super) async fn deployment_cost(
     server: &ServerState,
     logged: &mut Json,
     deployment: &ChatDeployment,
     data: &JsonMap,
+    times: CallTimes,
 ) {
-    let rows = &server.executor.deployments;
-    let Some(slot) = rows.iter().position(|row| {
-        row.model_id == deployment.model_id && row.model_group == deployment.model_group
-    }) else {
+    let (Some(slot), Some(params)) = (
+        deployment_slot(server, deployment),
+        pricing_params(deployment, data),
+    ) else {
         return;
     };
-    let Ok(params) = transcode::<_, JsonObject>(data) else {
-        return;
-    };
+    let (start, end) = (Moment::DateTime(times.start), Moment::DateTime(times.end));
     let cost = {
         let body: &Json = logged;
         let Json::Object(fields) = body else {
@@ -110,13 +162,13 @@ pub(super) async fn deployment_cost(
         };
         let inputs = CostInputs::new(params, body.clone(), view);
         let empty = JsonObject::new();
-        let bill = cost_request(
-            deployment,
-            hidden,
-            &inputs,
-            &empty,
-            CallType::AtextCompletion,
-        );
+        let call = CallType::AtextCompletion;
+        let mut bill = cost_request(deployment, hidden, &inputs, &empty, call);
+        bill.logging.timing = Some(ResponseTiming {
+            start_time: Some(&start),
+            end_time: Some(&end),
+            now: &end,
+        });
         Box::pin(calculate(server, slot, bill)).await
     };
     if let Some(priced) = cost
