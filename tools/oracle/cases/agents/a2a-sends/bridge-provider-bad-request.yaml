@@ -1,0 +1,47 @@
+# The bridge's chat call answers an OpenAI 400 error body, so litellm.acompletion raises a BadRequestError and the
+# route answers -32602 with HTTP 400 instead of the -32603 and 500 every other failure gets.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L1017-L1032
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/litellm_completion_bridge/handler.py#L113-L181
+name: a2a-sends-bridge-provider-bad-request
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: refused-agent
+      agent_card_params:
+        name: refused-agent
+        url: "{{upstream}}"
+      litellm_params:
+        custom_llm_provider: openai
+        model: gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: sk-oracle-agent
+env: {}
+request:
+  method: POST
+  path: /a2a/refused-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: Say hello.}]
+upstream:
+  - status: 400
+    headers: {content-type: application/json}
+    body:
+      error:
+        message: "Invalid value for 'temperature': must be between 0 and 2."
+        type: invalid_request_error
+        param: temperature
+        code: invalid_value
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /error/message, why: LiteLLM's message carries the Python exception text}

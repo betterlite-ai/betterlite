@@ -1,0 +1,71 @@
+# message/stream to a card with streaming on relays each SSE event the agent sends as one data frame, in order: the
+# task, its working status, the artifact and the final completed status. The card's localhost url fails first and
+# the stream retries against the agent's api_base before any event was relayed.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L412-L563
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/main.py#L350-L390
+name: a2a-sends-native-stream
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: stream-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: stream-agent
+        description: Streams its work
+        url: "{{upstream}}"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: true}
+        skills: []
+env: {}
+request:
+  method: POST
+  path: /a2a/stream-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/stream
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: Write a haiku.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      protocolVersion: "0.3"
+      name: stream-agent
+      description: Streams its work
+      url: http://localhost:1/
+      preferredTransport: JSONRPC
+      version: "1.0.0"
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      capabilities: {streaming: true}
+      skills: []
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - >-
+        {"jsonrpc": "2.0", "id": "req-1", "result": {"kind": "task", "id": "task-1", "contextId": "ctx-1",
+        "status": {"state": "submitted"}}}
+      - >-
+        {"jsonrpc": "2.0", "id": "req-1", "result": {"kind": "status-update", "taskId": "task-1",
+        "contextId": "ctx-1", "status": {"state": "working"}, "final": false}}
+      - >-
+        {"jsonrpc": "2.0", "id": "req-1", "result": {"kind": "artifact-update", "taskId": "task-1",
+        "contextId": "ctx-1", "artifact": {"artifactId": "artifact-1", "parts": [{"kind": "text",
+        "text": "Autumn moonlight"}]}}}
+      - >-
+        {"jsonrpc": "2.0", "id": "req-1", "result": {"kind": "status-update", "taskId": "task-1",
+        "contextId": "ctx-1", "status": {"state": "completed"}, "final": true}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type, x-litellm-agent-id]
+  ignore:
+    - {pointer: /upstream/1/body/id, why: the A2A client draws each JSON-RPC request id from uuid4}

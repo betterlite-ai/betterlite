@@ -1,0 +1,66 @@
+# An agent that pins no protocolVersion serves the caller's version: a PascalCase SendMessage with 1.0 params marks a
+# 1.0 caller, so the agent's 0.3 result goes back in the 1.0 shape. The send still resolves the card, fails on its
+# localhost url and retries against the agent's api_base.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L120-L132
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L840-L905
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/main.py#L299-L337
+name: a2a-sends-native-send-v1-caller
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: v1-agent
+      agent_card_params:
+        name: v1-agent
+        description: Answers questions
+        url: "{{upstream}}"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+env: {}
+request:
+  method: POST
+  path: /v1/a2a/v1-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: SendMessage
+    params:
+      message:
+        role: ROLE_USER
+        messageId: msg-1
+        parts: [{text: Name a prime number.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      protocolVersion: "0.3"
+      name: v1-agent
+      description: Answers questions
+      url: http://localhost:1/
+      preferredTransport: JSONRPC
+      version: "1.0.0"
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      capabilities: {streaming: false}
+      skills: []
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: req-1
+      result:
+        kind: message
+        role: agent
+        messageId: reply-1
+        contextId: ctx-1
+        parts: [{kind: text, text: Seven.}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type, x-litellm-agent-id]
+  ignore:
+    - {pointer: /upstream/1/body/id, why: the A2A client draws each JSON-RPC request id from uuid4}

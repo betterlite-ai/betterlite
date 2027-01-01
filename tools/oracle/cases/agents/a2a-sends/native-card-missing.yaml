@@ -1,0 +1,50 @@
+# The card resolver tries /.well-known/agent-card.json, then /.well-known/agent.json, then the Foundry card path, and
+# when every one answers 404 the send fails before any message goes out: -32603 with HTTP 500.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/main.py#L403-L552
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L1017-L1032
+name: a2a-sends-native-card-missing
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: cardless-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: cardless-agent
+        description: Serves no card
+        url: "{{upstream}}"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+env: {}
+request:
+  method: POST
+  path: /a2a/cardless-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: Hello}]
+upstream:
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: Not Found}
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: Not Found}
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: Not Found}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-litellm-agent-id]
+  ignore:
+    - {pointer: /error/message, why: LiteLLM's message carries the Python exception text}

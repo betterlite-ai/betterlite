@@ -1,0 +1,67 @@
+# message/send to a config agent resolves its card at the agent's url, whose own url is a localhost address the
+# agent can't be reached at. The send fails to connect, the card's url is rewritten to the agent's api_base and the
+# one retry reaches the mock, whose JSON-RPC result comes back to the client.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/main.py#L299-L337
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/exception_mapping_utils.py#L101-L135
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L840-L905
+name: a2a-sends-native-send-localhost-card
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: oracle-agent
+        description: Answers questions
+        url: "{{upstream}}"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: "What is the capital of France?"}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      protocolVersion: "0.3"
+      name: oracle-agent
+      description: Answers questions
+      url: http://localhost:1/
+      preferredTransport: JSONRPC
+      version: "1.0.0"
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      capabilities: {streaming: false}
+      skills: []
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: req-1
+      result:
+        kind: message
+        role: agent
+        messageId: reply-1
+        contextId: ctx-1
+        parts: [{kind: text, text: Paris.}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type, x-litellm-agent-id]
+  ignore:
+    - {pointer: /upstream/1/body/id, why: the A2A client draws each JSON-RPC request id from uuid4}

@@ -1,0 +1,73 @@
+# A pydantic_ai_agents agent gets the A2A message/send at its api_base. The agent answers a submitted task, so the
+# provider polls it with tasks/get until the task completes, and the completed task's text artifact comes back to
+# the client as an agent message.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/config_manager.py#L17-L61
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/pydantic_ai_agents/handler.py#L27-L113
+name: a2a-sends-pydantic-send-polling
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: pydantic-agent
+      agent_card_params:
+        name: pydantic-agent
+        url: "{{upstream}}"
+      litellm_params:
+        custom_llm_provider: pydantic_ai_agents
+        model: pydantic_ai_agents/oracle-agent
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /a2a/pydantic-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: Plan a picnic.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: req-1
+      result:
+        kind: task
+        id: task-1
+        contextId: ctx-1
+        status: {state: submitted}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: req-1-poll-0
+      result:
+        kind: task
+        id: task-1
+        contextId: ctx-1
+        status: {state: working}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: req-1-poll-1
+      result:
+        kind: task
+        id: task-1
+        contextId: ctx-1
+        status: {state: completed}
+        artifacts:
+          - artifactId: artifact-1
+            name: result
+            parts: [{kind: text, text: Bring bread and fruit.}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore:
+    - {pointer: /result/messageId, why: the bridge draws the reply's messageId from uuid4}

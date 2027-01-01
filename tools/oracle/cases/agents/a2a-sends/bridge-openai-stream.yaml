@@ -1,0 +1,67 @@
+# message/stream to a completion bridge agent streams one chat completion and relays it as A2A events: the task,
+# its working status, the text as artifact updates and the final completed status.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L412-L563
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/litellm_completion_bridge/handler.py#L113-L181
+name: a2a-sends-bridge-openai-stream
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: chat-stream-agent
+      agent_card_params:
+        name: chat-stream-agent
+        url: "{{upstream}}"
+      litellm_params:
+        custom_llm_provider: openai
+        model: gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: sk-oracle-agent
+env: {}
+request:
+  method: POST
+  path: /a2a/chat-stream-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/stream
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: Count to two.}]
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - >-
+        {"id": "chatcmpl-oracle", "object": "chat.completion.chunk", "created": 1767225600, "model": "gpt-4o-mini",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": "One,"}, "finish_reason": null}]}
+      - >-
+        {"id": "chatcmpl-oracle", "object": "chat.completion.chunk", "created": 1767225600, "model": "gpt-4o-mini",
+        "choices": [{"index": 0, "delta": {"content": " two."}, "finish_reason": null}]}
+      - >-
+        {"id": "chatcmpl-oracle", "object": "chat.completion.chunk", "created": 1767225600, "model": "gpt-4o-mini",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+      - "[DONE]"
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/result/id, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /0/result/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /0/result/history/0/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /0/result/history/0/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /1/result/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /1/result/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /1/result/status/timestamp, why: the bridge stamps each status update with the wall clock}
+    - {pointer: /1/result/status/message/messageId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /1/result/status/message/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /1/result/status/message/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /2/result/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /2/result/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /2/result/artifact/artifactId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /3/result/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /3/result/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /3/result/status/timestamp, why: the bridge stamps each status update with the wall clock}

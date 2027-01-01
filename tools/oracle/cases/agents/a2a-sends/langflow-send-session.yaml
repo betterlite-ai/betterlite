@@ -1,0 +1,50 @@
+# A langflow agent runs its flow through the completion bridge. The message's contextId is scoped to the calling key
+# (the first 16 hex characters of sha256 of the key hash, a dash, the contextId) and goes out as the LangFlow
+# session_id, and the run response's message text comes back as an agent message.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/langflow/config.py#L16-L61
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/utils.py#L145-L165
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/langflow/chat/transformation.py#L89-L110
+name: a2a-sends-langflow-send-session
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: langflow-agent
+      agent_card_params:
+        name: langflow-agent
+        url: "{{upstream}}"
+      litellm_params:
+        custom_llm_provider: langflow
+        model: langflow/oracle-flow
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /a2a/langflow-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        contextId: ctx-oracle
+        parts: [{kind: text, text: Translate good morning.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      session_id: ignored-by-the-bridge
+      outputs:
+        - inputs: {input_value: Translate good morning.}
+          outputs:
+            - results:
+                message: {text: Buenos dias., sender: Machine}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore:
+    - {pointer: /result/messageId, why: the bridge draws the reply's messageId from uuid4}

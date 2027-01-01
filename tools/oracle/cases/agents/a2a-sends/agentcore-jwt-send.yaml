@@ -1,0 +1,51 @@
+# A bedrock agentcore agent posts the JSON-RPC message/send to the runtime's invocations URL under the configured
+# aws_bedrock_runtime_endpoint. Its api_key turns SigV4 into an Authorization: Bearer header, and its fixed
+# runtimeSessionId goes out as the runtime session header. The agent's JSON-RPC result comes back to the client.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/bedrock_agentcore/transformation.py#L121-L215
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/agentcore/transformation.py#L77-L142
+name: a2a-sends-agentcore-jwt-send
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: agentcore-agent
+      agent_card_params:
+        name: agentcore-agent
+        url: "{{upstream}}"
+      litellm_params:
+        custom_llm_provider: bedrock
+        model: bedrock/agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/oracle-agent
+        aws_bedrock_runtime_endpoint: "{{upstream}}"
+        api_key: agentcore-oracle-jwt
+        runtimeSessionId: oracle-session-0123456789abcdef0123456789
+env: {}
+request:
+  method: POST
+  path: /a2a/agentcore-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: Check the weather.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: req-1
+      result:
+        kind: message
+        role: agent
+        messageId: reply-1
+        contextId: ctx-1
+        parts: [{kind: text, text: It is sunny.}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, x-amzn-bedrock-agentcore-runtime-session-id]
+  ignore: []

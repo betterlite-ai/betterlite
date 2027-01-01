@@ -1,0 +1,58 @@
+# A watsonx_orchestrate agent in cp4d mode first trades its username and api_key for a bearer token at
+# /icp4d-api/v1/authorize, then starts a run under the instance's orchestrate path, polls the unfinished run once
+# and answers the completed run's last message as an agent message. This is the only watsonx case, since both sides
+# cache the token for the whole run under auth_mode, cp4d_host, username and api_key.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/watsonx_orchestrate/handler.py#L92-L170
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/watsonx_orchestrate/handler.py#L276-L320
+name: a2a-sends-watsonx-cp4d-send
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: watsonx-agent
+      agent_card_params:
+        name: watsonx-agent
+        url: "{{upstream}}"
+      litellm_params:
+        custom_llm_provider: watsonx_orchestrate
+        model: watsonx_orchestrate/oracle-agent
+        cp4d_host: "{{upstream}}"
+        instance_id: oracle-instance
+        wxo_agent_id: oracle-wxo-agent
+        username: oracle-user
+        api_key: wxo-oracle-key
+env: {}
+request:
+  method: POST
+  path: /a2a/watsonx-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: Summarize the ticket.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {token: wxo-oracle-token}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {run_id: run-1, status: in_progress}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      run_id: run-1
+      status: completed
+      last_message:
+        role: assistant
+        content: [{response_type: text, text: The ticket asks for a refund.}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /result/messageId, why: the bridge draws the reply's messageId from uuid4}
