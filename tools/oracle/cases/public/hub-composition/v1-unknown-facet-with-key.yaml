@@ -1,0 +1,13 @@
+# With the master key the unknown facet reaches FastAPI's Literal path validation and answers its 422 envelope.
+name: public-hub-composition-v1-unknown-facet-with-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: GET, path: /public/v1/model_hub/unknown, headers: {authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

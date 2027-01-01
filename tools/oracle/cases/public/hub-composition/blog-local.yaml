@@ -1,0 +1,13 @@
+# LITELLM_LOCAL_BLOG_POSTS skips the feed and answers the first five bundled posts.
+name: public-hub-composition-blog-local
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {LITELLM_LOCAL_BLOG_POSTS: "True"}
+request: {method: GET, path: /public/litellm_blog_posts, headers: {}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
