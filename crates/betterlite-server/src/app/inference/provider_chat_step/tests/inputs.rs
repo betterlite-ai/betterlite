@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::agentic_loop_plan::JsonMap;
@@ -210,7 +211,10 @@ async fn openai_invalid_stream_chunk_size_reports_one_deployment_failure_before_
     );
     let response = app.oneshot(posted(PATH, &ask)).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
     drain_tasks(&state).await;
+    let body: BTreeMap<String, JsonMap> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["param"].get(), r#""stream_chunk_size""#);
     assert!(provider.sent.lock().unwrap().is_empty());
     let errors = failures.0.lock().unwrap();
     let [ErrorClass::BadRequest(details)] = errors.as_slice() else {
@@ -349,7 +353,9 @@ async fn openai_reasoning_parameters_match_on_both_requests_and_in_the_callback(
     assert!(!params[0].contains_key("max_tokens"));
     assert!(!followup.contains_key("max_tokens"));
     if options.contains("extra_body") {
-        assert_eq!(params[0]["extra_body"].get(), r#"{"keep":1}"#);
+        let extra: JsonMap = serde_json::from_str(params[0]["extra_body"].get()).unwrap();
+        assert_eq!(extra["keep"].get(), "1");
+        assert!(!extra.contains_key("max_completion_tokens"));
         assert_eq!(first["keep"].get(), "1");
         assert_eq!(followup["keep"].get(), "1");
         assert!(!first.contains_key("extra_body"));

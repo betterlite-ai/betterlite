@@ -135,8 +135,7 @@ fn callback_base<'call>(
         return supplied.or(Some(deployment.api_base.as_str()));
     }
     let base = supplied?;
-    // AttemptLogging stamps the merged request before default_keys inserts the transport URL.
-    // Only check presence there, since the stamped URL itself can be masked.
+    // AttemptLogging records a masked base before default_keys inserts a fallback, so only check presence.
     let explicit = logging.is_some_and(|handle| {
         let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
         text(&state.litellm_params, "api_base").is_some_and(|url| !url.is_empty())
