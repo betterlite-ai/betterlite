@@ -94,11 +94,14 @@ fn separate_one(
 
 // _perform_health_check's loop over each row's params and id: a dict without "error" is healthy, and a failed probe is filed under its model id when it has one
 #[must_use]
-pub fn separate_rows<'row>(
-    rows: impl Iterator<Item = (&'row JsonObject, Option<&'row str>)>,
+pub fn separate_rows<'row, Rows>(
+    rows: Rows,
     outcomes: &[ProbeOutcome],
     details: bool,
-) -> HealthCheckResult {
+) -> HealthCheckResult
+where
+    Rows: Iterator<Item = (&'row JsonObject, Option<&'row str>)>,
+{
     let mut result = HealthCheckResult::default();
     for ((params, id), outcome) in rows.zip(outcomes) {
         separate_one(params, id, outcome, details, &mut result);
