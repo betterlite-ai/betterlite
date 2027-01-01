@@ -34,6 +34,7 @@ impl SkillProcessor {
             base: routed.base,
             uploads: Arc::clone(&routed.calls.uploads),
             logging: Arc::clone(routed.logging),
+            metadata: self.metadata.clone(),
         });
         let agents = AgentRoute {
             services: self.state.jwt_team_authorization.agents.clone(),

@@ -24,8 +24,11 @@ use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
 use crate::api::response_tail::{header_cost, header_input, header_view};
+use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::json_tail::{JsonAnswer, PipelineError, TailCall, finish_json};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::route_ports::router_metadata;
+use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::KeyHeaderView;
@@ -39,6 +42,9 @@ use crate::state::ServerState;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CALL_ID: &str = "litellm_call_id";
 const NO_STREAM: u16 = 500;
+
+// the response metadata step a direct call stamps its timing with; it fails at startup when the token counter does
+type SkillMetadata = Result<Arc<AttemptMetadata>, Arc<RouterCallsError>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillOperation {
@@ -80,6 +86,7 @@ pub struct SkillProcessor {
     state: Arc<ServerState>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     calls: Arc<SkillCalls>,
+    metadata: SkillMetadata,
 }
 
 struct Held {
@@ -95,6 +102,7 @@ impl SkillProcessor {
             state: Arc::clone(state),
             step: pre_call_step(state),
             calls: Arc::new(SkillCalls::new(state)),
+            metadata: router_metadata(state).map(Arc::new).map_err(Arc::new),
         }
     }
 

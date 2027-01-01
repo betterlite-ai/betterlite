@@ -128,6 +128,9 @@ async fn a_list_without_a_model_reaches_the_anthropic_credentials() {
     let (status, headers, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(headers.get("x-litellm-model-name").is_none());
+    assert!(headers.get("x-litellm-model-api-base").is_none());
+    let duration = headers["x-litellm-response-duration-ms"].to_str().unwrap();
+    assert!(duration.parse::<f64>().unwrap() >= 0.0_f64, "{duration}");
     let sent = finished(direct).await.unwrap();
     assert!(sent.line.starts_with("GET /v1/skills"), "{}", sent.line);
     assert!(
