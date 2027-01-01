@@ -222,12 +222,14 @@ async fn attempt_client(
     job.await?.map_err(TlsOverride::Client)
 }
 
+type ProviderSettings = (Option<LegacyProviders>, Option<(String, AttemptKeys)>);
+
 fn provider_settings(
     shared: &ChatCalls,
     row: &ChatDeployment,
     request: &JsonObject,
     index: Option<usize>,
-) -> Result<(Option<LegacyProviders>, Option<(String, AttemptKeys)>), aws::AwsParameterError> {
+) -> Result<ProviderSettings, aws::AwsParameterError> {
     let provider = Provider::from_deployment(row, &shared.azure);
     if matches!(provider, Ok(Provider::BedrockChat(_))) {
         let position = index.filter(|_| shared.owns_bedrock);
