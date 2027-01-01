@@ -9,7 +9,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis_fixture::server::RedisFixture;
@@ -24,10 +24,10 @@ use tower::ServiceExt as _;
 use tracing::Level;
 
 use crate::app::health::{mount, shared_manager, start};
-use crate::app::inference::router_completion::tests::install_router;
 use crate::budget_services::tests::support::redis_cache;
 use crate::health_cycle::ports::ProbeRequest;
 use crate::health_readiness::tests::support::capture_logs;
+use crate::health_shared::database_probe::tests::install_deployments;
 use crate::health_status_routes::state::HealthResultsSource as _;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for, state_from};
 use crate::server::inputs::StartupOutputs;
@@ -60,7 +60,7 @@ fn config(settings: &str, rows: &str) -> Config {
     .unwrap()
 }
 
-fn chat_row(upstream: &Serving, id: &str) -> String {
+fn chat_row<Answered>(upstream: &Serving<Answered>, id: &str) -> String {
     format!(
         "  - model_name: shared\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{}/v1', api_key: key-{id}}}\n    model_info: {{id: {id}, mode: chat}}\n",
         upstream.address
@@ -86,14 +86,12 @@ async fn published(state: &ServerState, count: usize) {
 }
 
 async fn stop(state: &ServerState) {
+    let mut task = state.health.background.get().unwrap().lock().await;
     state.shared.shutdown.start_shutdown();
-    timeout(Duration::from_secs(3), async {
-        while !state.health.background.get().unwrap().is_finished() {
-            yield_now().await;
-        }
-    })
-    .await
-    .expect("shutdown interrupts the interval");
+    timeout(Duration::from_secs(3), &mut *task)
+        .await
+        .expect("shutdown interrupts the interval")
+        .expect("the background loop returns successfully");
 }
 
 #[derive(Deserialize)]
@@ -121,22 +119,18 @@ struct Upstreams {
 }
 
 impl Upstreams {
-    fn config(&self) -> Config {
+    fn rows(&self) -> String {
         let first = chat_row(&self.chat, "good");
         let second = chat_row(&self.denied, "bad");
-        let rows = format!(
+        format!(
             "{first}{second}  - model_name: vector
     litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: key-vector}}
     model_info: {{id: vector, mode: embedding, health_check_params: {{dimensions: 2}}}}
   - model_name: writer
     litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: 'http://{}/v1', api_key: key-text}}
-    model_info: {{id: text, mode: completion, health_check_max_tokens: 7}}
+    model_info: {{id: text, mode: completion, health_check_max_tokens: 7, health_check_params: {{min_tokens: 2}}}}
 ",
             self.embedding.address, self.completion.address
-        );
-        config(
-            "background_health_checks: true\n  enable_health_check_routing: true\n  health_check_concurrency: 2",
-            &rows,
         )
     }
 
@@ -155,6 +149,7 @@ impl Upstreams {
         let text = sent(self.completion, "completions", "text");
         assert_eq!(text["prompt"], Json::Text("test from litellm".to_owned()));
         assert_eq!(text["max_tokens"], Json::Number(Number::from(7_u32)));
+        assert_eq!(text["min_tokens"], Json::Number(Number::from(2_u32)));
         assert!(!text.contains_key("messages"));
     }
 }
@@ -178,10 +173,13 @@ async fn background_loop_probes_each_row_once_and_feeds_health_and_routing() {
         embedding: provider("200 OK", EMBEDDING),
         completion: provider("200 OK", TEXT),
     };
-    let mut state = state_for(&upstreams.config());
+    let rows = upstreams.rows();
+    let settings = "background_health_checks: true\n  enable_health_check_routing: true\n  health_check_concurrency: 2";
+    let mut state = state_for(&config(settings, &rows));
     let server = TaskTracker::new();
     Arc::get_mut(&mut state).unwrap().health.tasks = server.clone();
-    assert!(install_router(&state, false));
+    install_deployments(&state, &rows);
+    let (logs, _guard) = capture_logs(Level::DEBUG);
     let app = mount(Router::new(), &state);
     start(&state).await.unwrap();
     start(&state).await.unwrap();
@@ -190,38 +188,42 @@ async fn background_loop_probes_each_row_once_and_feeds_health_and_routing() {
     stop(&state).await;
     assert!(!server.is_closed());
     upstreams.assert_calls();
+    assert_bounded(&logs.contents());
     let report = get_health(app).await;
     assert_eq!(report.healthy_count, 3);
     assert_eq!(report.unhealthy_count, 1);
-    assert_eq!(
-        report.unhealthy_endpoints[0]["model_id"],
-        Json::Text("bad".to_owned())
-    );
-    assert_eq!(
-        report.unhealthy_endpoints[0]["exception_status"],
-        Json::Number(Number::from(401_u16))
-    );
-    assert_headers(&report, "vector");
-    assert_headers(&report, "text");
+    assert_denied(&report.unhealthy_endpoints[0], "bad");
+    assert_no_health_headers(&report, "vector");
+    assert_no_health_headers(&report, "text");
     let health = &state.token_limits.as_ref().unwrap().health;
     assert_eq!(health.unhealthy().await, BTreeSet::from(["bad".to_owned()]));
 }
 
-fn assert_headers(report: &Report, id: &str) {
+fn assert_bounded(logs: &str) {
+    let summary = logs
+        .lines()
+        .find(|line| line.contains("health_check_dispatch_summary"))
+        .unwrap();
+    assert!(summary.contains("mode=bounded"));
+    assert!(summary.contains("model_count=4"));
+    assert!(summary.contains("max_concurrency=2"));
+    assert!(summary.contains("peak_in_flight=2"));
+}
+
+fn assert_denied(row: &JsonObject, id: &str) {
+    assert_eq!(row["model_id"], Json::Text(id.to_owned()));
+    assert_eq!(row["exception_status"], Json::Number(Number::from(401_u16)));
+}
+
+fn assert_no_health_headers(report: &Report, id: &str) {
     let row = report
         .healthy_endpoints
         .iter()
         .find(|row| row["model_id"] == Json::Text(id.to_owned()))
         .unwrap();
-    assert_eq!(
-        row["x-ratelimit-remaining-requests"],
-        Json::Text("17".to_owned())
-    );
-    assert_eq!(
-        row["x-ratelimit-remaining-tokens"],
-        Json::Text("111".to_owned())
-    );
-    assert_eq!(row["x-ms-region"], Json::Text("east".to_owned()));
+    assert!(!row.contains_key("x-ratelimit-remaining-requests"));
+    assert!(!row.contains_key("x-ratelimit-remaining-tokens"));
+    assert!(!row.contains_key("x-ms-region"));
 }
 
 #[rstest]
@@ -231,8 +233,9 @@ fn assert_headers(report: &Report, id: &str) {
 #[tokio::test]
 async fn background_loop_does_not_spawn_when_disabled(#[case] settings: &str) {
     let upstream = provider("200 OK", CHAT);
-    let state = state_for(&config(settings, &chat_row(&upstream, "unused")));
-    assert!(install_router(&state, false));
+    let row = chat_row(&upstream, "unused");
+    let state = state_for(&config(settings, &row));
+    install_deployments(&state, &row);
     let tasks = state.shared.http.tracker.len();
     start(&state).await.unwrap();
     assert_eq!(state.shared.http.tracker.len(), tasks);
@@ -246,7 +249,7 @@ async fn background_loop_saves_the_result_to_the_server_database() {
     let upstream = provider("401 Unauthorized", DENIED);
     let row = chat_row(&upstream, "db");
     let state = database.state(&config("background_health_checks: true", &row));
-    assert!(install_router(&state, false));
+    install_deployments(&state, &row);
     start(&state).await.unwrap();
     published(&state, 1).await;
     stop(&state).await;
@@ -289,7 +292,7 @@ async fn background_loop_shares_results_only_when_redis_and_sharing_are_enabled(
     let mut startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
     startup.redis.usage = Some(Arc::clone(&cache));
     let state = state_from(&enabled, startup).await;
-    assert!(install_router(&state, false));
+    install_deployments(&state, &row);
     let (logs, _guard) = capture_logs(Level::INFO);
     start(&state).await.unwrap();
     published(&state, 1).await;
@@ -345,7 +348,7 @@ async fn background_loop_entry_dispatches_supplied_inputs_without_a_router(
         input: vec!["our input".to_owned()],
     };
     let response = cycle.provider.check(request).await.unwrap();
-    assert_eq!(response.region.as_deref(), Some("east"));
+    assert_eq!(response.region, None);
     let fields = sent(upstream, path, "direct");
     assert!(!fields.contains_key("messages"));
     if mode == "embedding" {
@@ -368,9 +371,10 @@ async fn background_loop_uses_current_rows_and_only_the_enabled_groups() {
         .replace("mode: chat", "disable_background_health_check: true");
     let third = chat_row(&other, "other").replace("shared", "other-group");
     let settings = "background_health_checks: true\n  background_health_check_model_groups: [shared]\n  health_check_details: false\n  use_shared_health_check: true";
-    let state = state_for(&config(settings, &format!("{first}{second}{third}")));
+    let row = format!("{first}{second}{third}");
+    let state = state_for(&config(settings, &row));
     start(&state).await.unwrap();
-    assert!(install_router(&state, false));
+    install_deployments(&state, &row);
     published(&state, 1).await;
     stop(&state).await;
     let result = state.health.results.snapshot();
@@ -388,11 +392,22 @@ async fn background_loop_uses_current_rows_and_only_the_enabled_groups() {
 async fn background_loop_shutdown_interrupts_a_long_interval() {
     let upstream = provider("200 OK", CHAT);
     let settings = "background_health_checks: true\n  health_check_interval: 3600";
-    let state = state_for(&config(settings, &chat_row(&upstream, "up")));
-    assert!(install_router(&state, false));
+    let row = chat_row(&upstream, "up");
+    let state = state_for(&config(settings, &row));
+    install_deployments(&state, &row);
     start(&state).await.unwrap();
     published(&state, 1).await;
     upstream.finish().unwrap();
+    assert!(
+        !state
+            .health
+            .background
+            .get()
+            .unwrap()
+            .lock()
+            .await
+            .is_finished()
+    );
     stop(&state).await;
     assert!(!state.shared.http.tracker.is_closed());
 }
@@ -402,7 +417,7 @@ async fn background_loop_skips_the_first_cycle_if_shutdown_already_started() {
     let upstream = provider("200 OK", CHAT);
     let row = chat_row(&upstream, "stopped");
     let state = state_for(&config("background_health_checks: true", &row));
-    assert!(install_router(&state, false));
+    install_deployments(&state, &row);
     state.shared.shutdown.start_shutdown();
     start(&state).await.unwrap();
     stop(&state).await;
@@ -414,8 +429,9 @@ async fn background_loop_skips_the_first_cycle_if_shutdown_already_started() {
 async fn background_loop_logs_one_start_an_overlap_and_an_empty_group_selection() {
     let upstream = provider("200 OK", CHAT);
     let settings = "background_health_checks: true\n  health_check_interval: 90\n  background_health_check_model_groups: [absent]";
-    let state = state_for(&config(settings, &chat_row(&upstream, "filtered")));
-    assert!(install_router(&state, false));
+    let row = chat_row(&upstream, "filtered");
+    let state = state_for(&config(settings, &row));
+    install_deployments(&state, &row);
     let (logs, _guard) = capture_logs(Level::INFO);
     start(&state).await.unwrap();
     start(&state).await.unwrap();
@@ -469,7 +485,7 @@ async fn background_loop_keeps_transient_failures_out_of_routing_only(
     );
     let settings = "background_health_checks: true\n  enable_health_check_routing: true\n  health_check_ignore_transient_errors: true";
     let state = state_for(&config(settings, &row));
-    assert!(install_router(&state, false));
+    install_deployments(&state, &row);
     start(&state).await.unwrap();
     published(&state, 1).await;
     stop(&state).await;
@@ -494,5 +510,127 @@ async fn background_loop_keeps_transient_failures_out_of_routing_only(
             .unwrap()
             .head
             .contains("Bearer key-transient")
+    );
+}
+
+#[tokio::test]
+async fn background_loop_filters_disabled_rows_before_deduplicating_ids() {
+    let live = provider("200 OK", CHAT);
+    let disabled = provider("401 Unauthorized", DENIED);
+    let first = chat_row(&live, "duplicate");
+    let second = chat_row(&disabled, "duplicate").replace(
+        "mode: chat",
+        "mode: chat, disable_background_health_check: true",
+    );
+    let rows = format!("{first}{second}");
+    let state = state_for(&config("background_health_checks: true", &rows));
+    install_deployments(&state, &rows);
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    assert_eq!(state.health.results.snapshot().healthy_count, 1);
+    live.finish().unwrap();
+    assert!(matches!(disabled.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn background_loop_replaces_the_published_result_each_interval() {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve_each(vec![
+        reply("200 OK", &headers, CHAT),
+        reply("401 Unauthorized", &headers, DENIED),
+    ])
+    .unwrap();
+    let row = chat_row(&upstream, "changing");
+    let settings = "background_health_checks: true\n  health_check_interval: 1";
+    let state = state_for(&config(settings, &row));
+    install_deployments(&state, &row);
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    assert_eq!(state.health.results.snapshot().healthy_count, 1);
+    timeout(LIMIT, async {
+        while state.health.results.snapshot().unhealthy_count != 1 {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !state
+            .health
+            .background
+            .get()
+            .unwrap()
+            .lock()
+            .await
+            .is_finished()
+    );
+    stop(&state).await;
+    let latest = state.health.results.snapshot();
+    assert_eq!(latest.healthy_count, 0);
+    assert_denied(&latest.unhealthy_endpoints[0], "changing");
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn background_loop_embedding_mock_needs_no_upstream_request() {
+    let upstream = provider("401 Unauthorized", DENIED);
+    let row = format!(
+        "  - model_name: mock
+    litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: key-mock}}
+    model_info: {{id: mock, mode: embedding, health_check_params: {{mock_response: [0.1]}}}}",
+        upstream.address
+    );
+    let state = state_for(&config("background_health_checks: true", &row));
+    install_deployments(&state, &row);
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    assert_eq!(state.health.results.snapshot().healthy_count, 1);
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::embedding("embedding", "text-embedding-3-small", "embeddings", "input")]
+#[case::completion("completion", "gpt-3.5-turbo-instruct", "completions", "prompt")]
+#[tokio::test]
+async fn background_loop_failed_probe_includes_a_masked_raw_request(
+    #[case] mode: &str,
+    #[case] model: &str,
+    #[case] path: &str,
+    #[case] input: &str,
+) {
+    let upstream = provider("401 Unauthorized", DENIED);
+    let row = format!(
+        "  - model_name: failing
+    litellm_params: {{model: openai/{model}, api_base: 'http://{}/v1', api_key: key-sensitive}}
+    model_info: {{id: failing, mode: {mode}}}",
+        upstream.address
+    );
+    let settings = "background_health_checks: true\n  health_check_details: true";
+    let state = state_for(&config(settings, &row));
+    install_deployments(&state, &row);
+    let app = mount(Router::new(), &state);
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    let sent_body = sent(upstream, path, "sensitive");
+    let report = get_health(app).await;
+    let failed = &report.unhealthy_endpoints[0];
+    assert_denied(failed, "failing");
+    let Json::Object(record) = &failed["raw_request_typed_dict"] else {
+        panic!("missing raw request record");
+    };
+    let Json::Object(body) = &record["raw_request_body"] else {
+        panic!("missing raw request body");
+    };
+    assert_eq!(body[input], sent_body[input]);
+    assert_eq!(body["model"], sent_body["model"]);
+    let headers = serde_json::to_string(&record["raw_request_headers"]).unwrap();
+    assert!(headers.contains("Authorization"));
+    assert!(
+        !serde_json::to_string(record)
+            .unwrap()
+            .contains("key-sensitive")
     );
 }

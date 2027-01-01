@@ -15,6 +15,7 @@ use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_logging::langfuse_settings::export::timeout_seconds;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
 use serde::Serialize;
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -133,7 +134,7 @@ pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), SharedStateError>> {
             return ready(Err(SharedStateError::Settings(Box::new(source))));
         }
     };
-    background.get_or_init(|| spawn(state, manager));
+    background.get_or_init(|| Mutex::new(spawn(state, manager)));
     ready(Ok(()))
 }
 

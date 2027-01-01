@@ -1,22 +1,16 @@
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use betterlite_config::sections::health_probe_policy::deployment::Deployment;
-use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::probe::writer_select_one;
 use betterlite_db::postgres_store::deadline::within_deadline;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::ptu::store::sleeper::Sleeper;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::deployment_identity::stable_id::generated_ids;
-use serde_json::Number;
 use tokio::time::{Instant, sleep};
 use tokio_util::task::TaskTracker;
 
@@ -36,7 +30,7 @@ use super::background::DeploymentSource;
 use super::error::SharedHealthError;
 use super::probe::{SharedHealthProbe, SharedProbeCall};
 
-mod tests;
+pub(crate) mod tests;
 
 const NO_DATABASE_MESSAGE: &str =
     "No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys";
@@ -140,7 +134,6 @@ fn random_failure(call: SharedProbeCall<'_>) -> HealthCheckResult {
 pub(crate) struct RouterDeployments {
     pub(crate) live: LiveHealth,
     pub(crate) cycle: Arc<ArcSwap<HealthCycleState>>,
-    pub(crate) configured: BTreeMap<String, JsonObject>,
 }
 
 impl DeploymentSource for RouterDeployments {
@@ -157,13 +150,6 @@ impl DeploymentSource for RouterDeployments {
             let Some(id) = row.id().map(str::to_owned) else {
                 continue;
             };
-            if let Some(settings) = self.configured.get(&id) {
-                for (key, value) in settings {
-                    row.model_info
-                        .entry(key.clone())
-                        .or_insert_with(|| value.clone());
-                }
-            }
             row.litellm_params.insert(field.clone(), Json::Text(id));
         }
         if groups.is_some() && health_check_eligible(&rows, true).is_empty() {
@@ -184,82 +170,6 @@ impl DeploymentSource for RouterDeployments {
         self.cycle.store(cycle);
         Some(rows)
     }
-}
-
-// RouterParts retains id and access groups only. Join the other configured model_info fields by id, never by live row position.
-pub(crate) fn configured_probes(config: &Config) -> BTreeMap<String, JsonObject> {
-    let ids = generated_ids(config);
-    let declarations = &config.sections.health_probe_policy.deployments;
-    config
-        .model_list
-        .iter()
-        .zip(declarations)
-        .enumerate()
-        .filter_map(|(index, (row, settings))| {
-            let id = row
-                .model_info
-                .id
-                .as_ref()
-                .or_else(|| ids.get(index)?.as_ref())?;
-            Some((id.clone(), probe_fields(settings)))
-        })
-        .collect()
-}
-
-fn probe_fields(settings: &Deployment) -> JsonObject {
-    let mut fields = token_settings(settings);
-    for (key, value) in [
-        ("mode", &settings.mode),
-        ("health_check_model", &settings.model),
-        ("health_check_reasoning_effort", &settings.reasoning_effort),
-        ("health_check_voice", &settings.voice),
-    ] {
-        if let Some(text) = value {
-            fields.insert(key.to_owned(), Json::Text(text.clone()));
-        }
-    }
-    if let Some(params) = &settings.params {
-        fields.insert(
-            "health_check_params".to_owned(),
-            Json::Object(params.clone()),
-        );
-    }
-    if let Some(timeout) = settings.timeout.and_then(Number::from_f64) {
-        fields.insert("health_check_timeout".to_owned(), Json::Number(timeout));
-    }
-    if let Some(disabled) = settings.background_disabled {
-        fields.insert(
-            "disable_background_health_check".to_owned(),
-            Json::Bool(disabled),
-        );
-    }
-    fields
-}
-
-fn token_settings(settings: &Deployment) -> JsonObject {
-    let mut fields = JsonObject::new();
-    for (key, count) in [
-        ("health_check_max_tokens", settings.max_tokens),
-        (
-            "health_check_max_tokens_reasoning",
-            settings.max_tokens_reasoning,
-        ),
-        (
-            "health_check_max_tokens_non_reasoning",
-            settings.max_tokens_non_reasoning,
-        ),
-    ] {
-        if let Some(tokens) = count {
-            fields.insert(key.to_owned(), Json::Number(Number::from(tokens)));
-        }
-    }
-    if let Some(supports) = settings.supports_max_tokens {
-        fields.insert(
-            "health_check_supports_max_tokens".to_owned(),
-            Json::Bool(supports),
-        );
-    }
-    fields
 }
 
 // The loop's wait between cycles: a started shutdown cuts it short and closes the loop's tracker, so the loop ends instead of starting another cycle

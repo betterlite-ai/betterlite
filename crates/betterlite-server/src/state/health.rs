@@ -7,13 +7,12 @@ use betterlite_db::health_check_rows::HealthCheckRows;
 use betterlite_env::EnvError;
 use betterlite_server_management::health_cycle::ports::ProviderHealth;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio_util::task::TaskTracker;
 
 use crate::health_shared::background::SAVE_DEADLINE;
-use crate::health_shared::database_probe::{
-    DatabaseHealthProbe, RouterDeployments, configured_probes,
-};
+use crate::health_shared::database_probe::{DatabaseHealthProbe, RouterDeployments};
 use crate::health_shared::error::SharedHealthSettingsError;
 use crate::health_shared::results::HealthResultsCache;
 use crate::health_status_routes;
@@ -36,7 +35,7 @@ pub struct HealthSlot {
     pub(crate) shared_status: Result<Router, EnvError>,
     pub(crate) tasks: TaskTracker,
     pub(crate) results: Arc<HealthResultsCache>,
-    pub(crate) background: OnceLock<JoinHandle<()>>,
+    pub(crate) background: OnceLock<Mutex<JoinHandle<()>>>,
     probes: OnceLock<(Arc<native::Provider>, LiveHealth)>,
 }
 
@@ -78,11 +77,7 @@ pub(crate) fn background_probe(
         tasks: server.health.tasks.clone(),
         deadline_seconds: SAVE_DEADLINE.as_secs_f64(),
     };
-    let deployments = RouterDeployments {
-        cycle,
-        live,
-        configured: configured_probes(&server.config),
-    };
+    let deployments = RouterDeployments { cycle, live };
     (probe, deployments)
 }
 

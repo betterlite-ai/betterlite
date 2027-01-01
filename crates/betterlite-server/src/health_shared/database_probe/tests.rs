@@ -30,13 +30,15 @@ use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
 use super::{DatabaseHealthProbe, ShutdownSleeper};
-use crate::app::inference::router_completion::tests::install_router;
 use crate::health_cycle::ports::{ProbeFailure, ProbeRequest, ProbeResponse, ProviderHealth};
+use crate::health_probe_settings::targeting::health_check_eligible;
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::health_shared::background::DeploymentSource as _;
 use crate::health_shared::probe::{SharedHealthProbe as _, SharedProbeCall};
 use crate::health_status_routes::state::{CycleCatalog, HealthCycleState, RandomSource};
+use crate::proxy_router::tests::router_over;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
 use crate::state::health::background_probe;
 
 const COMPLEXITY_ROUTER: &str = r#"{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"leaf"}}}"#;
@@ -410,16 +412,57 @@ async fn database_probe_reuses_the_native_provider_only_within_one_server() {
     ));
 }
 
+// Production installs full ModelEntry rows from the startup document or database.
+pub(crate) fn install_deployments(state: &ServerState, rows: &str) {
+    let entries = serde_saphyr::from_str(rows).unwrap();
+    let router = router_over(&state.config, entries);
+    assert!(state.shared.router.install(router));
+}
+
 #[tokio::test]
-async fn database_probe_router_source_lists_the_router_deployments() {
+async fn database_probe_replacement_can_remove_the_disable_flag() {
+    let rows = "  - model_name: live
+    litellm_params: {model: openai/gpt-4o}
+    model_info: {id: fixed, disable_background_health_check: true}";
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load("model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info: {id: dep-1, mode: chat}\nrouter_settings:\n  model_group_alias: {alias: gpt-4o}\n")
+    .load(&format!("model_list:\n{rows}"))
+    .unwrap();
+    let state = state_for(&config);
+    install_deployments(&state, rows);
+    let (_, source) = background_probe(&state);
+    assert!(health_check_eligible(&source.snapshot().unwrap(), true).is_empty());
+    let router = state.shared.router.get().unwrap();
+    {
+        let mut catalog = router.catalog.write().unwrap();
+        let slot = &mut Arc::make_mut(&mut catalog).models[0];
+        let mut replacement = slot.clone();
+        replacement
+            .model_info
+            .shift_remove("disable_background_health_check");
+        *slot = replacement;
+    }
+    let eligible = health_check_eligible(&source.snapshot().unwrap(), true);
+    assert_eq!(eligible.len(), 1);
+    assert_eq!(eligible[0].id(), Some("fixed"));
+}
+
+#[tokio::test]
+async fn database_probe_router_source_lists_the_router_deployments() {
+    let rows = "  - model_name: gpt-4o
+    litellm_params: {model: openai/gpt-4o}
+    model_info: {id: dep-1, mode: chat}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&format!(
+        "model_list:\n{rows}\nrouter_settings:\n  model_group_alias: {{alias: gpt-4o}}\n"
+    ))
     .unwrap();
     let state = state_for(&config);
     let (probe, source) = background_probe(&state);
-    assert!(install_router(&state, false));
+    install_deployments(&state, rows);
     let listed = source.snapshot().unwrap();
     let first = probe.cycle.load_full();
     assert_eq!(listed.len(), 1_usize);
@@ -450,7 +493,7 @@ async fn database_probe_router_source_lists_the_router_deployments() {
 }
 
 #[tokio::test]
-async fn database_probe_rejoins_configured_fields_by_generated_id_after_group_filtering() {
+async fn database_probe_keeps_configured_fields_after_group_filtering() {
     let fields = r#"{
         "mode": "completion", "health_check_timeout": 4.5,
         "health_check_model": "alternate", "health_check_voice": "test",
@@ -459,31 +502,31 @@ async fn database_probe_rejoins_configured_fields_by_generated_id_after_group_fi
         "health_check_supports_max_tokens": false, "disable_background_health_check": false,
         "health_check_params": {"temperature": 0}
     }"#;
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&format!(
-        "general_settings: {{background_health_check_model_groups: [configured]}}
-model_list:
-  - model_name: excluded
+    let deployments = format!(
+        "  - model_name: excluded
     litellm_params: {{model: openai/gpt-4o}}
     model_info: {{id: ignored, mode: chat}}
   - model_name: configured
     litellm_params: {{model: openai/gpt-3.5-turbo-instruct}}
     model_info: {fields}"
-    ))
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&format!("general_settings: {{background_health_check_model_groups: [configured]}}\nmodel_list:\n{deployments}"))
     .unwrap();
     let state = state_for(&config);
-    assert!(install_router(&state, false));
-    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    let mut expected = catalog.models[1].model_info.clone();
-    expected.extend(serde_json::from_str::<JsonObject>(fields).unwrap());
+    install_deployments(&state, &deployments);
+    let expected = serde_json::from_str::<JsonObject>(fields).unwrap();
     let (_, source) = background_probe(&state);
     let rows = source.snapshot().unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     assert_eq!(row.model_name, "configured");
-    assert_eq!(row.model_info, expected);
+    assert!(row.id().is_some());
+    let mut actual = row.model_info.clone();
+    actual.retain(|name, _| expected.contains_key(name));
+    assert_eq!(actual, expected);
 }
 
 fn shutdown_sleeper() -> (ShutdownSleeper, Arc<ShutdownState>, TaskTracker) {
