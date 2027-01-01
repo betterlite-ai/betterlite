@@ -1,0 +1,35 @@
+kind: websocket
+name: responses-ws-auth-upstream-handshake-refusal
+path: /v1/responses
+headers:
+  Authorization: Bearer sk-fixed
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+config: |
+  general_settings:
+    disable_model_info_refresh: true
+    master_key: sk-fixed
+  litellm_settings:
+    ssl_verify: false
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: __HTTPS_PROVIDER__/v1
+        api_key: sk-provider
+expected_upstream_query: model=gpt-4o
+expected_upstream_auth: Bearer sk-provider
+upstream_status: 429
+execution_seconds: 15
+frames:
+  - direction: client_to_provider
+    action: send
+    text: "{\"type\":\"response.create\",\"model\":\"gpt-4o\",\"extra\":\"keep\"}"
+  - direction: provider_to_client
+    action: expect
+    text: '{"type": "error", "error": {"type": "server_error", "message": "Upstream realtime handshake rejected with HTTP 429"}}'
+close:
+  initiator: provider
+  code: 1013
+  reason: Upstream realtime handshake rejected with HTTP 429
