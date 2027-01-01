@@ -27,10 +27,10 @@ pub(super) type ManagedContext<'call> = ResolutionContext<'call, dyn Environment
 type Reads = BTreeMap<String, Option<SecretString>>;
 type Prepared = Result<ChatDeployment, CallError>;
 
-// the reads awaited before this pass, and the names the pass asked for without one
+// the reads awaited before this pass, and the first name the pass asked for without one, as LiteLLM's or-chains read lazily
 struct ManagedEnvironment<'call> {
     reads: &'call Reads,
-    missed: Cell<BTreeSet<String>>,
+    missed: Cell<Option<String>>,
 }
 
 impl EnvironmentLookup for ManagedEnvironment<'_> {
@@ -43,9 +43,8 @@ impl EnvironmentLookup for ManagedEnvironment<'_> {
         if let Some(read) = self.reads.get(name) {
             return read.clone();
         }
-        let mut missed = self.missed.take();
-        missed.insert(name.to_owned());
-        self.missed.set(missed);
+        let first = self.missed.take();
+        self.missed.set(first.or_else(|| Some(name.to_owned())));
         None
     }
 }
@@ -79,7 +78,7 @@ impl ChatTarget {
         }
     }
 
-    // the resolution is sync, so each pass reads what the earlier ones awaited until a pass misses no name
+    // the resolution is sync, so each pass awaits the one name it missed first until a pass misses none
     async fn prepare(mut self, request: &RequestMap) -> Result<(Self, RequestMap), CallError> {
         if let Some(Json::Text(org)) = request.get("organization") {
             Arc::make_mut(&mut self.rows).defaults.organization = Some(org.clone());
@@ -90,14 +89,12 @@ impl ChatTarget {
         loop {
             let mut arguments = request.clone();
             let (prepared, missed) = self.resolve_pass(&mut arguments, &reads);
-            if missed.is_empty() {
+            let Some(name) = missed else {
                 Arc::make_mut(&mut self.rows).prepared = Some(prepared?);
                 return Ok((self, arguments));
-            }
-            for name in missed {
-                let read = read_default(&secrets, &self.rows.environment, &name).await;
-                reads.insert(name, read);
-            }
+            };
+            let read = read_default(&secrets, &self.rows.environment, &name).await;
+            reads.insert(name, read);
         }
     }
 
@@ -105,7 +102,7 @@ impl ChatTarget {
         &self,
         request: &mut RequestMap,
         reads: &Reads,
-    ) -> (Result<Prepared, CallError>, BTreeSet<String>) {
+    ) -> (Result<Prepared, CallError>, Option<String>) {
         let managed = ManagedEnvironment {
             reads,
             missed: Cell::default(),

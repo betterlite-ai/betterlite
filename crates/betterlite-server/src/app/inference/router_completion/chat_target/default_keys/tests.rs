@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -255,7 +255,7 @@ async fn default_key_lookup_discards_empty_and_boolean_secrets() {
 }
 
 #[test]
-fn default_key_pass_answers_its_reads_and_records_the_misses() {
+fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
     let reads = Reads::from([
         ("KEY".to_owned(), Some(SecretString::from("text"))),
         ("UNSET".to_owned(), None),
@@ -268,8 +268,7 @@ fn default_key_pass_answers_its_reads_and_records_the_misses() {
     assert!(lookup.lookup("UNSET").is_none());
     assert!(lookup.lookup("OTHER").is_none());
     assert!(lookup.secret("LATER").is_none());
-    let missed = BTreeSet::from(["LATER".to_owned(), "OTHER".to_owned()]);
-    assert_eq!(lookup.missed.take(), missed);
+    assert_eq!(lookup.missed.take().as_deref(), Some("OTHER"));
 }
 
 const ROUTED: &str = r#""model_info":{"id":"startup"},"#;
