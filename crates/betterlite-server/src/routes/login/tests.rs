@@ -3,7 +3,9 @@ use std::str::from_utf8;
 mod urls;
 use super::{admin, state::LoginState};
 use crate::budget_services::tests::support::redis_cache;
-use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
+use crate::routes::tests::{
+    ServingDatabase, auth_state, empty_config, executor_and_shared, router, state_for,
+};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
@@ -26,7 +28,7 @@ use tower::ServiceExt as _;
 
 #[tokio::test]
 async fn admin_shares_audit_spawner() {
-    let server = state_for(&shared_config());
+    let server = auth_state(&shared_config());
     let parts = &server.audit_sink.parts;
     let login = LoginState::build(&server).unwrap();
     let effects = admin::effects(&login).unwrap();
@@ -148,7 +150,8 @@ async fn login_database(
     }
     .load(&yaml)
     .unwrap();
-    let (executor, mut shared) = executor_and_shared(&config, environment, None);
+    let database = ServingDatabase::configured(&config, None).unwrap();
+    let (executor, mut shared) = executor_and_shared(&config, environment, database);
     shared.redis.usage = usage;
     let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
     (fixture, Arc::new(state))
