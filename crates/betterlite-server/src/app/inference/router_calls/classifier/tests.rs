@@ -22,15 +22,19 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use chrono::DateTime;
 use rstest::rstest;
 use uuid::Uuid;
 
 use super::SlotClassifierRouter;
+use crate::app::inference::attempt_logging::own_call::OwnRoute;
 use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, record_own, said};
 use crate::app::inference::evals::tests::capture;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::router_calls::calls_over;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::pre_call::route_type::RouteType;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::state::ServerState;
 
@@ -183,7 +187,7 @@ async fn own_log_classifier_responses_table(
     .unwrap();
     state.shared.router_calls.get_or_init(|| calls);
     let logged = record_own(&state);
-    let mut request = call();
+    let mut request = forwarded();
     request.turn_off_message_logging = private;
     request.native = Some(NativePayload {
         input: vec![serde_json::from_str(r#"{"type":"agent_message","id":"item-1"}"#).unwrap()],
@@ -206,12 +210,17 @@ async fn own_log_classifier_responses_table(
     assert_eq!(counts, (usize::from(!fail), usize::from(fail)));
     let events: Vec<&OwnEvent> = successes.iter().chain(failures.iter()).collect();
     assert_eq!(events[0].call_type, "aresponses");
+    let origin = Json::Text(String::from("autorouter_classifier"));
+    assert_eq!(events[0].origin, Some(origin));
     let messages = &events[0].messages;
     assert!(messages.contains(logged_input), "{messages}");
     assert!(
         !messages.contains("item-1") || private.is_none(),
         "{messages}"
     );
+    let response = serde_json::to_string(&events[0].response).unwrap();
+    let answered = !fail && private.is_none();
+    assert_eq!(response.contains("native verdict"), answered, "{response}");
 }
 
 // the metadata forwarded_metadata builds from the parent request, the origin stamp included
@@ -313,6 +322,42 @@ async fn own_log_a_private_classifier_call_redacts_its_messages(
     } else {
         assert!(event.messages.contains("hello"), "{}", event.messages);
     }
+    let origin = Json::Text(String::from("autorouter_classifier"));
+    assert_eq!(event.origin, Some(origin));
+    let response = serde_json::to_string(&event.response).unwrap();
+    let answered = body == ANSWER && private.is_none();
+    assert_eq!(response.contains("SIMPLE"), answered, "{response}");
+}
+
+// function_setup reads the privacy flag past the forwarded trusted metadata only for the classifier's calls, and the object starts at the wrapper's clock
+#[rstest]
+#[case::completion(OwnRoute::Completion, true)]
+#[case::responses(OwnRoute::Responses, true)]
+#[case::rerank(OwnRoute::Rerank, false)]
+#[tokio::test]
+async fn own_log_prepare_starts_at_the_given_time_past_the_classifiers_trusted_metadata(
+    #[case] route: OwnRoute,
+    #[case] accepted: bool,
+) {
+    let primary = upstream("200 OK", ANSWER);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logging = OwnCallLogging::for_server(&state).unwrap();
+    let request: RequestKwargs = serde_json::from_str(
+        r#"{"model":"classifier","query":"q","turn_off_message_logging":true,"metadata":{"internal_call_origin":"autorouter_classifier"}}"#,
+    )
+    .unwrap();
+    let mut logged = logging.state(&request, RouteType::Responses).unwrap();
+    let started = DateTime::parse_from_rfc3339("2024-01-02T03:04:05+00:00").unwrap();
+    let prepared = route.prepare(&mut logged, &request, started);
+    assert_eq!(prepared.is_ok(), accepted, "{prepared:?}");
+    assert_eq!(logged.start_time, started);
+    let start = Json::Text(started.to_rfc3339());
+    assert_eq!(logged.model_call_details.get("start_time"), Some(&start));
+    let private = logged
+        .callback_dynamic_params
+        .get("turn_off_message_logging");
+    assert_eq!(private, accepted.then_some(&Json::Bool(true)));
 }
 
 // LiteLLM picks before it calls litellm.acompletion, so a group the router cannot pick from logs nothing

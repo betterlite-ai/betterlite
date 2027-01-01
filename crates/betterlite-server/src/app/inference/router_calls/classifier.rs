@@ -43,11 +43,13 @@ impl ClassifierRouter for SlotClassifierRouter {
     async fn acompletion(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let refused = |error: ClassifierRouterError| RouterError::from(error.to_string());
         let (calls, logging) = self.calls().map_err(refused)?;
+        // the router calls' injected clock; the image executor holds the shared one
+        let started = calls.images.clock.now();
         let handle = logging
             .start(&request)
             .map_err(|error| refused(ClassifierRouterError::Logging(error)))?;
         let mut held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let prepared = OwnRoute::Completion.prepare(&mut held, &request);
+        let prepared = OwnRoute::Completion.prepare(&mut held, &request, started);
         drop(held);
         prepared.map_err(|error| refused(ClassifierRouterError::Setup(error)))?;
         let answer = calls
@@ -56,7 +58,6 @@ impl ClassifierRouter for SlotClassifierRouter {
             .await?;
         if let AsyncAnswer::Response(body) = &answer {
             let result = SuccessResult::Chat((**body).clone());
-            // the router calls' injected clock; the image executor holds the shared one
             logging.served(&handle, result, calls.images.clock.now());
         }
         Ok(answer)
@@ -66,10 +67,11 @@ impl ClassifierRouter for SlotClassifierRouter {
         let refused =
             |error: ClassifierRouterError| GenericError::from(plain_error(&error.to_string()));
         let (calls, logging) = self.calls().map_err(refused)?;
+        let started = calls.images.clock.now();
         let mut state = logging
             .state(&request, RouteType::Responses)
             .map_err(|error| refused(ClassifierRouterError::Logging(error)))?;
-        let prepared = OwnRoute::Responses.prepare(&mut state, &request);
+        let prepared = OwnRoute::Responses.prepare(&mut state, &request, started);
         prepared.map_err(|error| refused(ClassifierRouterError::Setup(error)))?;
         let handle = OwnCallLogging::handle(state);
         let call = GenericRequest {

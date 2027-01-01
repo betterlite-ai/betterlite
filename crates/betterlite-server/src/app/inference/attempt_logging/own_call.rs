@@ -5,6 +5,7 @@ use std::sync::{Arc, Weak};
 
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_privacy::PrivacyContext;
+use betterlite_logging::logging_privacy::callbacks::TRUSTED_FIELDS;
 use betterlite_logging::logging_privacy::request::PrivacyRequest;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::types::Messages;
@@ -90,15 +91,31 @@ impl OwnRoute {
         }
     }
 
-    // the request's turn_off_message_logging and callback keys, and the logged input, before the stamp copies them into the details
+    // the request's turn_off_message_logging and callback keys, the wrapper's start and the logged input, before the stamp copies them into the details
     pub(crate) fn prepare(
         self,
         state: &mut LoggingState,
         request: &RequestMap,
+        started: DateTime<FixedOffset>,
     ) -> Result<(), OwnCallError> {
-        let privacy: PrivacyRequest = serde_json::to_value(request)
+        let mut privacy: PrivacyRequest = serde_json::to_value(request)
             .and_then(serde_json::from_value)
             .map_err(OwnCallError::Request)?;
+        // the classifier forwards its parent's trusted metadata, which initialize_standard_callback_dynamic_params reads past
+        if matches!(self, Self::Completion | Self::Responses) {
+            for slot in [privacy.litellm_metadata.as_mut(), privacy.metadata.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                slot.callback_params
+                    .retain(|name, _| !TRUSTED_FIELDS.contains(&name.as_str()));
+            }
+        }
+        state.start_time = started;
+        let start = Json::Text(started.to_rfc3339());
+        state
+            .model_call_details
+            .insert("start_time".to_owned(), start);
         state.callback_dynamic_params = privacy
             .dynamic_params(PrivacyContext::default())
             .map_err(OwnCallError::Privacy)?;
@@ -146,7 +163,7 @@ impl OwnCall {
             .await?;
         let route_type = route.route_type();
         let mut state = logging.state(request, route_type)?;
-        route.prepare(&mut state, request)?;
+        route.prepare(&mut state, request, started)?;
         stamp_state(&mut state, request, Some(<&str>::from(route_type)))
             .map_err(OwnCallError::Stamp)?;
         let call = Self {
