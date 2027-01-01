@@ -1,7 +1,6 @@
-use super::answer::RequestLog;
+use super::failed::raised_failure;
+use super::processing::text;
 use super::provider::Provider;
-use crate::app::inference::failure_logging::FailureExit;
-use crate::app::inference::success_logging::SuccessExit;
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
@@ -10,6 +9,7 @@ use betterlite_core::api::responses_create::{
     error::{CreateError, InterceptionCause, InterceptionError, RoundError},
 };
 use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
+use betterlite_core::api::responses_create_http::error::CreateError as HttpError;
 use betterlite_core::api::responses_file_search_loop::error::FileSearchLoopError;
 use betterlite_core::api::responses_mcp_dispatch::error::ResponsesMcpDispatchError;
 use betterlite_core::dispatch::{
@@ -23,13 +23,16 @@ use betterlite_logging::logging_pre_post::{
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
 };
 use betterlite_logging::{logging_privacy::request::Decision, logging_state::LoggingState};
+use betterlite_sdk::router_call_contract::error::GenericError;
 use chrono::{DateTime, FixedOffset};
+use std::mem::swap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 struct Pipeline {
     provider: Provider,
     logging: Mutex<Option<LoggingState>>,
+    shared: Option<Arc<Mutex<LoggingState>>>,
 }
 
 // one create through the core dispatch, and the request's logging state the pipeline hands back after it
@@ -39,11 +42,16 @@ pub(super) struct Dispatched {
 }
 
 impl Dispatched {
-    pub(super) fn new(provider: Provider, logging: LoggingState) -> Self {
+    pub(super) fn new(
+        provider: Provider,
+        logging: LoggingState,
+        shared: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Self {
         let call_id = logging.litellm_call_id.clone();
         let pipeline = Arc::new(Pipeline {
             provider,
             logging: Mutex::new(Some(logging)),
+            shared,
         });
         Self { pipeline, call_id }
     }
@@ -73,21 +81,23 @@ impl Dispatched {
         responses::execute(request, &context).await
     }
 
-    // the state the pipeline put back, or None when the call was dropped while it held it, beside the chat answer a bridged call recorded
-    pub(super) fn logged(self, exit: SuccessExit, failure: Arc<FailureExit>) -> Option<RequestLog> {
-        let logging = self
-            .pipeline
-            .logging
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
-        Some(RequestLog {
-            state: Arc::new(Mutex::new(logging)),
-            exit,
-            failure,
-            bridged: Arc::clone(&self.pipeline.provider.bridged),
-            cache: None,
-        })
+    pub(super) fn raised(&self, error: DispatchError) -> GenericError {
+        let Some((class, headers)) = self.pipeline.provider.rejection.get() else {
+            return GenericError::from(raised_failure(error));
+        };
+        GenericError::from(class.clone()).with_response_headers(headers.clone())
+    }
+}
+
+// LogContext needs an exclusive reference during I/O. Return the state to the router even if the attempt is cancelled.
+struct AttemptLog<'call>(LoggingState, Option<&'call Mutex<LoggingState>>);
+
+impl Drop for AttemptLog<'_> {
+    fn drop(&mut self) {
+        if let Some(shared) = self.1 {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            swap(&mut self.0, &mut state);
+        }
     }
 }
 
@@ -103,14 +113,17 @@ impl ResponsesCall for Pipeline {
             .map_err(|error| failure(error.to_string()))?
             .take()
             .ok_or_else(|| failure(String::from("Responses call already consumed")))?;
-        let env = environment(&self.provider.server, logging.start_time);
+        if let Some(shared) = &self.shared {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            swap(&mut logging, &mut state);
+        }
+        let mut held = AttemptLog(logging, self.shared.as_deref());
+        let env = environment(&self.provider.server, held.0.start_time);
         let mut log = LogContext {
-            state: &mut logging,
+            state: &mut held.0,
             env: &env,
         };
         let answered = Box::pin(self.provider.invoke(call, &mut log)).await;
-        // the route's exits log on this state after the call, a failed call's included
-        *self.logging.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
         answered.map_err(|error| self.error(&error))
     }
 }
@@ -134,6 +147,7 @@ pub(super) fn environment(server: &ServerState, now: DateTime<FixedOffset>) -> P
 
 impl Pipeline {
     fn error(&self, error: &AsyncCreateError) -> ResponsesFailure {
+        self.keep_rejection(error);
         if let AsyncCreateCause::Create(CreateError::Interception(cause)) = error.cause.as_ref() {
             if let Some(detail) = cause.discovery_denial() {
                 return ResponsesFailure {
@@ -157,6 +171,23 @@ impl Pipeline {
             param: projected.param,
             code: projected.code,
             not_built: None,
+        }
+    }
+
+    fn keep_rejection(&self, error: &AsyncCreateError) {
+        if let AsyncCreateCause::Create(
+            cause @ CreateError::Request(HttpError::Provider(failure)),
+        ) = error.cause.as_ref()
+        {
+            let headers = failure.headers.iter().filter_map(|(name, value)| {
+                text(Some(value)).map(|item| (name.clone(), item.to_owned()))
+            });
+            let class = cause.error_class(
+                &error.provider,
+                &error.model,
+                &self.provider.server.executor.redactor,
+            );
+            let _previous = self.provider.rejection.set((class, headers.collect()));
         }
     }
 }
