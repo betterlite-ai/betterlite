@@ -40,14 +40,12 @@ pub(super) fn call_failed(
     }
 }
 
-// route_request's raise: the router already logged each failed attempt on the request's state, so only _handle_llm_api_exception runs
 pub(super) async fn routed_failure(
     error: MessagesCallError,
     step: &Stepped,
     call: &CallContext<'_>,
 ) -> Response {
     let mut raised = error;
-    // ProxyModelNotFoundError formats the null model the pre-call step wrote as Python's None
     if let MessagesCallError::NotFound(missing) = &mut raised {
         if step
             .hooked
@@ -67,7 +65,6 @@ pub(super) async fn routed_failure(
         route_type: ACOMPLETION,
         error: raised,
     });
-    // the provider's type and param reach the client masked, as its message does
     if let LlmApiFailure::Other(plain) = &mut failure {
         let redactor = &call.errors.redactor;
         let masked = |text: &str| redactor.redact_internal_details(text);

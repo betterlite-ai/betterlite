@@ -80,7 +80,6 @@ pub(super) async fn routed_answer(
     }
 }
 
-// A fallback can replace the deployment, billing slot and response headers on the first read.
 async fn refresh(outcome: &mut MessagesOutcome) -> Result<(), RoutedError> {
     let MessagesOutcome::Stream { source, hidden } = outcome else {
         return Ok(());
@@ -110,7 +109,6 @@ fn routed_items(source: SharedSource, hidden: &JsonMap, group: Option<String>) -
     RoutedItems(Mutex::new(Some(source.items)), metadata)
 }
 
-// the startup row the router answered from, whose slot the stream's pricing reads; a deployment the live router added after startup is resolved from its model name
 fn stream_deployment(
     state: &ChatRouteState,
     server: &ServerState,
@@ -149,7 +147,6 @@ pub(in crate::routes::chat) async fn event(
         Some(StreamItem::Bytes(bytes)) => Ok(bytes.to_vec()),
         Some(StreamItem::Text(text)) => Ok(text.into_bytes()),
         Some(StreamItem::Chunk(chunk)) => {
-            // an adopted chunk brings its own attempt's additional_headers, model group included
             hidden.extend(chunk.hidden);
             serde_json::to_vec(&chunk.body).map_err(|error| relay_failure(&error))
         }

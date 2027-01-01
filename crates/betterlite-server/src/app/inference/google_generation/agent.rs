@@ -51,7 +51,6 @@ pub(crate) struct A2aCompletion {
     pub(crate) agents: RegistryA2aLookup,
     pub(crate) ids: Arc<dyn IdSource>,
     pub(crate) clock: Arc<dyn Clock>,
-    // A2AConfig's usage estimate is best effort, so a counter token_counting's limits refuse leaves the reply without usage
     pub(crate) counter: Option<Arc<Counter>>,
 }
 
@@ -69,7 +68,6 @@ impl EntraResolver for NoEntra {
 }
 
 impl A2aCompletion {
-    // token_counter(model=..., messages=...) for the prompt, or (text=..., count_response_tokens=True) for the reply
     async fn count(
         &self,
         model: &str,
@@ -183,7 +181,6 @@ struct Completed<'reply> {
     created: u64,
 }
 
-// fake_stream: an agent whose card turns streaming off answers the whole reply as one chunk
 fn one_chunk(response: ChatResponse) -> CompletionOutput {
     let usage = Some(response.usage.clone());
     let first = response.choices.into_iter().next();

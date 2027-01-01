@@ -64,7 +64,6 @@ const MODEL_OPTIONAL_ROUTE_TYPES: [&str; 27] = [
     "aretrieve_container_file_content",
 ];
 
-// the Google generation calls resolve an a2a/ model from the agent registry, so it always meets the agent access check first
 const AGENT_REGISTRY_ROUTE_TYPES: [&str; 2] = ["agenerate_content", "agenerate_content_stream"];
 const A2A_MODEL_PREFIX: &str = "a2a/";
 

@@ -112,7 +112,6 @@ impl AgentLookup for AgentRoute {
         let Some(agent) = found.await else {
             return Ok(None);
         };
-        // The card rejects unknown fields. Project only the non-null URL used by the bridge.
         let card = agent.agent_card_params;
         let url = card.get(CARD_URL).filter(|raw| raw.get() != "null");
         let entry = url.map(|raw| (CARD_URL, raw.as_ref()));
@@ -140,7 +139,6 @@ impl InvocationGate for AgentRoute {
 }
 
 impl RouterRouting {
-    // route_a2a_agent_request: None for any other model, so the caller's own routing goes on
     pub(super) async fn agent_call(
         &self,
         data: JsonMap,

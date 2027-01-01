@@ -41,7 +41,6 @@ pub struct CompletionCall {
 }
 
 impl CompletionCall {
-    // getattr(llm_router, route_type): Router.acompletion is its own method, every other call type is the generic dispatch
     pub(super) async fn route(
         &self,
         mut request: RequestMap,

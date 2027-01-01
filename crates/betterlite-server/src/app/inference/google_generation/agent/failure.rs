@@ -11,7 +11,6 @@ use betterlite_vertex::genai::session::error::GenaiConfigError;
 use thiserror::Error;
 
 const PROVIDER: &str = "a2a";
-// one of the phrases exception_type reads as litellm.Timeout
 const TIMED_OUT: &str = "Request timed out";
 
 #[derive(Debug, Error)]

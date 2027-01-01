@@ -30,7 +30,6 @@ impl MessagesDispatch for CompletionCall {
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let request = decision_object(&data);
         let model = request.get("model").cloned().unwrap_or(Json::Null);
-        // The agent bridge receives only data, so it borrows the same pre-call state here.
         let handle = LoggingHandle {
             state: logging.unwrap_or_else(|| Arc::clone(&self.logging)),
             correlation: Arc::default(),

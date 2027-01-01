@@ -91,7 +91,6 @@ pub(super) fn agent_chunks(
                 }) else {
                     return;
                 };
-                // CustomStreamWrapper stops at the first empty chunk after a finish reason
                 if received.is_some() && piece.text.is_empty() {
                     open = false;
                     break;

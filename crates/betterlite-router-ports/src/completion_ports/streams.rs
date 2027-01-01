@@ -31,7 +31,6 @@ impl StreamWrappers for StreamsAdapter {
         let mut input = *takeover;
         let mut headers = ensure_additional_headers_dict(&input.hidden);
         headers.extend(input.stream.additional_headers.drain(..));
-        // set_response_headers stamps each attempt with the group it routed to, so an adopted fallback names its own
         if let Ok(group) = request_model(&input.run.request) {
             headers.insert("x-litellm-model-group".to_owned(), Json::Text(group));
         }

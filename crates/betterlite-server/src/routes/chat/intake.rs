@@ -70,7 +70,6 @@ impl PreparedChat {
     }
 }
 
-// a request without the server, or the prompt route, has no router, so it is served by a startup row of its model group
 pub(super) async fn startup_row(
     state: &ChatRouteState,
     model: Option<&str>,

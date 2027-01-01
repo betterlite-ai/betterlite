@@ -135,7 +135,6 @@ impl RouterStream for Routed {
         self.0.close().await;
     }
 
-    // A mid-stream fallback the stream adopted brings its own walk's stamp, so the failed deployment's is dropped whole
     fn hidden_params(&self) -> RequestMap {
         let mut hidden = self.0.hidden_params();
         if hidden.get(MODEL_ID) == self.1.get(MODEL_ID) {

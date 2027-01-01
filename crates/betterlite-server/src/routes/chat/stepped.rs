@@ -52,7 +52,6 @@ pub(super) async fn stepped_chat(
 ) -> Response {
     let include = state.include_call_id;
     let server = &request.server;
-    // With no master key the auth stages are skipped. Scan before trusted config and agent URLs enter the request.
     if let Err(refused) = scan_object(&server.request_body_safety, &decision_object(&request.data))
     {
         return exception_response(&refused, None, include);

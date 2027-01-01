@@ -95,7 +95,6 @@ impl PrimaryStream for PrimarySource {
             Err(failed) => (Err(*failed.error), failed.original_status),
         };
         match parsed.inspect_err(remember) {
-            // a non-429 4xx the provider sent raises as mapped, whatever exception_type mapped it to
             Err(error)
                 if original_status
                     .is_some_and(|code| (400..500).contains(&code) && code != 429) =>
@@ -136,7 +135,6 @@ fn remember(error: &RouterError) {
     }
 }
 
-// Consumed by the next fallback walk, before it dispatches any new attempts.
 struct Resume(Mutex<Option<ErrorClass>>);
 
 pub(super) fn walk_options() -> AsyncWalkOptions {

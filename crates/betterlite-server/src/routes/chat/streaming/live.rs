@@ -17,7 +17,6 @@ use betterlite_sdk::router_completion::types::RouterError;
 use futures_util::{StreamExt as _, stream};
 use opentelemetry::Context;
 
-// Keep the connection on this attempt until StreamTakeover consumes it. The SDK still processes the response headers.
 pub(super) fn capture(mut answer: ChatStreamAnswer, executor: &ChatExecutor) -> ChatStreamAnswer {
     let context = Context::current();
     let Some(slot) = context.get::<Live>() else {
@@ -113,7 +112,6 @@ fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, ChunkError> {
     Ok(raw)
 }
 
-// CustomStreamWrapper raises OpenAIError(status_code, message) into exception_type, timeout phrases first
 fn raised(status: Option<u16>, message: &str, redactor: &Redactor) -> ChunkError {
     let message = redactor.redact_internal_details(message);
     let input = DispatchInput::Raw(Box::new(RawException {
