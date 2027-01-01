@@ -1,5 +1,9 @@
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_prompts::registry::prompt_registry::PROMPT_CALLBACK_CLASS;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::types::Config;
 use betterlite_logging::registry::catalog::CatalogInputs;
@@ -43,6 +47,38 @@ pub(super) fn prompt_factory(
         agent,
         catalog_inputs,
     ))
+}
+
+// Config loading precedes logger construction, but the configured names have first claim on callback capacity.
+pub(crate) struct StartupPrompts(Mutex<Vec<CallbackIdentity>>);
+
+impl StartupPrompts {
+    pub(super) fn defer(shared: &Shared) -> Self {
+        let mut registry = shared
+            .callbacks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let pending = registry
+            .list_identities(CallbackList::Callbacks)
+            .iter()
+            .filter(|entry| entry.class_name == PROMPT_CALLBACK_CLASS)
+            .cloned()
+            .collect();
+        registry.remove_class_from_list(PROMPT_CALLBACK_CLASS, CallbackList::Callbacks);
+        Self(Mutex::new(pending))
+    }
+
+    pub(crate) fn install(&self, shared: &Shared) {
+        let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut registry = shared
+            .callbacks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for identity in pending.drain(..) {
+            let _admission =
+                registry.register(identity, CallbackSink::Tracing, CallbackList::Callbacks);
+        }
+    }
 }
 
 mod tests;

@@ -68,6 +68,7 @@ pub struct Slot {
     pub(crate) limiters: Arc<LimiterHandlers>,
     // the prompt managers' one factory, so every inference path reuses the managers it built
     pub(crate) prompt_factory: Arc<PromptLoggerFactory>,
+    pub(crate) startup_prompts: Arc<prompts::StartupPrompts>,
     pub(crate) prompts: Arc<OnceLock<Arc<PromptRuntime>>>,
     server: Arc<ServerLoggers>,
 }
@@ -166,6 +167,7 @@ impl Slot {
             catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
             prompt_factory,
+            startup_prompts: Arc::new(prompts::StartupPrompts::defer(shared)),
             prompts: Arc::default(),
             server: Arc::new(ServerLoggers {
                 callbacks,
@@ -188,6 +190,7 @@ impl Slot {
             catalog: Arc::clone(&self.catalog),
             limiters: Arc::clone(&self.limiters),
             prompt_factory: Arc::clone(&self.prompt_factory),
+            startup_prompts: Arc::clone(&self.startup_prompts),
             prompts: Arc::clone(&self.prompts),
             server: Arc::clone(&self.server),
         })

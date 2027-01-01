@@ -68,6 +68,7 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     cache_secrets::start(state).await;
     callbacks::start(state).await?;
     // the prompt hook reads the callback slot callbacks::start filled
+    state.shared.prompts.write().await.callbacks = Arc::downgrade(&state.shared.callbacks);
     install_prompt_runtime(state);
     spend::start(state).await;
     guardrails::start(state).await;

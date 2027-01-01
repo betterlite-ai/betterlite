@@ -7,9 +7,12 @@ use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
 use http::Extensions;
 use indexmap::IndexMap;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use tokio::sync::OnceCell;
 
+use crate::dotprompt_compilation::global::GlobalPromptDirectory;
+use crate::dotprompt_compilation::init::factory::{DotpromptInitializerError, prompt_initializer};
+use crate::dotprompt_compilation::init::manager::DotpromptManager;
 use crate::registry::prompt_registry_helpers::{
     default_serve_environment, get_base_prompt_id, prompt_environment_or_default,
     registry_key_for_prompt, spec_version,
@@ -17,12 +20,42 @@ use crate::registry::prompt_registry_helpers::{
 
 #[derive(Debug, Default)]
 pub struct InMemoryPromptRegistry {
+    pub callbacks: Weak<RwLock<CallbackRegistry>>,
     pub registrations: IndexMap<String, Registration>,
     pub in_memory_prompts: IndexMap<String, PromptSpec>,
     pub prompt_id_to_custom_prompt: IndexMap<String, PromptManagementClient>,
 }
 
 impl InMemoryPromptRegistry {
+    pub(crate) fn notify_registration(
+        &self,
+        key: &str,
+        spec: &PromptSpec,
+        client: &PromptManagementClient,
+        fallback: &mut dyn PromptCallbackManager,
+    ) {
+        if let Some(registry) = self.callbacks.upgrade() {
+            let identity = registration_identity(key, spec, client);
+            RegistryPromptCallbacks { registry }.add(identity);
+        } else {
+            fallback.add_litellm_callback(client);
+        }
+    }
+
+    pub(crate) fn unregister(&mut self, key: &str, fallback: &mut dyn PromptCallbackManager) {
+        self.registrations.shift_remove(key);
+        let spec = self.in_memory_prompts.shift_remove(key);
+        let Some(client) = self.prompt_id_to_custom_prompt.shift_remove(key) else {
+            return;
+        };
+        if let (Some(registry), Some(prompt)) = (self.callbacks.upgrade(), spec) {
+            let identity = registration_identity(key, &prompt, &client);
+            RegistryPromptCallbacks { registry }.remove(&identity);
+        } else {
+            fallback.remove_callback_from_all_lists(&client);
+        }
+    }
+
     #[must_use]
     pub fn resolve_prompt_spec(
         &self,
@@ -92,14 +125,42 @@ impl Registration {
     }
 }
 
-const PROMPT_CALLBACK_CLASS: &str = "CustomPromptManagement";
+pub fn registered_dotprompt(
+    spec: &PromptSpec,
+    directory: Option<String>,
+) -> Result<DotpromptManager, DotpromptInitializerError> {
+    prompt_initializer(
+        &spec.litellm_params,
+        spec,
+        &GlobalPromptDirectory(Arc::new(Mutex::new(directory))),
+    )
+}
+
+pub const PROMPT_CALLBACK_CLASS: &str = "CustomPromptManagement";
 
 pub struct RegistryPromptCallbacks {
     pub registry: Arc<RwLock<CallbackRegistry>>,
 }
 
-#[must_use]
-pub fn callback_identity(callback: &PromptManagementClient) -> CallbackIdentity {
+pub const REGISTRY_KEY: &str = "registry_key";
+
+fn registration_identity(
+    key: &str,
+    spec: &PromptSpec,
+    client: &PromptManagementClient,
+) -> CallbackIdentity {
+    let mut identity = callback_identity(client);
+    identity.attributes.insert(
+        "prompt_integration".to_owned(),
+        Attribute::Text(spec.litellm_params.prompt_integration.clone()),
+    );
+    identity
+        .attributes
+        .insert(REGISTRY_KEY.to_owned(), Attribute::Text(key.to_owned()));
+    identity
+}
+
+fn callback_identity(callback: &PromptManagementClient) -> CallbackIdentity {
     let mut attributes = IndexMap::new();
     if let Some(prompt_id) = &callback.prompt_id {
         attributes.insert("prompt_id".to_owned(), Attribute::Text(prompt_id.clone()));
@@ -116,9 +177,8 @@ pub fn callback_identity(callback: &PromptManagementClient) -> CallbackIdentity 
     }
 }
 
-impl PromptCallbackManager for RegistryPromptCallbacks {
-    fn add_litellm_callback(&mut self, callback: &PromptManagementClient) {
-        let identity = callback_identity(callback);
+impl RegistryPromptCallbacks {
+    fn add(&self, identity: CallbackIdentity) {
         let mut registry = self
             .registry
             .write()
@@ -127,8 +187,7 @@ impl PromptCallbackManager for RegistryPromptCallbacks {
         let _outcome = registry.register(identity, CallbackSink::Tracing, CallbackList::Callbacks);
     }
 
-    fn remove_callback_from_all_lists(&mut self, callback: &PromptManagementClient) {
-        let identity = callback_identity(callback);
+    fn remove(&self, identity: &CallbackIdentity) {
         let mut registry = self
             .registry
             .write()
@@ -139,8 +198,33 @@ impl PromptCallbackManager for RegistryPromptCallbacks {
             CallbackList::Success,
             CallbackList::Failure,
         ] {
-            let _removed = registry.remove_from_list(&identity, list);
+            let _removed = registry.remove_from_list(identity, list);
         }
+    }
+}
+
+impl PromptCallbackManager for RegistryPromptCallbacks {
+    fn add_litellm_callback(&mut self, callback: &PromptManagementClient) {
+        self.add(callback_identity(callback));
+    }
+
+    fn remove_callback_from_all_lists(&mut self, callback: &PromptManagementClient) {
+        let identity = callback_identity(callback);
+        // Callers holding just a client can remove its unique registered instance.
+        let registry = self.registry.read().unwrap_or_else(PoisonError::into_inner);
+        let mut matches = registry
+            .list_identities(CallbackList::Callbacks)
+            .iter()
+            .filter(|entry| {
+                entry.class_name == PROMPT_CALLBACK_CLASS
+                    && entry.attributes.contains_key(REGISTRY_KEY)
+                    && entry.attributes.get("prompt_id") == identity.attributes.get("prompt_id")
+                    && entry.attributes.get("prompt_template_model")
+                        == identity.attributes.get("prompt_template_model")
+            });
+        let registered = matches.next().cloned().filter(|_| matches.next().is_none());
+        drop(registry);
+        self.remove(registered.as_ref().unwrap_or(&identity));
     }
 }
 

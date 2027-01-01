@@ -1,4 +1,3 @@
-use super::directory::registered_dotprompt;
 use super::transport::GenericPromptTransport;
 use crate::app::callbacks::catalog::prompt_factory::FactoryManager;
 use crate::app::callbacks::catalog::prompt_factory::gitlab_transport::SharedGitLabTransport;
@@ -12,7 +11,7 @@ use betterlite_prompts::gitlab_prompt_compiler::init::factory::prompt_initialize
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::initializers::{
     PromptBackend, prompt_initializer,
 };
-use betterlite_prompts::registry::prompt_registry::Registration;
+use betterlite_prompts::registry::prompt_registry::{Registration, registered_dotprompt};
 use std::sync::Arc;
 
 // LiteLLM keeps one live manager per registered prompt; old slots live until the last in-flight call finishes
@@ -39,7 +38,7 @@ impl SpecManagers {
             .ok_or_else(|| PromptRuntimeError::UnknownIntegration(integration.to_owned()))?;
         let manager: FactoryManager = match backend {
             PromptBackend::DotPrompt => Arc::new(Widened {
-                backend: registered_dotprompt(self.directory.as_deref(), spec)?,
+                backend: registered_dotprompt(spec, self.directory.clone())?,
             }),
             PromptBackend::Bitbucket => Arc::new(Widened {
                 backend: bitbucket_initializer(params, spec, self.http.clone())?,

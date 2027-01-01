@@ -8,6 +8,7 @@ use betterlite_prompts::registry::prompt_registry::{
     InMemoryPromptRegistry, RegistryPromptCallbacks,
 };
 use betterlite_prompts::startup_init::init::init_prompts;
+use indexmap::IndexMap;
 use tokio::sync::{Mutex, RwLock as AsyncRwLock};
 
 use super::error::ConfigLoadError;
@@ -18,7 +19,12 @@ pub async fn load_prompts(
     config_file_path: Option<&Path>,
     callbacks: Arc<RwLock<CallbackRegistry>>,
 ) -> Result<Prompts, ConfigLoadError> {
-    let registry = Arc::new(AsyncRwLock::new(InMemoryPromptRegistry::default()));
+    let registry = Arc::new(AsyncRwLock::new(InMemoryPromptRegistry {
+        callbacks: Arc::downgrade(&callbacks),
+        registrations: IndexMap::new(),
+        in_memory_prompts: IndexMap::new(),
+        prompt_id_to_custom_prompt: IndexMap::new(),
+    }));
     let manager = RegistryPromptCallbacks {
         registry: callbacks,
     };
