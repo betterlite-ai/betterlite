@@ -114,6 +114,7 @@ description: >-
   implementation claim.
 scope:
   paths:
+    - "crates/betterlite-server/src/state/callback_loggers.rs"
     - "crates/betterlite-server/src/routes/key_bulk_update/effects.rs"
     - "crates/betterlite-server/src/app/tests.rs"
     - "crates/betterlite-server/src/app/edge/layers/tests.rs"
