@@ -46,9 +46,21 @@ impl Runtimes<'_> {
         attempt: Option<&CallAttempt>,
     ) -> Deployment {
         let mut inputs = self.inputs(deployment);
-        let keys = attempt.and_then(|kept| kept.bedrock.as_ref());
-        inputs.aws_environment =
-            keys.map(|(_, signing)| AwsEnvironment::for_attempt(signing.clone()));
+        let Some((_, signing)) = attempt.and_then(|kept| kept.bedrock.as_ref()) else {
+            return inputs;
+        };
+        // the SDK consumed the request's list, so the attempt's effective list replaces the row's, even when empty
+        inputs.additional_drop_params.clone_from(&signing.dropped);
+        inputs.aws_environment = Some(AwsEnvironment {
+            region_name: None,
+            region: None,
+            runtime_endpoint: None,
+            bearer_token: None,
+            mantle_region: None,
+            mantle_api_base: None,
+            mantle_api_key: None,
+            attempt_keys: Some(signing.clone()),
+        });
         inputs
     }
 }

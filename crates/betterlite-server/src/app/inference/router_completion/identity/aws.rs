@@ -3,6 +3,7 @@ use betterlite_config::sections::bedrock_settings::SessionTagValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::fields::text_list;
 use secrecy::SecretString;
 use thiserror::Error;
@@ -10,12 +11,15 @@ use thiserror::Error;
 const DROP_LIST: &str = "additional_drop_params";
 const SESSION_TAGS: &str = "aws_session_tags";
 
-// the message names the field and never its value, since the field can hold a secret
+// each message names the field and never its value, since the field can hold a secret
 #[derive(Debug, Error)]
-#[error("{field} must be {expected}")]
-pub(in crate::app::inference::router_completion) struct AwsParameterError {
-    field: &'static str,
-    expected: &'static str,
+pub(in crate::app::inference::router_completion) enum AwsParameterError {
+    #[error("{field} must be a string")]
+    Text { field: &'static str },
+    #[error("additional_drop_params must be a list of strings")]
+    DropList(#[source] GroupInfoError),
+    #[error("aws_session_tags must be session tags")]
+    SessionTags(#[source] serde_json::Error),
 }
 
 // the merged request of one attempt and the drop list it applies
@@ -31,25 +35,20 @@ impl Merged<'_> {
             None | Some(Json::Null) => Ok(None),
             Some(Json::Text(value)) => Ok(Some(value.clone())),
             Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-                Err(AwsParameterError {
-                    field,
-                    expected: "a string",
-                })
+                Err(AwsParameterError::Text { field })
             }
         }
     }
 
     fn tags(&self) -> Result<Option<SessionTagValue>, AwsParameterError> {
-        let invalid = |_error| AwsParameterError {
-            field: SESSION_TAGS,
-            expected: "session tags",
-        };
         let listed = self.dropped.iter().any(|name| name == SESSION_TAGS);
         let Some(value) = self.request.get(SESSION_TAGS).filter(|_| !listed) else {
             return Ok(None);
         };
-        let written = serde_json::to_string(value).map_err(invalid)?;
-        serde_json::from_str(&written).map(Some).map_err(invalid)
+        let written = serde_json::to_string(value).map_err(AwsParameterError::SessionTags)?;
+        serde_json::from_str(&written)
+            .map(Some)
+            .map_err(AwsParameterError::SessionTags)
     }
 }
 
@@ -60,10 +59,7 @@ pub(super) fn attempt_keys(
 ) -> Result<AttemptKeys, AwsParameterError> {
     let dropped = match request.get(DROP_LIST) {
         None | Some(Json::Null) => row.drop_policy.additional_drop_params.clone(),
-        Some(list) => text_list(list, DROP_LIST).map_err(|_error| AwsParameterError {
-            field: DROP_LIST,
-            expected: "a list of strings",
-        })?,
+        Some(list) => text_list(list, DROP_LIST).map_err(AwsParameterError::DropList)?,
     };
     let merged = Merged { request, dropped };
     Ok(AttemptKeys {

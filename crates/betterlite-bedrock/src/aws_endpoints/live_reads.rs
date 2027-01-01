@@ -58,23 +58,6 @@ pub struct AttemptKeys {
     pub dropped: Vec<String>,
 }
 
-impl AwsEnvironment {
-    // what the router pins on a call before the credentials stage reads anything
-    #[must_use]
-    pub fn for_attempt(keys: AttemptKeys) -> Self {
-        Self {
-            region_name: None,
-            region: None,
-            runtime_endpoint: None,
-            bearer_token: None,
-            mantle_region: None,
-            mantle_api_base: None,
-            mantle_api_key: None,
-            attempt_keys: Some(keys),
-        }
-    }
-}
-
 // the message names the variable and never a value the manager or the environment answered
 #[derive(Debug, Error)]
 #[error("the secret {name} could not be read")]

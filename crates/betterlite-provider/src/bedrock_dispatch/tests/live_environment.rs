@@ -70,7 +70,16 @@ impl Live {
             runtime_endpoint: endpoint.map(str::to_owned),
             dropped: dropped.iter().map(|name| (*name).to_owned()).collect(),
         };
-        self.inputs.aws_environment = Some(AwsEnvironment::for_attempt(keys));
+        self.inputs.aws_environment = Some(AwsEnvironment {
+            region_name: None,
+            region: None,
+            runtime_endpoint: None,
+            bearer_token: None,
+            mantle_region: None,
+            mantle_api_base: None,
+            mantle_api_key: None,
+            attempt_keys: Some(keys),
+        });
     }
 
     // Provider::prepare_with_secrets runs the credentials stage over the call's own deployment copy, which execute then reads

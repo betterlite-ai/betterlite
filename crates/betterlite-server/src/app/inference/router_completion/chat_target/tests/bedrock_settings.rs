@@ -221,3 +221,29 @@ async fn startup_list_yields_to_request() {
         route_path(false),
     );
 }
+
+// the request's empty list reaches parameter filtering too, so the row's model_id drop no longer hides the caller's ARN
+#[tokio::test]
+async fn request_list_restores_model_id() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve_each(vec![answer]).unwrap();
+    let listed = ", additional_drop_params: [model_id]";
+    let state = state_from(&startup_rows(upstream.address, listed), &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc";
+    let mut request = named_request("startup");
+    request.insert("model_id".to_owned(), Json::Text(arn.to_owned()));
+    request.insert(DROP_LIST.to_owned(), Json::List(Vec::new()));
+    send(&router, request, false).await;
+    let sent = upstream.finish().unwrap();
+    let [only] = sent.as_slice() else {
+        panic!("the call sent one attempt");
+    };
+    let encoded =
+        "arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Aapplication-inference-profile%2Fabc";
+    assert_eq!(
+        only.line,
+        format!("POST /model/{encoded}/converse HTTP/1.1")
+    );
+}
