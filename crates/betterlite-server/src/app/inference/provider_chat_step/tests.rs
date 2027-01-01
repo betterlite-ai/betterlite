@@ -24,7 +24,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::provider_chat_step;
+use super::run_provider_hooks;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::list::SdkCallbackEntry;
@@ -276,7 +276,7 @@ async fn openai_adapter_alone_runs_the_provider_loop(
         stream: false,
     };
     let continuation = Recorded::default();
-    let result = provider_chat_step(&call, &provider, &callbacks, &continuation)
+    let result = run_provider_hooks(&call, &provider, &callbacks, &continuation)
         .await
         .unwrap();
     assert_eq!(result.is_some(), runs);
