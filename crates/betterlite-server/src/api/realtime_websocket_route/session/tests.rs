@@ -90,7 +90,7 @@ async fn row_transport_reaches_the_connect_params() {
     .unwrap();
     let deployment = state.executor.deployments[0].clone();
     let params = session
-        .parameters(&Object::new(), &deployment, &row)
+        .parameters(&Object::new(), &deployment, row)
         .unwrap();
     assert_eq!(params.realtime_protocol.as_deref(), Some("beta"));
     assert_eq!(params.api_version.as_deref(), Some("2024-10-01-preview"));

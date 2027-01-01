@@ -216,7 +216,7 @@ impl Session {
         kwargs.shift_remove("api_key");
         kwargs.extend(picked.request);
         let transport: RowTransport = serde_json::from_value(serde_json::to_value(&kwargs)?)?;
-        let params = self.parameters(data, &picked.deployment, &transport)?;
+        let params = self.parameters(data, &picked.deployment, transport)?;
         Ok((picked.deployment, params))
     }
 
@@ -224,17 +224,17 @@ impl Session {
         &self,
         data: &Object,
         deployment: &ChatDeployment,
-        row: &RowTransport,
+        row: RowTransport,
     ) -> Result<RealtimeConnectParams, RelayError> {
         let mut params = connection_options(data)?;
-        params.api_key = row.api_key.clone().or_else(|| deployment.api_key.clone());
+        params.api_key = row.api_key.or_else(|| deployment.api_key.clone());
         if params.api_base.is_none() {
-            params.api_base.clone_from(&row.api_base);
+            params.api_base = row.api_base;
         }
-        params.api_version.clone_from(&row.api_version);
-        params.azure_ad_token.clone_from(&row.azure_ad_token);
+        params.api_version = row.api_version;
+        params.azure_ad_token = row.azure_ad_token;
         params.timeout = params.timeout.or(row.timeout);
-        params.realtime_protocol.clone_from(&row.realtime_protocol);
+        params.realtime_protocol = row.realtime_protocol;
         params.user_api_key_dict = Some(serde_json::from_value(serde_json::to_value(
             &self.resources.key,
         )?)?);
