@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use betterlite_anthropic::stream_state::state::UuidV4;
@@ -21,6 +21,7 @@ use betterlite_interactions::types::json::Object as InteractionObject;
 use betterlite_interactions::types::tools::Tool;
 use betterlite_logging::logging_interactions::completion::InteractionLoggingState;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
@@ -91,6 +92,39 @@ impl Creation {
     }
 }
 
+// A during-call rejection drops the pending create before the failure hook reads the slot.
+struct Handoff<'slot> {
+    slot: Option<&'slot Mutex<LoggingState>>,
+    pending: &'slot Mutex<Option<InteractionLoggingState>>,
+}
+
+impl<'slot> Handoff<'slot> {
+    fn new(lend: Lend<'slot>, handles: &'slot StreamHandles) -> Self {
+        let (logging, slot) = lend.lent();
+        let pending = &handles.state;
+        let state = InteractionLoggingState {
+            logging,
+            correlation: CorrelationContext::default(),
+        };
+        *pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
+        Self { slot, pending }
+    }
+}
+
+impl Drop for Handoff<'_> {
+    fn drop(&mut self) {
+        if self.slot.is_some()
+            && let Some(state) = self
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        {
+            give_back(self.slot, state.logging);
+        }
+    }
+}
+
 type Created<Release> = (AsyncAnswer<Configs, ResponsesBridge>, Registry<Release>);
 
 async fn attempt<Release>(
@@ -128,22 +162,10 @@ where
             settings,
         },
     };
-    let (logging, slot) = lend.lent();
-    let held = Arc::clone(&handles.state);
-    *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(InteractionLoggingState {
-        logging,
-        correlation: CorrelationContext::default(),
-    });
-    match Box::pin(acreate(deps, configs, bridge, (), request)).await {
-        Ok(answer) => Ok((answer, registry)),
-        Err(failure) => {
-            let returned = held.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(state) = returned {
-                give_back(slot, state.logging);
-            }
-            Err(Failure::from(failure))
-        }
-    }
+    let mut handoff = Handoff::new(lend, &handles);
+    let answer = Box::pin(acreate(deps, configs, bridge, (), request)).await?;
+    handoff.slot = None;
+    Ok((answer, registry))
 }
 
 pub(super) async fn create<Release>(

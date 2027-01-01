@@ -19,17 +19,24 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
 use crate::app::inference::google::mount;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
+use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
+use crate::guardrails::callback_caps::errors::HttpException;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::pre_call::rewrites::CliOverrides;
+use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
@@ -59,6 +66,7 @@ const RESPONSES_EVENTS: &str = concat!(
 
 // the interaction routes merged by google::mount behind the key check, over the recording hooks
 struct Harness {
+    state: Arc<ServerState>,
     router: Router,
     hooks: Arc<RecordingProxyHooks>,
     statuses: Arc<RecordingStatusWriter>,
@@ -125,6 +133,10 @@ fn build(yaml: &str, lookup: BTreeMap<String, String>, user_model: Option<&str>)
         assert!(install_router(&state, false));
         state
     };
+    mounted(state)
+}
+
+fn mounted(state: Arc<ServerState>) -> Harness {
     let hooks = Arc::new(RecordingProxyHooks::default());
     install_hooks_service(
         &state.shared.proxy_logging,
@@ -138,6 +150,7 @@ fn build(yaml: &str, lookup: BTreeMap<String, String>, user_model: Option<&str>)
     let calls = router_calls(&state).unwrap();
     Harness {
         router: with_key_auth(mount(Router::new(), &state, &calls), &state),
+        state,
         hooks,
         statuses,
     }
@@ -702,4 +715,80 @@ async fn bridge_failure_from_the_responses_upstream_keeps_its_status() {
     let response = send(&harness, Method::POST, "/interactions", BRIDGED).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     responses.finish().unwrap();
+}
+
+struct RejectPending {
+    listener: TcpListener,
+    recording: Arc<RecordingProxyHooks>,
+}
+
+impl ProxyHooks for RejectPending {
+    fn pre_call_hook<'call>(
+        &'call self,
+        call: PreCall<'call>,
+    ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
+        self.recording.pre_call_hook(call)
+    }
+
+    fn during_call_hook<'call>(
+        &'call self,
+        call: DuringCall<'call>,
+    ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
+        Box::pin(async move {
+            let (_pending, _) = self.listener.accept().await.unwrap();
+            self.recording.during_call_hook(call).await
+        })
+    }
+
+    fn post_call_failure_hook<'call>(
+        &'call self,
+        input: FailureHookInput<'call>,
+    ) -> BoxFuture<'call, Option<HttpException>> {
+        self.recording.post_call_failure_hook(input)
+    }
+
+    fn post_call_success_hook<'call>(
+        &'call self,
+        call: SuccessCall<'call>,
+    ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
+        self.recording.post_call_success_hook(call)
+    }
+
+    fn post_call_response_headers_hook<'call>(
+        &'call self,
+        call: HeadersCall<'call>,
+    ) -> BoxFuture<'call, BTreeMap<String, String>> {
+        self.recording.post_call_response_headers_hook(call)
+    }
+
+    fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {
+        self.recording.set_prompt_templates(templates);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_create_returns_its_call_details_to_the_failure_hook() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let harness = harness(address, address, 0, true);
+    harness.hooks.set_during(Err(ProxyHookError::Http {
+        status: 400,
+        detail: "late moderation rejection".to_owned(),
+    }));
+    let hooks = RejectPending {
+        listener,
+        recording: Arc::clone(&harness.hooks),
+    };
+    install_hooks_service(&harness.state.shared.proxy_logging, Arc::new(hooks));
+    let body = r#"{"model":"gemini-group","input":"hello"}"#;
+    let pending = send(&harness, Method::POST, "/interactions", body);
+    let response = tokio::time::timeout(Duration::from_secs(10), pending)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let recorded = harness.hooks.failure_logging();
+    assert_eq!(recorded.len(), 1);
+    let details = recorded[0].details();
+    assert!(details.start_time.is_some());
+    assert!(details.optional_params.is_some());
 }

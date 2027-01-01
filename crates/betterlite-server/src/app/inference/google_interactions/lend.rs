@@ -59,6 +59,23 @@ pub(crate) fn fresh_logging(
     let runtime = SdkRuntime {
         start: Instant::now(),
     };
+    let init = logging_init(args, call_type, &runtime);
+    let mut correlation = CorrelationContext::default();
+    let setup = CorrelationSetup {
+        context: &mut correlation,
+        settings: CorrelationSettings::default(),
+    };
+    LoggingState::new(
+        init,
+        setup,
+        &state.executor.redactor,
+        || runtime.next_call_id(),
+        || runtime.monotonic(),
+    )
+    .map_err(|error| plain_error(&error.to_string()))
+}
+
+fn logging_init(args: &RequestMap, call_type: &str, runtime: &SdkRuntime) -> LoggingInit {
     let mut litellm_params = IndexMap::new();
     if let Some(metadata) = args.get("litellm_metadata") {
         litellm_params.insert("metadata".to_owned(), metadata.clone());
@@ -67,7 +84,7 @@ pub(crate) fn fresh_logging(
     if let Some(session) = args.get("litellm_session_id") {
         kwargs.insert("litellm_session_id".to_owned(), session.clone());
     }
-    let init = LoggingInit {
+    LoggingInit {
         model: text(args, "model").unwrap_or_default().to_owned(),
         call_type: call_type.to_owned(),
         start_time: runtime.now(),
@@ -86,20 +103,7 @@ pub(crate) fn fresh_logging(
         applied_guardrails: None,
         request_logging: RequestLoggingFlags::default(),
         callback_policy: CallbackPolicy::default(),
-    };
-    let mut correlation = CorrelationContext::default();
-    let setup = CorrelationSetup {
-        context: &mut correlation,
-        settings: CorrelationSettings::default(),
-    };
-    LoggingState::new(
-        init,
-        setup,
-        &state.executor.redactor,
-        || runtime.next_call_id(),
-        || runtime.monotonic(),
-    )
-    .map_err(|error| plain_error(&error.to_string()))
+    }
 }
 
 pub(crate) fn text<'args>(args: &'args RequestMap, key: &str) -> Option<&'args str> {
