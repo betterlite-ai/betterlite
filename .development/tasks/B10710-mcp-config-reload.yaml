@@ -43,6 +43,11 @@ scope:
     - crates/betterlite-server-ops/src/server_registries/mcp/ports.rs
     - crates/betterlite-server-ops/src/server_registries/mcp/tests.rs
     - crates/betterlite-server-ops/src/server_registries/mcp/tests/config_load.rs
+    - crates/betterlite-mcp/src/config_loader/loader.rs
+    - crates/betterlite-mcp/src/config_loader/loader/state.rs
+    - crates/betterlite-mcp/src/config_loader/loader/prepare.rs
+    - crates/betterlite-mcp/src/config_loader/ports.rs
+    - crates/betterlite-mcp/src/config_loader/tests/support.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L90-L97

@@ -43,6 +43,7 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_container::stack::SessionClock;
 use betterlite_sdk::router_video::executor::{VideoEntry, video_executors};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -94,7 +95,7 @@ impl VideoEntry for Refused {
 #[tokio::test]
 async fn video_sdk_failure_keeps_class_and_message() {
     let client = outbound_client(&BTreeMap::new()).unwrap();
-    let messages = MessagesCore::build("{}").unwrap();
+    let messages = MessagesCore::build("{}", SecretLookup::environment_only()).unwrap();
     let mut entries = video_entries(&client, &messages, &[], &messages.host.environment).unwrap();
     entries.status = Arc::new(Refused);
     let registered = GenericExecutors::new(video_executors(entries)).unwrap();
@@ -179,7 +180,7 @@ async fn video_status_decodes_the_body_on_http_errors() {
 
 async fn video_get(name: &str, status: &str, body: &str) -> Result<VideoReply, ErrorClass> {
     let client = outbound_client(&BTreeMap::new()).unwrap();
-    let messages = MessagesCore::build("{}").unwrap();
+    let messages = MessagesCore::build("{}", SecretLookup::environment_only()).unwrap();
     let entries = video_entries(&client, &messages, &[], &messages.host.environment).unwrap();
     let entry = if name == "avideo_status" {
         entries.status
@@ -210,7 +211,7 @@ async fn video_get(name: &str, status: &str, body: &str) -> Result<VideoReply, E
 #[tokio::test]
 async fn video_credentials_load_private_ca_at_setup(#[case] setting: &str, #[case] response: &str) {
     let file = NamedTempFile::new().unwrap();
-    let mut messages = MessagesCore::build("{}").unwrap();
+    let mut messages = MessagesCore::build("{}", SecretLookup::environment_only()).unwrap();
     messages.host.environment = ca_environment(setting, &file);
     let client = outbound_client(&messages.host.environment).unwrap();
     let entries = video_entries(&client, &messages, &[], &messages.host.environment).unwrap();
@@ -267,6 +268,7 @@ fn configured_video(
 fn configured_router(settings: &str, environment: BTreeMap<String, String>) -> Assembled {
     let config = parse_with_environment(settings, environment).unwrap();
     let input = AssemblyInput {
+        pricing: Arc::default(),
         caches: RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
         scheduler: request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
         client: outbound_client(&config.environment).unwrap(),

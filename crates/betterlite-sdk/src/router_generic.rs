@@ -9,13 +9,13 @@ mod messages_input;
 mod session;
 mod support;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 
-use self::ports::MessagesAttempt;
+use self::ports::{ActiveStream, MessagesAttempt};
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
@@ -69,20 +69,17 @@ pub struct RouterGeneric {
 }
 
 impl RouterGeneric {
-    // factory_function's executor table for generic call types, with anthropic_messages registered here.
+    // Reserve the messages name because its executor owns one walk's active stream.
     pub fn new(
         parts: RouterGenericParts,
         executors: Vec<(String, Arc<dyn GenericCallExecutor>)>,
     ) -> Result<Self, DuplicateCallType> {
-        let executor: Arc<dyn GenericCallExecutor> = Arc::new(MessagesExecutor {
-            messages: Arc::clone(&parts.messages),
-        });
-        let mut registered = Vec::new();
-        registered.push((String::from(ANTHROPIC_MESSAGES), executor));
-        registered.extend(executors);
+        if executors.iter().any(|(name, _)| name == ANTHROPIC_MESSAGES) {
+            return Err(DuplicateCallType(String::from(ANTHROPIC_MESSAGES)));
+        }
         Ok(Self {
             parts,
-            executors: GenericExecutors::new(registered)?,
+            executors: GenericExecutors::new(executors)?,
         })
     }
 
@@ -109,16 +106,27 @@ impl RouterGeneric {
         request: RequestMap,
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
-        let executor = self.executors.executor(call_type)?;
-        if call_type == ANTHROPIC_MESSAGES {
-            return self.anthropic_messages(request).await;
-        }
         let call = GenericRequest {
             call_type: call_type.to_owned(),
             args: request,
             logging: scope.logging.clone(),
             caller: scope.caller.clone(),
         };
+        if call_type == ANTHROPIC_MESSAGES {
+            let active = Arc::new(ActiveStream::default());
+            let bound = self.parts.entry.bind_streams(Arc::clone(&active));
+            let entry = bound.as_ref().unwrap_or(&self.parts.entry);
+            let walk = MessagesEntryCall {
+                router: self,
+                executor: Arc::new(MessagesExecutor {
+                    messages: Arc::clone(&self.parts.messages),
+                    active,
+                }),
+                request: call,
+            };
+            return entry.with_streaming_fallbacks(walk).await;
+        }
+        let executor = self.executors.executor(call_type)?;
         self.generic_call_with_fallbacks(executor, None, call).await
     }
 
@@ -127,19 +135,8 @@ impl RouterGeneric {
         &self,
         request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
-        let executor = self.executors.executor(ANTHROPIC_MESSAGES)?;
-        // the messages route hands the walk no request state yet (B10282)
-        let call = MessagesEntryCall {
-            router: self,
-            executor,
-            request: GenericRequest {
-                call_type: String::from(ANTHROPIC_MESSAGES),
-                args: request,
-                logging: None,
-                caller: None,
-            },
-        };
-        self.parts.entry.with_streaming_fallbacks(call).await
+        self.dispatch_generic_call_type(ANTHROPIC_MESSAGES, request, &AttemptScope::default())
+            .await
     }
 
     // every attempt of the walk, retries and fallback hops included, hands its executor the call's handle and caller

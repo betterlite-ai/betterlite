@@ -12,6 +12,7 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::request::EmbeddingRow;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
@@ -19,6 +20,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
+use crate::openai_dispatch::headers::merged_request;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
@@ -129,6 +131,41 @@ fn embedding_members(#[case] regional: Regional, #[case] model: &str, #[case] ke
         "{:?}",
         call.call.optional_params
     );
+}
+
+// main.py's volcengine and dashscope arms send the call's extra_headers and never its headers map
+#[rstest]
+#[case::volcengine(Regional::Volcengine, "doubao-embedding")]
+#[case::dashscope(Regional::Dashscope, "text-embedding-v4")]
+#[case::qwencloud(Regional::Qwencloud, "text-embedding-v4")]
+#[case::qwen_ai_platform(Regional::QwenAiPlatform, "text-embedding-v4")]
+fn the_calls_extra_headers_reach_the_regional_call(
+    #[case] regional: Regional,
+    #[case] model: &str,
+) {
+    let body = br#"{"input":"hello","headers":{"x-base":"1"},"extra_headers":{"x-extra":"2"}}"#;
+    let given = EmbeddingRequest::parse(body).expect("an embedding request");
+    let (mut sent, mut transport) =
+        merged_request(&given, EmbeddingRow::default()).expect("the merged request");
+    transport
+        .route(regional.slug(), &mut sent)
+        .expect("the routed map");
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("emb"),
+        request: sent,
+    }));
+    let prepared = Provider::Regional(regional)
+        .prepare(&operation, &entry(model), &catalog())
+        .expect("the prepared embedding call");
+    let PreparedRequest::Regional(regional_prepared) = prepared else {
+        panic!("a regional prepared request");
+    };
+    let Call::Embedding(call) = &regional_prepared.call else {
+        panic!("an embedding call");
+    };
+    let expected = BTreeMap::from([(String::from("x-extra"), String::from("2"))]);
+    assert_eq!(call.call.headers, Some(expected));
+    assert!(!call.call.optional_params.contains_key("extra_headers"));
 }
 
 // A member with no embedding arm in main.py answers the 501 the adapter gives an unbuilt member.

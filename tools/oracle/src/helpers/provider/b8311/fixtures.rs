@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use betterlite_config::sections::gateway_provider_keys::{
-    Environment, Settings as SectionSettings,
-};
+use betterlite_config::sections::gateway_provider_keys::Settings as SectionSettings;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -19,8 +17,11 @@ use betterlite_provider::gateway_provider_dispatch::handler::{
     ChatCompletionHandler, HandlerError,
 };
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use chrono::DateTime;
 use secrecy::SecretString;
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::input::Case;
 
@@ -76,28 +77,22 @@ pub(super) fn environment(case: &Case) -> BTreeMap<String, String> {
         .collect()
 }
 
-// the section values a loader builds from the environment and litellm_settings
-pub(super) fn section_settings(case: &Case, env: &BTreeMap<String, String>) -> SectionSettings {
+pub(super) fn inputs(
+    case: &Case,
+) -> Result<(Runtime, LiveSecrets, SectionSettings), Box<HelperError>> {
+    let runtime = Builder::new_current_thread().build().or_value_error()?;
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(case.env.clone())),
+    };
     let nonempty = |value: Option<&String>| value.filter(|text| !text.is_empty()).cloned();
-    let secret = |name: &str| env.get(name).cloned().map(SecretString::from);
-    SectionSettings {
+    let settings = SectionSettings {
         api_base: nonempty(case.globals.api_base.as_ref()),
         api_key: nonempty(case.globals.api_key.as_ref()).map(SecretString::from),
         headers: None,
         openrouter_key: nonempty(case.globals.openrouter_key.as_ref()).map(SecretString::from),
-        environment: Environment {
-            openrouter_api_base: env.get("OPENROUTER_API_BASE").cloned(),
-            openrouter_api_key: secret("OPENROUTER_API_KEY"),
-            or_api_key: secret("OR_API_KEY"),
-            or_site_url: env.get("OR_SITE_URL").cloned(),
-            or_app_name: env.get("OR_APP_NAME").cloned(),
-            vercel_ai_gateway_api_base: env.get("VERCEL_AI_GATEWAY_API_BASE").cloned(),
-            vercel_ai_gateway_api_key: secret("VERCEL_AI_GATEWAY_API_KEY"),
-            vercel_oidc_token: secret("VERCEL_OIDC_TOKEN"),
-            vercel_site_url: env.get("VERCEL_SITE_URL").cloned(),
-            vercel_app_name: env.get("VERCEL_APP_NAME").cloned(),
-        },
-    }
+    };
+    Ok((runtime, secrets, settings))
 }
 
 #[derive(Default)]

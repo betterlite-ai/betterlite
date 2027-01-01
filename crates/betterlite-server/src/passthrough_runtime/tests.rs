@@ -2,6 +2,7 @@
 
 mod cost_ports;
 mod model_cost;
+mod stop;
 
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
@@ -421,7 +422,7 @@ fn fixtures() -> Fixtures {
     }
 }
 
-fn base() -> RuntimeInputs {
+pub(crate) fn base() -> RuntimeInputs {
     let fixtures = fixtures();
     RuntimeInputs {
         prices: Arc::new(SharedPrices { inner: no_prices() }),
@@ -433,6 +434,9 @@ fn base() -> RuntimeInputs {
         success: fixtures.success,
         stream_assembler: Arc::clone(&fixtures.assembler),
         worker: fixtures.worker,
+        messages_worker: Arc::new(
+            LoggingWorker::start(WorkerSettings::default()).expect("the messages worker starts"),
+        ),
         tasks: TaskTracker::new(),
         http: fixtures.client,
         clock: Arc::new(FixedClock),
@@ -767,9 +771,11 @@ async fn runtime_lifetime(#[case] runtime_first: bool) {
         addr_eq(Arc::as_ptr(&runtime.streaming.queue), Arc::as_ptr(&worker)),
         "the runtime hands out the one worker it was built with"
     );
-    assert_eq!(Arc::strong_count(&worker), 2);
+    // The runtime holds a shutdown handle alongside its queue, both on the same worker.
+    assert!(Arc::ptr_eq(&runtime.worker, &worker));
+    assert_eq!(Arc::strong_count(&worker), 3);
     let queue = Arc::clone(&runtime.streaming.queue);
-    assert_eq!(Arc::strong_count(&queue), 3);
+    assert_eq!(Arc::strong_count(&queue), 4);
     runtime.tasks.close();
     assert!(
         tasks.is_closed(),
@@ -781,7 +787,7 @@ async fn runtime_lifetime(#[case] runtime_first: bool) {
         drop(worker);
     } else {
         drop(worker);
-        assert_eq!(Arc::strong_count(&queue), 2);
+        assert_eq!(Arc::strong_count(&queue), 3);
         drop(runtime);
     }
     assert_eq!(Arc::strong_count(&queue), 1);

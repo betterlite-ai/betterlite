@@ -2727,7 +2727,6 @@ dependencies = [
 name = "betterlite-openai-fuzz"
 version = "0.0.0"
 dependencies = [
- "betterlite-config",
  "betterlite-http",
  "betterlite-openai",
  "betterlite-prompts",
@@ -3633,6 +3632,7 @@ dependencies = [
  "betterlite-prompts",
  "betterlite-provider",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-streaming",
  "betterlite-tokenizer",
  "chrono",
@@ -4355,6 +4355,7 @@ dependencies = [
  "betterlite-tokenizer",
  "betterlite-vertex",
  "chrono",
+ "cookie_store",
  "futures-executor",
  "futures-util",
  "google-cloud-speech-v2",
@@ -4367,6 +4368,7 @@ dependencies = [
  "mime_guess",
  "mutants",
  "pem",
+ "percent-encoding",
  "regex",
  "rstest",
  "rust_decimal",
@@ -4381,6 +4383,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
@@ -4399,6 +4402,8 @@ dependencies = [
  "betterlite-models",
  "betterlite-openai",
  "betterlite-provider",
+ "betterlite-streaming",
+ "futures-util",
  "libfuzzer-sys",
  "serde_json",
 ]
@@ -4498,6 +4503,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-provider",
+ "betterlite-pyhost",
  "betterlite-rag",
  "betterlite-redact",
  "betterlite-redis",
@@ -4926,6 +4932,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "betterlite-sdk-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-sdk",
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "betterlite-secret-managers"
 version = "0.1.0"
 dependencies = [
@@ -5085,7 +5099,9 @@ dependencies = [
  "clap",
  "cookie",
  "deadpool-postgres",
+ "encoding_rs",
  "fancy-regex 0.19.2",
+ "flate2",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",

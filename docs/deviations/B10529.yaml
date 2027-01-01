@@ -1,0 +1,6 @@
+task: B10529
+deviations:
+  - what: A skills or messages call reads the Anthropic names from a user-set secret_manager_client only when _key_management_system is hashicorp_vault or cyberark. For the other systems (azure_key_vault, google_kms, aws_kms, google_secret_manager, custom) LiteLLM calls the object's own method, while betterlite reads the environment.
+    why: This task's reader calls the user's sync_read_secret, the method LiteLLM's Vault and CyberArk branches use. The other systems' Python clients come with B10519's reader.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/secret_manager_handler.py#L102-L231
+kept_bugs: []

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as SentRequest;
 use betterlite_http_fixture::server::serve;
@@ -17,7 +18,7 @@ use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::Assistants as _;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 use betterlite_sdk::router_single_calls::BatchAnswers;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -29,6 +30,7 @@ use super::request::{Call, Request, Routed};
 use super::wiring::{AssistantCalls, direct};
 use super::{Error, PassthroughBody, Relay, batch_json, provider, register};
 use crate::completion::setup::outbound_client;
+use crate::cost::settings::SettingsWire;
 use crate::router_call::convert::{ConvertError, generic_request};
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 
@@ -167,7 +169,10 @@ fn endpoint_batches() {
         batch_json(single).unwrap(),
         Json::List(vec![Json::Bool(true)])
     );
-    let failure = Err(GenericError::UnknownCallType("missing".to_owned()));
+    let context = serde_json::from_str(r#"{"message":"missing","body_type":"ValueError"}"#);
+    let failure = Err(RouterError::from(ErrorClass::Unclassified(Box::new(
+        context.unwrap(),
+    ))));
     let grouped = BatchAnswers::Grouped(vec![vec![failure], vec![body()]]);
     let Json::List(groups) = batch_json(grouped).unwrap() else {
         panic!("expected groups")
@@ -191,7 +196,8 @@ fn executors_with(env: BTreeMap<String, String>) -> GenericExecutors {
     let client = outbound_client(&env).unwrap();
     let clock = Arc::new(SystemClock::new());
     let tools = NativeToolCalls::new().unwrap();
-    let ports = provider::entries(&client, clock, env, tools.cache).unwrap();
+    let costs = (SettingsWire::default(), Arc::default());
+    let ports = provider::entries(&client, clock, env, tools.cache, costs).unwrap();
     GenericExecutors::new(ports.entries).unwrap()
 }
 
@@ -760,8 +766,11 @@ fn endpoint_direct() {
     let env = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "key".to_owned())]);
     let client = outbound_client(&env).unwrap();
     let tools = NativeToolCalls::new().unwrap();
-    let entries =
-        provider::entries(&client, Arc::new(SystemClock::new()), env, tools.cache).unwrap();
+    let (clock, costs) = (
+        Arc::new(SystemClock::new()),
+        (SettingsWire::default(), Arc::default()),
+    );
+    let entries = provider::entries(&client, clock, env, tools.cache, costs).unwrap();
     let adapter = direct(&entries.state);
     assert!(Arc::ptr_eq(&adapter.catalog, &entries.state.catalog));
     assert!(Arc::ptr_eq(

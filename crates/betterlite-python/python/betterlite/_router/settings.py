@@ -5,6 +5,7 @@ import os
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
+from functools import partial
 from typing import Annotated, Final, Literal, TypeAlias
 
 import pydantic
@@ -16,7 +17,7 @@ from betterlite import _router_types as models
 from betterlite._completion import arguments
 from betterlite._completion.arguments import JSON, CallValue, response_format_value
 from betterlite._completion.errors import UnsupportedCallArgumentError
-from betterlite._native import NativeRouter, NativeToolCalls
+from betterlite._native import REGISTERED_PRICES, NativeRouter, NativeToolCalls
 from betterlite._router import endpoint_table as table
 from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.callbacks import Callback
@@ -32,7 +33,8 @@ CONTEXT_FALLBACKS: Final[list[JsonValue]] = []
 CONTENT_FALLBACKS: Final[list[JsonValue]] = []
 Strategies: TypeAlias = dict[str, list[models.TaggedPreRoutingStrategy[models.PreRoutingStrategy]]]
 _Param: TypeAlias = JsonValue | InstanceOf[ModelResponse] | InstanceOf[table.Metadata]
-native_router: Callable[[str, NativeToolCalls], NativeRouter] = NativeRouter
+native_router: Callable[[str, NativeToolCalls], NativeRouter] = partial(
+    NativeRouter, prices=REGISTERED_PRICES)
 _DEFAULT_ALLOWED_FAILS: Final = 3
 _CALLBACKS: Final = frozenset({
     "auto_router_capability_limit", "fallback_access_check", "fallback_budget_check", "plugins",
@@ -102,8 +104,7 @@ class RouterOptions(TypedDict, closed=True):
     deployment_affinity_ttl_seconds: int  # ast-grep-ignore: no-long-names
     model_group_affinity_config: dict[str, list[str]] | None
     enable_health_check_routing: bool
-    # ast-grep-ignore: no-long-names
-    health_check_ignore_transient_errors: bool
+    health_check_ignore_transient_errors: bool  # ast-grep-ignore: no-long-names
     background_health_check_model_groups: Sequence[str] | None  # ast-grep-ignore: no-long-names
     provider_budget_config: dict[str, JsonValue] | None
     alerting_config: models.AlertingConfig | None
@@ -130,7 +131,6 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
         return DEFAULT_TIMEOUT if configured is None else configured, None, native, None
     return timeout, configured, native, configured
 
-
 def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
     enabled = env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() == "true"
     terms = ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id")
@@ -139,11 +139,9 @@ def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
         raise ValueError(f"PTU model {group!r} requires {missing}")
     return enabled and missing is None
 
-
 def _stable_name(value: CallValue) -> str:
     kind = type(value)
     return f"{kind.__module__}.{kind.__qualname__}"
-
 
 def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
     digest = hashlib.sha256(group.encode())
@@ -231,10 +229,11 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     try:
         for key, value in params.items():
             match key, value:
-                case "mock_response", ModelResponseStream() | Exception():
+                # a mock object waits for the call, whose encoder checks its size before validation
+                case "mock_response", (
+                    ModelResponse() | ModelResponseStream() | Exception() | dict()
+                ):
                     continue
-                case "mock_response", ModelResponse() as mock:
-                    fields[key] = _model_value(mock)
                 case object():
                     convert = None if value is None else converters.get(key)
                     fields[key] = JSON.validate_python(value) if convert is None else convert(value)
@@ -242,14 +241,12 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
     return fields
 
-
 def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
     match strategy:
         case RoutingStrategy():
             return strategy.value
         case str() | None:
             return strategy
-
 
 def _model_value(value: _Setting | ModelResponse) -> JsonValue:
     match value:
@@ -260,7 +257,6 @@ def _model_value(value: _Setting | ModelResponse) -> JsonValue:
             return value.model_dump(exclude_none=True)
         case object():
             raise TypeError("Unsupported router setting")
-
 
 def settings_text(
     signature: inspect.Signature, *, model_list: Sequence[Mapping[str, CallValue]] | None = None,
@@ -287,6 +283,9 @@ def settings_text(
             fields[name] = True if name in _CALLBACKS else value
     if betterlite.allowed_fails != _DEFAULT_ALLOWED_FAILS:
         fields["litellm_allowed_fails"] = betterlite.allowed_fails
+    costs = {"cost_discount_config": betterlite.cost_discount_config,
+             "cost_margin_config": betterlite.cost_margin_config}
+    fields.update({name: JSON.validate_python(value) for name, value in costs.items() if value})
     try:
         return json.dumps(fields, default=_model_value)
     except TypeError as error:

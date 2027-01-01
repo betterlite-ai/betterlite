@@ -8,6 +8,7 @@ mod watsonx;
 mod speech_providers;
 
 use std::collections::BTreeMap;
+use tokio::sync::OnceCell;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
@@ -35,12 +36,15 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::{AudioFile as InputAudio, AudioTuple, TupleContent};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::transcription_http::config::{ClientRequest, ClientSource};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use secrecy::SecretString;
 use uuid::Uuid;
 
-use self::error::{DispatchFailure, failure};
+use self::error::DispatchFailure;
 use super::super::calls::{
     AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
 };
+use super::super::speech::optional_field;
 use super::super::upload::NoFiles;
 use super::openai::run_transcription;
 use super::support::{Routing, call_logging};
@@ -50,16 +54,19 @@ pub(super) async fn transcription(
     state: &ServerState,
     call: TranscriptionCallInput<'_>,
     deployment: &ChatDeployment,
+    api_key: Option<&SecretString>,
+    headers: &OnceCell<ResponseHeaders>,
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
     let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
         state,
+        headers,
         mappers: &mappers,
         model: &deployment.litellm_model,
     };
-    let (mut request, audio) = request(&call, deployment)?;
+    let (mut request, audio) = request(&call, deployment, api_key)?;
     let drop_params =
         normalize_drop_params(call.data.get("drop_params")).or(deployment.drop_policy.drop_params);
     if let Some(flag) = drop_params {
@@ -82,7 +89,7 @@ pub(super) async fn transcription(
     let answer = service
         .transcription(&request, audio)
         .await
-        .map_err(|source| failure(&source))?;
+        .map_err(|source| error::dispatch_failure(&source, headers))?;
     served(answer, deployment)
 }
 
@@ -121,12 +128,15 @@ pub(super) fn served(
 fn request<'upload>(
     call: &TranscriptionCallInput<'upload>,
     deployment: &ChatDeployment,
+    api_key: Option<&SecretString>,
 ) -> Result<(TranscriptionCall, InputAudio<'upload>), AudioFailure> {
     let encoded = serde_json::to_value(call.data).map_err(|source| encode_failure(&source))?;
     let mut fields: Params =
         serde_json::from_value(encoded).map_err(|source| encode_failure(&source))?;
     fields.remove("model");
     fields.remove("user");
+    fields.remove("api_key");
+    fields.remove("extra_headers");
     let params = TranscriptionCall {
         model: deployment.litellm_model.clone(),
         language: text_field(call.data, "language").map(str::to_owned),
@@ -139,7 +149,7 @@ fn request<'upload>(
         },
         user: text_field(call.data, "user").map(str::to_owned),
         timeout: Some(deployment.timeout_seconds),
-        api_key: deployment.api_key.clone(),
+        api_key: api_key.cloned().or_else(|| deployment.api_key.clone()),
         api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
         api_version: None,
         max_retries: None,
@@ -147,7 +157,7 @@ fn request<'upload>(
         base_url: None,
         atranscription: Some(Json::Bool(true)),
         client: None,
-        extra_headers: None,
+        extra_headers: optional_field(call.data, "extra_headers")?,
         shared_session: None,
         azure_ad_token: None,
         params: fields,
@@ -161,6 +171,7 @@ fn request<'upload>(
 
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
+    headers: &'deps OnceCell<ResponseHeaders>,
     mappers: &'deps SpeechProviderMappers,
     model: &'deps str,
 }
@@ -208,7 +219,7 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
             TranscriptionTarget::OpenAi(operation) => {
                 if self.model.starts_with("groq/") {
                     let (exchange, request) = http::sdk_request(operation);
-                    run_transcription(&self.state.executor, &exchange, &request)
+                    run_transcription(&self.state.executor, &exchange, &request, self.headers)
                         .await
                         .map(http::sdk_answer)
                         .map_err(http::sdk_failure)

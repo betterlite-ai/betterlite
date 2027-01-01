@@ -1,4 +1,4 @@
-use betterlite_config::sections::compatible_image_credentials::Host;
+use super::Host;
 use betterlite_models::image_cost::error::ImageCostError;
 use betterlite_models::image_cost::pricing::{raw_price, resolve_image_model_info};
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord};

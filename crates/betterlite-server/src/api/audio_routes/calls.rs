@@ -21,8 +21,10 @@ use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(crate) const CALL_ID_HEADER: &str = "x-litellm-call-id";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,7 @@ impl SpeechCallInput<'_> {
         state: Option<&'deployment ServerState>,
         deployment: &'deployment ChatDeployment,
         index: Option<usize>,
+        shared_base: bool,
     ) -> Result<SpeechRoute<'deployment>, AudioFailure> {
         // The resolved prefix includes the deployment's custom provider even for a bare model.
         let (provider, model) = match &deployment.provider {
@@ -65,14 +68,14 @@ impl SpeechCallInput<'_> {
             }
         };
         let requested = self.custom_llm_provider.as_deref();
-        let supported = |name: &str| matches!(name, "minimax" | "runwayml");
-        let submit = supported(provider) || requested.is_some_and(supported);
-        let switched = submit && requested.is_some_and(|name| !name.is_empty() && name != provider);
+        let switched = requested.is_some_and(|name| !name.is_empty() && name != provider);
+        let submit = switched || matches!(provider, "minimax" | "runwayml" | "edenai");
         // The resolved base and key can include defaults private to the original provider.
         let declared = state.and_then(|server| server.config.model_list.get(index?));
         let shared = declared
             .and_then(|entry| entry.litellm_params.api_base.as_deref())
-            .is_some_and(|base| !base.is_empty() && !deployment.api_base.is_empty());
+            .is_some_and(|base| !base.is_empty() && !deployment.api_base.is_empty())
+            || shared_base;
         let inherit = !switched || shared;
         let api_key = if switched {
             declared.and_then(|entry| entry.litellm_params.api_key.as_ref())
@@ -202,8 +205,8 @@ pub(super) fn validate_speech_headers(
         ))
     })
 }
-
 pub(crate) struct ServedSpeech {
+    pub(crate) response_cost: Option<Decimal>,
     pub(crate) content_type: Option<String>,
     pub(crate) body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     pub(crate) model_id: String,
@@ -228,7 +231,6 @@ pub(crate) enum AudioFailure {
     Http(Box<HttpFailure>),
     Other(Box<ProxyException>),
 }
-
 #[derive(Debug, Clone)]
 pub(crate) struct HttpFailure {
     pub(crate) status: u16,
@@ -237,6 +239,9 @@ pub(crate) struct HttpFailure {
 }
 #[async_trait]
 pub(crate) trait AudioCalls: Send + Sync {
+    fn server(&self) -> Option<&Arc<ServerState>> {
+        None
+    }
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure>;
     async fn transcription(
         &self,
@@ -290,11 +295,4 @@ pub(crate) fn text_field<'data>(data: &'data JsonObject, name: &str) -> Option<&
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => None,
     }
-}
-pub(crate) fn with_call_id(mut exception: ProxyException, call_id: &str) -> ProxyException {
-    exception
-        .headers
-        .entry(String::from(CALL_ID_HEADER))
-        .or_insert_with(|| call_id.to_owned());
-    exception
 }

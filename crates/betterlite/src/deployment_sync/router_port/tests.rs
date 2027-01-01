@@ -3,13 +3,13 @@
 mod applied;
 mod budgets;
 mod settings;
+mod strategies;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use betterlite_auth::fallback_budget::ROUTER_FALLBACK_BUDGET_CHECK;
 use betterlite_config::sections::settings::JsonValue;
@@ -43,10 +43,10 @@ use rust_decimal::Decimal;
 use serde_json::value::RawValue;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{Duration, timeout};
 
 use super::catalog::{LiveLookup, LiveRuntime};
-use super::{HandleRouter, split_deployment};
+use super::{Admission, HandleRouter, RouterSlots, split_deployment};
 use crate::db_config_overlay::route_installer::tests::capture_logs;
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
 use crate::deployment_sync::ports::{DeploymentRouter as _, RouterBuild};
@@ -100,10 +100,12 @@ pub(super) fn port_with_lookups(
     lookups: SelfHostedLookups,
 ) -> (Arc<RouterHandle>, HandleRouter) {
     let handle = Arc::new(RouterHandle::from(Arc::new(CatalogStore::bundled())));
-    let environment = Arc::new(Mutex::new(variables));
     let port = HandleRouter::new(
-        Arc::clone(&handle),
-        environment,
+        RouterSlots {
+            handle: &handle,
+            strategies: &Arc::default(),
+        },
+        Arc::new(Mutex::new(variables)),
         SecretLookup::environment_only(),
         TimeZoneDatabase::from_env(),
         lookups,
@@ -666,6 +668,8 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     let resolution = installed.lookup.resolution(&cost_snapshot);
     let policy = LiveRuntime {
         router_handle: &handle,
+        strategies: port.strategies.get(),
+        admission: Admission::default(),
         router: &installed,
         environment: Some("production"),
         timezones: &port.timezones,

@@ -1,0 +1,39 @@
+kind: http_scenario
+name: character-job-flow
+config: |-
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: cinema
+      litellm_params: {model: openai/sora-2, api_key: cinema-key, api_base: "{{upstream}}/v1"}
+      model_info: {id: cinema-1}
+env: {}
+steps:
+  - name: enroll
+    request:
+      method: POST
+      path: /videos/characters
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: enroll}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: name, text: Sky}
+          - {name: target_model_names, text: cinema}
+          - {name: video, filename: sky.mp4, content_type: video/mp4, text: cloudy}
+    upstream: &character
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: Sky}
+    capture: [{name: character, pointer: /body/id}]
+    compare: &response
+      body: whole
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+  - name: lookup
+    request:
+      method: GET
+      path: /v1/videos/characters/${capture.character}
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: lookup}
+    upstream: *character
+    compare: *response

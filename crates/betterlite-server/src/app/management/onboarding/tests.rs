@@ -49,7 +49,7 @@ use super::database::mint_error;
 use super::{assets, breach_checker, onboarding};
 use crate::app::management::mount_public;
 use crate::key_persistence::error::KeyPersistenceError;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{auth_state, empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -330,11 +330,10 @@ async fn verify_minted_fields(store: &PostgresStore, key: &SecretString) {
 
 #[tokio::test]
 async fn evicts_late_key_cache() {
-    let state = server(
-        "general_settings: {database_url: 'postgresql://localhost/test'}",
-        &[],
-        Some(Arc::new(PostgresStore { pool: None })),
-    );
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/test"));
+    let state = auth_state(&config);
     let database = onboarding(&state).database.unwrap();
     let _installed = Slot::install(&state).await.unwrap();
     let composed = Slot::composed(&state.auth_key_lookup).unwrap();

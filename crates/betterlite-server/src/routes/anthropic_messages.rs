@@ -21,7 +21,9 @@ use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
+use crate::app::agents::services::AgentServices;
 
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_pre_call::MessagesStep;
 use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
@@ -39,8 +41,12 @@ pub(crate) mod gateway;
 mod tests;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    match SuccessExit::for_server(state) {
-        Ok(exit) => messages_router(state, exit),
+    let exits = SuccessExit::for_server(state).and_then(|success| {
+        let failure = FailureExit::for_server(state)?;
+        Ok((success, Arc::new(failure)))
+    });
+    match exits {
+        Ok((success, failure)) => messages_router(state, success, failure),
         Err(error) => {
             tracing::error!(%error, "could not initialize messages logging");
             let unavailable = post(|| async { StatusCode::INTERNAL_SERVER_ERROR });
@@ -51,7 +57,11 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     }
 }
 
-fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
+fn messages_router(
+    state: &Arc<ServerState>,
+    success: SuccessExit,
+    failure: Arc<FailureExit>,
+) -> Router {
     let config = &state.config;
     let (dispatch, routing) = dispatch_and_routing(state);
     let calls = MessagesCallParts {
@@ -62,6 +72,8 @@ fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
         user_model: None,
     };
     let parts = MessagesRouteParts {
+        server: Arc::clone(state),
+        agents: Arc::new(AgentServices::new(&state.config, &state.shared)),
         success,
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         streams: Arc::new(ProxyMessagesStreams {
@@ -77,6 +89,8 @@ fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
         hooks: Arc::new(ProxyMessagesHooks {
             logging: Arc::clone(&state.shared.proxy_logging),
             tasks: state.shared.http.tracker.clone(),
+            failure,
+            detached_drains: Arc::default(),
         }),
     };
     let route_services = MessagesRouteServices::new(
@@ -101,7 +115,7 @@ fn advisor_policy(state: &ServerState) -> (AdvisorSettings, UrlValidator<SystemR
     (AdvisorSettings::from_config(&state.config), validator)
 }
 
-fn dispatch_and_routing(
+pub(crate) fn dispatch_and_routing(
     state: &Arc<ServerState>,
 ) -> (Arc<dyn MessagesDispatch>, Option<Arc<dyn MessagesRouting>>) {
     // The advisor loop calls back into these two ports, so each slot holds a weak reference.

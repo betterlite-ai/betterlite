@@ -104,7 +104,7 @@ fn services(
         end_users: Arc::new(EndUsers {
             rows: stores
                 .map(|routed| production_end_users(routed, settings.deadline_seconds, tasks)),
-            store: stores.map(|routed| Arc::clone(&routed.writer)),
+            stores: stores.cloned(),
             cache: Arc::clone(&cache),
             registry: EndUserRegistry::new(settings.registry.clone()),
             max_budget: state.auth_end_users.max_end_user_budget_id.clone(),

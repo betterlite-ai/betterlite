@@ -24,6 +24,7 @@ use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
 
 use super::cached::selected_input_type;
+use super::stepped::expanded;
 use super::vertex::{Selected, Settings, startup_settings};
 use super::wildcard::{self, Source, WildcardError as Refused};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
@@ -34,6 +35,7 @@ use crate::route_read_through::route_with_read_through;
 use crate::routing::{router_weights, routing_budgets::period_inputs};
 use crate::state::ServerState;
 
+mod tests;
 pub(super) struct NotFound(String);
 pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
 
@@ -131,7 +133,6 @@ impl EmbeddingCall for Bedrock {
         selected.embed(Input { request, ..call }).await
     }
 }
-
 type Rejection = Box<api::PlainFailure>;
 
 fn rejected(code: u16, message: String) -> Rejection {
@@ -208,7 +209,6 @@ async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) 
 }
 
 type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
-
 fn grant(found: &CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> Option<Vec<Spec>> {
     let model = match &found.candidates {
         Candidates::Single(row) => (req.authority.proxy_admin
@@ -274,7 +274,7 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
 }
 
 fn decode(server: &ServerState, selected: &Spec, source: &Source) -> Pick {
-    match wildcard::resolved(server, selected, source) {
+    match expanded(server, selected, source) {
         Ok((row, settings)) => Ok((row, Some(settings))),
         Err(
             error @ (Refused::Provider

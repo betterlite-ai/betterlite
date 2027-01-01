@@ -35,6 +35,17 @@ description: |-
   routes/embeddings/tests/routing.rs using B10700's FakeRedis replicas.
 scope:
   paths:
+    - "crates/betterlite-config/src/sections/cooldown_state.rs"
+    - "crates/betterlite-config/src/sections/cooldown_state/tests.rs"
+    - "crates/betterlite-router/src/cooldown_decisions/config.rs"
+    - "crates/betterlite-router/src/cooldown_decisions/tests/config.rs"
+    - "crates/betterlite-router/src/cooldown_state/tests/support.rs"
+    - "crates/betterlite-server-ops/src/health_router_state/tests.rs"
+    - "tools/oracle/src/router_probes/cooldown_state/scenario.rs"
+    - "crates/betterlite-router/src/routing_read_batch/read.rs"
+    - "crates/betterlite-router/src/cooldown_state/cooldown.rs"
+    - "crates/betterlite-router/src/cooldown_state/cooldown/local_reads.rs"
+    - "crates/betterlite-router/src/cooldown_state/settings.rs"
     - crates/betterlite-router/src/routing_read_batch/local.rs
     - crates/betterlite-router/src/routing_read_batch/tests/boundaries.rs
     - crates/betterlite-router/Cargo.toml
@@ -164,5 +175,5 @@ pitfalls:
   - An LRU cache that moves a key on every hit changes the next victim even though its deadline stayed fixed.
   - Read expiry uses a strict comparison while writes prune at the deadline.
   - Using the incoming CooldownRecord.timestamp as now during TTL correction lets a fast writer expire another deployment.
-budget: {max_changed_lines: 250, max_new_expects: 0}
+budget: {max_changed_lines: 400, max_new_expects: 0}
 review_level: standard

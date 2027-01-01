@@ -1,9 +1,10 @@
 #![cfg(test)]
 
-use super::catalog::Catalog;
 use super::sdk::Session;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::video_runtime::VideoRuntime;
+use crate::app::inference::video_runtime::tests::video_router;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
@@ -12,7 +13,6 @@ use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_router::router::ProxyRouter;
-use crate::proxy_router::standby::{ServingRouter, standby_router};
 use crate::state::ServerState;
 use betterlite_config::types::Config;
 use betterlite_core::api::video_edit_call::VideoEditConfigLookup;
@@ -21,9 +21,11 @@ use betterlite_core::api::video_edit_transport::seams::{VideoLoggingHandle as _,
 use betterlite_core::api::video_extension_call::VideoExtensionConfigLookup;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::api::video_selection::VideoConfigTag;
+use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_base::auth_context::testing::master_caller;
 use futures_util::future::BoxFuture;
 use std::collections::BTreeMap;
@@ -66,7 +68,7 @@ async fn finish(server: Serving) -> Result<Captured, FixtureError> {
 
 fn config_for(base: &str) -> Config {
     let source = format!(
-        "general_settings: {{master_key: sk-test}}\nmodel_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_base: '{base}', api_key: sk-upstream}}\n    model_info: {{id: film}}"
+        "general_settings: {{master_key: sk-test}}\nrouter_settings: {{num_retries: 0}}\nmodel_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_base: '{base}', api_key: sk-upstream}}\n    model_info: {{id: film}}"
     );
     ConfigLoader {
         lookup: BTreeMap::new(),
@@ -75,8 +77,20 @@ fn config_for(base: &str) -> Config {
     .unwrap()
 }
 
-fn app(base: &str) -> Router {
+fn configured(base: &str) -> Arc<ServerState> {
     let state = state_for(&config_for(base));
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&state.config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    state
+}
+
+fn app(base: &str) -> Router {
+    let state = configured(base);
     router(state, Router::new(), Router::new()).layer(Extension(TaskTracker::new()))
 }
 fn post(path: &str, body: &str) -> Request<Body> {
@@ -255,14 +269,9 @@ fn unchanged_model(#[case] model: &str) {
 // Supply the authenticated context so B052 cannot reject malformed JSON before the route reads it.
 fn authenticated_routes(base: &str) -> Router {
     let server = state_for(&config_for(base));
-    let serving = ServingRouter {
-        installed: Arc::clone(&server.shared.router),
-        standby: standby_router(&server.shared.client.tracker, || None::<Arc<ProxyRouter>>),
-    };
     mount(Routes {
         step: pre_call_step(&server),
         server,
-        serving,
         router: None,
     })
     .layer(Extension(master_caller()))
@@ -402,15 +411,7 @@ async fn named_file_reaches_openai() {
 
 #[tokio::test]
 async fn decoded_model_selects_deployment() {
-    let provider = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            r#"{"id":"job","object":"video","status":"queued"}"#,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let provider = edit_provider();
     let gateway = app(&format!("http://{}", provider.address));
     let video = encode_video_id_with_provider("ref", "openai", Some("film"));
     let data = format!(r#"{{"model":"wrong","prompt":"paint","video":"{video}"}}"#);
@@ -427,41 +428,120 @@ async fn decoded_model_selects_deployment() {
     assert_eq!(payload.pointer("/video/id").unwrap(), "ref");
 }
 
-#[test]
-fn catalog_distinguishes_models() {
-    let config = config_for("https://example.test");
-    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    let mut team = parts.entries.first().unwrap().clone();
-    team.model_name = "team-cinema".to_owned();
-    team.model_info = Params::from([
-        ("id".to_owned(), Json::Text("team-film".to_owned())),
-        ("team_id".to_owned(), Json::Text("team".to_owned())),
-        (
-            "team_public_model_name".to_owned(),
-            Json::Text("private".to_owned()),
+fn edit_provider() -> Serving {
+    serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"id":"job","object":"video","status":"queued"}"#,
         ),
-    ]);
-    parts.entries.push(team);
-    let view = Catalog(Arc::new(ProxyRouter::build(parts).unwrap()));
-    assert!(view.is_recognized_model("cinema"));
-    assert!(!view.is_recognized_model("absent"));
-    assert!(view.model_names_has("cinema"));
-    assert!(!view.model_names_has("absent"));
-    assert!(view.team_public_model_names_has("private"));
-    assert!(!view.team_public_model_names_has("cinema"));
-    assert_eq!(
-        view.map_team_model("private", "team").as_deref(),
-        Some("private")
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+fn edit_catalog(blocked: bool) -> (Router, Serving, VideoRuntime) {
+    let provider = edit_provider();
+    let config = config_for(&format!("http://{}", provider.address));
+    let server = state_for(&config);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let info = &mut parts.entries.first_mut().unwrap().model_info;
+    info.insert("blocked".to_owned(), Json::Bool(blocked));
+    info.insert("team_id".to_owned(), Json::Text("team".to_owned()));
+    info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text("private".to_owned()),
     );
-    assert_eq!(view.map_team_model("private", "other"), None);
-    assert!(view.deployment_names_has("openai/sora-2"));
-    assert!(!view.deployment_names_has("cinema"));
-    assert!(!view.pass_through_all_models());
-    assert!(!view.has_default_or_pattern());
-    let mut wildcard = RouterParts::from_config(&config, false, RouterConstruction::default());
-    wildcard.entries.first_mut().unwrap().model_name = "cinema-*".to_owned();
-    let pattern = Catalog(Arc::new(ProxyRouter::build(wildcard).unwrap()));
-    assert!(pattern.has_default_or_pattern());
+    assert!(
+        server
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let runtime = VideoRuntime::build(&server).unwrap().unwrap();
+    let app = mount(Routes {
+        step: pre_call_step(&server),
+        server,
+        router: Some(Ok(runtime.clone())),
+    });
+    (app, provider, runtime)
+}
+
+#[rstest]
+#[case::internal("cinema", true)]
+#[case::team_public("private", false)]
+#[tokio::test]
+async fn blocked_edit(#[case] model: &str, #[case] blocked_without_team: bool) {
+    let (app, provider, runtime) = edit_catalog(true);
+    assert_eq!(runtime.view.all_blocked(model, None), blocked_without_team);
+    assert!(runtime.view.all_blocked(model, Some("team")));
+    let mut call = post("/videos/edits", &BODY.replace("cinema", model));
+    call.extensions_mut()
+        .insert(caller_through_key_stage(r#"{"team_id":"team"}"#));
+    let response = app.oneshot(call).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.pointer("/error/type").unwrap(), "permission_error");
+    assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
+    assert_eq!(body.pointer("/error/code").unwrap(), "403");
+    assert!(matches!(
+        finish(provider).await,
+        Err(FixtureError::NoRequest)
+    ));
+}
+
+#[rstest]
+#[case::owner("team", true)]
+#[case::other("other", false)]
+#[tokio::test]
+async fn catalog_distinguishes_models(#[case] team: &str, #[case] visible: bool) {
+    let (app, provider, runtime) = edit_catalog(false);
+    assert_eq!(
+        runtime.view.map_team_model("private", team).is_some(),
+        visible
+    );
+    let mut call = post("/videos/edits", &BODY.replace("cinema", "private"));
+    call.extensions_mut()
+        .insert(caller_through_key_stage(&format!(
+            r#"{{"team_id":"{team}"}}"#
+        )));
+    let response = app.oneshot(call).await.unwrap();
+    assert_eq!(response.status().is_success(), visible);
+    if visible {
+        assert!(finish(provider).await.unwrap().head.contains("sk-upstream"));
+    } else {
+        assert!(matches!(
+            finish(provider).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
+}
+
+#[rstest]
+#[case::edit("edits")]
+#[case::extension("extensions")]
+#[tokio::test]
+async fn private_model(#[case] endpoint: &str) {
+    let provider = edit_provider();
+    let mut config = config_for(&format!("http://{}", provider.address));
+    config.model_list.first_mut().unwrap().litellm_params.model = Some("private-sora".to_owned());
+    config.sections.provider_resolution.deployments = vec![Some("openai".to_owned())];
+    let state = state_for(&config);
+    assert!(state.shared.router.install(video_router(&config)));
+    let app = router(state, Router::new(), Router::new()).layer(Extension(TaskTracker::new()));
+    let response = app
+        .oneshot(post(&format!("/videos/{endpoint}"), BODY))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = finish(provider).await.unwrap();
+    assert_eq!(sent.line, format!("POST /videos/{endpoint} HTTP/1.1"));
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-upstream")
+    );
 }
 
 #[rstest]
@@ -615,7 +695,7 @@ async fn hook_headers(#[case] reject: bool, #[case] status: StatusCode) {
         r#"{"id":"job","object":"video","status":"queued","model":"sora-2"}"#,
     );
     let server = serve(answer, Duration::ZERO).unwrap();
-    let state = state_for(&config_for(&format!("http://{}", server.address)));
+    let state = configured(&format!("http://{}", server.address));
     install_hooks_service(&state.shared.proxy_logging, Arc::new(Hooks { reject }));
     let gateway = router(state, Router::new(), Router::new()).layer(Extension(TaskTracker::new()));
     let response = gateway.oneshot(post("/videos/edits", BODY)).await.unwrap();

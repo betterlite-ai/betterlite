@@ -36,8 +36,44 @@ use crate::routes::bulk_user::backend::{Dependencies, JitterFactory, SharedNonce
 use crate::routes::bulk_user::collaborators::Creation;
 use crate::routes::bulk_user::error::CollaboratorError;
 use crate::routes::organization_members;
+use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 use crate::state::auth_key_lookup::Slot;
 use crate::state::shared::routed_stores;
+
+#[tokio::test]
+async fn bulk_user_reads_follow_the_replica_and_billable_count_only_needs_the_writer() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_UserTable" (user_id, user_email)
+           VALUES ('SIDE-user', 'SIDE@example.com')"#,
+    )
+    .await;
+    let config = empty_config();
+    let state = state_over(&config, pair.serving(&config));
+    Slot::install(&state).await.unwrap();
+    let composed = Slot::composed(&state.auth_key_lookup).unwrap();
+    let backend = Backend {
+        server: Arc::clone(&state),
+        stores: routed_stores(&state).unwrap(),
+        organizations: organization_members::routes(&state),
+        dependencies: Dependencies::from_environment(&state.shared.environment),
+    };
+    let creation = Creation {
+        backend: &backend,
+        invalidation: &composed.invalidation,
+    };
+    let ids = ["writer-user".to_owned(), "replica-user".to_owned()];
+    let rows = creation.users_by_ids(&ids).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.first().unwrap().user_id, "replica-user");
+    pair.stores.reader.pool.as_ref().unwrap().close();
+    assert_eq!(creation.billable_count().await.unwrap(), 1);
+    pair.degrade();
+    let fallback = creation.users_by_ids(&ids).await.unwrap();
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback.first().unwrap().user_id, "writer-user");
+    pair.close().await;
+}
 
 #[tokio::test]
 async fn production_collaborators() {

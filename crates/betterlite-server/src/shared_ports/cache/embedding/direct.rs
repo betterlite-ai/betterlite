@@ -72,7 +72,7 @@ impl DirectEmbedding {
         let known_names = BTreeSet::new();
         let context = resolution_context(
             rows.globals.clone(),
-            &current.catalog,
+            (&current.catalog, rows.model_cost.model_sets(&current)),
             &rows.environment,
             &known_names,
             &self.providers,

@@ -49,7 +49,9 @@ use tokio::task::JoinError;
 use tokio::time::error::Elapsed;
 pub(super) mod studio;
 pub(super) mod transport;
+mod vertex;
 use self::transport::Clients;
+use self::vertex::search_credentials;
 
 use super::registry::Stores;
 use crate::pre_call::route_type::RouteType;
@@ -199,7 +201,12 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     let failure = OnceCell::new();
     let operation = if route == RouteType::VectorStoreCreate { "create" } else { "search" };
     let tag = resolve_provider(operation, data.custom_llm_provider.as_deref())?.tag;
+    let mut registry = Some(&stores.registry);
     let vertex = if matches!(tag, Tag::Vertex | Tag::VertexSearchAPI) {
+        if route == RouteType::VectorStoreSearch {
+            search_credentials(&mut data, stores)?;
+            registry = None;
+        }
         let backend = if tag == Tag::Vertex { Backend::Rag } else { Backend::Discovery };
         data.vertex(server, stores, backend, route).await?
     } else { None };
@@ -211,7 +218,7 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     let settings = Settings { request_timeout_seconds: server.config.sections.routing_timeouts.global.seconds };
     let deps = SdkDeps {
         configs: &runtime, filters: &runtime, executors: &runtime, signing: &runtime,
-        registry: Some(&stores.registry), source: &runtime, supplied: None, settings,
+        registry, source: &runtime, supplied: None, settings,
     };
     let result = data.run(&deps, route, log).await.map_err(InvokeError::Sdk);
     failure.into_inner().map_or(result, Err)
@@ -229,7 +236,7 @@ where
 
 impl Arguments {
     async fn vertex(
-        &mut self,
+        &self,
         server: &ServerState,
         stores: &Stores,
         backend: Backend,
@@ -237,17 +244,14 @@ impl Arguments {
     ) -> Result<Option<Retrieval>, SdkError> {
         let defaults = &server.config.sections.vertex_credential_sources;
         let search = route == RouteType::VectorStoreSearch;
-        let params = &mut self.params;
-        if let Some(id) = self.vector_store_id.as_ref().filter(|_| search) {
-            params.insert("vector_store_id".to_owned(), Json::Text(id.clone()));
-        }
-        match (search, params.get("mock_response")) {
+        match (search, self.params.get("mock_response")) {
             (true, Some(Json::List(items))) if !items.is_empty() => return Ok(None),
             (true, Some(Json::Text(text))) if !text.is_empty() => return Ok(None),
             (false, Some(Json::Object(fields))) if !fields.is_empty() => return Ok(None),
             _ => {}
         }
-        let entry = Retrieval::deployment(defaults, params, search).map_err(vertex_failure)?;
+        let entry =
+            Retrieval::deployment(defaults, &self.params, search).map_err(vertex_failure)?;
         let cache = vertex_credential_cache(server);
         let auth = Retrieval::authorize(backend, entry, &cache, &stores.studio.local);
         auth.await.map(Some).map_err(vertex_failure)

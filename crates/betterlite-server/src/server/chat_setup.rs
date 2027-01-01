@@ -1,15 +1,16 @@
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
+use betterlite_http::proxy::pool::{ClientChoice, ClientPool, PoolError};
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
+use betterlite_models::provider_defaults_a::policies::{ModelSets, ProviderPolicies};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogStore;
@@ -18,22 +19,26 @@ use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
+use betterlite_provider::aiohttp_openai_dispatch::{DISPATCH_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::self_hosted_dispatch::runtime::{MediaClient, MediaSource};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
+use secrecy::ExposeSecret as _;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use url::Url;
 
 use mock::mock_settings;
 use uuid::Uuid;
 
 use self::entry::{EntryInputs, EntrySections, resolve_entry};
 use self::vertex_embedding::VertexEmbeddingSetupError;
+use crate::routes::anthropic_messages::gateway::bridge::clients;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
 use crate::state::shared::Shared;
@@ -102,7 +107,7 @@ fn startup_mocks(config: &Config, deployments: &mut [ChatDeployment]) -> MockSet
     mock_settings(&indexed, deployments)
 }
 
-fn custom_providers(config: &Config) -> BTreeSet<String> {
+pub(crate) fn custom_providers(config: &Config) -> BTreeSet<String> {
     config
         .sections
         .proxy_custom_dispatch
@@ -116,20 +121,9 @@ fn openai_defaults(config: &Config) -> OpenAiDefaults {
     let sdk = &config.sections.resource_sdk_settings;
     OpenAiDefaults {
         request_timeout: config.litellm_settings.request_timeout,
-        api_bases: [&sdk.api_base, &sdk.openai_base_url, &sdk.openai_api_base]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect(),
-        api_keys: [&sdk.api_key, &sdk.openai_key, &sdk.openai_api_key]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect(),
-        organization: sdk
-            .organization
-            .clone()
-            .or_else(|| sdk.openai_organization.clone()),
+        api_bases: sdk.api_base.iter().cloned().collect(),
+        api_keys: sdk.api_key.iter().chain(&sdk.openai_key).cloned().collect(),
+        organization: sdk.organization.clone(),
         global_drop_params: config.sections.drop_params.policy.global_drop_params,
     }
 }
@@ -137,7 +131,7 @@ fn openai_defaults(config: &Config) -> OpenAiDefaults {
 // the decisions client builds one per call from the same parts, so the recipe lives here once
 pub(crate) fn resolution_context<'context>(
     globals: GlobalCredentials,
-    catalog: &'context ModelCatalog,
+    (catalog, models): (&'context ModelCatalog, Arc<ModelSets>),
     environment: &'context BTreeMap<String, String>,
     known_names: &'context BTreeSet<String>,
     custom_providers: &'context BTreeSet<String>,
@@ -148,7 +142,7 @@ pub(crate) fn resolution_context<'context>(
         custom_providers,
         environment,
         registry: JSONProviderRegistry::load(),
-        policies: ProviderPolicies::default(),
+        policies: ProviderPolicies::from(models),
         globals,
     }
 }
@@ -166,7 +160,7 @@ fn chat_deployments(
     let providers = custom_providers(config);
     let resolution = resolution_context(
         GlobalCredentials::from(config),
-        &snapshot.catalog,
+        (&snapshot.catalog, model_cost.model_sets(&snapshot)),
         environment,
         &known_names,
         &providers,
@@ -192,6 +186,31 @@ fn chat_deployments(
     }
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
+}
+
+// aiohttp shares the OpenAI base and key chain but has no organization or HTTPX Basic auth.
+fn apply_aiohttp_defaults(
+    resolved: &mut ChatDeployment,
+    deployment: &ModelDeployment,
+    defaults: &OpenAiDefaults,
+    environment: &dyn EnvironmentLookup,
+) -> Result<(), ChatSetupError> {
+    let params = &deployment.litellm_params;
+    let base = defaults
+        .base(params.api_base.clone(), environment)
+        .unwrap_or_else(|| DISPATCH_AIOHTTP_BASE.to_owned());
+    resolved.endpoint =
+        Url::parse(&complete_url(&base)).map_err(|source| ChatSetupError::AiohttpBase {
+            model_name: resolved.model_group.clone(),
+            source,
+        })?;
+    resolved.api_base = base;
+    let own = params
+        .api_key
+        .as_ref()
+        .filter(|key| !key.expose_secret().is_empty());
+    resolved.api_key = defaults.key(own.cloned(), environment);
+    Ok(())
 }
 
 fn unix_seconds() -> u64 {
@@ -244,7 +263,8 @@ fn outbound_client(
     let default_tls = TlsPolicy::resolve(config, environment, None)?;
     let network_mock = config.sections.openai_mock_transport.network_mock;
     let mut client = match pool.select(None, network_mock, &default_tls, &policy)? {
-        ClientChoice::Supplied(client) | ClientChoice::Pooled(client) => client,
+        ClientChoice::Supplied(client) => return Ok(client),
+        ClientChoice::Pooled(client) => client,
         ClientChoice::Mock => {
             let mut mocked = pool.client(&default_tls, &policy)?;
             mocked.network_mock = true;
@@ -264,6 +284,10 @@ fn outbound_client(
         if let Some(last) = by_deployment.get_mut(id) {
             last.deployments = Arc::new(rows);
         }
+    }
+    if clients::uses_httpx(&default_tls, config, environment)? {
+        clients::install_stream_client(&client, &default_tls, &mut by_deployment)
+            .map_err(PoolError::from)?;
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)

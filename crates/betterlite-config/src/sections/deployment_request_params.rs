@@ -15,9 +15,12 @@ use convert::{
     RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
     resolved_scalar, text_param,
 };
+use text_params::TextDefaults;
 
+pub mod collection_limits;
 mod convert;
 mod tests;
+pub mod text_params;
 #[derive(Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -55,11 +58,16 @@ macro_rules! options {
             $($($(#[serde(rename = $key)])? $chat: Option<$input>,)+)+
             $($($(#[serde(rename = $name)])? $field: Option<RawParam>,)+)+
             #[serde(rename = "embeddingTypes")] titan_types: Option<RawModalities>,
+            best_of: Option<RawParam>, echo: Option<RawParam>, allowed_openai_params: Option<RawModalities>,
+            api_version: Option<String>,
             $($direct: Option<$shape>,)+
         }
-        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        #[serde_with::skip_serializing_none]
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
         pub struct DeploymentRequestParams {
-            $($(pub $chat: Option<$output>,)+)+
+            $($($(#[serde(rename = $key)])? pub $chat: Option<$output>,)+)+
+            #[serde(skip)]
+            pub text: TextDefaults,
         }
         #[serde_with::skip_serializing_none]
         #[derive(Clone, Default, PartialEq, Eq, Serialize)]
@@ -130,7 +138,7 @@ RawParam => i64, [seed];
 RawParam => String, [reasoning_effort, user, service_tier, prompt_cache_key, prompt_cache_retention, safety_identifier, verbosity];
 RawParam => bool, [parallel_tool_calls, logprobs, store];
 RawModalities => Vec<String>, [modalities];
-Json => Json, [stop, logit_bias, response_format, tools, tool_choice, prediction, audio, functions, function_call,
+Json => Json, [stop, logit_bias, response_format, guardrails, tools, tool_choice, prediction, audio, functions, function_call,
                thinking, web_search_options, metadata, reasoning, output_config, extra_body];
 }
 groups {
@@ -143,6 +151,7 @@ parse_seed: i64 => [dimensions];
 parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
 number: Number => [max_time, repetition_penalty];
 }
+default_headers: HeaderDefaults,
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
 impl EmbeddingDefaults {
@@ -203,31 +212,16 @@ where
 {
     let mut params = DeploymentRequestParams::default();
     let path = |key: &str| format!("{prefix}.{key}");
-    params.temperature =
-        resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
-    params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
-    params.choice_count =
-        resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
+    let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
+    params.temperature = decimal(raw.temperature.take(), "temperature")?;
+    params.top_p = decimal(raw.top_p.take(), "top_p")?;
     let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
+    params.choice_count = integer(raw.choice_count.take(), "n")?;
     params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
-    params.max_completion_tokens = resolved_scalar(
-        raw.max_completion_tokens.take(),
-        &path("max_completion_tokens"),
-        lookup,
-        parse_integer,
-    )?;
-    params.presence_penalty = resolved_scalar(
-        raw.presence_penalty.take(),
-        &path("presence_penalty"),
-        lookup,
-        number,
-    )?;
-    params.frequency_penalty = resolved_scalar(
-        raw.frequency_penalty.take(),
-        &path("frequency_penalty"),
-        lookup,
-        number,
-    )?;
+    params.max_completion_tokens =
+        integer(raw.max_completion_tokens.take(), "max_completion_tokens")?;
+    params.presence_penalty = decimal(raw.presence_penalty.take(), "presence_penalty")?;
+    params.frequency_penalty = decimal(raw.frequency_penalty.take(), "frequency_penalty")?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
     params.top_logprobs = integer(raw.top_logprobs.take(), "top_logprobs")?;
     let text = |value, key| text_param(value, &path(key), lookup);
@@ -239,32 +233,21 @@ where
         text(raw.prompt_cache_retention.take(), "prompt_cache_retention")?;
     params.safety_identifier = text(raw.safety_identifier.take(), "safety_identifier")?;
     params.verbosity = text(raw.verbosity.take(), "verbosity")?;
-    fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
+    let flag = |value, key| flag_param(value, &path(key), lookup);
+    params.parallel_tool_calls = flag(raw.parallel_tool_calls.take(), "parallel_tool_calls")?;
+    params.logprobs = flag(raw.logprobs.take(), "logprobs")?;
+    params.store = flag(raw.store.take(), "store")?;
+    params.text = TextDefaults::resolve(&mut raw, prefix, lookup)?;
+    fill_shapes(&mut params, raw, prefix)?;
     Ok(params)
 }
 
-// the flag params read the same way across their fields, so one table names each field once
-fn fill_flags_and_shapes<L>(
+fn fill_shapes(
     params: &mut DeploymentRequestParams,
-    mut raw: RawParams,
+    raw: RawParams,
     prefix: &str,
-    lookup: &L,
-) -> Result<(), ConfigError>
-where
-    L: EnvironmentLookup,
-{
+) -> Result<(), ConfigError> {
     let path = |key: &str| format!("{prefix}.{key}");
-    for (value, key, slot) in [
-        (
-            raw.parallel_tool_calls.take(),
-            "parallel_tool_calls",
-            &mut params.parallel_tool_calls,
-        ),
-        (raw.logprobs.take(), "logprobs", &mut params.logprobs),
-        (raw.store.take(), "store", &mut params.store),
-    ] {
-        *slot = flag_param(value, &path(key), lookup)?;
-    }
     params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
     params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
     // Text formats belong to the speech view. Chat formats still require an object.
@@ -272,17 +255,15 @@ where
         .response_format
         .filter(|value| !matches!(value, Json::Text(_)));
     params.response_format = check_shape(response, &path("response_format"), Shape::Object)?;
+    params.guardrails = check_shape(raw.guardrails, &path("guardrails"), Shape::List)?;
     params.tools = check_shape(raw.tools, &path("tools"), Shape::List)?;
-    params.tool_choice = check_shape(raw.tool_choice, &path("tool_choice"), Shape::TextOrObject)?;
+    let choice = |value, key| check_shape(value, &path(key), Shape::TextOrObject);
+    params.tool_choice = choice(raw.tool_choice, "tool_choice")?;
     params.modalities = modalities(raw.modalities, &path("modalities"))?;
     params.prediction = check_shape(raw.prediction, &path("prediction"), Shape::Object)?;
     params.audio = check_shape(raw.audio, &path("audio"), Shape::Object)?;
     params.functions = check_shape(raw.functions, &path("functions"), Shape::List)?;
-    params.function_call = check_shape(
-        raw.function_call,
-        &path("function_call"),
-        Shape::TextOrObject,
-    )?;
+    params.function_call = choice(raw.function_call, "function_call")?;
     params.thinking = check_shape(raw.thinking, &path("thinking"), Shape::Object)?;
     params.web_search_options = check_shape(
         raw.web_search_options,

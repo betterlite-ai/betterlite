@@ -1,3 +1,5 @@
+use super::stream_codec::Live;
+use opentelemetry::{Context, context::FutureExt as _};
 use std::mem;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,12 +22,12 @@ use betterlite_router::routing_retries::attempt::{
 };
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, RouterError, SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, RetryFailure, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::Rng;
 
 use super::chains::ParsedChains;
-use super::errors::{RETRY_SKIPPED, text};
+use super::errors::RETRY_SKIPPED;
 use super::fallback_support::{fallback_error, provider_failure};
 use crate::proxy_router::router::ProxyRouter;
 
@@ -149,6 +151,24 @@ impl<Shared> Dispatch<'_, Shared>
 where
     Shared: Deref<Target = Source>,
 {
+    fn retry_failure(&self, failure: RetryFailure) -> AttemptFailure {
+        let error = *failure.error;
+        if self.retain_facts {
+            let mut pending = self
+                .source
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *pending = Some(error.clone());
+        }
+        // The retry engine has one ID slot, so pending preserves the provider stamp.
+        let mut provider = provider_failure(error);
+        if let Some(skip) = failure.retry_skip_deployment_id {
+            provider.deployment_id = Some(skip);
+        }
+        AttemptFailure::Provider(Box::new(provider))
+    }
+
     fn finish(&self, mut answer: Answer) -> Response {
         let marker = match &mut answer {
             Answer::Async(AsyncAnswer::Response(body))
@@ -158,14 +178,10 @@ where
                 }
                 Response::Opaque
             }
-            Answer::Async(AsyncAnswer::Stream(stream))
-                if text(&self.hop.request, "original_function") == Some("_atext_completion") =>
-            {
+            Answer::Async(AsyncAnswer::Stream(stream)) => {
                 Response::Attributed(stream.hidden_params())
             }
-            Answer::Async(AsyncAnswer::Stream(_)) | Answer::Sync(SyncAnswer::Stream(_)) => {
-                Response::Stream
-            }
+            Answer::Sync(SyncAnswer::Stream(_)) => Response::Stream,
         };
         // The engine can stamp the metadata while the walk retains the live iterator.
         let mut held = self
@@ -206,20 +222,18 @@ where
             attempts.insert(RETRY_SKIPPED.to_owned(), Json::List(skipped));
         }
         let answer = match &self.source.kind {
-            AttemptKind::Async(attempt) => attempt.call(attempts).await.map(Answer::Async),
-            AttemptKind::Sync(attempt) => attempt.call(attempts).await.map(Answer::Sync),
+            AttemptKind::Async(attempt) => attempt
+                .call_for_retry(attempts)
+                .with_context(Context::current_with_value(Live::default()))
+                .await
+                .map(Answer::Async),
+            AttemptKind::Sync(attempt) => attempt
+                .call(attempts)
+                .await
+                .map(Answer::Sync)
+                .map_err(RetryFailure::from),
         }
-        .map_err(|error| {
-            if self.retain_facts {
-                let mut pending = self
-                    .source
-                    .pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                *pending = Some(error.clone());
-            }
-            AttemptFailure::Provider(Box::new(provider_failure(error)))
-        })?;
+        .map_err(|failure| self.retry_failure(failure))?;
         Ok(self.finish(answer))
     }
 
