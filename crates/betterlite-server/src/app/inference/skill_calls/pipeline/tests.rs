@@ -237,8 +237,10 @@ async fn a_delete_records_one_unlisted_during_hook_and_one_success_status() {
     let calls = harness.recorded.hooks.calls();
     assert_eq!(calls.during, vec![HookCallType::Unlisted("adelete_skill")]);
     let statuses = harness.recorded.statuses.statuses();
-    assert_eq!(statuses.len(), 1);
-    assert!(matches!(statuses[0].1, RequestStatus::Success));
+    let [(_, status)] = statuses.as_slice() else {
+        panic!("one status write, got {}", statuses.len());
+    };
+    assert!(matches!(status, RequestStatus::Success));
     assert!(
         direct
             .finish()
