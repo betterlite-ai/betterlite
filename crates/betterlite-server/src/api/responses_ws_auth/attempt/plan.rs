@@ -1,11 +1,12 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::api::ocr_wiring::azure::Sources;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::websocket_executors::provider_error;
 use betterlite_azure::azure_client_secret::SecretSnapshot;
 use betterlite_azure::azure_urls::{EnvironmentHeadersRequest, validate_azure_environment};
 use betterlite_core::api::responses_write_http::config::{
-    OpenAiResponsesConfig, ResponsesConfig as _, WriteParams,
+    OpenAiResponsesConfig as OpenAi, ResponsesConfig as _, WriteParams,
 };
 use betterlite_core::api::responses_ws_native::request::{
     build_litellm_metadata_for_ws, routed_first_frame,
@@ -15,13 +16,12 @@ use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_shapes::websocket::WsRequestDefaults;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::credentials::LiteLlmGlobals;
+use betterlite_openai::credentials::LiteLlmGlobals as Globals;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use http::{HeaderName, HeaderValue, header};
 use secrecy::ExposeSecret as _;
-use std::sync::Arc;
 use url::Url;
 
 use super::super::transport::{request_defaults, target_url};
@@ -52,14 +52,8 @@ pub(crate) async fn prepare(
     if let Some(Json::Object(info)) = args.get("model_info") {
         metadata.insert("model_info".to_owned(), Json::Object(info.clone()));
     }
-    let defaults = request_defaults(
-        args,
-        state
-            .config
-            .sections
-            .response_chat_request
-            .reasoning_auto_summary,
-    )?;
+    let chat = &state.config.sections.response_chat_request;
+    let defaults = request_defaults(args, chat.reasoning_auto_summary)?;
     let headers = validate(state, row, args, provider).await?;
     let url = target_url(row, &name, provider)?;
     let data = RequestMap::from([("litellm_metadata".to_owned(), Json::Object(metadata))]);
@@ -83,30 +77,20 @@ async fn validate(
     let mut validated = if provider == "azure" {
         azure_headers(state, row, args).await?
     } else {
-        let config = OpenAiResponsesConfig::new(
-            &state.config.sections.openai_credentials,
-            LiteLlmGlobals::default(),
-            None,
-            None,
-        );
-        config.validate_environment(
-            BTreeMap::new(),
-            &WriteParams {
-                api_key: row.api_key.clone(),
-                api_base: Some(row.api_base.clone()),
-                ssl_verify: None,
-            },
-        )
+        let settings = &state.config.sections.openai_credentials;
+        let config = OpenAi::new(settings, Globals::default(), None, None);
+        let params = WriteParams {
+            api_key: row.api_key.clone(),
+            api_base: Some(row.api_base.clone()),
+            ssl_verify: None,
+        };
+        config.validate_environment(BTreeMap::new(), &params)
     };
-    if let Some(secret) = row
-        .api_key
-        .as_ref()
-        .filter(|value| !value.expose_secret().is_empty())
+    if let Some(key) = row.api_key.as_ref()
+        && !key.expose_secret().is_empty()
     {
-        validated.insert(
-            "Authorization".to_owned(),
-            format!("Bearer {}", secret.expose_secret()),
-        );
+        let bearer = format!("Bearer {}", key.expose_secret());
+        validated.insert("Authorization".to_owned(), bearer);
     }
     validated
         .into_iter()
@@ -164,5 +148,5 @@ async fn azure_headers(
     });
     task.await
         .map_err(|error| plain_error(&error.to_string()))?
-        .map_err(|error| plain_error(&error.to_string()))
+        .map_err(|error| provider_error(&error.to_string(), error.status()))
 }

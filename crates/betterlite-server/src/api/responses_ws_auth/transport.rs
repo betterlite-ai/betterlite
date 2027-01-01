@@ -21,9 +21,9 @@ use betterlite_core::api::responses_ws_native::relay::{
 use betterlite_core::api::responses_ws_native::request::ws_request_defaults;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http::tls::{TlsError, websocket_client_config};
-use betterlite_http::websocket_client::connect;
 use betterlite_http::websocket_client::error::WebSocketClientError;
 use betterlite_http::websocket_client::request::WebSocketRequest;
+use betterlite_http::websocket_client::{connect, connection::WebSocketConnection};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_shapes::websocket::{
@@ -162,8 +162,8 @@ pub(super) async fn dispatch(
     let plan = prepare(state, deployment, args, provider, name).await?;
     let logging = Native::start(attempt, &plan, args)?;
     match open(state, deployment, &plan, &logging).await {
-        Ok(mut backend) => {
-            let returned = relay(&mut backend, &plan, state, call, &logging).await;
+        Ok(connection) => {
+            let returned = relay(connection, &plan, state, call, &logging).await;
             logging.finish().await;
             return Ok(returned);
         }
@@ -212,7 +212,7 @@ async fn open(
     deployment: &ChatDeployment,
     plan: &Plan,
     logging: &Native<'_>,
-) -> Result<Backend, SessionError> {
+) -> Result<WebSocketConnection, SessionError> {
     // The realtime SSL context reads only the global ssl_verify.
     let policy = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
         .map_err(TlsError::from)?;
@@ -228,23 +228,24 @@ async fn open(
         proxy: None,
     })
     .await?;
-    Ok(Backend::from(connection))
+    Ok(connection)
 }
 
 async fn relay(
-    backend: &mut Backend,
+    connection: WebSocketConnection,
     plan: &Plan,
     state: &ServerState,
     call: &Call,
     logging: &Native<'_>,
 ) -> Option<Failure> {
+    let mut backend = Backend::from(connection);
     backend.first = Some(plan.first.clone());
     let client = Frontend(call.socket.as_ref(), WebSocketScope::default());
     let listed = callbacks(&state.shared.proxy_logging).await;
-    let policies = collect(state, &listed).await;
+    let policies = collect(state, &listed, &backend.pending).await;
     let relay = ResponsesWsRelay::new(RelaySetup {
         websocket: &client,
-        backend,
+        backend: &backend,
         logging: Some(logging),
         user_api_key_dict: Some(&call.key),
         request_data: Some(plan.data.clone()),
@@ -257,6 +258,7 @@ async fn relay(
         request_defaults: plan.defaults.as_ref(),
         redactor: &state.executor.redactor,
     });
+    *backend.shared.lock().await = Some(&relay.request_data);
     relay.bidirectional_forward().await.map(|error| Failure {
         status: Status::Integer(i64::from(error.metadata().status_code)),
         message: class_message(&error),

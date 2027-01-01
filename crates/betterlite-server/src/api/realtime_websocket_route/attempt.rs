@@ -9,13 +9,12 @@ use betterlite_core::api::realtime_connect::{
 };
 use betterlite_core::api::realtime_contracts::error::RealtimeContractError;
 use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::{ApiDetails, ResponseDetails};
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use std::sync::{Arc, OnceLock};
@@ -27,7 +26,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::realtime_executors::credential_order::load_credentials;
 use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
 use crate::app::inference::router_calls::websocket_executors::{
-    WebsocketAttempt, WebsocketHandoffs, take_state,
+    WebsocketAttempt, WebsocketHandoffs, provider_error, take_state,
 };
 use crate::state::ServerState;
 
@@ -85,18 +84,10 @@ fn classify(error: &RelayError, gone: &OnceLock<ErrorClass>) -> ErrorClass {
     if let RelayError::Connect(RealtimeConnectError::Resolution(_)) = error {
         return ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(message, None, "")));
     }
-    let class = plain_error(&message);
-    if let RelayError::Session(RealtimeSessionError::Bedrock {
-        status: Some(status),
-        ..
-    }) = error
-        && let ErrorClass::Unclassified(context) = class
-    {
-        return ErrorClass::Api(Box::new(ApiDetails {
-            status: *status,
-            context: *context,
-        }));
+    if let RelayError::Session(RealtimeSessionError::Bedrock { status, .. }) = error {
+        return provider_error(&message, *status);
     }
+    let class = plain_error(&message);
     if matches!(
         error,
         RelayError::Session(

@@ -8,15 +8,17 @@ use super::super::{
 };
 use super::ResponsesAttempt;
 use crate::api::realtime_websocket_route::attempt::tests::{missing, test_log};
+use crate::app::inference::completion_target::{Client, targets::DeploymentPick};
 use crate::app::inference::router_calls::websocket_executors::WebsocketAttempt;
 use crate::pre_call::route_type::RouteType;
 use axum::Router;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_error::error::class_message;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
-use betterlite_openai::chat::deployment::Provider;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::error::class_status;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -37,6 +39,18 @@ async fn classify_missing_azure_base() {
         class_message(&error),
         "api_base is required for Azure WebSocket"
     );
+}
+
+struct Fixed(Client, ChatDeployment);
+
+impl DeploymentPick for Fixed {
+    fn client(&self) -> &Client {
+        &self.0
+    }
+
+    fn pick(&self, _request: &RequestMap) -> Result<ChatDeployment, CallError> {
+        Ok(self.1.clone())
+    }
 }
 
 #[tokio::test]
@@ -62,6 +76,7 @@ async fn state_back_after_raise() {
         data: Object::new(),
         route_type: RouteType::ResponsesWebsocket,
     };
+    let fixed = Fixed(Client::over_calls(&state, state.chat_calls().unwrap()), row);
     let attempt = ResponsesAttempt {
         server: state,
         call,
@@ -69,7 +84,7 @@ async fn state_back_after_raise() {
         returned: Arc::default(),
     };
     let error = attempt
-        .serve(&row, &handle, &RequestMap::new())
+        .run(RequestMap::new(), &fixed, &handle)
         .await
         .unwrap_err();
     assert_eq!(

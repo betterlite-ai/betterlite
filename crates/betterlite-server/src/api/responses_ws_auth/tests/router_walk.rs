@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
+use axum::routing::post;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::response_id_codecs::response::decode_response_id;
@@ -15,8 +16,10 @@ use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_logging::registry::sink::{CallbackEvent, CallbackSink};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_sdk::call_wrapper::error::class_status;
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use http::Request;
+use http::header::CONTENT_TYPE;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -332,6 +335,21 @@ async fn walk_azure_environment(#[case] variable: &str) {
 }
 
 #[tokio::test]
+async fn walk_azure_grant_error() {
+    let state = session_state("127.0.0.1:8080".parse().unwrap(), OPENAI, Some(0), None);
+    let mut row = state.executor.deployments.first().unwrap().clone();
+    row.api_key = None;
+    let args: JsonObject = serde_json::from_str(
+        r#"{"tenant_id":"tenant","client_id":"client","client_secret":"blocked"}"#,
+    )
+    .unwrap();
+    let Err(error) = prepare(&state, &row, &args, "azure", "gpt-4o".to_owned()).await else {
+        panic!("expected failed grant")
+    };
+    assert_eq!(class_status(&error), Some(401));
+}
+
+#[tokio::test]
 async fn walk_backend_message_limit() {
     let mut tasks = JoinSet::new();
     let Session {
@@ -597,63 +615,89 @@ async fn walk_quota_rejects_later_create() {
     assert!(error.contains("rate_limit_exceeded") && error.contains("model_per_project_otpm"));
 }
 
+#[rstest]
+#[case::unmask(false)]
+#[case::remask(true)]
 #[tokio::test]
-async fn walk_masked_output() {
+async fn walk_masked_output(#[case] apply_to_output: bool) {
+    let mut tasks = JoinSet::new();
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let state = masked_state(upstream.local_addr().unwrap()).await;
-    let live = gateway(&state, pre_call_step(&state), Router::new());
-    let socket = frames(&[FIRST]);
-    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-    let request = Request::get(PATH).body(()).unwrap();
-    let session = live.session(
-        Arc::<OneTurn>::clone(&socket),
-        request.into_parts().0,
-        key,
-        Some("gpt-4o".to_owned()),
-    );
-    timeout(LIMIT, join(Box::pin(session), masked_provider(upstream)))
-        .await
-        .unwrap();
-    let observed = socket.frames.lock().unwrap();
-    let [done] = observed.as_slice() else {
-        panic!("expected masked event, saw {observed:?}")
-    };
-    assert!(
-        done.contains("response.completed") && done.contains("MASKED") && !done.contains("raw"),
-        "{done}"
-    );
-}
-
-async fn masked_provider(upstream: TcpListener) {
-    let (stream, _) = upstream.accept().await.unwrap();
+    let guard = presidio(&mut tasks).await;
+    let state = masked_state(upstream.local_addr().unwrap(), guard, apply_to_output).await;
+    let app = router(state, Router::new(), Router::new());
+    let mut client = connect("/v1/responses?model=gpt-4o", app, &mut tasks, "beta").await;
+    client.send(Message::text(FIRST)).await.unwrap();
+    let (stream, _) = timeout(LIMIT, upstream.accept()).await.unwrap().unwrap();
     let mut backend = accept_async(stream).await.unwrap();
     let frame = receive(&mut backend).await;
     let input: JsonObject = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-    assert_eq!(input.get("input"), Some(&Json::Text("MASKED".to_owned())));
+    assert_eq!(
+        input.get("input"),
+        Some(&Json::Text("<PERSON_1>".to_owned()))
+    );
     backend
         .send(Message::text(
-            r#"{"type":"response.output_text.delta","delta":"raw"}"#,
+            r#"{"type":"response.output_text.delta","delta":"<PERSON_1>"}"#,
         ))
         .await
         .unwrap();
-    backend.send(Message::text(r#"{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"raw"}]}]}}"#)).await.unwrap();
-    let _closed = backend.next().await;
+    backend.send(Message::text(r#"{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"<PERSON_1>"}]}]}}"#)).await.unwrap();
+    if !apply_to_output {
+        let delta = receive(&mut client).await;
+        assert!(delta.to_text().unwrap().contains("hello"));
+    }
+    let frame_done = receive(&mut client).await;
+    let done = frame_done.to_text().unwrap();
+    assert!(
+        done.contains("response.completed") && !done.contains("<PERSON_1>"),
+        "{done}"
+    );
+    assert_eq!(done.contains("MASKED"), apply_to_output);
+    assert_eq!(done.contains("hello"), !apply_to_output);
+    client.close(None).await.unwrap();
+    tasks.shutdown().await;
 }
 
-async fn masked_state(base: SocketAddr) -> Arc<ServerState> {
+async fn presidio(tasks: &mut JoinSet<()>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route(
+            "/analyze",
+            post(|| async {
+                (
+                    [(CONTENT_TYPE, "application/json")],
+                    r#"[{"entity_type":"PERSON","start":0,"end":5,"score":1.0}]"#,
+                )
+            }),
+        )
+        .route(
+            "/anonymize",
+            post(|| async {
+                (
+                    [(CONTENT_TYPE, "application/json")],
+                    r#"{"text":"MASKED","items":[]}"#,
+                )
+            }),
+        );
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+async fn masked_state(base: SocketAddr, guard: SocketAddr, output: bool) -> Arc<ServerState> {
     let source = format!(
-        "model_list:
+        "general_settings: {{master_key: sk-fixed}}
+model_list:
   - model_name: gpt-4o
     litellm_params: {{model: openai/gpt-4o, api_base: http://{base}, api_key: sk-provider}}
 litellm_settings:
   callbacks: [presidio]
 callback_settings:
   presidio:
-    presidio_analyzer_api_base: http://analyzer.test
-    presidio_anonymizer_api_base: http://anonymizer.test
-    mock_redacted_text: {{text: MASKED}}
+    presidio_analyzer_api_base: http://{guard}
+    presidio_anonymizer_api_base: http://{guard}
     output_parse_pii: true
-    apply_to_output: true"
+    apply_to_output: {output}"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),

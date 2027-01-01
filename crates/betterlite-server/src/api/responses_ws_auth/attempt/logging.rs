@@ -29,7 +29,6 @@ use betterlite_logging::logging_state::{
     updates::{CallUpdate, update_from_kwargs, update_messages},
 };
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
-use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::payload::lifecycle::LoggingLifecycle;
 use betterlite_models::decisions::Json;
 use betterlite_models::usage_sum::Usage;
@@ -56,8 +55,7 @@ struct Pending {
 }
 
 pub(crate) struct Native<'call> {
-    server: &'call Arc<ServerState>,
-    slot: &'call Arc<StreamLoggingObject>,
+    attempt: &'call ResponsesAttempt,
     plan: &'call Plan,
     lifecycle: Arc<LoggingLifecycle>,
     pending: Mutex<Pending>,
@@ -74,8 +72,7 @@ impl<'call> Native<'call> {
         let (lifecycle, _) =
             logging(server, cost).map_err(|error| plain_error(&error.to_string()))?;
         let native = Self {
-            server,
-            slot: &attempt.call.logging,
+            attempt,
             plan,
             lifecycle,
             pending: Mutex::default(),
@@ -121,14 +118,14 @@ impl<'call> Native<'call> {
             debug: settings.debug,
             globals: settings.globals,
             decision: settings.decision,
-            redactor: &self.server.executor.redactor,
+            redactor: &self.attempt.server.executor.redactor,
             log: &TracingSink,
             input_callbacks: &[InputCallback::InputEvent(self)],
             sentry: None,
             logger_fn: None,
             now: Utc::now().fixed_offset(),
         };
-        self.slot.edit(&mut |state| {
+        self.attempt.call.logging.edit(&mut |state| {
             if let Err(error) = pre_call(state, &call, &env) {
                 tracing::warn!(%error, "Responses websocket pre-call log failed");
             }
@@ -136,12 +133,12 @@ impl<'call> Native<'call> {
     }
 
     fn submit(&self, event: Terminal) {
-        let server = Arc::clone(self.server);
-        let object = Arc::clone(self.slot);
+        let server = Arc::clone(&self.attempt.server);
+        let object = Arc::clone(&self.attempt.call.logging);
         let lifecycle = Arc::clone(&self.lifecycle);
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let partial = pending.transcript.take().zip(pending.usage.take());
-        pending.task = Some(self.server.shared.http.tracker.spawn(async move {
+        pending.task = Some(self.attempt.server.shared.http.tracker.spawn(async move {
             let slot = &object.slot;
             let Some(mut item) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
                 return;
@@ -177,10 +174,8 @@ impl<'call> Native<'call> {
     }
 
     pub(crate) async fn finish(self) {
-        let pending = self
-            .pending
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
+        let result = self.pending.into_inner();
+        let pending = result.unwrap_or_else(PoisonError::into_inner);
         if let Some(task) = pending.task
             && let Err(error) = task.await
         {
@@ -202,7 +197,7 @@ async fn partial_cost(
 
 impl InputEventSink for Native<'_> {
     fn log_input_event(&self, event: &PreCallEvent<'_>) -> Result<(), PrePostError> {
-        let hooks = InputHooks::of_server(self.server);
+        let hooks = InputHooks::of_server(&self.attempt.server);
         if let Json::Object(fields) = event.details
             && let Some(Json::Object(params)) = fields.get("litellm_params")
         {
@@ -220,7 +215,7 @@ impl InputEventSink for Native<'_> {
 impl WsNativeLogging for Native<'_> {
     fn update_from_kwargs(&self, update: WsCallUpdate<'_>) -> Result<(), LoggingStateError> {
         let mut outcome = Ok(());
-        self.slot.edit(&mut |state| {
+        self.attempt.call.logging.edit(&mut |state| {
             ResponsesAttempt::NAME.clone_into(&mut state.call_type);
             state.stream = Some(false);
             state.custom_llm_provider = update.custom_llm_provider.map(str::to_owned);
@@ -244,7 +239,7 @@ impl WsNativeLogging for Native<'_> {
     }
 
     fn record_input_messages(&self, messages: &[RequestMap]) {
-        self.slot.edit(&mut |state| {
+        self.attempt.call.logging.edit(&mut |state| {
             update_messages(state, messages.iter().cloned().map(Json::Object).collect())
         });
     }

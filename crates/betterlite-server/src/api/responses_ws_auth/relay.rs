@@ -1,3 +1,5 @@
+use betterlite_core::api::responses_ws_frame_policy::RequestData;
+use std::mem::take;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -11,25 +13,29 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_shapes::websocket::ResponsesWebSocketMessage;
 use tokio::{sync::Mutex, time::timeout};
 
-pub(super) struct Backend {
+pub(super) struct Backend<'data> {
+    pub(super) shared: Mutex<Option<&'data Mutex<RequestData>>>,
+    pub(super) pending: Mutex<RequestData>,
     sender: WebSocketSender,
     receiver: Mutex<WebSocketReceiver>,
     pub(super) first: Option<String>,
     sent: AtomicBool,
 }
 
-impl From<WebSocketConnection> for Backend {
+impl From<WebSocketConnection> for Backend<'_> {
     fn from(connection: WebSocketConnection) -> Self {
         Self {
             sender: connection.sender,
             receiver: Mutex::new(connection.receiver),
+            shared: Mutex::default(),
+            pending: Mutex::default(),
             first: None,
             sent: AtomicBool::new(false),
         }
     }
 }
 
-impl NativeWsBackend for Backend {
+impl NativeWsBackend for Backend<'_> {
     type Error = WebSocketClientError;
 
     async fn recv_raw(&self) -> Result<ResponsesWebSocketMessage, BackendError<Self::Error>> {
@@ -47,6 +53,13 @@ impl NativeWsBackend for Backend {
     }
 
     async fn send<'call>(&'call self, message: &'call str) -> Result<(), Self::Error> {
+        // Masking borrows the session data. Publish its tokens once the relay releases the lock, before the provider can reply.
+        let changes = take(&mut *self.pending.lock().await);
+        if !changes.is_empty()
+            && let Some(data) = *self.shared.lock().await
+        {
+            data.lock().await.extend(changes);
+        }
         // Only a rewritten first frame goes through json.dumps. Preserve client formatting otherwise.
         let rendered =
             if !self.sent.swap(true, Ordering::Relaxed) && self.first.as_deref() != Some(message) {

@@ -20,6 +20,13 @@ impl CredentialSources for Issuer {
     fn client_secret<'call>(&'call self, record: &ClientSecretRecord) -> Provider<'call> {
         assert_eq!(record.tenant_id, "tenant");
         assert_eq!(record.client_id, "client");
+        if record.client_secret.expose_secret() == "blocked" {
+            return Err(SourceFailure {
+                class: "AuthenticationError".to_owned(),
+                message: "invalid grant".to_owned(),
+                status: Some(401),
+            });
+        }
         let valid = record.client_secret.expose_secret() == "good";
         Ok(Arc::new(TokenGrant(move || {
             valid.then(|| SecretString::from("issued"))
