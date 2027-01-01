@@ -3,7 +3,7 @@ pub mod saved;
 
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_server_base::json_body::BodyError;
-use betterlite_server_management::member_router_writes::body::text;
+use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, text};
 use serde::Deserialize;
 
 use crate::router_preview_validation::{self, error::PreviewError};
@@ -39,18 +39,31 @@ pub struct Request {
     pub team_id: Option<String>,
 }
 
+impl Request {
+    #[must_use]
+    pub fn parameters(&self) -> JsonObject {
+        JsonObject::from_iter([
+            (
+                "model".to_owned(),
+                Json::Text("auto_router/complexity_router".to_owned()),
+            ),
+            (CONFIG_FIELD.to_owned(), Json::Object(self.config.clone())),
+        ])
+    }
+}
+
 fn turn(prompt: Option<String>, messages: Option<Vec<JsonObject>>) -> Result<Vec<Json>, BodyError> {
+    let invalid = |reason: &str| BodyError::value_error(&["body"], reason.to_owned());
     let rows = match (prompt, messages) {
-        (Some(ask), None) if !ask.trim().is_empty() => vec![JsonObject::from_iter([
+        (Some(ask), _) if ask.trim().is_empty() => return Err(invalid("prompt must not be blank")),
+        (_, Some(rows)) if rows.is_empty() => return Err(invalid("messages must not be empty")),
+        (Some(ask), None) => vec![JsonObject::from_iter([
             ("role".to_owned(), Json::Text("user".to_owned())),
             ("content".to_owned(), Json::Text(ask)),
         ])],
-        (None, Some(rows)) if !rows.is_empty() => rows,
-        _ => {
-            return Err(BodyError::value_error(
-                &["body"],
-                "Provide exactly one nonempty prompt or messages list".to_owned(),
-            ));
+        (None, Some(rows)) => rows,
+        (None, None) | (Some(_), Some(_)) => {
+            return Err(invalid("provide exactly one of prompt or messages"));
         }
     };
     for (index, row) in rows.iter().enumerate() {

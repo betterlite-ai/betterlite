@@ -1,3 +1,5 @@
+mod preview;
+
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use rand::Rng;
@@ -22,6 +24,7 @@ use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
 use betterlite_router::complexity_placement_gates::vision::CatalogVision;
+use betterlite_router::complexity_scoring::decision::SavingsBaseline;
 use betterlite_router::complexity_sessions::ports::SessionRequest;
 use betterlite_router::context_placement::ContextPlacement;
 use betterlite_router::context_placement::facts::CatalogModelInfo;
@@ -35,9 +38,7 @@ use futures_util::FutureExt as _;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
 use super::messages::ClassificationError;
-use super::{
-    Attempt, ServerHook, Surface, caller_request, failure, internal, messages, resources, trusted,
-};
+use super::{Attempt, ServerHook, Surface, caller_request, failure, internal, messages, trusted};
 use crate::routing::cache_alternatives::CacheAlternatives;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
 use crate::routing::cache_cost_routing::CacheCostRoutingService;
@@ -64,11 +65,17 @@ impl PendingCompaction for ServerHook<'_> {
     }
 }
 
+pub(super) struct Derived<'call> {
+    pub(super) semantic: Option<&'call dyn Semantic>,
+    pub(super) baseline: Option<SavingsBaseline<'call>>,
+}
+
 pub(super) async fn route(
     attempt: &Attempt<'_>,
     strategy: &ComplexityStrategy,
     marker: Option<&DeploymentSpec>,
     call: HookCall<'_>,
+    derived: Derived<'_>,
 ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
     let service = attempt.service;
     let shared = &service.state.shared;
@@ -94,18 +101,14 @@ pub(super) async fn route(
         .as_ref()
         .map(|host| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, host));
     let routing = cache.as_ref().map(CacheCostRoutingService::routing);
-    let derived = resources::registered(attempt, strategy)?;
     let ports = ComplexityPorts {
         placement: &tier,
         vision: &CatalogVision { catalog },
         eligibility: service,
         pins: shared.cache.as_ref(),
-        semantic: derived
-            .keywords
-            .as_ref()
-            .map(|index| -> &dyn Semantic { index }),
+        semantic: derived.semantic,
         cache_cost: routing.as_ref(),
-        savings_baseline: derived.baseline(attempt, strategy).await,
+        savings_baseline: derived.baseline,
     };
     attempt.classify(call, strategy, &ports).await
 }

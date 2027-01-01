@@ -25,6 +25,7 @@ use betterlite_router::automatic_router_pipeline::seams::{CompactionArm, HookPor
 use betterlite_router::automatic_router_pipeline::{HookCall, PreRouting};
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::compaction_history::contracts::Surface;
+use betterlite_router::complexity_pipeline::turn::Semantic;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::pre_routing_registry::Snapshot;
 use betterlite_router::pre_routing_registry::bindings::Bindings;
@@ -32,7 +33,9 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_plugins::PluginMessages;
 use betterlite_router::routing_plugins::pipeline::run_routing_plugins;
 use betterlite_router::semantic_router::service::{AutoRouter, RouteEmbedder};
-use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
+use betterlite_router::strategy_registration::{
+    complexity::ComplexityStrategy, registry::Registries,
+};
 use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::router_completion::ports::CallCompaction;
 use rand::Rng;
@@ -77,6 +80,36 @@ fn session_bindings(live: &LiveStrategies) -> Result<Bindings<'_>, ErrorClass> {
 }
 
 impl ServerHook<'_> {
+    fn attempt<'call>(
+        &'call self,
+        live: &'call LiveStrategies,
+        strategies: Arc<Registries<RouterRouteEmbedder>>,
+        random: &'call mut (dyn Rng + Send),
+    ) -> Attempt<'call> {
+        let shared = &self.state.shared;
+        let sections = &self.state.config.sections;
+        let snapshot = Snapshot {
+            strategies,
+            catalog: self.router.catalog_snapshot(),
+            aliases: self.router.indexes_snapshot().aliases.clone(),
+            settings: sections.tag_routing.clone(),
+        };
+        let disabled = shared.config_sync.runtime_overrides.current(
+            "turn_off_message_logging",
+            &sections.logging_privacy.turn_off_message_logging,
+            |value| parse_turn_off_message_logging(value, &shared.environment),
+        );
+        Attempt {
+            service: self,
+            random: Mutex::new(Some(random)),
+            snapshot,
+            live,
+            privacy: PrivacyContext {
+                message_logging_disabled: disabled,
+            },
+        }
+    }
+
     pub async fn hook(
         &self,
         call: HookCall<'_>,
@@ -88,33 +121,13 @@ impl ServerHook<'_> {
             .strategies
             .get()
             .ok_or_else(|| internal("strategy registration missing"))?;
-        let sections = &self.state.config.sections;
-        let snapshot = Snapshot {
-            strategies: live.registration.published.load_full(),
-            catalog: self.router.catalog_snapshot(),
-            aliases: self.router.indexes_snapshot().aliases.clone(),
-            settings: sections.tag_routing.clone(),
-        };
         let bindings = session_bindings(live)?;
-        let disabled = shared.config_sync.runtime_overrides.current(
-            "turn_off_message_logging",
-            &sections.logging_privacy.turn_off_message_logging,
-            |value| parse_turn_off_message_logging(value, &shared.environment),
-        );
-        let attempt = Attempt {
-            service: self,
-            random: Mutex::new(Some(random)),
-            snapshot,
-            live,
-            privacy: PrivacyContext {
-                message_logging_disabled: disabled,
-            },
-        };
+        let attempt = self.attempt(live, live.registration.published.load_full(), random);
         PreRouting {
             snapshot: &attempt.snapshot,
             bindings: &bindings,
             ports: &attempt,
-            global_redaction: disabled,
+            global_redaction: attempt.privacy.message_logging_disabled,
             on_decision: self.on_decision,
         }
         .hook(call, arm)
@@ -189,7 +202,15 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
         marker: Option<&DeploymentSpec>,
         call: HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        complexity::route(self, strategy, marker, call).await
+        let cached = resources::registered(self, strategy)?;
+        let derived = complexity::Derived {
+            semantic: cached
+                .keywords
+                .as_ref()
+                .map(|index| -> &dyn Semantic { index }),
+            baseline: cached.baseline(self, strategy).await,
+        };
+        complexity::route(self, strategy, marker, call, derived).await
     }
 }
 
