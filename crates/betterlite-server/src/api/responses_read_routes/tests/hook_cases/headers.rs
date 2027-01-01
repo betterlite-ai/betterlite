@@ -72,13 +72,26 @@ impl ProxyCallback for CallInfoHeaders {
     }
 }
 
-// a ResponsesAPIResponse keeps its _hidden_params for the headers hook, and an input items page is a plain dict without them
+// a ResponsesAPIResponse keeps its _hidden_params for the headers hook; a DeleteResponseResult and an input items dict carry none
 #[rstest]
-#[case::get(FakeReply::Get, Some(("dep-read", "https://read.example/v1")))]
-#[case::input_items(FakeReply::Items, None)]
+#[case::get(
+    FakeReply::Get,
+    Method::GET,
+    "/v1/responses/MANAGED_ID",
+    Some(("dep-read", "https://read.example/v1"))
+)]
+#[case::delete(FakeReply::Delete, Method::DELETE, "/v1/responses/MANAGED_ID", None)]
+#[case::input_items(
+    FakeReply::Items,
+    Method::GET,
+    "/v1/responses/resp_items/input_items",
+    None
+)]
 #[tokio::test]
 async fn read_hooks_headers_callbacks_read_the_deployment_only_from_a_typed_response(
     #[case] reply: FakeReply,
+    #[case] method: Method,
+    #[case] route: &str,
     #[case] deployment: Option<(&str, &str)>,
 ) {
     let server = state_for(&master_config());
@@ -91,20 +104,9 @@ async fn read_hooks_headers_callbacks_read_the_deployment_only_from_a_typed_resp
     };
     let defaults = ModelDefaults::default();
     let (state, _recorder) = read_state(&server, defaults, Arc::new(routed), no_cache_store());
-    let path = match deployment {
-        Some(_) => {
-            let managed = managed_response_id(&server, &master_caller().principal, "resp_ok");
-            format!("/v1/responses/{managed}")
-        }
-        None => String::from("/v1/responses/resp_items/input_items"),
-    };
-    let request = provider_request(
-        Method::GET,
-        &path,
-        MODEL_BODY,
-        &master_caller(),
-        "read-call",
-    );
+    let managed = managed_response_id(&server, &master_caller().principal, "resp_ok");
+    let path = route.replace("MANAGED_ID", &managed);
+    let request = provider_request(method, &path, MODEL_BODY, &master_caller(), "read-call");
     let answer = send(&router_for(state), request).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.header("x-call-info").as_deref(), Some("seen"));
