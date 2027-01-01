@@ -7,11 +7,11 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 
-// get_secret per name over the live manager and map; the withheld name is one the call's LiteLLM branch never reads
+// get_secret per name over the live manager and map; the withheld names are ones the call's LiteLLM branch never reads
 pub(super) struct ManagedEnvironment {
     pub(super) secrets: LiveSecrets,
     pub(super) runtime: Handle,
-    pub(super) withheld: Option<&'static str>,
+    pub(super) withheld: &'static [&'static str],
     pub(super) asked: AtomicBool,
 }
 
@@ -34,7 +34,7 @@ impl EnvironmentLookup for ManagedEnvironment {
 
     // Handle::block_on panics on a runtime worker, so the resolution runs on the blocking pool
     fn secret(&self, name: &str) -> Option<SecretString> {
-        if self.withheld == Some(name) {
+        if self.withheld.contains(&name) {
             self.asked.store(true, Ordering::Relaxed);
             return None;
         }

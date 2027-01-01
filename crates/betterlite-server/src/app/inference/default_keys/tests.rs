@@ -267,7 +267,7 @@ async fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
     let lookup = ManagedEnvironment {
         secrets: environment_only(&[("KEY", "text")]),
         runtime: Handle::current(),
-        withheld: Some("LATER"),
+        withheld: &["LATER"],
         asked: AtomicBool::new(false),
     };
     let mut jobs = JoinSet::new();
@@ -528,10 +528,15 @@ async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
     let state = server(params, &[("XAI_API_KEY", "startup")]);
     let reader = install(&state, Some(&["XAI_API_KEY"]), &[("XAI_API_KEY", "first")]);
     let request = attempt("xai/grok-stt", "");
-    let (first, _) = pick(&state, request.clone(), AttemptCall::Audio).await;
+    let (first, _) = pick(
+        &state,
+        request.clone(),
+        AttemptCall::Audio { startup_row: true },
+    )
+    .await;
     assert_eq!(first.api_key.unwrap().expose_secret(), "first");
     *reader.answers.lock().unwrap() = strings(&[("XAI_API_KEY", "second")]);
-    let (second, _) = pick(&state, request, AttemptCall::Audio).await;
+    let (second, _) = pick(&state, request, AttemptCall::Audio { startup_row: true }).await;
     assert_eq!(second.api_key.unwrap().expose_secret(), "second");
     assert_eq!(
         *reader.reads.lock().unwrap(),
@@ -539,23 +544,30 @@ async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
     );
 }
 
-// neither the call's organization nor OPENAI_ORGANIZATION reaches the audio deployment, and no chat bridge rewrites the call
+// a startup row's OpenAI transport reads base, key and organization itself, while another row's keeps the attempt's base
+#[rstest]
+#[case::startup_row(true, "https://api.openai.com/v1", &[])]
+#[case::other_row(false, "https://managed.example/v1", &["OPENAI_BASE_URL"])]
 #[tokio::test]
-async fn default_key_audio_openai_row_takes_the_manager_key() {
-    let state = server(
-        "model: openai/whisper-1, api_base: 'http://127.0.0.1:1/v1'",
-        &[],
-    );
+async fn default_key_audio_openai_row_leaves_the_transport_reads(
+    #[case] startup_row: bool,
+    #[case] base: &str,
+    #[case] reads: &[&str],
+) {
+    let state = server("model: openai/whisper-1", &[]);
     let answers = [
+        ("OPENAI_BASE_URL", "https://managed.example/v1"),
         ("OPENAI_API_KEY", "managed"),
         ("OPENAI_ORGANIZATION", "org"),
     ];
     let reader = install(&state, Some(&answers.map(|(name, _)| name)), &answers);
     let request = attempt("openai/whisper-1", r#""organization":"team","#);
-    let (picked, arguments) = pick(&state, request, AttemptCall::Audio).await;
-    assert_eq!(picked.api_key.unwrap().expose_secret(), "managed");
+    let call = AttemptCall::Audio { startup_row };
+    let (picked, arguments) = pick(&state, request, call).await;
+    assert_eq!(picked.api_base, base);
+    assert!(picked.api_key.is_none());
     assert!(picked.organization.is_none());
     assert!(!arguments.contains_key("custom_llm_provider"));
     assert!(!arguments.contains_key("api_base"));
-    assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_API_KEY"]);
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }

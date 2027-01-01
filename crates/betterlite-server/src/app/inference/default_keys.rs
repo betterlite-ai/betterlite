@@ -29,13 +29,30 @@ pub(crate) type AttemptContext<'call> = ResolutionContext<'call, dyn Environment
 
 type Prepared = Result<ChatDeployment, CallError>;
 type Resolved = (ChatTarget, RequestMap, bool);
+type Flags<'call> = (
+    bool,
+    &'static [&'static str],
+    bool,
+    Option<&'call CompletionExecutor>,
+);
+
+// the OpenAI audio transport reads these once itself; a startup row's skips the deployment's values, another row's keeps its base
+const AUDIO_ROW_READS: &[&str] = &[
+    "OPENAI_BASE_URL",
+    "OPENAI_API_BASE",
+    "OPENAI_API_KEY",
+    OPENAI_ORGANIZATION,
+];
+const AUDIO_CALL_READS: &[&str] = &["OPENAI_API_KEY", OPENAI_ORGANIZATION];
 
 // the LiteLLM entry whose branch reads the attempt's defaults: completion()'s chat chain, embedding(), text_completion() or the audio calls
 pub(crate) enum AttemptCall<'call> {
     Completion,
     Embedding,
-    // transcription() and speech(): get_llm_provider reads no OPENAI_ORGANIZATION, the OpenAI transport reads it once itself
-    Audio,
+    // transcription() and speech(), whose get_llm_provider reads no OPENAI name
+    Audio {
+        startup_row: bool,
+    },
     TextCompletion {
         execution: &'call CompletionExecutor,
     },
@@ -48,12 +65,13 @@ pub(crate) async fn attempt_deployment(
     call: AttemptCall<'_>,
 ) -> Result<(ChatTarget, RequestMap), CallError> {
     // embedding() reads litellm.organization and then OPENAI_ORGANIZATION, never the call's own
-    let (own_organization, withheld, bridged, deferred) = match call {
-        AttemptCall::Completion => (true, None, true, None),
-        AttemptCall::Embedding => (false, None, false, None),
-        AttemptCall::Audio => (false, Some(OPENAI_ORGANIZATION), false, None),
+    let (own_organization, withheld, bridged, deferred): Flags<'_> = match call {
+        AttemptCall::Completion => (true, &[], true, None),
+        AttemptCall::Embedding => (false, &[], false, None),
+        AttemptCall::Audio { startup_row: true } => (false, AUDIO_ROW_READS, false, None),
+        AttemptCall::Audio { startup_row: false } => (false, AUDIO_CALL_READS, false, None),
         AttemptCall::TextCompletion { execution } => {
-            (true, Some(OPENAI_ORGANIZATION), false, Some(execution))
+            (true, &[OPENAI_ORGANIZATION], false, Some(execution))
         }
     };
     let mut picker = target.clone();

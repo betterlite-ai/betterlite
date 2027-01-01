@@ -232,7 +232,6 @@ impl<Context: AudioContext> ProductionCalls<Context> {
         };
         let provider = ProviderCall {
             shared_base: false,
-            attempted: false,
             index: Some(index),
             executor: self.executor.as_ref(),
             vertex_mint: &self.vertex_mint,

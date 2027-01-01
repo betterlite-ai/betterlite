@@ -100,11 +100,10 @@ impl GenericCallExecutor for AudioExecutor {
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the audio server stopped"))?;
-        let (deployment, shared_base) = self.resolve(&mut request).await?;
+        let (deployment, shared_base) = self.resolve(&state, &mut request).await?;
         let provider = ProviderCall {
             index: startup_index(&state, &deployment.model_id, &request.args),
             shared_base,
-            attempted: true,
             executor: state.as_ref(),
             vertex_mint: &self.mint,
             cache: &self.cache,
@@ -123,18 +122,30 @@ impl GenericCallExecutor for AudioExecutor {
 
 impl AudioExecutor {
     // get_llm_provider runs per transcription() and speech() call, so each attempt reads its defaults live
-    async fn pick(&self, params: &RequestMap) -> Result<ChatDeployment, GenericError> {
-        let picked = attempt_deployment(&self.picker, params.clone(), AttemptCall::Audio).await;
+    async fn pick(
+        &self,
+        state: &ServerState,
+        params: &RequestMap,
+    ) -> Result<ChatDeployment, GenericError> {
+        let mut startup_row = false;
+        if let Some(Json::Object(info)) = params.get("model_info")
+            && let Some(id) = text_field(info, "id")
+        {
+            startup_row = startup_index(state, id, params).is_some();
+        }
+        let call = AttemptCall::Audio { startup_row };
+        let picked = attempt_deployment(&self.picker, params.clone(), call).await;
         let deployment = picked.and_then(|(ready, arguments)| ready.pick(&arguments));
         deployment.map_err(|error| GenericError::from(error.class))
     }
 
     async fn resolve(
         &self,
+        state: &ServerState,
         request: &mut GenericRequest,
     ) -> Result<(ChatDeployment, bool), GenericError> {
         let args = &mut request.args;
-        let mut deployment = self.pick(args).await?;
+        let mut deployment = self.pick(state, args).await?;
         let shared = text_field(args, "api_base").is_some_and(|base| !base.is_empty())
             && !deployment.api_base.is_empty();
         if request.call_type == SPEECH
@@ -153,7 +164,7 @@ impl AudioExecutor {
             args.extend(fields);
             if native {
                 args.insert("_betterlite_startup_index".to_owned(), Json::Null);
-                deployment = self.pick(args).await?;
+                deployment = self.pick(state, args).await?;
             }
         }
         if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {
