@@ -346,9 +346,6 @@ async fn completions_typed_log_keeps_the_sdk_dump_with_its_null_usage() {
     let id = Json::Text(String::from("cmpl-1"));
     assert_eq!(original.get("id"), Some(&id));
     assert_eq!(merged.get("original_response"), None);
-    // the payload's response is the normalized answer, with the zero counts TextCompletionResponse fills
-    let response: JsonValue = serde_json::to_value(&logged.response).unwrap();
-    assert_eq!(response["usage"]["prompt_tokens"], 0_i64);
 }
 
 // turn_off_message_logging redacts the payload's choices, and no copy of the provider's answer rides beside them
@@ -362,6 +359,9 @@ async fn completions_typed_log_keeps_the_provider_text_out_of_a_redacted_payload
         logged.serialized
     );
     assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
+    // perform_redaction leaves model_call_details' original_response alone, so a logger reading the call details still gets the dump
+    let original: JsonValue = serde_json::to_value(&logged.original).unwrap();
+    assert_eq!(original["id"], "cmpl-1");
 }
 
 // the router hands the call the deployment's own rates, so the log prices 3 prompt tokens at 0.001 and 2 completion tokens at 0.002

@@ -56,14 +56,6 @@ impl CompletionLogger for DumpLog<'_> {
     }
 }
 
-// a reservation shares its public row's generated id, so the group tells them apart
-fn deployment_slot(server: &ServerState, deployment: &ChatDeployment) -> Option<usize> {
-    let rows = &server.executor.deployments;
-    rows.iter().position(|row| {
-        row.model_id == deployment.model_id && row.model_group == deployment.model_group
-    })
-}
-
 // the chat answer's hidden params the text answer copies: completion() names the provider and the aws region, and the handler keeps the raw and projected headers
 pub(super) fn bridged_hidden(
     upstream: &HeaderMap,
@@ -75,7 +67,11 @@ pub(super) fn bridged_hidden(
     hidden.insert(CUSTOM_LLM_PROVIDER.to_owned(), provider);
     // completion() reads the deployment's own aws_region_name, never the AWS_REGION_NAME environment
     let explicit = &server.config.sections.bedrock_settings.embedding_targets;
-    let slot = deployment_slot(server, deployment);
+    let rows = &server.executor.deployments;
+    // a reservation shares its public row's generated id, so the group tells them apart
+    let slot = rows.iter().position(|row| {
+        row.model_id == deployment.model_id && row.model_group == deployment.model_group
+    });
     let region = slot.and_then(|index| explicit.get(index)?.0.clone());
     hidden.insert(
         "region_name".to_owned(),
@@ -142,10 +138,11 @@ pub(super) async fn deployment_cost(
     data: &JsonMap,
     times: CallTimes,
 ) {
-    let (Some(slot), Some(params)) = (
-        deployment_slot(server, deployment),
-        pricing_params(deployment, data),
-    ) else {
+    let rows = &server.executor.deployments;
+    let slot = rows.iter().position(|row| {
+        row.model_id == deployment.model_id && row.model_group == deployment.model_group
+    });
+    let (Some(slot), Some(params)) = (slot, pricing_params(deployment, data)) else {
         return;
     };
     let (start, end) = (Moment::DateTime(times.start), Moment::DateTime(times.end));
