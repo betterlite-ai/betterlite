@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::vector_file_create::TransportRequest;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
@@ -34,7 +33,7 @@ pub(super) fn parse(
     {
         let number = limit
             .parse::<i64>()
-            .map_err(|_| bad_request("limit must be an integer".to_owned()))?;
+            .map_err(|error| bad_request(format!("limit must be an integer: {error}")))?;
         let value = Json::Number(serde_json::Number::from(number));
         fields.insert("limit".to_owned(), value);
     }
@@ -73,21 +72,22 @@ fn fill_missing(
     else {
         return Ok(None);
     };
-    let Some(mut item) = selected_credential(credentials, &name) else {
+    let Some(item) = selected_credential(credentials, &name) else {
         if !name.is_empty() {
             tracing::warn!(credential = %name, "unknown vector store credential");
         }
         return Ok(None);
     };
-    let mut named_key = None;
-    if let Some(key) = item.credential_values.0.remove("api_key")
-        && !fields.contains_key("api_key")
-    {
-        named_key = serde_json::to_value(key.expose_json())
-            .and_then(serde_json::from_value)
-            .map_err(|_| bad_request("api_key must be a string".to_owned()))?;
-    }
-    for (key, value) in snapshot(&[item]).values(&name) {
+    let mut values = snapshot(&[item]).values(&name);
+    let named_key = if fields.contains_key("api_key") {
+        None
+    } else {
+        field::<String>(&values, "api_key")
+            .map_err(|error| bad_request(error.to_string()))?
+            .map(SecretString::from)
+    };
+    values.shift_remove("api_key");
+    for (key, value) in values {
         fields.entry(key).or_insert(value);
     }
     Ok(named_key)
@@ -134,28 +134,6 @@ pub(super) enum Collection {
     List(List),
 }
 
-impl Collection {
-    pub(super) fn transport<'call>(&'call self, args: &'call Arguments) -> TransportRequest<'call> {
-        let (kwargs, extra_query, extra_body) = match self {
-            Self::Create(input) => (
-                &input.kwargs,
-                input.extra_query.as_ref(),
-                input.extra_body.as_ref(),
-            ),
-            Self::List(input) => (&input.kwargs, input.extra_query.as_ref(), None),
-        };
-        TransportRequest {
-            vector_store_id: &args.vector_store_id,
-            extra_headers: args.extra_headers.as_ref(),
-            extra_query,
-            extra_body,
-            timeout: args.timeout,
-            custom_llm_provider: args.custom_llm_provider.as_deref(),
-            kwargs: &kwargs.0,
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(from = "RequestMap")]
 pub(super) struct PublicKwargs(pub(super) RequestMap);
@@ -172,10 +150,10 @@ pub(super) struct Create {
     pub(super) file_id: String,
     pub(super) attributes: Option<Attributes>,
     pub(super) chunking_strategy: Option<RequestMap>,
-    extra_query: Option<RequestMap>,
-    extra_body: Option<RequestMap>,
+    pub(super) extra_query: Option<RequestMap>,
+    pub(super) extra_body: Option<RequestMap>,
     #[serde(flatten)]
-    kwargs: PublicKwargs,
+    pub(super) kwargs: PublicKwargs,
 }
 
 #[derive(Deserialize)]
@@ -185,9 +163,9 @@ pub(super) struct List {
     pub(super) filter: Option<String>,
     pub(super) limit: Option<i64>,
     pub(super) order: Option<String>,
-    extra_query: Option<RequestMap>,
+    pub(super) extra_query: Option<RequestMap>,
     #[serde(flatten)]
-    kwargs: PublicKwargs,
+    pub(super) kwargs: PublicKwargs,
 }
 
 #[derive(Deserialize)]

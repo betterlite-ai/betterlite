@@ -1,7 +1,7 @@
 use betterlite_core::api::vector_file_create::service::{FileCall, FileService};
 use betterlite_core::api::vector_file_create::status::StatusCheckedFilesConfig;
 use betterlite_core::api::vector_file_create::{
-    CreateFileRequest, FileResult, ListFileRequest, VectorFileCreateDeps,
+    CreateFileRequest, FileResult, ListFileRequest, TransportRequest, VectorFileCreateDeps,
     VectorFileCreates as Creates,
 };
 use betterlite_core::api::vector_file_http_create_list::config::OpenAiFilesConfig;
@@ -25,6 +25,26 @@ struct Service<'call> {
 }
 
 impl Collection {
+    fn transport<'call>(&'call self, args: &'call Arguments) -> TransportRequest<'call> {
+        let (kwargs, extra_query, extra_body) = match self {
+            Self::Create(input) => (
+                &input.kwargs,
+                input.extra_query.as_ref(),
+                input.extra_body.as_ref(),
+            ),
+            Self::List(input) => (&input.kwargs, input.extra_query.as_ref(), None),
+        };
+        TransportRequest {
+            vector_store_id: &args.vector_store_id,
+            extra_headers: args.extra_headers.as_ref(),
+            extra_query,
+            extra_body,
+            timeout: args.timeout,
+            custom_llm_provider: args.custom_llm_provider.as_deref(),
+            kwargs: &kwargs.0,
+        }
+    }
+
     pub(super) async fn run(&self, call: &Invocation<'_>) -> Result<Json, GenericError> {
         let config = StatusCheckedFilesConfig {
             inner: call.configs.files_config(),

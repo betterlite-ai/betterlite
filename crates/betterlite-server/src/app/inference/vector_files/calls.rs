@@ -171,15 +171,16 @@ impl VectorFileCalls {
         else {
             return Ok(RequestMap::new());
         };
-        let mut fields = selected_credential(&self.credentials, name)
-            .map(|item| snapshot(&[item]).values(name))
-            .unwrap_or_else(|| registry.credentials.credential_values(name));
+        let mut fields = selected_credential(&self.credentials, name).map_or_else(
+            || registry.credentials.credential_values(name),
+            |item| snapshot(&[item]).values(name),
+        );
         if fields.contains_key("api_key") {
             args.api_key = field::<String>(&fields, "api_key")
                 .map_err(|error| arguments::bad_request(error.to_string()))?
                 .map(SecretString::from);
         }
-        fields.retain(|name, value| public_argument(name, value));
+        fields.retain(|key, value| public_argument(key, value));
         Ok(fields)
     }
 }

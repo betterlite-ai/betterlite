@@ -94,7 +94,8 @@ impl CredentialSource for FileCatalog {
         let mut fields = credentials.fields;
         let headers = serde_json::to_value(fields.get("extra_headers"))
             .and_then(serde_json::from_value)
-            .map_err(|_| failed(&"invalid extra_headers"))?;
+            // serde names the offending value, and a header value can be a secret
+            .map_err(|error| failed(&format!("invalid extra_headers: {:?}", error.classify())))?;
         fields.retain(|name, value| public_argument(name, value));
         // Team fallback can inspect two candidates and apply neither. Only an applied projection carries its token.
         if text(&fields, "custom_llm_provider") == Some("openai") {

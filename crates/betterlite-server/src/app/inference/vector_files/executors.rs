@@ -98,9 +98,8 @@ impl GenericCallExecutor for Executor {
         let start = self.clock.now();
         let context = Context::current();
         let logging = request.logging.as_ref().or_else(|| {
-            context
-                .get::<AttemptScope>()
-                .and_then(|scope| scope.logging.as_ref())
+            let scope = context.get::<AttemptScope>()?;
+            scope.logging.as_ref()
         });
         let mut body = Box::pin(self.calls.call(self.route, &request.args, logging)).await?;
         if let Json::Object(fields) = &mut body {
