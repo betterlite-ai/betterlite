@@ -137,16 +137,22 @@ struct App {
 
 impl App {
     async fn boot(inject: bool) -> Self {
-        let lookup = environment();
-        let config = configured(&lookup, inject);
-        let mut chat = chat_executor(&config, &lookup, StdRng::seed_from_u64(102)).unwrap();
+        let tasks = TaskTracker::new();
+        let (lookup, config, mut chat, startup) = tasks
+            .spawn_blocking(move || {
+                let lookup = environment();
+                let config = configured(&lookup, inject);
+                let chat = chat_executor(&config, &lookup, StdRng::seed_from_u64(102)).unwrap();
+                let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
+                (lookup, config, chat, startup)
+            })
+            .await
+            .unwrap();
         let upstream = Upstream::start(&mut chat.client).await;
-        let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
         *startup.live_secrets.environment.lock().await = lookup;
         let credentials = &startup.config_sync.pass_through.credentials;
         credentials.write().unwrap().secrets = startup.live_secrets.clone();
         let recorder = record(&startup);
-        let tasks = TaskTracker::new();
         let shared = shared_from_startup(&config, &chat, startup, &tasks, false)
             .await
             .unwrap();
@@ -158,6 +164,7 @@ impl App {
             &shared.secrets,
             &shared.environment,
         )
+        .await
         .unwrap();
         let (router, state) = Box::pin(application(&config, chat, shared, &tasks))
             .await

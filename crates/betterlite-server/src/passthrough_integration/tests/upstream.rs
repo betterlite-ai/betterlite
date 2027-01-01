@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::error::Error as _;
+use std::io::{Error as IoError, ErrorKind};
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes, to_bytes};
@@ -19,6 +21,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
+use tokio_util::sync::CancellationToken;
 
 // Keep the URL seen by the provider collectors, including the fixed Vertex and AWS hosts.
 const HOSTS: [&str; 6] = [
@@ -87,10 +90,15 @@ impl Script {
         self.replies.lock().unwrap().pop_front().unwrap()
     }
 
-    async fn serve(self, listener: TcpListener, acceptor: TlsAcceptor) {
+    async fn serve(
+        self,
+        listener: TcpListener,
+        acceptor: TlsAcceptor,
+        stop: CancellationToken,
+    ) -> Vec<hyper::Error> {
         let mut connections = JoinSet::new();
-        loop {
-            let (socket, _) = listener.accept().await.unwrap();
+        while let Some(accepted) = stop.run_until_cancelled(listener.accept()).await {
+            let (socket, _) = accepted.unwrap();
             let handshake = acceptor.accept(socket);
             let script = self.clone();
             connections.spawn(async move {
@@ -99,15 +107,43 @@ impl Script {
                     let instance = script.clone();
                     async move { Ok::<_, Infallible>(instance.respond(request).await) }
                 });
-                // Dropping a streaming response can close the connection mid-write.
-                let _result = http1::Builder::new().serve_connection(io, service).await;
+                // The app still holds the client pool when the fixture drains.
+                http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(io, service)
+                    .await
             });
         }
+        drop(listener);
+        let mut results = Vec::new();
+        while let Some(result) = connections.join_next().await {
+            results.push(result);
+        }
+        results
+            .into_iter()
+            .filter_map(|task| task.unwrap().err())
+            .collect()
     }
 }
 
+fn client_closed(error: &hyper::Error) -> bool {
+    error.is_incomplete_message()
+        || error.is_closed()
+        || error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<IoError>())
+            .is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof
+                )
+            })
+}
+
 pub(super) struct Upstream {
-    serving: JoinSet<()>,
+    serving: JoinSet<Vec<hyper::Error>>,
+    stop: CancellationToken,
+    pub(super) expect_disconnect: bool,
     replies: Arc<Mutex<VecDeque<Response>>>,
     pub(super) requests: Receiver<Received>,
 }
@@ -130,9 +166,12 @@ impl Upstream {
         };
         let replies = Arc::clone(&script.replies);
         let mut serving = JoinSet::new();
-        serving.spawn(script.serve(listener, acceptor));
+        let stop = CancellationToken::new();
+        serving.spawn(script.serve(listener, acceptor, stop.clone()));
         Self {
             serving,
+            stop,
+            expect_disconnect: false,
             replies,
             requests,
         }
@@ -158,7 +197,11 @@ impl Upstream {
     }
 
     pub(super) async fn finish(&mut self) {
-        self.serving.shutdown().await;
+        self.stop.cancel();
+        let errors = self.serving.join_next().await.unwrap().unwrap();
+        for error in errors {
+            assert!(self.expect_disconnect && client_closed(&error), "{error:?}");
+        }
         assert!(self.requests.is_empty());
         assert!(self.replies.lock().unwrap().is_empty());
     }

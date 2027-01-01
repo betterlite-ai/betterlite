@@ -39,6 +39,7 @@ pub(super) async fn disconnect(app: &mut App) {
     assert_eq!(partial, PARTIAL.as_bytes());
     assert!(app.recorder.successes.lock().unwrap().is_empty());
     // The upstream is still open, with neither a finish reason nor [DONE].
+    app.upstream.expect_disconnect = true;
     drop(stream);
     drop(sending);
     app.shutdown(&[Charge {
