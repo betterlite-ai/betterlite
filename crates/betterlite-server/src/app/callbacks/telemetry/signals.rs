@@ -1,0 +1,37 @@
+use super::{Config, LegacyLifecycle, LegacyLifecycleOptions, LegacyMetricsError, attributes};
+use betterlite_logging::otel::legacy_metrics::{
+    events::SemanticEventEmitter, filter::MetricFilterState, recorder::LegacyMetricRecorder,
+};
+use betterlite_logging::otel::legacy_policy::semconv_attrs::semconv_latest_experimental;
+use betterlite_logging::otel::plumbing::events::SystemClock;
+use betterlite_logging::otel_provider_assembly::legacy_otel_init::LegacyOtel;
+use betterlite_logging::registry::catalog::otel::env::logger_name;
+use chrono::{Offset as _, Utc};
+use opentelemetry::logs::LoggerProvider as _;
+use std::{collections::BTreeMap, sync::Arc};
+
+pub(super) fn lifecycle(
+    mut otel: LegacyOtel,
+    config: &Config,
+    env: &BTreeMap<String, String>,
+) -> Result<LegacyLifecycle, LegacyMetricsError> {
+    let settings = &config.sections.otel_settings;
+    let view = Arc::new(attributes::AttributeSettings::from_settings(settings));
+    let mut options = LegacyLifecycleOptions::default();
+    if let Some(signal) = otel.metrics.take() {
+        let instruments = signal.instruments;
+        let recorder = LegacyMetricRecorder::new(instruments, &otel.config, None, view, Utc.fix())?;
+        options.metrics = Some(recorder);
+    } else {
+        MetricFilterState::new(otel.config.attributes.clone(), None, view)?;
+    }
+    if let Some(provider) = &otel.logger_provider {
+        options.events = Some(SemanticEventEmitter {
+            event_logger: provider.logger(logger_name(env)),
+            clock: Box::new(SystemClock),
+            enable_events: otel.config.signals.enable_events,
+            semconv_latest: semconv_latest_experimental(&otel.config),
+        });
+    }
+    Ok(LegacyLifecycle::from_otel(otel, options))
+}

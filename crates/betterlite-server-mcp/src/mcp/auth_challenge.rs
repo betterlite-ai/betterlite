@@ -3,7 +3,6 @@ pub mod preemptive;
 pub mod probe;
 mod tests;
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
@@ -13,13 +12,16 @@ use http::HeaderMap;
 use secrecy::SecretString;
 
 use crate::mcp::transport_checks::McpHttpError;
+use preemptive::PreemptiveInput;
 use probe::ProbeAnswer;
 
 #[derive(Clone, Copy)]
 pub struct RequestView<'request> {
     pub base_url: &'request str,
     pub route_path: &'request str,
+    // Well-known route registrations use the configured scalar root.
     pub root_path: &'request str,
+    pub effective_root_path: &'request str,
     pub headers: &'request HeaderMap,
 }
 
@@ -49,9 +51,7 @@ pub trait ChallengePorts: Send + Sync {
     fn preflight_token_exchange(
         &self,
         server: &MCPServer,
-        oauth2_headers: Option<&BTreeMap<String, SecretString>>,
-        auth: Option<&UserAPIKeyAuth>,
-        raw_headers: Option<&HeaderMap>,
+        input: &PreemptiveInput<'_>,
     ) -> impl Future<Output = Result<(), McpHttpError>> + Send;
     fn token_exchange_challenge(
         &self,

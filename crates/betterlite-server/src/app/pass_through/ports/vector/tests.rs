@@ -432,17 +432,20 @@ fn milvus_header_error_passes_through_unchanged() {
     Ok("https://env.milvus.test")
 )]
 #[case::milvus_no_base(VectorProvider::Milvus, &[], None, None, Err(MILVUS_MISSING_BASE))]
-fn milvus_and_azure_urls_come_from_their_provider_configs(
+#[tokio::test]
+async fn milvus_and_azure_urls_come_from_their_provider_configs(
     #[case] provider_name: VectorProvider,
     #[case] environment: &[(&str, &str)],
     #[case] api_base: Option<&str>,
     #[case] service_name: Option<&str>,
     #[case] expected: Result<&str, &str>,
 ) {
-    let url = provider(environment).complete_url(
-        provider_name,
-        &params(Some("search-key"), api_base, service_name),
-    );
+    let url = provider(environment)
+        .complete_url(
+            provider_name,
+            &params(Some("search-key"), api_base, service_name),
+        )
+        .await;
 
     assert_eq!(
         url,

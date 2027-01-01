@@ -1,6 +1,6 @@
 use secrecy::SecretString;
 
-use crate::azure_client_secret::SecretResolver;
+use crate::azure_client_secret::SecretValues;
 use crate::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
 
 use super::error::ManagedIdentityError;
@@ -10,7 +10,7 @@ use super::selection::WorkloadSelection;
 // the local token file is already the assertion, so resolving it a second time returns the same bytes
 struct FileAssertion(SecretString);
 
-impl SecretResolver for FileAssertion {
+impl SecretValues for FileAssertion {
     fn get_secret_str(&self, _reference: &str) -> Option<SecretString> {
         Some(self.0.clone())
     }

@@ -16,7 +16,7 @@ use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_server_management::list_api::problem::PROBLEM_CONTENT_TYPE;
 use betterlite_server_ops::public_endpoints::model_hub::health::HealthCheck;
 use betterlite_server_ops::public_endpoints::model_hub::ports::{
-    CatalogError, HealthSnapshots, ModelGroupCatalog, PublicModelGroups,
+    CatalogError, HealthSnapshots, ModelGroupCatalog, PublicModelGroups, RouterSource,
 };
 use betterlite_server_ops::public_endpoints::model_hub::{
     MODEL_HUB_LEGACY_PATH, MODEL_HUB_PATH, ModelHubState, legacy_model_hub_routes,
@@ -29,6 +29,14 @@ use tower::ServiceExt as _;
 use self::input::{Answer, Function, GroupInput, HealthInput, HealthMode, Input, ProblemAnswer};
 
 pub(crate) struct Op;
+
+struct FixedCatalog(Option<Arc<dyn ModelGroupCatalog>>);
+
+impl RouterSource for FixedCatalog {
+    fn current(&self) -> Option<Arc<dyn ModelGroupCatalog>> {
+        self.0.clone()
+    }
+}
 
 struct Catalog {
     groups: BTreeMap<String, ModelGroupInfo>,
@@ -100,7 +108,7 @@ impl Helper for Op {
 
 fn hub_state(input: &Input) -> ModelHubState {
     ModelHubState {
-        catalog: input.groups.as_ref().map(catalog_port),
+        catalog: Arc::new(FixedCatalog(input.groups.as_ref().map(catalog_port))),
         public_model_groups: Arc::new(Groups {
             groups: input.public_model_groups.clone(),
         }),

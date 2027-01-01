@@ -541,6 +541,16 @@ fn model_public_settings_route_admission(
 }
 
 #[rstest]
+#[case::list("/public/v1/model_hub", true)]
+#[case::facet("/public/v1/model_hub/providers", true)]
+#[case::unknown_facet("/public/v1/model_hub/unknown", true)]
+#[case::extra_segment("/public/v1/model_hub/providers/extra", false)]
+#[case::legacy_hub("/public/model_hub", false)]
+fn public_model_hub_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
+}
+
+#[rstest]
 #[case::make_public("/model_group/make_public")]
 #[case::useful_links("/model_hub/update_useful_links")]
 #[tokio::test]

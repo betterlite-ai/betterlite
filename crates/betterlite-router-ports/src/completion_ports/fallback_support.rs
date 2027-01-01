@@ -23,6 +23,8 @@ use super::error_classes::{context, routing_error, timeout_error};
 use super::fallback_helpers::{Answer, AttemptKind};
 use super::retry_after::retry_after_seconds;
 
+const MODEL_ID: &str = "model_id";
+
 pub(super) struct NameTables {
     catalog: Arc<ModelCatalog>,
     known: BTreeSet<String>,
@@ -135,7 +137,9 @@ impl RouterStream for Routed {
 
     fn hidden_params(&self) -> RequestMap {
         let mut hidden = self.0.hidden_params();
-        hidden.extend(self.1.clone());
+        if hidden.get(MODEL_ID) == self.1.get(MODEL_ID) {
+            hidden.extend(self.1.clone());
+        }
         hidden
     }
 }

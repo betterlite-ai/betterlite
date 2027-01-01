@@ -35,8 +35,10 @@ async fn resolved_text(
     secrets: &LiveSecrets,
     field: &'static str,
 ) -> Result<SecretString, RegistryError> {
+    let snapshot = secrets.environment.lock().await.clone();
     let answer = secrets
-        .secret(reference)
+        .lookup
+        .get_secret(&snapshot, reference, None)
         .await
         .map_err(|source| RegistryError::Reference { field, source })?;
     match answer {

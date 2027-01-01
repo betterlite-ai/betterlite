@@ -9,24 +9,23 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::database_refresh::handle::{PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::auth::route_match::admit;
-use crate::routes::tests::{router, state_for, state_over};
+use crate::routes::tests::{ServingDatabase, router, state_for, state_over};
 use crate::workflow_runs::models::{WorkflowEventRow, WorkflowMessageRow, WorkflowRunRow};
 
 const MASTER_KEY: &str = "sk-master";
@@ -116,15 +115,16 @@ fn config(database: Option<&SecretString>) -> Config {
 }
 
 // /key/update takes the background tracker and the hook slot that server::application layers on
-fn keyed_application(settings: &Config, store: &Arc<PostgresStore>) -> Router {
-    let state = state_over(settings, Some(RoutedStores::writer_only(Arc::clone(store))));
+fn keyed_application(settings: &Config, pool: &Arc<NativePool>, url: &SecretString) -> Router {
+    let database = ServingDatabase::new(settings, Arc::clone(pool), url);
+    let state = state_over(settings, database);
     let hooks = Arc::clone(&state.shared.python_hooks);
     router(state, Router::new(), Router::new())
         .layer(Extension(TaskTracker::new()))
         .layer(Extension(hooks))
 }
 
-async fn database() -> (PostgresFixture, Arc<PostgresStore>) {
+async fn database() -> (PostgresFixture, Arc<NativePool>) {
     let url = Environment::parse_from(["workflows"])
         .url
         .map(SecretString::from);
@@ -133,9 +133,11 @@ async fn database() -> (PostgresFixture, Arc<PostgresStore>) {
         .resolve()
         .await
         .unwrap();
-    let manager = Manager::new(fixture.options.config.clone(), NoTls);
-    let pool = Pool::builder(manager).max_size(2).build().unwrap();
-    (fixture, Arc::new(PostgresStore { pool: Some(pool) }))
+    let transport = PoolTransport { max_size: Some(2) };
+    let pool = NativePoolProvider
+        .build(&fixture.options.url, Some(&transport))
+        .unwrap();
+    (fixture, Arc::new(pool))
 }
 
 async fn close(fixture: PostgresFixture, store: &PostgresStore) {
@@ -289,9 +291,14 @@ async fn assert_foreign_refusal(app: &Router, run_id: &str) {
 
 #[tokio::test]
 async fn authenticated_principal() {
-    let (fixture, store) = database().await;
+    let (fixture, pool) = database().await;
+    let store = pool.store();
     seed_keys(&store).await;
-    let app = keyed_application(&config(Some(&fixture.options.url)), &store);
+    let app = keyed_application(
+        &config(Some(&fixture.options.url)),
+        &pool,
+        &fixture.options.url,
+    );
     grant_workflows(&app, ALICE).await;
     grant_workflows(&app, BOB).await;
     let alice_run: WorkflowRunRow =
@@ -403,8 +410,9 @@ async fn delete_run(store: &PostgresStore, run_id: &str) {
 
 #[tokio::test]
 async fn shared_repositories() {
-    let (fixture, store) = database().await;
-    let app = keyed_application(&config(None), &store);
+    let (fixture, pool) = database().await;
+    let store = pool.store();
+    let app = keyed_application(&config(None), &pool, &fixture.options.url);
     let run: WorkflowRunRow =
         success(&send(&app, Method::POST, RUNS, Some(MASTER_KEY), CREATE).await);
     assert_eq!(run.status, "pending");
@@ -412,7 +420,7 @@ async fn shared_repositories() {
     let history = append_history(&app, &run.run_id).await;
     assert_assignments(&history, &run.run_id);
     drop(app);
-    let reader = keyed_application(&config(None), &store);
+    let reader = keyed_application(&config(None), &pool, &fixture.options.url);
     assert_history(&reader, &run, &history).await;
     assert_completion(&reader, &run).await;
     // the reads come from the fixture rows only: once they are gone, the run is gone

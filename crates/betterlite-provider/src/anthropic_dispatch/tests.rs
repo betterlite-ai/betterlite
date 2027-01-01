@@ -4,6 +4,7 @@ pub(crate) mod gateway;
 mod live_keys;
 mod logging;
 mod send;
+mod text_headers;
 
 use super::fixtures::{Case, execute};
 use rstest::rstest;
@@ -148,4 +149,23 @@ fn single_chat_case() -> Calls {
     case.call.anthropic_provider.inputs.truncate(1);
     case.call.anthropic_provider.expected.truncate(1);
     case
+}
+
+#[test]
+fn text_headers_protect_oauth_and_cookie_through_selection() {
+    use super::gateway::live_credentials::caller_headers;
+    use betterlite_openai::text_completion_execution::http::headers::Headers;
+    use secrecy::ExposeSecret as _;
+
+    let headers: Headers = serde_json::from_str(
+        r#"{"authorization":"Bearer sk-ant-oat-sentinel","Cookie":"credential-sentinel","Authorization":"discarded"}"#,
+    ).unwrap();
+    let selected = caller_headers(headers).unwrap();
+    assert_eq!(selected.len(), 2);
+    assert_eq!(
+        selected["authorization"].0.expose_secret(),
+        "Bearer sk-ant-oat-sentinel"
+    );
+    assert_eq!(selected["Cookie"].0.expose_secret(), "credential-sentinel");
+    assert!(!format!("{selected:?}").contains("sentinel"));
 }

@@ -1,42 +1,48 @@
 use std::path::Path;
 
-use betterlite_server_ops::worker_options::{Backend, LaunchOptions, launch_plan};
+use betterlite_server_ops::worker_options::{Backend, LaunchOptions, LaunchPlan, launch_plan};
 
-use crate::proxy_cli::deps::CliParts;
 use crate::proxy_cli::error::RunError;
 use crate::proxy_cli::options::Resolved;
 
-pub(super) async fn launch(
-    parts: &CliParts,
+pub(super) fn plan(
     resolved: &Resolved,
     backend: Backend,
     port: u16,
     directory: Option<&Path>,
-) -> Result<(), RunError> {
-    let worker = &resolved.worker;
-    let plan = launch_plan(&LaunchOptions {
+) -> Result<LaunchPlan, RunError> {
+    let flags = &resolved.listener;
+    // The plan drops Granian limits and unpaired jitter after checking presence for warnings.
+    let max_requests = match backend {
+        Backend::Granian => flags.max_requests_before_restart.map(|_| 0),
+        Backend::Hypercorn => None,
+        Backend::Gunicorn => flags
+            .max_requests_before_restart
+            .and_then(|value| u32::try_from(value).ok()),
+    };
+    // A limit outside the plan's u32 range travels with its jitter in ListenerOptions.
+    let max_requests_jitter = if flags.max_requests_before_restart.is_none() {
+        flags.max_requests_jitter.map(|_| 0)
+    } else {
+        max_requests
+            .and(flags.max_requests_jitter)
+            .and_then(|value| u32::try_from(value).ok())
+    };
+    launch_plan(&LaunchOptions {
         backend,
         host: resolved.server.host.clone(),
         port,
         workers: resolved.server.num_workers,
         runtime_threads: resolved.server.granian_threads,
-        certfile: resolved.server.ssl_certfile_path.clone(),
-        keyfile: resolved.server.ssl_keyfile_path.clone(),
+        certfile: flags.ssl_certfile_path.clone(),
+        keyfile: flags.ssl_keyfile_path.clone(),
         ciphers: resolved.server.ciphers.clone(),
-        max_requests: worker
-            .max_requests_before_restart
-            .and_then(|value| u32::try_from(value).ok()),
-        max_requests_jitter: worker
-            .max_requests_jitter
-            .and_then(|value| u32::try_from(value).ok()),
+        max_requests,
+        max_requests_jitter,
         metrics_port: resolved.server.prometheus_metrics_port,
         prometheus_dir: directory.map(Path::to_path_buf),
     })
     .map_err(|source| RunError::Click {
         message: source.to_string(),
-    })?;
-    let launcher = parts.backends.as_deref().ok_or(RunError::Unavailable {
-        feature: "the alternate server launchers",
-    })?;
-    launcher.launch(plan).await.map_err(RunError::from)
+    })
 }

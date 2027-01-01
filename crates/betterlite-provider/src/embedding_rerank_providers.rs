@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup;
@@ -58,10 +59,41 @@ pub struct FamilySettings {
     pub voyage: voyage_credentials::Settings,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EmbeddingRerankPrepared(Call);
 
-#[derive(Debug, Clone)]
+impl From<&EmbeddingRerankPrepared> for OutboundRequest {
+    fn from(prepared: &EmbeddingRerankPrepared) -> Self {
+        let call = &prepared.0;
+        Self {
+            method: Method::POST,
+            url: call.url.clone(),
+            query: Vec::new(),
+            headers: call.headers.clone(),
+            body: RequestBody::Json(call.body.clone()),
+            deadline: call.timeout,
+        }
+    }
+}
+
+impl fmt::Debug for EmbeddingRerankPrepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddingRerankPrepared")
+            .field("stream", &self.0.stream)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EmbeddingRerankPrepared {
+    pub(crate) fn apply_headers(&mut self, headers: &Headers) -> Result<(), OperationError> {
+        if matches!(&self.0.decode, Decode::CohereEmbedding(_)) {
+            self.0.headers.extend(request::http_headers(headers)?);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
 struct Call {
     url: Url,
     headers: HeaderMap,
@@ -215,16 +247,8 @@ impl Adapter for EmbeddingRerank {
             return Err(unavailable());
         };
         let call = &inner.0;
-        let request = OutboundRequest {
-            method: Method::POST,
-            url: call.url.clone(),
-            query: Vec::new(),
-            headers: call.headers.clone(),
-            body: RequestBody::Json(call.body.clone()),
-            deadline: call.timeout,
-        };
         let response = client
-            .send_following(request)
+            .send_following(OutboundRequest::from(inner))
             .await
             .map_err(OperationError::from)?;
         // a successful stream keeps the body unbuffered for the frame reader; a failure still buffers its error body

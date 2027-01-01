@@ -11,10 +11,8 @@ use betterlite_secret_managers::{
     secret_read_dispatch::{
         SecretManagerClient,
         conjur_http::ConjurHttpTransport,
-        http_transport::{
-            ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse, TlsVerification,
-        },
-        protocols::SyncSecretReader,
+        http_transport::{HttpExchange, TlsVerification},
+        protocols::ManagerSecretReader,
         reqwest_exchange::ReqwestExchange,
         settings::SecretManagerSettings,
         vault_http::VaultHttpTransport,
@@ -38,29 +36,12 @@ use betterlite_server_ops::{
         store::VaultStore,
     },
 };
-use tokio::{runtime::Handle, task::block_in_place, time::Instant};
+use tokio::time::Instant;
 
 use crate::state::{ServerState, audit_sink::Parts};
 
 type Vault = HashicorpSecretManager<VaultHttpTransport>;
 type Cyber = CyberArkSecretManager<ConjurHttpTransport>;
-
-// LiveSecrets runs on Tokio's blocking pool, where the blocking exchange rejects the runtime handle.
-#[derive(Default)]
-pub struct ManagerExchange(ReqwestExchange);
-
-impl HttpExchange for ManagerExchange {
-    fn send(&self, request: HttpRequest) -> ExchangeFuture<'_> {
-        self.0.send(request)
-    }
-
-    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        match Handle::try_current() {
-            Ok(handle) => block_in_place(|| handle.block_on(self.0.send(request))),
-            Err(_outside) => self.0.send_blocking(request),
-        }
-    }
-}
 
 pub(super) fn overrides(
     state: &ServerState,
@@ -102,10 +83,10 @@ type ManagerPorts = (SecretManagerClient, Arc<dyn StoredKeyWriter>);
 
 fn manager_ports<Manager, Failure>(
     created: Result<Manager, Failure>,
-    reader: fn(Arc<dyn SyncSecretReader>) -> SecretManagerClient,
+    reader: fn(Arc<dyn ManagerSecretReader>) -> SecretManagerClient,
 ) -> Result<ManagerPorts, SecretManagerInitError>
 where
-    Manager: SyncSecretReader + StoredKeyWriter + 'static,
+    Manager: ManagerSecretReader + StoredKeyWriter + 'static,
     Failure: Display,
 {
     let manager = created.map_err(|error| SecretManagerInitError {
@@ -137,7 +118,7 @@ impl Control {
         Self {
             manager: Arc::clone(&shared.secrets.manager),
             settings: state.config.sections.key_management_settings.clone(),
-            exchange: Arc::new(ManagerExchange::default()),
+            exchange: Arc::new(ReqwestExchange::default()),
             tls,
         }
     }

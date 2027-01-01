@@ -13,7 +13,6 @@ use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use serde::Deserialize;
 
 use super::ModerationState;
-use super::render::refusal;
 use crate::api::request_intake::IntakeCaller;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::CallFailure;
@@ -45,7 +44,7 @@ impl Call<'_> {
         let mut request = ModerationRequest::parse(body).map_err(|error| {
             Failure::Call(route_error(
                 &ModerationError::Request(error),
-                &state.calls.executor.redactor,
+                &state.server.redactor,
             ))
         })?;
         self.attach(state, caller, &request)?;
@@ -56,7 +55,17 @@ impl Call<'_> {
             None,
             InferenceModelKind::Moderation,
         )
-        .ok_or_else(|| Failure::Call(refusal(None)))?;
+        .ok_or_else(|| {
+            Failure::Call(ModerationFailure {
+                status: 400,
+                error_type: Some(String::from("invalid_request_error")),
+                param: Some(String::from("model")),
+                code: Some(String::from("moderation_model_required")),
+                message: String::from(
+                    "the request names no moderation model and general_settings.moderation_model is not set",
+                ),
+            })
+        })?;
         self.data
             .insert(String::from("model"), JsonValue::String(model));
         state

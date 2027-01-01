@@ -9,7 +9,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use http::HeaderMap;
@@ -56,8 +56,8 @@ impl Runtime {
         let environment = process_environment();
         let config = runtime_config(&environment)?;
         let setup = Setup::from_config(&config, environment)?;
-        let catalog = BundledCatalog::default().get();
-        let counter = runtime_counter(&config, &Arc::new(setup.client.clone()), &catalog)
+        let model_cost = Arc::new(CatalogStore::bundled());
+        let counter = runtime_counter(&config, &Arc::new(setup.client.clone()), &model_cost)
             .map_err(|source| A2aCallError::Tokenizer { source })?;
         Ok(Self { setup, counter })
     }

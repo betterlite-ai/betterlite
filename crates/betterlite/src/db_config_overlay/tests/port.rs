@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     Router,
@@ -22,6 +22,7 @@ use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverla
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use rstest::rstest;
+use secrecy::SecretString;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
@@ -271,7 +272,6 @@ async fn port_database_unavailable_not_for_create_null() {
     assert_eq!(error, ConfigOverlayPortError::Reload);
 }
 
-// The token an earlier reload fetched is in the lookup the next reload copies, so its resolution needs no endpoint.
 #[tokio::test]
 async fn port_reuses_the_oidc_token_an_earlier_reload_fetched() {
     let directory = TempDir::new().unwrap();
@@ -291,6 +291,54 @@ async fn port_reuses_the_oidc_token_an_earlier_reload_fetched() {
     assert_eq!(first.values["general_settings"], master_key);
     assert_eq!(second.values["general_settings"], master_key);
     assert_eq!(oidc.calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn reload_keeps_tokens_evicted_during_a_fetch_out_of_the_cache() {
+    let directory = TempDir::new().unwrap();
+    let path = write_config(directory.path(), OIDC_CONFIG);
+    let (oidc, started, release) = blocking_oidc();
+    let served = port_with_oidc(&path, None, RecordingInstaller::default(), Some(oidc));
+    let key = "oidc/google/old";
+    let cache = Arc::clone(&served.state.lock().await.secrets.lookup.oidc_cache);
+    cache
+        .lock()
+        .unwrap()
+        .insert(key.to_owned(), (SecretString::from("old"), Instant::now()));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { served.overlay.reload_config().await });
+    timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cache.try_lock().unwrap().remove(key).is_some());
+    release.send(()).unwrap();
+    tasks.join_next().await.unwrap().unwrap().unwrap();
+    let tokens = cache.lock().unwrap();
+    assert!(!tokens.contains_key(key));
+    assert!(tokens.contains_key("oidc/google/audience"));
+}
+
+#[tokio::test]
+async fn manager_bootstrap_releases_the_overlay_before_awaiting_oidc() {
+    let directory = TempDir::new().unwrap();
+    let path = write_config(
+        directory.path(),
+        "general_settings:\n  key_management_system: os.environ/oidc/google/audience\n",
+    );
+    let (oidc, started, release) = blocking_oidc();
+    let served = port_with_oidc(&path, None, RecordingInstaller::default(), Some(oidc));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { served.overlay.reload_config().await });
+    timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(served.state.try_lock().unwrap());
+    release.send(()).unwrap();
+    // The test endpoint's token isn't a recognized manager.
+    let error = tasks.join_next().await.unwrap().unwrap().unwrap_err();
+    assert_eq!(error, ConfigOverlayPortError::Reload);
 }
 
 // A serve that arrives while a reload resolves must survive that reload's older pending config.

@@ -1,3 +1,8 @@
+mod decryption;
+use self::decryption::Decrypt;
+use crate::state::request_intake::tenant::LiveTenantDestinations;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use std::sync::Arc;
 
 use betterlite_auth::auth_admission::ports::{ManagedAdmission, TenantDestinations};
@@ -15,7 +20,7 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
-    pub fn new(config: &Config, shared: &Shared) -> Self {
+    pub fn new(config: &Config, shared: &Shared, telemetry: Option<Arc<LoggerRuntime>>) -> Self {
         let services = AgentServices::new(config, shared);
         Self {
             managed: Some(Arc::new(AgentAdmission {
@@ -24,7 +29,10 @@ impl Slot {
                 read_through: SharedLookup(Arc::clone(&services.agents.read_through)),
                 store: services.store,
             })),
-            destinations: None,
+            destinations: telemetry.map(|otel| -> Arc<dyn TenantDestinations> {
+                let decrypt = Decrypt(stored_cipher(config.general_settings.cipher.clone()));
+                Arc::new(LiveTenantDestinations::new(config, shared, otel, decrypt))
+            }),
         }
     }
 }

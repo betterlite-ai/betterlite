@@ -1,4 +1,4 @@
-mod failure;
+pub(super) mod failure;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,6 +23,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use chrono::{DateTime, FixedOffset};
+use serde::Deserialize;
 
 use self::failure::ServiceFailure;
 use super::services::TuningServices;
@@ -171,8 +172,9 @@ impl TuningExecutor {
                     .await
             }
             TuningCall::List => {
-                let after = text_of(args, "after");
-                let call = list_call(&data, after.as_deref(), integer(args.get("limit")))
+                let after = keyword(&data, "after")?;
+                let limit = keyword(&data, "limit")?;
+                let call = list_call(&data, after, limit)
                     .map_err(|error| ServiceFailure::from(caught(&error)))?;
                 self.read(&FineTuningReadInput::AList(Box::new(call))).await
             }
@@ -198,13 +200,18 @@ impl TuningExecutor {
     }
 }
 
-// list's keyword limit, which the port puts in the arguments only when the caller sent one
-fn integer(value: Option<&Json>) -> Option<i64> {
-    match value {
-        Some(Json::Number(number)) => number.as_i64(),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
+// These keywords sit beside the route's data. An invalid value must not silently turn into an unpaged request.
+fn keyword<'data, Value>(
+    data: &'data JsonMap,
+    name: &'static str,
+) -> Result<Option<Value>, ServiceFailure>
+where
+    Value: Deserialize<'data>,
+{
+    let Some(value) = data.get(name) else {
+        return Ok(None);
+    };
+    Option::<Value>::deserialize(value).map_err(|source| ServiceFailure::Keyword { name, source })
 }
 
 // the job or page the SDK answered, with the picked deployment's model_id and api_base as its _hidden_params

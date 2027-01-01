@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -50,9 +51,17 @@ mod tests;
 
 const DATABASE_MESSAGE: &str = "Database not connected. Connect a database to your proxy";
 
+pub const REVIEW_PATHS: [&str; 5] = [
+    REGISTER_PATH,
+    SUBMISSIONS_PATH,
+    PIN_PATH,
+    APPROVE_PATH,
+    REJECT_PATH,
+];
+
 // B4711's reads and writes, plus the create the register route needs; B8625 implements each over the stored call
 #[async_trait]
-pub(crate) trait DbReads: Send + Sync {
+pub trait DbReads: Send + Sync {
     async fn get_mcp_server(
         &self,
         server_id: &str,
@@ -89,13 +98,13 @@ pub(crate) trait DbReads: Send + Sync {
 
 // B4731's get_mcp_server_by_id with no client ip, so the pin lookup never hides an IP-blocked server
 #[async_trait]
-pub(crate) trait RegistryView: Send + Sync {
+pub trait RegistryView: Send + Sync {
     async fn server_by_id(&self, server_id: &str) -> Option<MCPServer>;
 }
 
 // B6765's update_server and reload_servers_from_database, in that order
 #[async_trait]
-pub(crate) trait RegistryReload: Send + Sync {
+pub trait RegistryReload: Send + Sync {
     async fn update(&self, record: &McpServerTable) -> Result<(), MutationError>;
 
     async fn reload(&self) -> Result<(), MutationError>;
@@ -103,7 +112,7 @@ pub(crate) trait RegistryReload: Send + Sync {
 
 // B6591's invalidate_byom_submitted_servers_cache: a null submitter does nothing
 #[async_trait]
-pub(crate) trait SubmitterCache: Send + Sync {
+pub trait SubmitterCache: Send + Sync {
     async fn invalidate_submitted(&self, user_id: Option<&str>);
 }
 
@@ -115,18 +124,18 @@ pub enum CatalogFetchError {
         status: StatusCode,
         message: String,
         #[source]
-        source: ToolListError,
+        source: ToolListError<Arc<dyn StdError + Send + Sync>>,
     },
     #[error("the upstream tool catalog could not be fetched")]
     Failed {
         #[source]
-        source: ToolListError,
+        source: ToolListError<Arc<dyn StdError + Send + Sync>>,
     },
 }
 
 // B4727's fetch_pinnable_tool_catalog over the registry record, the caller's request and its key
 #[async_trait]
-pub(crate) trait CatalogFetcher: Send + Sync {
+pub trait CatalogFetcher: Send + Sync {
     async fn fetch_pinnable(
         &self,
         server: &MCPServer,
@@ -137,7 +146,7 @@ pub(crate) trait CatalogFetcher: Send + Sync {
 
 // B8625's legacy management hooks plus the caller's live span; B3858's hooks are infallible
 #[async_trait]
-pub(crate) trait ManagementTracing: Send + Sync {
+pub trait ManagementTracing: Send + Sync {
     fn parent_span(&self, auth: &UserAPIKeyAuth) -> Option<LiveSpan>;
 
     async fn emit_success(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>);
@@ -148,20 +157,20 @@ pub(crate) trait ManagementTracing: Send + Sync {
 // The ports and values the six routes read; B8625 builds this once with a struct literal
 #[derive(Clone)]
 pub struct SubmissionReview {
-    pub(crate) database: Option<Arc<PostgresStore>>,
-    pub(crate) store: Arc<dyn DbReads>,
-    pub(crate) registry: SharedRegistry,
-    pub(crate) view: Arc<dyn RegistryView>,
-    pub(crate) mutator: Arc<dyn RegistryReload>,
-    pub(crate) submitter_cache: Arc<dyn SubmitterCache>,
-    pub(crate) catalog: Arc<dyn CatalogFetcher>,
-    pub(crate) tracing: Arc<dyn ManagementTracing>,
-    pub(crate) otel_v2_enabled: bool,
-    pub(crate) body_settings: RequestBodySettings,
-    pub(crate) limits: ApiLimits,
-    pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) rules: PayloadRules,
-    pub(crate) required_fields: Vec<String>,
+    pub database: Option<Arc<PostgresStore>>,
+    pub store: Arc<dyn DbReads>,
+    pub registry: SharedRegistry,
+    pub view: Arc<dyn RegistryView>,
+    pub mutator: Arc<dyn RegistryReload>,
+    pub submitter_cache: Arc<dyn SubmitterCache>,
+    pub catalog: Arc<dyn CatalogFetcher>,
+    pub tracing: Arc<dyn ManagementTracing>,
+    pub otel_v2_enabled: bool,
+    pub body_settings: RequestBodySettings,
+    pub limits: ApiLimits,
+    pub clock: Arc<dyn Clock>,
+    pub rules: PayloadRules,
+    pub required_fields: Vec<String>,
 }
 
 // LiteLLM mounts this router at /v1/mcp only, and "submissions" and "register" are literal segments

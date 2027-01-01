@@ -8,6 +8,7 @@ use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_foundry::credentials::error::CredentialsError;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -35,17 +36,24 @@ const MISSING_BASE: &str = "api_base is required for A2A provider. Either provid
 struct Offline;
 
 impl OidcHttp for Offline {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: String::from("the dispatch fixture holds no OIDC transport"),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: String::from("the dispatch fixture holds no OIDC transport"),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for Offline {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Err(AzureOidcError::Provider {
-            message: String::from("the dispatch fixture holds no Azure token source"),
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move {
+            Err(AzureOidcError::Provider {
+                message: String::from("the dispatch fixture holds no Azure token source"),
+            })
         })
     }
 }
@@ -255,8 +263,8 @@ fn exposed(call: &CompletionCall) -> Option<String> {
         .map(|stored| stored.expose_secret().to_owned())
 }
 
-#[test]
-fn a2a_takes_the_registered_agent_base_key_and_headers() {
+#[tokio::test]
+async fn a2a_takes_the_registered_agent_base_key_and_headers() {
     let mut harness = Harness::new("a2a", "my-agent");
     harness.provider_config = Some(ChatConfigTag::A2a);
     harness.stream = Some(true);
@@ -270,7 +278,9 @@ fn a2a_takes_the_registered_agent_base_key_and_headers() {
         ),
     )])));
     let recorder = Recorder::answer("hi");
-    let reply = complete_a2a(&harness.context(), &recorder).expect("the call resolves");
+    let reply = complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     assert_eq!(reply, "hi");
     let sent = recorder.calls();
     assert_eq!(sent.len(), 1);
@@ -289,8 +299,8 @@ fn a2a_takes_the_registered_agent_base_key_and_headers() {
     assert_eq!(call.messages, vec![message("hi")]);
 }
 
-#[test]
-fn a2a_keeps_the_callers_optional_params_unmutated() {
+#[tokio::test]
+async fn a2a_keeps_the_callers_optional_params_unmutated() {
     let mut harness = Harness::new("a2a", "my-agent");
     harness.registry = Some(Box::new(Registry::new(vec![(
         "my-agent",
@@ -298,7 +308,9 @@ fn a2a_keeps_the_callers_optional_params_unmutated() {
     )])));
     harness.api_base = Some(String::from("http://explicit"));
     let recorder = Recorder::answer("hi");
-    complete_a2a(&harness.context(), &recorder).expect("the call resolves");
+    complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     assert!(harness.optional_params.is_empty());
     assert_eq!(
         recorder.calls()[0].optional_params,
@@ -314,7 +326,8 @@ fn a2a_keeps_the_callers_optional_params_unmutated() {
 )]
 #[case::global_when_absent(None, Some("http://global.test"), "http://global.test")]
 #[case::global_when_argument_is_empty(Some(""), Some("http://global.test"), "http://global.test")]
-fn a2a_resolves_the_base_from_the_argument_then_the_globals(
+#[tokio::test]
+async fn a2a_resolves_the_base_from_the_argument_then_the_globals(
     #[case] resolved: Option<&str>,
     #[case] global: Option<&str>,
     #[case] expected: &str,
@@ -323,51 +336,61 @@ fn a2a_resolves_the_base_from_the_argument_then_the_globals(
     harness.api_base = resolved.map(str::to_owned);
     harness.globals_base = global.map(str::to_owned);
     let recorder = Recorder::answer("hi");
-    complete_a2a(&harness.context(), &recorder).expect("the call resolves");
+    complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     assert_eq!(recorder.calls()[0].api_base, expected);
 }
 
-#[test]
-fn a2a_ignores_an_empty_argument_base_and_reads_the_environment() {
+#[tokio::test]
+async fn a2a_ignores_an_empty_argument_base_and_reads_the_environment() {
     let mut harness = Harness::new("a2a", "my-agent");
     harness.api_base = Some(String::new());
     harness
         .environment
         .insert(String::from(API_BASE_ENV), String::from("http://env.test"));
     let recorder = Recorder::answer("hi");
-    complete_a2a(&harness.context(), &recorder).expect("the call resolves");
+    complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     assert_eq!(recorder.calls()[0].api_base, "http://env.test");
 }
 
-#[test]
-fn a2a_without_any_base_raises_the_litellm_text() {
+#[tokio::test]
+async fn a2a_without_any_base_raises_the_litellm_text() {
     let harness = Harness::new("a2a", "my-agent");
     let recorder = Recorder::answer("hi");
-    let error = complete_a2a(&harness.context(), &recorder).expect_err("the base is missing");
+    let error = complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect_err("the base is missing");
     assert_eq!(error.to_string(), MISSING_BASE);
     assert!(recorder.calls().is_empty());
 }
 
-#[test]
-fn a2a_treats_an_empty_global_base_as_unset() {
+#[tokio::test]
+async fn a2a_treats_an_empty_global_base_as_unset() {
     let mut harness = Harness::new("a2a", "my-agent");
     harness.globals_base = Some(String::new());
     harness
         .environment
         .insert(String::from(API_BASE_ENV), String::from("http://env.test"));
     let recorder = Recorder::answer("hi");
-    complete_a2a(&harness.context(), &recorder).expect("the call resolves");
+    complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     assert_eq!(recorder.calls()[0].api_base, "http://env.test");
 }
 
-#[test]
-fn a2a_treats_an_empty_environment_base_as_unset() {
+#[tokio::test]
+async fn a2a_treats_an_empty_environment_base_as_unset() {
     let mut harness = Harness::new("a2a", "my-agent");
     harness
         .environment
         .insert(String::from(API_BASE_ENV), String::new());
     let recorder = Recorder::answer("hi");
-    let error = complete_a2a(&harness.context(), &recorder).expect_err("the base is missing");
+    let error = complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect_err("the base is missing");
     assert!(matches!(error, DispatchError::MissingA2aApiBase));
 }
 
@@ -375,7 +398,8 @@ fn a2a_treats_an_empty_environment_base_as_unset() {
 #[case::absent(None, "x-global")]
 #[case::empty(Some(vec![]), "x-global")]
 #[case::given(Some(vec![("x-given", "1")]), "x-given")]
-fn a2a_headers_take_the_global_only_when_absent_or_empty(
+#[tokio::test]
+async fn a2a_headers_take_the_global_only_when_absent_or_empty(
     #[case] given: Option<Vec<(&str, &str)>>,
     #[case] expected_name: &str,
 ) {
@@ -384,19 +408,23 @@ fn a2a_headers_take_the_global_only_when_absent_or_empty(
     harness.headers = given.map(|pairs| headers(&pairs));
     harness.globals_headers = Some(headers(&[("x-global", "1")]));
     let recorder = Recorder::answer("hi");
-    complete_a2a(&harness.context(), &recorder).expect("the call resolves");
+    complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     assert_eq!(
         recorder.calls()[0].headers,
         Some(headers(&[(expected_name, "1")]))
     );
 }
 
-#[test]
-fn a2a_passes_a_handler_error_through_unchanged() {
+#[tokio::test]
+async fn a2a_passes_a_handler_error_through_unchanged() {
     let mut harness = Harness::new("a2a", "my-agent");
     harness.api_base = Some(String::from("http://explicit.test"));
     let recorder = Recorder::failing(502);
-    let error = complete_a2a(&harness.context(), &recorder).expect_err("the handler fails");
+    let error = complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect_err("the handler fails");
     let DispatchError::Handler(HandlerError::Upstream { status_code }) = error else {
         panic!("the handler error is hidden: {error}");
     };
@@ -404,15 +432,17 @@ fn a2a_passes_a_handler_error_through_unchanged() {
     assert_eq!(recorder.calls().len(), 1);
 }
 
-#[test]
-fn a2a_surfaces_a_registry_failure() {
+#[tokio::test]
+async fn a2a_surfaces_a_registry_failure() {
     let mut harness = Harness::new("a2a", "my-agent");
     harness.registry = Some(Box::new(Registry::new(vec![(
         "my-agent",
         agent("{}", r#"{"headers":{"X-Trace":7}}"#),
     )])));
     let recorder = Recorder::answer("hi");
-    let error = complete_a2a(&harness.context(), &recorder).expect_err("the header is not text");
+    let error = complete_a2a(&harness.context(), &recorder)
+        .await
+        .expect_err("the header is not text");
     assert!(matches!(
         error,
         DispatchError::A2a(A2aFailure::HeaderType { .. })
@@ -420,15 +450,17 @@ fn a2a_surfaces_a_registry_failure() {
     assert!(recorder.calls().is_empty());
 }
 
-#[test]
-fn langgraph_passes_the_provider_info_pair() {
+#[tokio::test]
+async fn langgraph_passes_the_provider_info_pair() {
     let mut harness = Harness::new("langgraph", "agent");
     harness.api_base = Some(String::from("http://lg.test"));
     harness.api_key = Some(key("lg-key"));
     harness.headers = Some(headers(&[("x-lg", "1")]));
     harness.provider_config = Some(ChatConfigTag::LangGraph);
     let recorder = Recorder::answer("hi");
-    complete_langgraph(&harness.context(), &recorder).expect("the call resolves");
+    complete_langgraph(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     let sent = recorder.calls();
     let call = &sent[0];
     assert_eq!(call.model, "agent");
@@ -440,8 +472,8 @@ fn langgraph_passes_the_provider_info_pair() {
     assert_eq!(call.optional_params, Object::new());
 }
 
-#[test]
-fn langgraph_reads_the_environment_pair() {
+#[tokio::test]
+async fn langgraph_reads_the_environment_pair() {
     let mut harness = Harness::new("langgraph", "agent");
     harness.environment.extend([
         (
@@ -454,24 +486,28 @@ fn langgraph_reads_the_environment_pair() {
         ),
     ]);
     let recorder = Recorder::answer("hi");
-    complete_langgraph(&harness.context(), &recorder).expect("the call resolves");
+    complete_langgraph(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     let call = &recorder.calls()[0];
     assert_eq!(call.api_base, "http://env-lg.test");
     assert_eq!(exposed(call), Some(String::from("env-lg-key")));
 }
 
-#[test]
-fn langgraph_defaults_the_base_to_the_local_runtime() {
+#[tokio::test]
+async fn langgraph_defaults_the_base_to_the_local_runtime() {
     let harness = Harness::new("langgraph", "agent");
     let recorder = Recorder::answer("hi");
-    complete_langgraph(&harness.context(), &recorder).expect("the call resolves");
+    complete_langgraph(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     let call = &recorder.calls()[0];
     assert_eq!(call.api_base, "http://localhost:2024");
     assert!(call.api_key.is_none());
 }
 
-#[test]
-fn langgraph_prefers_a_global_base_and_key_before_the_environment() {
+#[tokio::test]
+async fn langgraph_prefers_a_global_base_and_key_before_the_environment() {
     let mut harness = Harness::new("langgraph", "agent");
     harness.globals_base = Some(String::from("http://global-lg.test"));
     harness.globals_key = Some(key("global-lg-key"));
@@ -486,57 +522,67 @@ fn langgraph_prefers_a_global_base_and_key_before_the_environment() {
         ),
     ]);
     let recorder = Recorder::answer("hi");
-    complete_langgraph(&harness.context(), &recorder).expect("the call resolves");
+    complete_langgraph(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     let call = &recorder.calls()[0];
     assert_eq!(call.api_base, "http://global-lg.test");
     assert_eq!(exposed(call), Some(String::from("global-lg-key")));
 }
 
-#[test]
-fn langgraph_takes_the_globals_for_an_empty_base_and_key() {
+#[tokio::test]
+async fn langgraph_takes_the_globals_for_an_empty_base_and_key() {
     let mut harness = Harness::new("langgraph", "agent");
     harness.api_base = Some(String::new());
     harness.api_key = Some(key(""));
     harness.globals_base = Some(String::from("http://global-lg.test"));
     harness.globals_key = Some(key("global-lg-key"));
     let recorder = Recorder::answer("hi");
-    complete_langgraph(&harness.context(), &recorder).expect("the call resolves");
+    complete_langgraph(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     let call = &recorder.calls()[0];
     assert_eq!(call.api_base, "http://global-lg.test");
     assert_eq!(exposed(call), Some(String::from("global-lg-key")));
 }
 
-#[test]
-fn langgraph_takes_the_global_headers_when_none_are_given() {
+#[tokio::test]
+async fn langgraph_takes_the_global_headers_when_none_are_given() {
     let mut harness = Harness::new("langgraph", "agent");
     harness.globals_headers = Some(headers(&[("x-global", "1")]));
     let recorder = Recorder::answer("hi");
-    complete_langgraph(&harness.context(), &recorder).expect("the call resolves");
+    complete_langgraph(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     assert_eq!(
         recorder.calls()[0].headers,
         Some(headers(&[("x-global", "1")]))
     );
 }
 
-#[test]
-fn langgraph_passes_a_handler_error_through_unchanged() {
+#[tokio::test]
+async fn langgraph_passes_a_handler_error_through_unchanged() {
     let harness = Harness::new("langgraph", "agent");
     let recorder = Recorder::failing(503);
-    let error = complete_langgraph(&harness.context(), &recorder).expect_err("the handler fails");
+    let error = complete_langgraph(&harness.context(), &recorder)
+        .await
+        .expect_err("the handler fails");
     let DispatchError::Handler(HandlerError::Upstream { status_code }) = error else {
         panic!("the handler error is hidden: {error}");
     };
     assert_eq!(status_code, 503);
 }
 
-#[test]
-fn langflow_passes_the_provider_info_pair() {
+#[tokio::test]
+async fn langflow_passes_the_provider_info_pair() {
     let mut harness = Harness::new("langflow", "flow-1");
     harness.api_base = Some(String::from("http://lf.test"));
     harness.api_key = Some(key("lf-key"));
     harness.provider_config = Some(ChatConfigTag::LangFlow);
     let recorder = Recorder::answer("hello");
-    complete_langflow(&harness.context(), &recorder).expect("the call resolves");
+    complete_langflow(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     let sent = recorder.calls();
     let call = &sent[0];
     assert_eq!(call.model, "flow-1");
@@ -546,34 +592,38 @@ fn langflow_passes_the_provider_info_pair() {
     assert!(call.provider_config.is_none());
 }
 
-#[test]
-fn langflow_takes_the_globals_for_an_empty_base_and_key() {
+#[tokio::test]
+async fn langflow_takes_the_globals_for_an_empty_base_and_key() {
     let mut harness = Harness::new("langflow", "flow-1");
     harness.api_base = Some(String::new());
     harness.api_key = Some(key(""));
     harness.globals_base = Some(String::from("http://global-lf.test"));
     harness.globals_key = Some(key("global-lf-key"));
     let recorder = Recorder::answer("hello");
-    complete_langflow(&harness.context(), &recorder).expect("the call resolves");
+    complete_langflow(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     let call = &recorder.calls()[0];
     assert_eq!(call.api_base, "http://global-lf.test");
     assert_eq!(exposed(call), Some(String::from("global-lf-key")));
 }
 
-#[test]
-fn langflow_takes_the_global_headers_when_none_are_given() {
+#[tokio::test]
+async fn langflow_takes_the_global_headers_when_none_are_given() {
     let mut harness = Harness::new("langflow", "flow-1");
     harness.globals_headers = Some(headers(&[("x-global", "1")]));
     let recorder = Recorder::answer("hello");
-    complete_langflow(&harness.context(), &recorder).expect("the call resolves");
+    complete_langflow(&harness.context(), &recorder)
+        .await
+        .expect("the call resolves");
     assert_eq!(
         recorder.calls()[0].headers,
         Some(headers(&[("x-global", "1")]))
     );
 }
 
-#[test]
-fn langflow_reads_the_environment_pair_and_defaults_the_base() {
+#[tokio::test]
+async fn langflow_reads_the_environment_pair_and_defaults_the_base() {
     let mut from_environment = Harness::new("langflow", "flow-1");
     from_environment.environment.extend([
         (
@@ -583,22 +633,28 @@ fn langflow_reads_the_environment_pair_and_defaults_the_base() {
         (String::from("LANGFLOW_API_KEY"), String::from("env-lf-key")),
     ]);
     let recorder = Recorder::answer("hello");
-    complete_langflow(&from_environment.context(), &recorder).expect("the call resolves");
+    complete_langflow(&from_environment.context(), &recorder)
+        .await
+        .expect("the call resolves");
     let call = &recorder.calls()[0];
     assert_eq!(call.api_base, "http://env-lf.test");
     assert_eq!(exposed(call), Some(String::from("env-lf-key")));
 
     let bare = Harness::new("langflow", "flow-1");
     let other = Recorder::answer("hello");
-    complete_langflow(&bare.context(), &other).expect("the call resolves");
+    complete_langflow(&bare.context(), &other)
+        .await
+        .expect("the call resolves");
     assert_eq!(other.calls()[0].api_base, "http://localhost:7860");
 }
 
-#[test]
-fn langflow_passes_a_handler_error_through_unchanged() {
+#[tokio::test]
+async fn langflow_passes_a_handler_error_through_unchanged() {
     let harness = Harness::new("langflow", "flow-1");
     let recorder = Recorder::failing(500);
-    let error = complete_langflow(&harness.context(), &recorder).expect_err("the handler fails");
+    let error = complete_langflow(&harness.context(), &recorder)
+        .await
+        .expect_err("the handler fails");
     let DispatchError::Handler(HandlerError::Upstream { status_code }) = error else {
         panic!("the handler error is hidden: {error}");
     };
@@ -632,13 +688,13 @@ fn handler_error_reports_the_provider_status() {
     assert_eq!(HandlerError::EmptyReply.status_code(), None);
 }
 
-#[test]
-fn dispatch_reaches_the_a2a_arm() {
+#[tokio::test]
+async fn dispatch_reaches_the_a2a_arm() {
     let mut harness = Harness::new("a2a", "my-agent");
     harness.api_base = Some(String::from("http://explicit.test"));
     harness.provider_config = Some(ChatConfigTag::A2a);
     let recorder = Recorder::answer("hi");
-    let found = dispatch(ChatConfigTag::A2a, &harness.context(), &recorder);
+    let found = dispatch(ChatConfigTag::A2a, &harness.context(), &recorder).await;
     let reply = found
         .expect("the tag has an arm")
         .expect("the arm resolves");
@@ -650,11 +706,11 @@ fn dispatch_reaches_the_a2a_arm() {
     );
 }
 
-#[test]
-fn dispatch_reaches_the_langgraph_arm() {
+#[tokio::test]
+async fn dispatch_reaches_the_langgraph_arm() {
     let harness = Harness::new("langgraph", "agent");
     let recorder = Recorder::answer("hi");
-    let found = dispatch(ChatConfigTag::LangGraph, &harness.context(), &recorder);
+    let found = dispatch(ChatConfigTag::LangGraph, &harness.context(), &recorder).await;
     let reply = found
         .expect("the tag has an arm")
         .expect("the arm resolves");
@@ -663,11 +719,11 @@ fn dispatch_reaches_the_langgraph_arm() {
     assert!(recorder.calls()[0].provider_config.is_none());
 }
 
-#[test]
-fn dispatch_reaches_the_langflow_arm() {
+#[tokio::test]
+async fn dispatch_reaches_the_langflow_arm() {
     let harness = Harness::new("langflow", "flow-1");
     let recorder = Recorder::answer("hi");
-    let found = dispatch(ChatConfigTag::LangFlow, &harness.context(), &recorder);
+    let found = dispatch(ChatConfigTag::LangFlow, &harness.context(), &recorder).await;
     let reply = found
         .expect("the tag has an arm")
         .expect("the arm resolves");
@@ -679,9 +735,10 @@ fn dispatch_reaches_the_langflow_arm() {
 #[rstest]
 #[case::ragflow(ChatConfigTag::RagFlow)]
 #[case::anthropic(ChatConfigTag::Anthropic)]
-fn dispatch_leaves_every_other_provider_alone(#[case] tag: ChatConfigTag) {
+#[tokio::test]
+async fn dispatch_leaves_every_other_provider_alone(#[case] tag: ChatConfigTag) {
     let harness = Harness::new("other", "model");
     let recorder = Recorder::answer("hi");
-    assert!(dispatch(tag, &harness.context(), &recorder).is_none());
+    assert!(dispatch(tag, &harness.context(), &recorder).await.is_none());
     assert!(recorder.calls().is_empty());
 }

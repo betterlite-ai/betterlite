@@ -134,6 +134,7 @@ scope:
   paths:
     - tools/oracle/cases/ui/prompts/**
     - tools/oracle/cases/ui/agents/**
+    - tools/oracle/cases/ui/management-selectors/agents-raw-list.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4420-L4545
@@ -232,6 +233,8 @@ oracle_cases:
   - tools/oracle/cases/agents/identity-admin/providers-jwt-on-issuers.yaml
   - tools/oracle/cases/management/agent-admin-actions/kill-switch-success.yaml
   - tools/oracle/cases/ui/management-selectors/agents-raw-list.yaml
+  - tools/oracle/cases/ui/prompts/custom-key-header-editor.yaml
+  - tools/oracle/cases/ui/agents/custom-key-header-form.yaml
   - tools/oracle/cases/ui/management-selectors/models-ui-flags-and-team-scope.yaml
   - tools/oracle/cases/ui/management-selectors/mcp-servers-and-group-labels.yaml
   - tools/oracle/cases/ui/management-selectors/mcp-toolsets-and-tools.yaml

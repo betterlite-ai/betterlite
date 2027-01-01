@@ -103,17 +103,18 @@ async fn conjur_http_transport_rejects_an_oversize_reply() {
     ));
 }
 
-#[test]
-fn conjur_http_transport_reads_blocking() {
-    let (exchange, recorder) = scripted(vec![Ok(reply(200, b"blocking-body"))]);
+#[tokio::test]
+async fn conjur_http_transport_reads_the_reply() {
+    let (exchange, recorder) = scripted(vec![Ok(reply(200, b"read-body"))]);
     let transport = ConjurHttpTransport { exchange };
     let response = transport
-        .send_blocking(request(
+        .send(request(
             "http://127.0.0.1:8080/secrets/default/variable/db".to_owned(),
             None,
         ))
+        .await
         .expect("a successful reply");
     assert_eq!(response.status, 200);
-    assert_eq!(response.body.expose_secret(), "blocking-body");
+    assert_eq!(response.body.expose_secret(), "read-body");
     assert_eq!(recorder.requests().len(), 1);
 }

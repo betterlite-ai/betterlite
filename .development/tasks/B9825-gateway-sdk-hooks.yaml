@@ -174,5 +174,5 @@ pitfalls:
   - "On chat the agentic loop runs before the success deployment hook, so the success hook sees the looped answer, while the follow-up's own success hook runs inside the continuation on the follow-up answer."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0

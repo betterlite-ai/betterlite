@@ -3,6 +3,8 @@ use super::lifecycle::{
     DEFAULT_CALLBACK_NAME, LegacyLifecycle, LifecycleCall, LifecycleEvent, litellm_params,
 };
 use crate::exporter_options::failure_counter::{CallbackFailureCounter, handle_callback_failure};
+use crate::otel::legacy_attributes::dispatch::redact_messages;
+use crate::otel::legacy_policy::capture::CaptureMode;
 use crate::otel::legacy_policy::semconv_attrs::{
     gen_ai_operation_name, semconv_latest_experimental,
 };
@@ -107,6 +109,7 @@ pub(super) fn start_primary_span(
 }
 
 pub(super) struct RequestSpans {
+    pub(super) capture_mode: CaptureMode,
     pub(super) primary: Option<LiveSpan>,
     pub(super) parent: Option<LiveSpan>,
     pub(super) fallback: Option<Context>,
@@ -122,7 +125,12 @@ pub(super) fn request_spans(
         .span
         .as_ref()
         .and_then(|span| lifecycle.live.get(span.span_id()));
-    let capture = lifecycle.capture_policy.resolve(call.flags);
+    // A vendor override may allow its own attributes, but cannot turn global OTel capture back on.
+    let capture = if redact_messages(call.kwargs, call.flags.turn_off_message_logging) {
+        CaptureMode::NoContent
+    } else {
+        lifecycle.capture_policy.resolve(call.flags)
+    };
     let parent_context = parent.context.clone().unwrap_or_default();
     let primary = match event {
         LifecycleEvent::Success => {
@@ -133,6 +141,7 @@ pub(super) fn request_spans(
         }
     };
     Ok(RequestSpans {
+        capture_mode: capture,
         primary,
         parent: live_parent,
         fallback: parent.context,

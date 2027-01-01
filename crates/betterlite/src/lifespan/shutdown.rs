@@ -31,7 +31,7 @@ pub async fn stop(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), Li
     let mut first = runner.sequence().await.err();
     release_scheduler(runner.started.stop.scheduler.as_deref()).await;
     if let Some(tracing) = runner.started.stop.tracing.take() {
-        match tracing.close().await {
+        match tracing.session.close().await {
             Ok(()) => {}
             Err(error) if first.is_none() => first = Some(LifespanError::Step(error)),
             Err(error) => tracing::error!(

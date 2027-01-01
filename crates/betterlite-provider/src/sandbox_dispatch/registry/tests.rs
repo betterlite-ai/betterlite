@@ -1,13 +1,11 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
-use std::process;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use betterlite_models::sandbox_dispatch::{SandboxToolConfig, SandboxToolEntry};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -15,23 +13,29 @@ use betterlite_secret_managers::secret_lookup::ports::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use tracing::Level;
-use tracing::subscriber::with_default;
+use tracing::instrument::WithSubscriber as _;
+use tracing_subscriber::fmt::writer::{MakeWriter, MutexGuardWriter};
 
 use super::{SandboxRegistryError, SandboxToolRegistry};
 
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "no network in tests".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "no network in tests".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -76,37 +80,42 @@ fn configured(
     })
 }
 
-fn register(
+async fn register(
     entries: &[SandboxToolEntry],
     environment: &BTreeMap<String, String>,
 ) -> SandboxToolRegistry {
-    let tools =
-        SandboxToolRegistry::resolve_tool_entries(entries, &secrets(), environment).unwrap();
+    let tools = SandboxToolRegistry::resolve_tool_entries(entries, &secrets(), environment)
+        .await
+        .unwrap();
     SandboxToolRegistry { tools }
 }
 
-fn warn_log<T, F>(label: &str, run: F) -> (T, String)
-where
-    F: FnOnce() -> T,
-{
-    let path = env::temp_dir().join(format!(
-        "betterlite-sandbox-registry-{}-{label}.log",
-        process::id()
-    ));
-    let log = fs::File::create(&path).unwrap();
+struct WarningLog(Arc<Mutex<Vec<u8>>>);
+
+impl<'writer> MakeWriter<'writer> for WarningLog {
+    type Writer = MutexGuardWriter<'writer, Vec<u8>>;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.0.make_writer()
+    }
+}
+
+async fn register_with_warnings(entries: &[SandboxToolEntry]) -> (SandboxToolRegistry, String) {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_max_level(Level::WARN)
-        .with_writer(Arc::new(log))
+        .with_writer(WarningLog(Arc::clone(&bytes)))
         .finish();
-    let result = with_default(subscriber, run);
-    let logged = fs::read_to_string(&path).unwrap();
-    fs::remove_file(&path).unwrap();
-    (result, logged)
+    let registry = register(entries, &BTreeMap::new())
+        .with_subscriber(subscriber)
+        .await;
+    let logged = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+    (registry, logged)
 }
 
-#[test]
-fn resolves_a_configured_tool_by_name() {
+#[tokio::test]
+async fn resolves_a_configured_tool_by_name() {
     let registry = register(
         &[configured(
             Some("tools"),
@@ -115,7 +124,8 @@ fn resolves_a_configured_tool_by_name() {
             Some("https://e2b.test"),
         )],
         &BTreeMap::new(),
-    );
+    )
+    .await;
     let tool = registry.tools.get("tools").expect("the tool registers");
     assert_eq!(tool.provider, "e2b");
     assert_eq!(
@@ -128,18 +138,19 @@ fn resolves_a_configured_tool_by_name() {
     assert_eq!(tool.api_base.as_deref(), Some("https://e2b.test"));
 }
 
-#[test]
-fn resolves_a_registered_name_and_returns_none_for_an_unknown_one() {
+#[tokio::test]
+async fn resolves_a_registered_name_and_returns_none_for_an_unknown_one() {
     let registry = register(
         &[configured(Some("tools"), Some("e2b"), None, None)],
         &BTreeMap::new(),
-    );
+    )
+    .await;
     assert!(registry.tools.contains_key("tools"));
     assert!(!registry.tools.contains_key("missing"));
 }
 
-#[test]
-fn resolves_os_environ_references_through_the_lookup() {
+#[tokio::test]
+async fn resolves_os_environ_references_through_the_lookup() {
     let registry = register(
         &[configured(
             Some("tools"),
@@ -151,7 +162,8 @@ fn resolves_os_environ_references_through_the_lookup() {
             ("E2B_API_KEY", "resolved-key"),
             ("E2B_API_BASE", "https://e2b.test"),
         ]),
-    );
+    )
+    .await;
     let tool = registry.tools.get("tools").expect("the tool registers");
     assert_eq!(
         tool.api_key
@@ -163,8 +175,8 @@ fn resolves_os_environ_references_through_the_lookup() {
     assert_eq!(tool.api_base.as_deref(), Some("https://e2b.test"));
 }
 
-#[test]
-fn a_missing_environment_variable_resolves_to_none() {
+#[tokio::test]
+async fn a_missing_environment_variable_resolves_to_none() {
     let registry = register(
         &[configured(
             Some("tools"),
@@ -173,13 +185,14 @@ fn a_missing_environment_variable_resolves_to_none() {
             None,
         )],
         &BTreeMap::new(),
-    );
+    )
+    .await;
     let tool = registry.tools.get("tools").expect("the tool registers");
     assert!(tool.api_key.is_none());
 }
 
-#[test]
-fn an_environment_value_that_reads_as_a_flag_resolves_to_none() {
+#[tokio::test]
+async fn an_environment_value_that_reads_as_a_flag_resolves_to_none() {
     let registry = register(
         &[configured(
             Some("tools"),
@@ -188,13 +201,14 @@ fn an_environment_value_that_reads_as_a_flag_resolves_to_none() {
             None,
         )],
         &environment(&[("FLAG", "true")]),
-    );
+    )
+    .await;
     let tool = registry.tools.get("tools").expect("the tool registers");
     assert!(tool.api_key.is_none());
 }
 
-#[test]
-fn an_empty_environment_value_resolves_to_empty_text() {
+#[tokio::test]
+async fn an_empty_environment_value_resolves_to_empty_text() {
     let registry = register(
         &[configured(
             Some("tools"),
@@ -203,7 +217,8 @@ fn an_empty_environment_value_resolves_to_empty_text() {
             None,
         )],
         &environment(&[("EMPTY", "")]),
-    );
+    )
+    .await;
     let tool = registry.tools.get("tools").expect("the tool registers");
     assert_eq!(
         tool.api_key
@@ -214,8 +229,8 @@ fn an_empty_environment_value_resolves_to_empty_text() {
     );
 }
 
-#[test]
-fn a_value_without_the_os_environ_prefix_stays_as_written() {
+#[tokio::test]
+async fn a_value_without_the_os_environ_prefix_stays_as_written() {
     let registry = register(
         &[configured(
             Some("tools"),
@@ -224,7 +239,8 @@ fn a_value_without_the_os_environ_prefix_stays_as_written() {
             Some("aws_secret_manager/base"),
         )],
         &BTreeMap::new(),
-    );
+    )
+    .await;
     let tool = registry.tools.get("tools").expect("the tool registers");
     assert_eq!(
         tool.api_key
@@ -236,8 +252,8 @@ fn a_value_without_the_os_environ_prefix_stays_as_written() {
     assert_eq!(tool.api_base.as_deref(), Some("aws_secret_manager/base"));
 }
 
-#[test]
-fn a_secret_lookup_failure_names_the_reference() {
+#[tokio::test]
+async fn a_secret_lookup_failure_names_the_reference() {
     let error = SandboxToolRegistry::resolve_tool_entries(
         &[configured(
             Some("tools"),
@@ -248,6 +264,7 @@ fn a_secret_lookup_failure_names_the_reference() {
         &secrets(),
         &BTreeMap::new(),
     )
+    .await
     .unwrap_err();
     assert!(matches!(
         &error,
@@ -256,18 +273,14 @@ fn a_secret_lookup_failure_names_the_reference() {
     ));
 }
 
-#[test]
-fn skips_an_entry_missing_a_name() {
-    let (registry, log) = warn_log("missing-name", || {
-        register(
-            &[
-                configured(None, Some("e2b"), Some("key"), None),
-                configured(Some(""), Some("e2b"), Some("key"), None),
-                configured(Some("kept"), Some("e2b"), Some("key"), None),
-            ],
-            &BTreeMap::new(),
-        )
-    });
+#[tokio::test]
+async fn skips_an_entry_missing_a_name() {
+    let (registry, log) = register_with_warnings(&[
+        configured(None, Some("e2b"), Some("key"), None),
+        configured(Some(""), Some("e2b"), Some("key"), None),
+        configured(Some("kept"), Some("e2b"), Some("key"), None),
+    ])
+    .await;
     assert!(registry.tools.contains_key("kept"));
     assert!(!registry.tools.contains_key(""));
     assert_eq!(
@@ -278,18 +291,14 @@ fn skips_an_entry_missing_a_name() {
     );
 }
 
-#[test]
-fn skips_an_entry_missing_a_provider() {
-    let (registry, log) = warn_log("missing-provider", || {
-        register(
-            &[
-                configured(Some("no-provider"), None, Some("key"), None),
-                configured(Some("empty-provider"), Some(""), Some("key"), None),
-                configured(Some("kept"), Some("e2b"), Some("key"), None),
-            ],
-            &BTreeMap::new(),
-        )
-    });
+#[tokio::test]
+async fn skips_an_entry_missing_a_provider() {
+    let (registry, log) = register_with_warnings(&[
+        configured(Some("no-provider"), None, Some("key"), None),
+        configured(Some("empty-provider"), Some(""), Some("key"), None),
+        configured(Some("kept"), Some("e2b"), Some("key"), None),
+    ])
+    .await;
     assert!(!registry.tools.contains_key("no-provider"));
     assert!(!registry.tools.contains_key("empty-provider"));
     assert!(registry.tools.contains_key("kept"));
@@ -301,35 +310,33 @@ fn skips_an_entry_missing_a_provider() {
     );
 }
 
-#[test]
-fn skips_an_entry_that_is_not_an_object() {
-    let (registry, log) = warn_log("not-an-object", || {
-        register(
-            &[
-                SandboxToolEntry::NotAnObject,
-                configured(Some("kept"), Some("e2b"), None, None),
-            ],
-            &BTreeMap::new(),
-        )
-    });
+#[tokio::test]
+async fn skips_an_entry_that_is_not_an_object() {
+    let (registry, log) = register_with_warnings(&[
+        SandboxToolEntry::NotAnObject,
+        configured(Some("kept"), Some("e2b"), None, None),
+    ])
+    .await;
     assert!(registry.tools.contains_key("kept"));
     assert_eq!(log.matches("skipping non-dict entry").count(), 1, "{log}");
 }
 
-#[test]
-fn replaces_the_previous_registry_on_every_install_call() {
+#[tokio::test]
+async fn replaces_the_previous_registry_on_every_install_call() {
     let mut registry = register(
         &[
             configured(Some("first"), Some("e2b"), None, None),
             configured(Some("second"), Some("e2b"), None, None),
         ],
         &BTreeMap::new(),
-    );
+    )
+    .await;
     let resolved = SandboxToolRegistry::resolve_tool_entries(
         &[configured(Some("second"), Some("opensandbox"), None, None)],
         &secrets(),
         &BTreeMap::new(),
     )
+    .await
     .unwrap();
     registry.tools = resolved;
     assert!(!registry.tools.contains_key("first"));
@@ -337,8 +344,8 @@ fn replaces_the_previous_registry_on_every_install_call() {
     assert_eq!(second.provider, "opensandbox");
 }
 
-#[test]
-fn resolved_tools_install_as_registered() {
+#[tokio::test]
+async fn resolved_tools_install_as_registered() {
     let env_key = Some("os.environ/E2B_API_KEY");
     let env_base = Some("os.environ/E2B_API_BASE");
     let entries = [
@@ -356,8 +363,9 @@ fn resolved_tools_install_as_registered() {
         ("E2B_API_KEY", "resolved-key"),
         ("E2B_API_BASE", "https://env.test"),
     ]);
-    let resolved =
-        SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &environment).unwrap();
+    let resolved = SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &environment)
+        .await
+        .unwrap();
     let registry = SandboxToolRegistry { tools: resolved };
     let names: Vec<&str> = registry.tools.keys().map(String::as_str).collect();
     assert_eq!(names, ["env", "tools"]);
@@ -393,15 +401,16 @@ fn assert_installed(
     assert_eq!(tool.api_base.as_deref(), Some(api_base));
 }
 
-#[test]
-fn keeps_the_last_entry_for_a_duplicate_name() {
+#[tokio::test]
+async fn keeps_the_last_entry_for_a_duplicate_name() {
     let registry = register(
         &[
             configured(Some("tools"), Some("e2b"), Some("first-key"), None),
             configured(Some("tools"), Some("opensandbox"), Some("second-key"), None),
         ],
         &BTreeMap::new(),
-    );
+    )
+    .await;
     let tool = registry.tools.get("tools").expect("the tool registers");
     assert_eq!(tool.provider, "opensandbox");
     assert_eq!(

@@ -1,0 +1,32 @@
+name: pass-through-integration-stream-cost-anthropic-cache
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - path: /oracle-cost
+        target: "{{upstream}}/v1/projects/oracle/locations/us-central1/publishers/anthropic/models/claude-3-5-sonnet-20240620:streamRawPredict"
+        headers: {x-oracle-route: streaming-cost}
+  litellm_settings:
+    include_cost_in_streaming_usage: true
+env: {}
+request:
+  method: POST
+  path: /oracle-cost
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    model: claude-sonnet-4-5-20250929
+    messages: [{role: user, content: Hello}]
+    stream: true
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":1000,"output_tokens":100,"cache_read_input_tokens":1000,"cache_creation_input_tokens":400,"cache_creation":{"ephemeral_5m_input_tokens":400,"ephemeral_1h_input_tokens":0}}}'
+      - '{"type":"message_stop"}'
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [x-oracle-route]
+  ignore: []

@@ -6,10 +6,12 @@ use crate::enterprise_ml_dispatch::watsonx;
 
 use super::support::{Env, exposed, watsonx_environment};
 
-#[test]
-fn watsonx_environment_reads_every_secret() {
+#[tokio::test]
+async fn watsonx_environment_reads_every_secret() {
     let env = Env::new(watsonx_environment());
-    let filled = watsonx::environment(&env.source()).expect("the environment reads");
+    let filled = watsonx::environment(&env.source())
+        .await
+        .expect("the environment reads");
     assert_secrets(&filled);
 }
 
@@ -36,10 +38,12 @@ fn assert_secrets(filled: &WatsonxEnvironment) {
     );
 }
 
-#[test]
-fn watsonx_environment_reads_every_text_name() {
+#[tokio::test]
+async fn watsonx_environment_reads_every_text_name() {
     let env = Env::new(watsonx_environment());
-    let filled = watsonx::environment(&env.source()).expect("the environment reads");
+    let filled = watsonx::environment(&env.source())
+        .await
+        .expect("the environment reads");
     assert_text_names(&filled);
 }
 
@@ -75,13 +79,15 @@ fn assert_text_names(filled: &WatsonxEnvironment) {
     }
 }
 
-#[test]
-fn watsonx_environment_treats_an_empty_value_as_unset() {
+#[tokio::test]
+async fn watsonx_environment_treats_an_empty_value_as_unset() {
     let env = Env::new(BTreeMap::from([(
         String::from("WATSONX_APIKEY"),
         String::new(),
     )]));
-    let filled = watsonx::environment(&env.source()).expect("the environment reads");
+    let filled = watsonx::environment(&env.source())
+        .await
+        .expect("the environment reads");
     assert!(filled.watsonx_apikey.is_none());
     assert!(filled.watsonx_api_base.is_none());
 }

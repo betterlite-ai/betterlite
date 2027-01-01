@@ -165,7 +165,6 @@ async fn api_key_login_posts_the_key_and_base64_encodes_the_token() {
     assert_eq!(login.body.as_deref(), Some("key"));
     assert_eq!(login.client_certificate, None);
     assert_eq!(login.authorization, None);
-    assert!(!login.blocking);
     assert!(login.verify_tls);
     assert_eq!(seen[1].authorization.as_deref(), Some(TOKEN_HEADER));
 }
@@ -240,13 +239,6 @@ async fn a_login_transport_failure_is_reported() {
     );
     let outcome = write(&manager, "db", &SecretString::from("v")).await;
     assert!(outcome.message.contains("connection refused"));
-}
-
-#[test]
-fn blocking_login_uses_the_blocking_transport() {
-    let (manager, transport) = keyed(&[(SECRET_ROUTE, vec![Reply::Status(200, "v")])]);
-    manager.authorization_blocking().unwrap();
-    assert!(transport.recorded().iter().all(|seen| seen.blocking));
 }
 
 fn count_logins(transport: &FakeTransport) -> usize {

@@ -2,10 +2,13 @@
 
 use std::sync::{Arc, RwLock};
 
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
+use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_util::task::TaskTracker;
 
 use super::error::TraceLifecycleError;
@@ -409,6 +412,54 @@ async fn disabled_logs_nothing() {
     assert!(!log_text(&log).contains("Agent tracing enabled"));
 }
 
+#[derive(Default)]
+struct PrivacyReads(AtomicUsize);
+
+impl PrivacySource for PrivacyReads {
+    fn current(&self) -> Settings {
+        Settings {
+            turn_off_message_logging: self.0.fetch_add(1, Ordering::SeqCst) == 0,
+            redact_user_api_key_info: false,
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn global_turn_off_redacts() {
+    let (factory, storage, registry) = setup();
+    let reads = Arc::new(PrivacyReads::default());
+    let mut loggers = spend_loggers(spend_settings(10, 3));
+    loggers.privacy = Arc::<PrivacyReads>::clone(&reads);
+    let started = start(true, &factory, &loggers, &registry)
+        .await
+        .unwrap()
+        .unwrap();
+    let logger = started_loggers(&registry, CallbackPhase::Success);
+    assert_eq!(reads.0.load(Ordering::SeqCst), 0);
+    logger
+        .async_log_failure_event(event("acompletion", "failure"))
+        .await
+        .unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 1);
+    logger
+        .async_log_success_event(event("completion", "success"))
+        .await
+        .unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 2);
+    drop(logger);
+    started.session.close(&registry).await;
+    let insertions = storage.insertions();
+    assert_eq!(insertions.len(), 1);
+    let rows = &insertions[0].rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].status, "failure");
+    assert_eq!(rows[0].messages, "");
+    assert_eq!(rows[0].response, "");
+    assert_eq!(rows[1].status, "success");
+    assert!(rows[1].messages.contains("the secret prompt"));
+    assert!(rows[1].response.contains("the private answer"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn lens_scope_marks_the_row() {
     let (factory, storage, registry) = setup();
@@ -417,6 +468,7 @@ async fn lens_scope_marks_the_row() {
         settings: spend_settings(10, 3),
         tasks: TaskTracker::new(),
         lens: lens.clone(),
+        privacy: Arc::new(Settings::default()),
     };
     let started = start(true, &factory, &loggers, &registry)
         .await

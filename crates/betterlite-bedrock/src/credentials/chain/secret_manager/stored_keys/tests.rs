@@ -78,10 +78,6 @@ impl HttpExchange for RecordingExchange {
     fn send(&self, request: HttpRequest) -> ExchangeFuture<'_> {
         Box::pin(ready(self.answer(request)))
     }
-
-    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        self.answer(request)
-    }
 }
 
 fn reply(status: u16, body: &str) -> HttpResponse {

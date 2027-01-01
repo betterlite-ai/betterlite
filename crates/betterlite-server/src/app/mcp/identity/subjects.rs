@@ -1,27 +1,21 @@
 mod tests;
 use super::{BuildError, Callers, admission::Users};
 use crate::app::mcp::oauth_flows::cipher::StoredSealCipher;
-use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::central_auth_checks::build::{GatewayCache, tracker};
+use crate::state::central_auth_checks::build::GatewayCache;
 use crate::state::shared::{Shared, shared_stores};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_key_lookup::KeyLookups;
-use betterlite_auth::auth_key_lookup::database::DatabaseKeySource;
-use betterlite_auth::auth_key_lookup::reader::KeyReader;
 use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
 use betterlite_auth::identity_store::{IdentityStore, ports::Dependencies};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
-use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
-use betterlite_db::database_failures::gate::LoopBoundSemaphore;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::mcp_user_credentials::store::get_user_oauth_credential;
-use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_http::proxy::{
     ProxiedClient,
     outbound::{OutboundRequest, RequestBody},
@@ -37,7 +31,7 @@ use betterlite_server_mcp::mcp::active_subjects::{
 use betterlite_server_mcp::mcp::outbound_credentials::SystemWallClock;
 use http::{HeaderMap, Method};
 use std::fmt::Display;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 pub(super) fn stores(
@@ -45,8 +39,11 @@ pub(super) fn stores(
     config: &Config,
     shared: &Shared,
 ) -> Result<[LiveSubjectStore; 2], BuildError> {
+    let limits = &config.sections.database_failures;
+    let tasks = &shared.http.tracker;
     let reader = shared_stores(shared)
-        .map(|stores| key_reader(config, shared, stores))
+        .zip(shared.db_reconnect.as_ref())
+        .map(|(stores, reconnect)| shared.key_reader(limits, stores, reconnect, tasks))
         .transpose()?;
     let cache = &shared.auth_cache;
     let writer = Arc::new(AuthInvalidation {
@@ -82,33 +79,6 @@ pub(super) fn stores(
         clock: Arc::new(SystemWallClock),
     };
     Ok([store(), store()])
-}
-fn key_reader(
-    config: &Config,
-    shared: &Shared,
-    stores: RoutedStores,
-) -> Result<Arc<KeyReader>, BuildError> {
-    let limits = &config.sections.database_failures;
-    let tasks = &shared.http.tracker;
-    let source = DatabaseKeySource {
-        stores,
-        hook: Arc::<DbFailureAlerts>::clone(&shared.failure_alerts),
-        jitter: SystemJitter::try_new()?,
-        tasks: tasks.clone(),
-        deprecated: Arc::new(Mutex::new(DeprecatedKeyCache::default())),
-    };
-    let gate = LoopBoundSemaphore {
-        value: limits.max_concurrency,
-        slot: Mutex::new(None),
-    };
-    Ok(Arc::new(KeyReader {
-        source: Arc::new(source),
-        reconnect: None,
-        gate: Arc::new(gate),
-        tracker: Arc::new(tracker()),
-        tasks: tasks.clone(),
-        default_deadline_seconds: limits.deadline_seconds,
-    }))
 }
 impl ActiveUserEmail for Callers {
     async fn active_user_email(&self, user_id: &str) -> Option<String> {

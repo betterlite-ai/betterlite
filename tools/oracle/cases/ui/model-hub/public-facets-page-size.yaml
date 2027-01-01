@@ -1,0 +1,25 @@
+# The filter bar loads each facet once with page_size=100 and no other query.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/publicModelHub/usePublicModelHubFacets.ts#L12-L40
+name: ui-model-hub-public-facets-page-size
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: hub-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key}
+      model_info: {id: hub-chat-id, mode: chat, max_input_tokens: 64000, max_output_tokens: 4096}
+    - model_name: hub-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key}
+      model_info: {id: hub-embed-id, mode: embedding, max_input_tokens: 4096}
+  litellm_settings:
+    public_model_groups: [hub-chat, hub-embed]
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request: {method: GET, path: "/public/v1/model_hub/providers?page_size=100", headers: &public {content-type: application/json}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/public/v1/model_hub/modes?page_size=100", headers: *public, body: null}
+    compare: *same
+  - request: {method: GET, path: "/public/v1/model_hub/features?page_size=100", headers: *public, body: null}
+    compare: *same

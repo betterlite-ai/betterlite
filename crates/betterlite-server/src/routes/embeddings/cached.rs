@@ -26,7 +26,7 @@ use crate::app::inference::success_logging::FullReply;
 use crate::state::ServerState;
 
 use super::EmbeddingState;
-use super::read_through::SelectedRoute;
+use super::provider::SelectedRoute;
 
 // a complete hit answers without the provider; anything else calls it and keeps what the store and the merge need
 pub(super) enum Lookup {

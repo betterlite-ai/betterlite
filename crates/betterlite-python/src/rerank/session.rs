@@ -1,6 +1,7 @@
 use super::convert::{ConvertError, RerankSettingsWire, SessionWire};
 use super::error::SessionError;
 use crate::completion::setup::{ModuleCredentials, outbound_client};
+use crate::user_secret_manager::session_secrets;
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
@@ -11,12 +12,10 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use tokio::sync::Mutex as AsyncMutex;
 
 pub(crate) struct RerankSession {
     pub(crate) environment: BTreeMap<String, String>,
@@ -40,10 +39,7 @@ impl RerankSession {
         let catalog = BundledCatalog::default().get();
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         Ok(Self {
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(environment.clone())),
-            },
+            secrets: session_secrets(&environment),
             environment,
             catalog,
             known_model_names: BTreeSet::new(),

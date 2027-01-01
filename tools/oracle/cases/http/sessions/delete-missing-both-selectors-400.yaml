@@ -1,0 +1,13 @@
+name: session_delete_no_selectors_400
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-sessions-master
+env: {}
+request:
+  method: DELETE
+  path: /v1/mcp/sessions
+  headers: {authorization: Bearer sk-sessions-master}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

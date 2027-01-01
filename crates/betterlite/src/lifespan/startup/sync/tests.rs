@@ -8,10 +8,12 @@ use std::sync::{Arc, PoisonError};
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::disk::Clock;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -113,14 +115,38 @@ async fn handoff_sync_one_registry() {
 }
 
 #[tokio::test]
+async fn handoff_sync_public_mcp_servers_share_the_store() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let overrides = &started.config_sync.shared.runtime_overrides;
+    let servers = &started.mcp_registry.servers;
+    assert!(servers.read().await.public_mcp_servers().is_empty());
+    overrides.set("public_mcp_servers", JsonValue::from(vec!["docs"]));
+    assert_eq!(servers.read().await.public_mcp_servers(), ["docs"]);
+    let make_public = vec![String::from("github")];
+    servers.write().await.set_public_mcp_servers(make_public);
+    assert_eq!(
+        overrides.get("public_mcp_servers"),
+        Some(JsonValue::from(vec!["github"]))
+    );
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_sync_non_llm_step_loads_the_configured_values() {
     let config = config_from(NON_LLM_CONFIG);
     let environment = BTreeMap::from([("VERTEX_PROJECT".to_owned(), "my-project".to_owned())]);
     let parts = resolved(&config, environment);
     let hooks = Arc::new(PythonHooks::new(None));
-    let loaded = non_llm::load(&config, None, &parts, &hooks, &TaskTracker::new())
-        .await
-        .unwrap();
+    let loaded = non_llm::load(
+        &config,
+        None,
+        &parts,
+        &hooks,
+        (&TaskTracker::new(), &Arc::default()),
+    )
+    .await
+    .unwrap();
     assert!(loaded.agents.get_agent_by_name("alpha").is_some());
     let router = loaded
         .pass_through
@@ -243,9 +269,15 @@ async fn rows_fixture(path: String) -> RowsFixture {
     let values = sync_values(&config.general_settings, param_cache, clock).unwrap();
     let parts = resolved(&config, BTreeMap::new());
     let python_hooks = Arc::new(PythonHooks::new(None));
-    let loaded = non_llm::load(&config, None, &parts, &python_hooks, &TaskTracker::new())
-        .await
-        .unwrap();
+    let loaded = non_llm::load(
+        &config,
+        None,
+        &parts,
+        &python_hooks,
+        (&TaskTracker::new(), &Arc::default()),
+    )
+    .await
+    .unwrap();
     let logging = test_proxy_logging().unwrap().logging;
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),

@@ -1,19 +1,19 @@
 use std::array;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use chrono::DateTime;
-use futures_util::FutureExt as _;
 use futures_util::future::join_all;
 use secrecy::SecretString;
-use tokio::sync::{Notify, mpsc, oneshot};
-use tokio::time::{Instant, resume, timeout};
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::time::{Instant, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::secret_fixtures::{PromptSource, install_vault};
@@ -30,31 +30,30 @@ pub(super) const WORKER_WAIT: Duration = Duration::from_secs(6);
 pub(super) struct WaitingVault {
     name: &'static str,
     pub(super) started: Notify,
-    release: Mutex<Option<oneshot::Receiver<()>>>,
+    release: watch::Receiver<bool>,
 }
 
-impl SyncSecretReader for WaitingVault {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        assert_eq!(secret_name, self.name);
-        self.started.notify_one();
-        let mut gate = self.release.lock().unwrap();
-        if let Some(receiver) = gate.take() {
-            let _released = receiver.blocking_recv();
-        }
-        drop(gate);
-        Some(SecretString::from("true"))
+impl ManagerSecretReader for WaitingVault {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
+        Box::pin(async move {
+            assert_eq!(secret_name, self.name);
+            self.started.notify_one();
+            let mut release = self.release.clone();
+            let _released = release.wait_for(|ready| *ready).await;
+            Some(SecretString::from("true"))
+        })
     }
 }
 
 pub(super) fn waiting_vault(
     shared: &Shared,
     name: &'static str,
-) -> (Arc<WaitingVault>, oneshot::Sender<()>) {
-    let (release, receiver) = oneshot::channel();
+) -> (Arc<WaitingVault>, watch::Sender<bool>) {
+    let (release, receiver) = watch::channel(false);
     let reader = Arc::new(WaitingVault {
         name,
         started: Notify::new(),
-        release: Mutex::new(Some(receiver)),
+        release: receiver,
     });
     install_vault(shared, Arc::<WaitingVault>::clone(&reader));
     (reader, release)
@@ -121,18 +120,16 @@ where
     let first = Instant::now();
     let mut results = timeout(WORKER_WAIT, join_all(reads)).await.unwrap();
     assert!(first.elapsed() >= Duration::from_secs(5));
-    assert_eq!(tasks.len(), 4);
+    assert!(tasks.is_empty());
     let next = Instant::now();
     results.push(timeout(WORKER_WAIT, read()).await.unwrap());
     assert!(next.elapsed() >= Duration::from_secs(5));
-    assert_eq!(tasks.len(), 4);
+    assert!(tasks.is_empty());
     tasks.close();
-    assert!(tasks.wait().now_or_never().is_none());
-    resume();
     timeout(WORKER_WAIT, reader.started.notified())
         .await
         .unwrap();
-    release.send(()).unwrap();
+    release.send(true).unwrap();
     timeout(WORKER_WAIT, tasks.wait()).await.unwrap();
     tasks.reopen();
     results

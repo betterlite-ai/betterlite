@@ -25,6 +25,7 @@ use crate::anthropic_dispatch::gateway::logging::TracingSink;
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::OperationError;
 use crate::prepared::body;
+use crate::prepared::body::headers::{insert_sources, mark_sensitive, text_sources};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::regional_host_dispatch::context::CallLogging;
@@ -33,6 +34,7 @@ use crate::regional_host_dispatch::gigachat::{
     self, GigachatFilesSettings, GigachatTokenBearer, LiveCall, live_call,
 };
 use crate::regional_host_dispatch::logging as regional_logging;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 
 use self::posting::{Posted, logged};
 use super::runtime::RegionalRuntime;
@@ -112,7 +114,7 @@ async fn gigachat(
     };
     let config = gigachat::chat_config(&bearer, &*uploader);
     let built = build_completion(&config, runtime, call, &live).await?;
-    let request = build_outbound(&built, deployment.timeout)?;
+    let request = build_outbound(&built, call.text_headers.as_deref(), deployment.timeout)?;
     let response = client
         .send_following(request)
         .await
@@ -160,8 +162,9 @@ pub(super) fn header_map(headers: &HeaderMap) -> Headers {
         .collect()
 }
 
-fn build_outbound(
+pub(super) fn build_outbound(
     request: &CompletionRequest,
+    text_headers: Option<&TextHeaders>,
     deadline: Duration,
 ) -> Result<OutboundRequest, OperationError> {
     let url = Url::parse(&request.url).map_err(|source| {
@@ -171,6 +174,10 @@ fn build_outbound(
         ))
     })?;
     let mut headers = HeaderMap::new();
+    if let Some(text) = text_headers {
+        insert_sources(&mut headers, text_sources(text))?;
+    }
+    // The provider owns Authorization, Accept and Content-Type.
     for (name, value) in &request.headers {
         let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
             failure(format!("the header name {name} cannot be sent: {source}"))
@@ -183,6 +190,7 @@ fn build_outbound(
         })?;
         headers.insert(header_name, header_value);
     }
+    mark_sensitive(&mut headers);
     let body =
         serde_json::to_vec(&request.body).map_err(|source| OperationError::Encode { source })?;
     Ok(OutboundRequest {

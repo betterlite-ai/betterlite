@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::{GROUPS, creation_identity, defaults::team_request, routes};
-use crate::server::{chat_setup::chat_executor, shared_state::tests::shared_for};
+use crate::routes::tests::auth_state;
 use crate::state::{ServerState, auth_key_lookup::Slot};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -12,7 +12,6 @@ use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::scim_role_settings::{ScimUserRole, Settings, load_scim_role_settings};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::MemberRole;
@@ -21,13 +20,10 @@ use betterlite_server_base::key_fields::decode::to_object;
 use betterlite_server_management::microsoft_group_sync::defaults::TeamDefaults;
 use betterlite_server_management::scim_records::group::Group;
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
-use rand::{SeedableRng as _, rngs::StdRng};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::str;
 use std::sync::Arc;
-use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 #[test]
@@ -206,33 +202,16 @@ impl Groups {
     }
     fn state(fixture: &PostgresFixture, settings: &str) -> (Arc<ServerState>, Arc<PostgresStore>) {
         let db_url = fixture.options.url.expose_secret();
-        let env = BTreeMap::<String, String>::new();
         let source = format!(
             "general_settings:\n  master_key: test-scim-master\n  database_url: {db_url}\nlitellm_settings:\n  drop_params: false{settings}\n"
         );
         let config = ConfigLoader {
-            lookup: env.clone(),
+            lookup: BTreeMap::<String, String>::new(),
         }
         .load(&source)
         .unwrap();
-        let executor = chat_executor(&config, &env, StdRng::seed_from_u64(4)).unwrap();
-        let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
-            .build()
-            .unwrap();
-        let store = Arc::new(PostgresStore { pool: Some(pool) });
-        let shared_state = shared_for(
-            &config,
-            Arc::clone(&executor.model_cost),
-            executor.client.clone(),
-            env,
-            Some(RoutedStores::writer_only(Arc::clone(&store))),
-        )
-        .unwrap();
-        let state = Arc::new(ServerState::new(
-            &config,
-            Arc::new(executor),
-            Arc::new(shared_state),
-        ));
+        let state = auth_state(&config);
+        let store = Arc::clone(state.shared.db.as_ref().unwrap());
         (state, store)
     }
 

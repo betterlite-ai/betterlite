@@ -1,10 +1,13 @@
 use std::num::IntErrorKind;
 
+use betterlite_config::sections::settings::JsonValue;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+mod tests;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Option<RawSettings>")]
@@ -31,6 +34,15 @@ impl Default for MCPToolSearchSettings {
             similarity_threshold: 0.0,
             core_tools: Vec::new(),
         }
+    }
+}
+
+impl MCPToolSearchSettings {
+    // tool_search.py's model_validate: a field of the wrong type keeps its serde cause, a range check its own variant
+    pub fn from_json(value: JsonValue) -> Result<Self, MCPToolSearchSettingsError> {
+        let raw: Option<RawSettings> =
+            serde_json::from_value(value).map_err(MCPToolSearchSettingsError::Invalid)?;
+        Self::try_from(raw)
     }
 }
 
@@ -68,6 +80,8 @@ pub enum MCPToolSearchSettingsError {
     TopKOutOfRange,
     #[error("mcp_tool_search.similarity_threshold must be between 0 and 1")]
     SimilarityThresholdOutOfRange,
+    #[error("mcp_tool_search has a field of the wrong type: {0}")]
+    Invalid(#[source] serde_json::Error),
 }
 
 #[derive(Debug, Deserialize)]

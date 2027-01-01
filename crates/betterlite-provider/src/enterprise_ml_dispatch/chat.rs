@@ -38,7 +38,10 @@ pub async fn dispatch<R>(
     match tag {
         ChatConfigTag::GenAiHubOrchestration => Some(sap_chat(context, handler)),
         ChatConfigTag::IbmWatsonXChat => Some(handler.complete(&passthrough(&context.base, "watsonx")).map(Completion::Handler).map_err(EnterpriseError::from)),
-        ChatConfigTag::IbmWatsonXAi => Some(watsonx::text_call(context).and_then(|call| handler.complete(&call).map(Completion::Handler).map_err(EnterpriseError::from))),
+        ChatConfigTag::IbmWatsonXAi => Some(match watsonx::text_call(context).await {
+            Ok(call) => handler.complete(&call).map(Completion::Handler).map_err(EnterpriseError::from),
+            Err(error) => Err(error),
+        }),
         ChatConfigTag::SagemakerChat | ChatConfigTag::SagemakerNova => Some(handler.complete(&passthrough(&context.base, context.base.custom_llm_provider)).map(Completion::Handler).map_err(EnterpriseError::from)),
         ChatConfigTag::Sagemaker => Some(sagemaker_completion(context, deps).await.map(|reply| Completion::Sagemaker(Box::new(reply)))),
         ChatConfigTag::A2a | ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText

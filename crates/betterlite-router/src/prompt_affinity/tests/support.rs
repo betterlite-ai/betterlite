@@ -16,8 +16,9 @@ use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::chat::{RouterProjection, messages_with_defaults};
@@ -259,16 +260,16 @@ pub(super) fn token_counter() -> Counter {
         None,
         Arc::clone(&service),
     ));
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let downloader = hub_downloader(&client);
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         downloader,
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         false,
     ));
-    Counter::new(selector, service, catalog, TokenizerSettings::default())
+    Counter::new(selector, service, model_cost, TokenizerSettings::default())
 }
 
 // a hub on a dead local port, since the bundled vocabulary never needs a download

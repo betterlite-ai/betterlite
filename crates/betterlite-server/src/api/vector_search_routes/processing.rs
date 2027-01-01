@@ -1,16 +1,14 @@
+use super::router_port::dispatch::{check_mock, router_failure, router_for, take_user_config};
 use super::sdk::{Arguments, InvokeError};
 use super::{Routes, Stores, sdk, timeout_response};
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_store_routes::projection::{self, FailureReply, error_response};
-use crate::app::inference::route_ports::vector_store::user_vector_stores;
 use crate::messages_call::plan::route_input;
-use crate::messages_call::steps::mock_params_disallowed;
-use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
-use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
+use crate::sse_error_frames::ErrorFields;
 use crate::state::ServerState;
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -35,9 +33,6 @@ use betterlite_models::decisions::Json as Field;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use serde_path_to_error::Segment;
-use std::sync::Arc;
-
-const USER_CONFIG: &str = "user_config";
 
 pub(super) async fn run(
     state: &Routes,
@@ -100,21 +95,8 @@ fn arguments(
     stores: &Stores,
     prepared: &Object,
 ) -> Result<(Arguments, Object, Option<JsonValue>), Box<Response>> {
-    let sections = &reply.state.server.config.sections;
-    let allowed = sections.mock_testing_params.allowed;
-    if let Err(error) = mock_params_disallowed(prepared, allowed) {
-        let failure = MessagesCallError::Steps(error);
-        let (message, fields) = exception_detail_parts(&failure.http_detail().unwrap_or_default());
-        return Err(Box::new(error_response(
-            reply,
-            request,
-            &ProviderFailure::status(failure.status(), message),
-            None,
-            fields.unwrap_or_default(),
-        )));
-    }
+    check_mock(reply, request, prepared)?;
     let mut data = prepared.clone();
-    data.remove("enable_tag_filtering");
     let user_config = take_user_config(&mut data);
     match stores.credentials.fill_missing(&mut data) {
         Ok(Some(name)) => tracing::debug!(credential = %name, "the credential matched none"),
@@ -131,18 +113,6 @@ fn arguments(
             };
             Box::new(detail_response(400, &detail))
         })
-}
-
-// route_request's api_key branch comes first and hands user_config to the router with the rest
-fn take_user_config(data: &mut Object) -> Option<JsonValue> {
-    if data.contains_key("api_key") || data.contains_key("api_base") {
-        return None;
-    }
-    let config = data.remove(USER_CONFIG);
-    if config.is_none() {
-        merge_overrides(data);
-    }
-    config
 }
 
 // a refused user_config answers as _handle_llm_api_exception does, with the field it names as param
@@ -169,42 +139,16 @@ async fn route_call(
         auth_is_proxy_admin(reply.key),
         None,
     );
-    let router = if let Some(config) = user_config {
-        user_vector_stores(&reply.state.server, config, reply.key)
-            .await
-            .map_err(|refusal| Box::new(refused(reply, request, refusal)))?
-    } else if let Some(proxy) = &reply.state.router {
-        Arc::clone(proxy)
-    } else {
+    let Some(router) = router_for(reply.state, reply.key, user_config)
+        .await
+        .map_err(|refusal| Box::new(refused(reply, request, refusal)))?
+    else {
         return Ok(None);
     };
     if route == RouteType::VectorStoreCreate {
         return Ok(router.create(data, &input).await);
     }
     Ok(router.search(data, &input).await)
-}
-
-// a router failure answers as the SDK's own failure does: the status and fields its class carries, and the provider headers it kept
-fn router_failure(reply: &FailureReply<'_>, request: &Parts, error: &GenericError) -> Response {
-    let mut provider = ProviderFailure::from_class(&error.class());
-    let redactor = &reply.state.server.executor.redactor;
-    provider.message = redactor.redact_string(&provider.message);
-    let headers: Option<HeaderMap> = match error {
-        GenericError::Failed(failure) => failure.response_headers.as_deref().map(|held| {
-            held.0
-                .iter()
-                .map(|(name, value)| (name.clone(), Field::Text(value.clone())))
-                .collect()
-        }),
-        GenericError::UnknownCallType(_) => None,
-    };
-    error_response(
-        reply,
-        request,
-        &provider,
-        headers.as_ref(),
-        ErrorFields::new(),
-    )
 }
 
 pub(super) async fn invoke(

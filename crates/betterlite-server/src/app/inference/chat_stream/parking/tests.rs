@@ -70,12 +70,7 @@ async fn guarded(
 
 fn counter(server: &ServerState) -> Arc<Counter> {
     let client = Arc::new(server.shared.client.clone());
-    let built = runtime_counter(
-        &server.config,
-        &client,
-        &server.shared.model_cost.load().catalog,
-    )
-    .unwrap();
+    let built = runtime_counter(&server.config, &client, &server.shared.model_cost).unwrap();
     Arc::new(built)
 }
 

@@ -1,0 +1,20 @@
+# With the strict whitelist off and no public_mcp_servers, a config server marked available_on_public_internet stays on the hub as public but not explicit.
+name: public-hub-composition-mcp-nonstrict-public
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    public_mcp_hub_strict_whitelist: false
+  mcp_servers:
+    docs_tools:
+      url: http://127.0.0.1:9/docs
+      transport: http
+      available_on_public_internet: true
+env: {}
+request: {method: GET, path: /public/mcp_hub, headers: {}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -94,7 +94,7 @@ async fn stream_deferred_success_at_eof(#[case] guarded: bool) {
     let (runtime, seen) = streaming(&mut fixture, guarded, dispatch);
     let response = native(&fixture, true).await;
     assert!(seen.logged().is_empty());
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("message_stop"));
     drain_tasks(&fixture.server).await;
     runtime.stop_workers().await;
@@ -126,7 +126,7 @@ async fn guardrail_error(first: Option<&'static str>, with_metadata: bool) -> Lo
     guards.push((GUARD, Some(failure)));
     install_guards(&fixture.server, &runtime, &seen, guards);
     let response = native(&fixture, with_metadata).await;
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body = str::from_utf8(&bytes).unwrap();
     assert!(body.contains("message_stop"), "{body}");
     assert!(body.contains("blocked at EOF"), "{body}");
@@ -250,7 +250,7 @@ async fn stream_deferred_cached_replay() {
         JsonValue::String(format!("anthropic/{MODEL}")),
     );
     let response = open(&fixture, &data).await;
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("message_stop"));
     drain_tasks(&fixture.server).await;
     runtime.stop_workers().await;
@@ -267,7 +267,7 @@ async fn stream_deferred_bridge_arms_before_first_poll() {
     let mut fixture = fixture();
     let (runtime, seen) = streaming(&mut fixture, true, Arc::new(StreamReply::Bridge));
     let response = open(&fixture, &messages_body(Some(true))).await;
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("hello world"));
     drain_tasks(&fixture.server).await;
     runtime.stop_workers().await;

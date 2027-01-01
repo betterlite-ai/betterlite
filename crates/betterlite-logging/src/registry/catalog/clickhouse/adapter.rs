@@ -10,10 +10,12 @@ use crate::clickhouse::clickhouse_logging::context::LensAnalysis;
 use crate::clickhouse::clickhouse_logging::payload::CallbackKwargs;
 use crate::clickhouse::clickhouse_logging::spend_logger::{CallbackEvent, ClickHouseSpendLogger};
 use crate::clickhouse::clickhouse_logging::storage::ClickHouseStorage;
+use crate::logging_privacy::PrivacySource;
 
 pub(super) struct ClickHouseAdapter<Storage: ClickHouseStorage> {
     pub(super) logger: ClickHouseSpendLogger<Storage>,
     pub(super) lens: LensAnalysis,
+    pub(super) privacy: Arc<dyn PrivacySource>,
 }
 
 fn delivery_error(error: &serde_json::Error) -> LoggerError {
@@ -24,14 +26,13 @@ fn delivery_error(error: &serde_json::Error) -> LoggerError {
 }
 
 impl<Storage: ClickHouseStorage> ClickHouseAdapter<Storage> {
-    const fn callback_event<'event>(
+    fn callback_event<'event>(
         &'event self,
         kwargs: &'event CallbackKwargs,
     ) -> CallbackEvent<'event> {
         CallbackEvent {
             kwargs,
-            // B190 redacts the stored payload before the event is built, so the projection keeps what it got
-            redact: false,
+            redact: self.privacy.current().turn_off_message_logging,
             lens: &self.lens,
         }
     }

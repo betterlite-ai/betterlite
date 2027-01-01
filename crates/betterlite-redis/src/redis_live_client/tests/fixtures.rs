@@ -134,7 +134,7 @@ pub(crate) fn key_in_slot_range(low: u16, high: u16) -> &'static str {
 
 pub(crate) struct TestSource {
     tokens: Vec<(Option<String>, String)>,
-    next: AtomicUsize,
+    pub(super) fetches: AtomicUsize,
     refresh: Duration,
 }
 
@@ -142,7 +142,7 @@ impl TestSource {
     pub(crate) fn new(tokens: Vec<(Option<String>, String)>) -> Self {
         Self {
             tokens,
-            next: AtomicUsize::new(0),
+            fetches: AtomicUsize::new(0),
             refresh: Duration::from_secs(3600),
         }
     }
@@ -155,7 +155,7 @@ impl TestSource {
 
 impl RedisCredentialSource for TestSource {
     fn fetch(&self) -> Result<RedisCredentials, RedisCredentialError> {
-        let index = self.next.fetch_add(1, Ordering::Relaxed);
+        let index = self.fetches.fetch_add(1, Ordering::Relaxed);
         let capped = index.min(self.tokens.len().saturating_sub(1));
         let (username, token) = &self.tokens[capped];
         Ok(RedisCredentials {

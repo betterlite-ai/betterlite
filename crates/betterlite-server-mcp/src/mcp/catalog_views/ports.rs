@@ -10,12 +10,13 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_mcp::access::AccessError;
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::tools::schemas::McpTool;
+use betterlite_mcp::ui_session::UiSessionError;
 use betterlite_server_management::resource_delegation::team_read::TeamReadError;
 use chrono::NaiveDateTime;
 
 // LiteLLM's _list_mcp_tools(auth, no server filter, no headers, no ip); B8625 wires the operations module
 #[async_trait]
-pub(crate) trait ToolLister: Send + Sync {
+pub trait ToolLister: Send + Sync {
     type Error: StdError + Send + Sync + 'static;
 
     async fn list_tools(&self, auth: &UserAPIKeyAuth) -> Result<Vec<McpTool>, Self::Error>;
@@ -23,7 +24,7 @@ pub(crate) trait ToolLister: Send + Sync {
 
 // B6592's health service, reduced to the calls the catalog routes make
 #[async_trait]
-pub(crate) trait CatalogHealth: Send + Sync {
+pub trait CatalogHealth: Send + Sync {
     type Error: StdError + Send + Sync + 'static;
 
     async fn with_health_and_teams(
@@ -40,9 +41,9 @@ pub(crate) trait CatalogHealth: Send + Sync {
     async fn add_server(&self, server: &McpServerTable) -> Result<(), MutationError>;
 }
 
-// B4711's server table handle: the plain find-many, the row read, and one batched credential query
 #[async_trait]
-pub(crate) trait CatalogDatabase: Send + Sync {
+pub trait CatalogDatabase: Send + Sync {
+    // Only mcp_access_groups is populated so unknown server formats still contribute their groups.
     async fn server_tables(&self) -> Result<Vec<McpServerTable>, McpTableError>;
 
     async fn server(&self, server_id: &str) -> Result<Option<McpServerTable>, McpTableError>;
@@ -56,7 +57,7 @@ pub(crate) trait CatalogDatabase: Send + Sync {
 
 // B737's get_team_object(check_db_only=True) and B818's _get_team_allowed_mcp_servers
 #[async_trait]
-pub(crate) trait CatalogTeams: Send + Sync {
+pub trait CatalogTeams: Send + Sync {
     async fn team(&self, team_id: &str) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError>;
 
     async fn allowed_server_ids(
@@ -67,14 +68,27 @@ pub(crate) trait CatalogTeams: Send + Sync {
 
 // B10127's admitted_user_context and B6591's allowed_servers, behind the one call route 5 makes
 #[async_trait]
-pub(crate) trait CatalogConnections: Send + Sync {
+pub trait CatalogConnections<Failure = AccessError>: Send + Sync {
     async fn reachable_server_ids(
         &self,
         auth: &UserAPIKeyAuth,
-    ) -> Result<BTreeSet<String>, AccessError>;
+    ) -> Result<BTreeSet<String>, Failure>;
+}
+
+// Access-only sources have no session lookup failures. Preserve their original access error.
+#[async_trait]
+impl<T: CatalogConnections> CatalogConnections<UiSessionError> for T {
+    async fn reachable_server_ids(
+        &self,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<BTreeSet<String>, UiSessionError> {
+        CatalogConnections::<AccessError>::reachable_server_ids(self, auth)
+            .await
+            .map_err(UiSessionError::Access)
+    }
 }
 
 // The clock route 7's health fallback stamps a row with, in the process local time as a naive datetime
-pub(crate) trait CatalogClock: Send + Sync {
+pub trait CatalogClock: Send + Sync {
     fn now_local(&self) -> NaiveDateTime;
 }

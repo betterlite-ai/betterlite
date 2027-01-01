@@ -13,19 +13,25 @@ mod support;
 mod target_calls;
 mod tokens_counting;
 
+use std::fs;
+use std::path::PathBuf;
+
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
+use betterlite_error::envelope::WireField;
+use betterlite_error::error::class_message;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_redact::secret::Redactor;
 use http::{HeaderMap, HeaderName, HeaderValue};
+use rstest::rstest;
 
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::response_headers::ResponseHeaders;
-use crate::completion_call::error::{CompletionCallError, into_call_error};
+use crate::completion_call::error::{CompletionCallError, answer_body, into_call_error};
 use crate::router_completion::types::RouterError;
 
 const USER: &str = r#"{"role":"user","content":"hi"}"#;
@@ -158,6 +164,131 @@ fn provider_headers_join_a_repeated_name_as_httpx_does() {
     raw.append(name.clone(), first);
     raw.append(name, second);
     assert_eq!(ResponseHeaders::from(&raw).get("x-trace"), Some("one, two"));
+}
+
+const BAD_TEMPERATURE: &str = r#"{"message":"bad temperature","type":"invalid_request_error","param":"temperature","code":"invalid_value"}"#;
+
+#[rstest]
+#[case::wrapped(format!(r#"{{"error":{BAD_TEMPERATURE}}}"#), true)]
+#[case::flat(BAD_TEMPERATURE.to_owned(), true)]
+#[case::not_json("upstream down".to_owned(), false)]
+#[case::error_text(r#"{"error":"bad temperature"}"#.to_owned(), false)]
+fn a_provider_400_keeps_the_body_type_param_and_code(#[case] body: String, #[case] kept: bool) {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 400,
+                headers: HeaderMap::new(),
+                body: body.into_bytes(),
+            }),
+        }),
+    });
+    let class = mapped(&routed).class;
+    let metadata = class.metadata();
+    let (param, code) = if kept {
+        (
+            WireField::Text("temperature".to_owned()),
+            Some("invalid_value"),
+        )
+    } else {
+        (WireField::Null, None)
+    };
+    assert_eq!(metadata.param, param);
+    assert_eq!(metadata.openai_code.as_deref(), code);
+    // the message stays betterlite's own, so the provider's text never replaces it
+    assert!(!class_message(&class).contains("bad temperature"));
+}
+
+#[rstest]
+#[case::wrapped(format!(r#"{{"error":{BAD_TEMPERATURE}}}"#), BAD_TEMPERATURE)]
+#[case::flat(BAD_TEMPERATURE.to_owned(), BAD_TEMPERATURE)]
+#[case::error_text(r#"{"error":"bad temperature"}"#.to_owned(), r#""bad temperature""#)]
+#[case::not_json(" upstream down\n".to_owned(), r#""upstream down""#)]
+fn a_provider_answer_keeps_the_body_the_openai_sdk_reads(
+    #[case] body: String,
+    #[case] expected: &str,
+) {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 400,
+                headers: HeaderMap::new(),
+                body: body.into_bytes(),
+            }),
+        }),
+    });
+    let wanted: Json = serde_json::from_str(expected).unwrap();
+    assert_eq!(mapped(&routed).sent_body.as_deref(), Some(&wanted));
+    // an error no provider answered holds no body
+    assert_eq!(mapped(&CompletionCallError::NoMcpLoop).sent_body, None);
+}
+
+// LiteLLM's anthropic mapping raises without a body, so only the openai SDK path keeps the answer's
+#[rstest]
+#[case::openai("openai", true)]
+#[case::anthropic("anthropic", false)]
+fn only_an_openai_family_error_keeps_the_answers_body(#[case] provider: &str, #[case] kept: bool) {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 400,
+                headers: HeaderMap::new(),
+                body: BAD_TEMPERATURE.as_bytes().to_vec(),
+            }),
+        }),
+    });
+    let redactor = Redactor::new(16).unwrap();
+    let error = into_call_error(&routed, "gpt-4o", provider, &redactor);
+    assert_eq!(error.sent_body.is_some(), kept);
+    // the answer's headers stay on every family's error
+    assert!(error.response_headers.is_some());
+}
+
+const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached for requests","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
+
+// an openai SDK error's message is the provider's answer, which exception_type() classifies on; other families read their own message
+#[rstest]
+#[case::openai("openai", 429)]
+#[case::anthropic("anthropic", 400)]
+fn a_provider_400_naming_a_rate_limit_classifies_on_the_answer(
+    #[case] provider: &str,
+    #[case] status: u16,
+) {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 400,
+                headers: HeaderMap::new(),
+                body: RATE_LIMITED.as_bytes().to_vec(),
+            }),
+        }),
+    });
+    let redactor = Redactor::new(16).unwrap();
+    let class = into_call_error(&routed, "gpt-4o", provider, &redactor).class;
+    assert_eq!(class.metadata().status_code, status);
+    // the class text stays betterlite's own
+    assert!(!class_message(&class).contains("Rate limit reached"));
+}
+
+#[rstest]
+fn replays_the_provider_body_corpus(#[files("fuzz/corpus/provider_body/*")] path: PathBuf) {
+    let (_, wrapped) = answer_body(include_bytes!("../../fuzz/corpus/provider_body/wrapped"));
+    let param = wrapped.and_then(|body| body.param);
+    assert_eq!(param.as_deref(), Some("temperature"));
+    let (_, not_json) = answer_body(include_bytes!("../../fuzz/corpus/provider_body/not_json"));
+    assert_eq!(not_json, None);
+    let bytes = fs::read(path).unwrap();
+    let _answer = answer_body(&bytes);
+    let array: Json = serde_json::from_str(r#"[{"error":"kept whole"}]"#).unwrap();
+    let (kept, _) = answer_body(include_bytes!("../../fuzz/corpus/provider_body/array"));
+    assert_eq!(kept, array);
+    let scalar: Json = serde_json::from_str("7").unwrap();
+    let (number, _) = answer_body(include_bytes!("../../fuzz/corpus/provider_body/scalar"));
+    assert_eq!(number, scalar);
+    let lossy = answer_body(include_bytes!(
+        "../../fuzz/corpus/provider_body/invalid_utf8"
+    ));
+    assert_eq!(lossy, (Json::Text("\u{fffd}\u{fffd}down".to_owned()), None));
 }
 
 #[test]

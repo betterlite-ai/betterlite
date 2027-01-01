@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -8,16 +7,15 @@ use axum::response::Response;
 use axum::routing::{MethodFilter, on, post};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_transcribe::live::signing::AwsSigner;
 
-use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::transcribe_logging::TranscribeRates;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 
-use self::ports::{JobLookups, SpeechBodies, SpeechRelay};
+use self::ports::{
+    JobLookups, SpeechBodies, SpeechRelay, SpeechSecretError, SpeechSecrets, SpeechSettings,
+};
 
 pub mod azure;
 pub mod ports;
@@ -38,13 +36,13 @@ const SETTINGS_UNREADABLE: &str = "the speech pass-through settings could not be
 pub struct SpeechRouteDeps {
     pub relay: Arc<dyn SpeechRelay>,
     pub bodies: Arc<dyn SpeechBodies>,
-    // B3602's get_credentials, and through its secrets the get_secret_str both routes read their settings with
-    pub credentials: Arc<SharedEndpointRouter>,
+    // B3602's get_credentials and the get_secret_str both routes read their settings with
+    pub secrets: Arc<dyn SpeechSecrets>,
     // B594's credentials for the region with B595's SigV4 signature, the same signer the job lookups use
     pub signer: Arc<dyn AwsSigner>,
     pub lookups: Arc<dyn JobLookups>,
     pub rates: Arc<dyn TranscribeRates>,
-    pub general_settings: BTreeMap<String, JsonValue>,
+    pub settings: Arc<dyn SpeechSettings>,
 }
 
 // the key user_api_key_auth hands the route, and the principal B1018 and B3644 judge it by
@@ -73,14 +71,11 @@ pub fn router(deps: SpeechRouteDeps) -> Router {
 async fn speech_handler(
     State(deps): State<Arc<SpeechRouteDeps>>,
     segment: Option<Path<String>>,
-    request: Request,
+    mut request: Request,
 ) -> Response {
-    let Some((principal, key)) = authenticated(&request) else {
+    let context = request.extensions_mut().remove::<AuthContext>();
+    let Some(caller) = context.as_ref().and_then(authenticated) else {
         return internal_error(MISSING_AUTHENTICATION);
-    };
-    let caller = SpeechCaller {
-        key: &key,
-        principal: &principal,
     };
     let response = Response::new(Body::empty());
     let captured = segment.map(|Path(text)| text);
@@ -96,14 +91,14 @@ async fn speech_handler(
 }
 
 // the auth stage's principal and the key it resolved, the user_api_key_dict LiteLLM passes on
-fn authenticated(request: &Request) -> Option<(Principal, UserAPIKeyAuth)> {
-    let context = request.extensions().get::<AuthContext>()?;
-    let key = context.principal.source_key.0.clone()?;
-    Some((context.principal.clone(), key))
+fn authenticated(context: &AuthContext) -> Option<SpeechCaller<'_>> {
+    let principal = &context.principal;
+    let key = principal.source_key.0.as_ref()?;
+    Some(SpeechCaller { key, principal })
 }
 
-// a secret manager failure escapes LiteLLM's route as an unhandled 500
-fn secret_failure(error: &SecretLookupError) -> Response {
+// a secret manager failure escapes LiteLLM's route as an unhandled 500, and a read past the mount's bound answers the same
+fn secret_failure(error: &SpeechSecretError) -> Response {
     tracing::error!(error = %error, "a speech pass-through setting could not be read");
     internal_error(SETTINGS_UNREADABLE)
 }

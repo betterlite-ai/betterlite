@@ -82,6 +82,7 @@ pub(super) async fn database_setup(
         availability,
     } = setup;
     let secrets = settings::startup_secrets(config, env, lookup, master_key)
+        .await
         .map_err(|error| StepError::new("database_setup", error))?;
     *startup
         .master_key

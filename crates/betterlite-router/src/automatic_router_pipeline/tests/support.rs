@@ -16,6 +16,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::pre_routing_registry::Request;
 use crate::pre_routing_registry::bindings::Bindings;
 use crate::pre_routing_registry::support::{Offline, load};
+use crate::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use crate::router_predicates::JsonMap;
 use crate::routing_value_store::{RoutingValueStore, StoreSettings};
 use crate::semantic_router::service::AutoRouter;
@@ -43,7 +44,10 @@ pub(super) struct Arm {
     pub(super) refused: Option<ErrorClass>,
 }
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 pub(super) struct Case {
+    pub(super) decisions: AtomicUsize,
     pub(super) model: &'static str,
     pub(super) kwargs: JsonMap,
     pub(super) messages: Option<Vec<Message>>,
@@ -52,6 +56,7 @@ pub(super) struct Case {
 
 pub(super) fn case(model: &'static str, messages: Option<&str>) -> Case {
     Case {
+        decisions: AtomicUsize::new(0),
         model,
         kwargs: JsonMap::new(),
         messages: messages.map(|text| from_str(text).unwrap()),
@@ -97,7 +102,11 @@ pub(super) async fn run(
     let bindings = Bindings::Local(&store);
     let mut request = Request::default();
     request.tags.clone_from(&case.tags);
+    let observe = || {
+        case.decisions.fetch_add(1, Ordering::Relaxed);
+    };
     let hook = PreRouting {
+        on_decision: Some(&observe),
         snapshot: &snapshot,
         bindings: &bindings,
         ports,
@@ -111,7 +120,8 @@ pub(super) async fn run(
         specific_deployment: false,
         request: &request,
     };
-    hook.hook(call, arm).await
+    // every case runs through the selection's seam, so the trait answers exactly what the service decides
+    PreRoutingHook::pre_route(&hook, call, arm, CallContext::default()).await
 }
 
 impl Ports {
@@ -160,6 +170,7 @@ impl HookPorts<Offline> for Ports {
     async fn complexity(
         &self,
         strategy: &ComplexityStrategy,
+        _marker: Option<&DeploymentSpec>,
         call: HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
         let line = format!("complexity {} {}", strategy.model_name, call.model);

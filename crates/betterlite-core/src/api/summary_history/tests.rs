@@ -9,8 +9,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json as DecisionJson;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -600,9 +600,9 @@ fn tokenizer_counter_counts_text_and_turns() {
     .expect("config");
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("proxy");
     let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).expect("client"));
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let counter = TokenizerHistoryCounter {
-        counter: Arc::new(runtime_counter(&config, &client, &catalog).expect("counter")),
+        counter: Arc::new(runtime_counter(&config, &client, &model_cost).expect("counter")),
     };
     let runtime = Builder::new_current_thread()
         .enable_all()

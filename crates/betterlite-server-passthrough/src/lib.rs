@@ -6,7 +6,6 @@ pub mod passthrough;
 pub mod passthrough_azure_milvus;
 pub mod passthrough_common_routes;
 pub mod passthrough_deepgram_ws;
-pub mod passthrough_integration;
 pub mod passthrough_nvidia_relay;
 pub mod passthrough_openai_routes;
 pub mod passthrough_processor;

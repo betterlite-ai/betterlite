@@ -1,6 +1,6 @@
 use crate::chat::deployment::{ChatDeployment, DeploymentError, Provider};
-use crate::chat::execution::ChatExecutor;
-use crate::chat::{client_mock, mock_model};
+use crate::chat::{client_mock, execution::ChatExecutor, mock_model};
+use crate::request::embedding_request;
 use betterlite_config::sections::mock_response::{failure::MockError, selection::resolve_mock};
 use betterlite_http::{error::HttpError, proxy::JsonPost, proxy::UpstreamResponse};
 use http::HeaderMap;
@@ -24,7 +24,7 @@ pub enum EmbeddingInput {
     TokenLists(Vec<Vec<u32>>),
 }
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EmbeddingRequest {
     pub model: Option<String>,
     pub input: EmbeddingInput,
@@ -194,8 +194,7 @@ pub struct EmbeddingOutcome {
 
 impl EmbeddingRequest {
     pub fn parse(bytes: &[u8]) -> Result<Self, EmbeddingError> {
-        let request: Self =
-            serde_json::from_slice(bytes).map_err(|source| EmbeddingError::Body { source })?;
+        let request = embedding_request(bytes).map_err(|source| EmbeddingError::Body { source })?;
         // LiteLLM rejects these mock controls before routing.
         for name in request.passthrough.keys() {
             if matches!(name.as_str(), "mock_delay" | "mock_timeout") {

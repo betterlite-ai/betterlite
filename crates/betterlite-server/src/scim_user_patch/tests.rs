@@ -3,9 +3,7 @@
 use super::projection::{Changes, PatchError, apply_patch};
 use super::validation::decode;
 use super::{MemberPath, decode_scim_member_path, parse_member_entries, routes};
-use crate::routes::tests::{empty_config, state_for};
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
+use crate::routes::tests::{auth_state, empty_config, state_for};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use axum::body::{Body, to_bytes};
@@ -22,15 +20,11 @@ use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_management::scim_projections::lookups::ScimLookups;
 use betterlite_server_management::scim_records::patch::Patch;
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::{fs, path::PathBuf};
-use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 #[rstest]
@@ -382,23 +376,8 @@ impl Database {
             fixture.options.url.expose_secret()
         ))
         .unwrap();
-        let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-        let mut deps = shared(
-            Arc::clone(&executor.model_cost),
-            executor.client.clone(),
-            BTreeMap::new(),
-        )
-        .unwrap();
-        let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
-            .build()
-            .unwrap();
-        let store = Arc::new(PostgresStore { pool: Some(pool) });
-        deps.db = Some(Arc::clone(&store));
-        let state = Arc::new(ServerState::new(
-            &config,
-            Arc::new(executor),
-            Arc::new(deps),
-        ));
+        let state = auth_state(&config);
+        let store = Arc::clone(state.shared.db.as_ref().unwrap());
         Slot::install(&state).await.unwrap();
         let router = authenticated(&state);
         Self {

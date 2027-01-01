@@ -7,10 +7,13 @@ use rstest::rstest;
 use serde_json::from_str;
 
 use super::support::ROUTES;
-use crate::automatic_router_pipeline::complexity::{ComplexityCall, ComplexityPorts, decide};
-use crate::complexity_pipeline::Observations;
+use crate::automatic_router_pipeline::complexity::{
+    ComplexityCall, ComplexityPorts, decide, placement,
+};
 use crate::complexity_pipeline::fixtures::scenario::{Scenario, claims};
+use crate::complexity_pipeline::{Observations, PipelineError};
 use crate::complexity_sessions::ports::SessionRequest;
+use crate::context_placement::ContextPlacement;
 use crate::context_placement::request::OutOfBand;
 use crate::pre_routing_registry::support::load;
 use crate::router_predicates::JsonMap;
@@ -33,13 +36,19 @@ async fn automatic_router_pipeline_behaviors(
         ..defaults
     };
     let claims = claims().unwrap();
-    let ports = ComplexityPorts {
+    let context = ContextPlacement {
+        config: &strategy.context_window,
         deployments: &snapshot.catalog,
         model_info: &scene,
         counter: &scene,
+    };
+    let tier = placement(strategy, &context, &claims);
+    assert_eq!(tier.model_name, "tiered");
+    assert_eq!(tier.default_model, Some("middle"));
+    let ports = ComplexityPorts {
+        placement: &tier,
         vision: &scene,
         eligibility: &scene,
-        claims: &claims,
         pins: &scene,
         semantic: None,
         cache_cost: None,
@@ -47,22 +56,11 @@ async fn automatic_router_pipeline_behaviors(
     };
     let body: Vec<Message> = from_str(r#"[{"role": "user", "content": "hello"}]"#).unwrap();
     let mut kwargs = JsonMap::new();
-    let observations = Observations::default();
-    let mut random = StdRng::seed_from_u64(42);
-    let request = SessionRequest {
-        model: "tiered",
-        request_kwargs: &mut kwargs,
-        messages: Some(body.as_slice()),
-        resolved: None,
-        input: None,
-        specific_deployment: false,
-        out_of_band: OutOfBand::default(),
-        compaction_pending: false,
-    };
-    let call = ComplexityCall {
-        request,
-        observations: &observations,
-        random: &mut random,
+    let call = ComplexityCall::<PipelineError> {
+        request: first_turn(&body, &mut kwargs),
+        observations: Observations::default(),
+        resolve_item: None,
+        random: &mut StdRng::seed_from_u64(42),
     };
     let decision = decide(strategy, &ports, call).await.unwrap().unwrap();
     assert_eq!(decision.original_model, "tiered");
@@ -70,4 +68,17 @@ async fn automatic_router_pipeline_behaviors(
     assert_eq!(decision.response.messages, Some(body));
     let probes = scene.probes.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(*probes, probed);
+}
+
+fn first_turn<'call>(body: &'call [Message], kwargs: &'call mut JsonMap) -> SessionRequest<'call> {
+    SessionRequest {
+        model: "tiered",
+        request_kwargs: kwargs,
+        messages: Some(body),
+        resolved: None,
+        input: None,
+        specific_deployment: false,
+        out_of_band: OutOfBand::default(),
+        compaction_pending: false,
+    }
 }

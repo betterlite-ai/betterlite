@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod proxy;
+
 use std::{collections::BTreeMap, convert::Infallible};
 
 use async_trait::async_trait;
@@ -38,7 +40,7 @@ use super::{
         subjects::Subjects,
         tests::{configured, operation, ports, ports_for, registry_with, tool_server},
     },
-    AgentSearchRequest, HandlerContext, SkillSearchRequest, Virtual,
+    AgentSearchRequest, HandlerContext, SkillSearchRequest, Virtual, WithPorts,
 };
 
 struct Checks;
@@ -215,6 +217,12 @@ impl GatewayBackend for Checks {
     }
     async fn enrich_logging(&self, _call: EnrichCall<'_>) -> Result<RequestData, GatewayError> {
         panic!("REST already ran the pre-call step")
+    }
+}
+
+impl WithPorts for Checks {
+    fn ports(&self) -> Option<&Ports> {
+        None
     }
 }
 

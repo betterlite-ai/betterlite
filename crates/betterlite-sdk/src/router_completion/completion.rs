@@ -18,6 +18,7 @@ use super::types::{
 };
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::{CallOutcome, ChatStream};
+use crate::call_wrapper::state::LoggingHandle;
 
 // Router._completion as B310's blocking retry loop calls it.
 pub(crate) struct RouterSyncAttempt {
@@ -27,6 +28,10 @@ pub(crate) struct RouterSyncAttempt {
 
 #[async_trait]
 impl SyncAttempt for RouterSyncAttempt {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        self.scope.logging.as_ref()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError> {
         completion_attempt(&self.router, &self.scope, request).await
     }

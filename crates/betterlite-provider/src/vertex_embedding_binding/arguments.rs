@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use betterlite_core::vertex_embedding_dispatch::{Native, Resolution};
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::embedding::EmbeddingInput;
+use betterlite_openai::text_completion_transport::logging::SecretHeaders;
 use betterlite_vertex::gemini_embedding_records::input::{
     EmbeddingInput as EmbedContentInput, InputEntry,
 };
@@ -13,13 +15,23 @@ use serde_json::Number;
 use super::{VertexEmbeddingInput, VertexEmbeddingPrepareError, VertexEmbeddingPrepared};
 
 // main.py's batch_embeddings call: api_key=None and no timeout, with the caller's headers
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EmbedContentArguments {
     pub model: String,
     pub aembedding: bool,
     pub resolved: Resolution,
     pub input: EmbedContentInput,
     pub extra_headers: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for EmbedContentArguments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbedContentArguments")
+            .field("model", &self.model)
+            .field("aembedding", &self.aembedding)
+            .field("extra_headers", &SecretHeaders(self.extra_headers.clone()))
+            .finish_non_exhaustive()
+    }
 }
 
 // main.py's multimodal_embedding call passes litellm_params but no timeout, headers or api_key

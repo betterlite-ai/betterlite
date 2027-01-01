@@ -1,0 +1,45 @@
+# tasks/resubscribe forwards the JSON-RPC call to the agent's card url and relays each upstream SSE event through the
+# shared streaming generator as one data frame, in the agent's order.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L993-L1013
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L348-L409
+name: a2a-stream-resubscribe-events
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: oracle-agent
+        description: Streams task updates
+        url: "{{upstream}}/agent"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: true}
+        skills: []
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: tasks/resubscribe
+    params: {id: task-1}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - >-
+        {"jsonrpc": "2.0", "id": "req-1", "result": {"kind": "status-update", "taskId": "task-1",
+        "contextId": "ctx-1", "status": {"state": "working"}, "final": false}}
+      - >-
+        {"jsonrpc": "2.0", "id": "req-1", "result": {"kind": "status-update", "taskId": "task-1",
+        "contextId": "ctx-1", "status": {"state": "completed"}, "final": true}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [accept, content-type]
+  ignore: []

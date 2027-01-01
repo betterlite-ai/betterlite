@@ -42,6 +42,7 @@ use betterlite_server_ops::prompt_cache_routes::{
 use self::pricing::{Prices, Rows};
 use crate::api::file_content_route::catalog::ConfigCatalog;
 use crate::proxy_logging::state::{ProxyLogging, listed_callbacks};
+use crate::routing::automatic_router_pipeline::cache_host::RequestTransforms;
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::{
     ServerState,
@@ -177,36 +178,9 @@ impl PredictionHost for Host {
     }
 
     fn transforms(&self) -> Vec<LoggerTransforms<'_>> {
-        let logging = &self.resources.logging;
-        let builtin = logging
-            .proxy_hook_mapping
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let limiter = logging.limiter.get().map(|set| &set.callbacks.proxy_hook);
-        let custom = |hooks: &'static [RequestHook]| LoggerTransforms {
-            kind: CallbackKind::Custom,
-            overridden_hooks: hooks,
-        };
-        let mut transforms = Vec::new();
-        if listed_callbacks(logging).iter().any(|callback| {
-            callback.overrides().request.pre_call
-                && !builtin
-                    .values()
-                    .chain(limiter)
-                    .any(|hook| Arc::ptr_eq(callback, hook))
-        }) {
-            transforms.push(custom(&[RequestHook::Call]));
-        }
-        drop(builtin);
-        if let Ok(callbacks) = self.resources.sdk.snapshot() {
-            if !callbacks.pre_request_hooks().is_empty() {
-                transforms.push(custom(&[RequestHook::Request]));
-            }
-            if !callbacks.deployment_hooks().is_empty() {
-                transforms.push(custom(&[RequestHook::DeploymentCall]));
-            }
-        }
-        transforms
+        self.resources
+            .logging
+            .request_transforms(&self.resources.sdk)
     }
 
     fn resolution(&self) -> ResolutionContext<'_> {
@@ -273,5 +247,39 @@ impl ModelCatalog for Catalog {
     }
     fn model_list(&self) -> Result<Vec<DeploymentRecord>, CatalogError> {
         Ok(self.0.models.iter().map(record).collect())
+    }
+}
+
+impl RequestTransforms for ProxyLogging {
+    fn request_transforms(&self, sdk: &SdkCallbacks) -> Vec<LoggerTransforms<'static>> {
+        let builtin = self
+            .proxy_hook_mapping
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let limiter = self.limiter.get().map(|set| &set.callbacks.proxy_hook);
+        let custom = |hooks: &'static [RequestHook]| LoggerTransforms {
+            kind: CallbackKind::Custom,
+            overridden_hooks: hooks,
+        };
+        let mut transforms = Vec::new();
+        if listed_callbacks(self).iter().any(|callback| {
+            callback.overrides().request.pre_call
+                && !builtin
+                    .values()
+                    .chain(limiter)
+                    .any(|hook| Arc::ptr_eq(callback, hook))
+        }) {
+            transforms.push(custom(&[RequestHook::Call]));
+        }
+        drop(builtin);
+        if let Ok(callbacks) = sdk.snapshot() {
+            if !callbacks.pre_request_hooks().is_empty() {
+                transforms.push(custom(&[RequestHook::Request]));
+            }
+            if !callbacks.deployment_hooks().is_empty() {
+                transforms.push(custom(&[RequestHook::DeploymentCall]));
+            }
+        }
+        transforms
     }
 }

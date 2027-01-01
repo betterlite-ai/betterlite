@@ -18,7 +18,7 @@ use crate::deployment_sync::ports::RouterBuild;
 
 // _update_llm_router's first load: Router(...) over the database deployments and search tools, installed while the handle is empty.
 #[rustfmt::skip]
-pub(super) fn build_router(
+pub(super) async fn build_router(
     handle: &RouterHandle,
     build: RouterBuild,
     environment: &BTreeMap<String, String>,
@@ -36,7 +36,7 @@ pub(super) fn build_router(
         })
         .collect();
     let tools = build.search_tools.unwrap_or_default();
-    let construction = RouterConstruction::read(secrets, environment);
+    let construction = RouterConstruction::read(secrets, environment).await;
     let parts = RouterParts {
         entries,
         generated_ids: Vec::new(),

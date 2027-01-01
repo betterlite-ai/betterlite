@@ -6,8 +6,10 @@ use betterlite_config::sections::mock_testing_params::Settings as MockTestingPar
 use rstest::rstest;
 
 use super::{
-    FakeDispatch, FakeRouting, Flag, dispatch_port, object, routing_port, routing_with_groups, text,
+    FakeDispatch, FakeRouting, Flag, dispatch_port, empty_routing, input, object, routing_port,
+    routing_with_groups, text,
 };
+use crate::messages_call::plan::{MessagesRoute, RouteFlag, plan_messages_route, route_input};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 
 fn routed_steps(
@@ -78,5 +80,46 @@ async fn an_agent_route_with_an_api_key_runs_its_call_past_the_router() {
         .await
         .unwrap();
     assert_eq!(dispatch.calls.lock().unwrap().len(), 1);
+    assert!(routing.router_calls.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::generate("agenerate_content", true)]
+#[case::stream("agenerate_content_stream", true)]
+#[case::vector_store_create("avector_store_file_create", false)]
+fn only_the_registry_routes_mark_an_a2a_model_for_the_agent_check(
+    #[case] route_type: &str,
+    #[case] gated: bool,
+) {
+    let data = object(&[("model", text("a2a/agent")), ("api_key", text("own-key"))]);
+    let routed = route_input(route_type, &data, false, None);
+    assert_eq!(routed.agent_model, RouteFlag(gated));
+}
+
+#[test]
+fn a_marked_a2a_model_takes_the_agent_branch_before_its_own_key_and_without_a_router() {
+    let mut marked = input(Some("a2a/agent"), true);
+    marked.has_api_key_or_base = RouteFlag(true);
+    marked.has_override = RouteFlag(true);
+    marked.agent_model = RouteFlag(true);
+    let routing = empty_routing();
+    assert_eq!(
+        plan_messages_route(&marked, Some(&routing)),
+        MessagesRoute::A2aAgent
+    );
+    assert_eq!(plan_messages_route(&marked, None), MessagesRoute::A2aAgent);
+}
+
+#[tokio::test]
+async fn a_generate_content_agent_call_with_its_own_key_meets_the_agent_check() {
+    let dispatch = Arc::new(FakeDispatch::default());
+    let mut fake = routing_with_groups(&["gemini-group"]);
+    fake.a2a = Flag(true);
+    let routing = Arc::new(fake);
+    let steps = routed_steps("agenerate_content", &dispatch, &routing);
+    let data = object(&[("model", text("a2a/agent")), ("api_key", text("own-key"))]);
+    steps.call(data, false, None).await.unwrap();
+    assert_eq!(routing.a2a_calls.lock().unwrap().len(), 1);
+    assert!(dispatch.calls.lock().unwrap().is_empty());
     assert!(routing.router_calls.lock().unwrap().is_empty());
 }

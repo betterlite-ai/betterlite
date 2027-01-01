@@ -41,6 +41,4 @@ pub trait VaultTransport: Send + Sync {
         &self,
         request: VaultRequest,
     ) -> impl Future<Output = Result<VaultResponse, Self::Error>> + Send;
-
-    fn send_blocking(&self, request: VaultRequest) -> Result<VaultResponse, Self::Error>;
 }

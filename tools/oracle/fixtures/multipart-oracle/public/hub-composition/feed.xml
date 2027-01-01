@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Oracle Blog</title>
+    <link>https://blog.example.test</link>
+    <item>
+      <title>No link, so the parser skips it</title>
+      <pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Routing release notes</title>
+      <link>https://blog.example.test/routing</link>
+      <description>What changed in routing</description>
+      <pubDate>Fri, 02 Jan 2026 09:30:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Older post</title>
+      <link>https://blog.example.test/older</link>
+      <description>Past the one-post limit</description>
+      <pubDate>Thu, 01 Jan 2026 08:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,118 @@
+# A default_on pre_call generic guardrail on message/send scans only the nonempty kind:text parts of params.message,
+# in order, and writes its replacement texts back into those parts, so the agent gets the rewrite with the file and
+# data parts, the message id and the context id as the caller sent them, on all three invocation routes.
+# The message carries a content string next to its parts. Without it LiteLLM's scan request fails its own chat-message
+# validation with a 500 before the scanner is called, and betterlite scans and rewrites (docs/deviations/B8992.yaml).
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L635-L650
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L52-L119
+kind: http_scenario
+name: guardrails-native-http-a2a-request
+config: |-
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: oracle-agent
+        description: Answers support questions
+        url: "{{upstream}}/agent"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: true}
+        skills: []
+  guardrails:
+    - guardrail_name: agent-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+env: {}
+steps:
+  - name: bare-agent-route
+    request:
+      method: POST
+      path: /a2a/oracle-agent
+      headers: &headers
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-a2a-request
+        x-litellm-trace-id: oracle-trace-a2a-request
+      body: &request
+        jsonrpc: "2.0"
+        id: req-1
+        method: message/send
+        params:
+          message:
+            kind: message
+            role: user
+            messageId: msg-1
+            contextId: ctx-1
+            content: "Summarize the claim."
+            parts:
+              - {kind: text, text: "My SSN is 123-45-6789."}
+              - {kind: file, file: {uri: "https://example.com/claim.pdf", mimeType: application/pdf}}
+              - {kind: text, text: ""}
+              - {kind: data, data: {ticket: "7"}}
+              - {kind: text, text: "Summarize the claim."}
+    upstream:
+      - &scan
+        status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["My SSN is [SSN].", "Summarize the claim briefly."]}
+      - &card
+        status: 200
+        headers: {content-type: application/json}
+        body:
+          protocolVersion: "0.3"
+          name: oracle-agent
+          description: Answers support questions
+          url: "{{upstream}}/agent"
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: true}
+          skills: []
+      - &answer
+        status: 200
+        headers: {content-type: application/json}
+        body:
+          jsonrpc: "2.0"
+          id: upstream-1
+          result:
+            kind: message
+            role: agent
+            messageId: reply-1
+            contextId: ctx-1
+            parts: [{kind: text, text: "The claim is under review."}]
+    compare: &compare
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-api-key, content-type]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+        - {pointer: /upstream/0/body/structured_messages/0/kind, why: &a2a "LiteLLM validates the A2A message as a chat message and sends only role and content, where betterlite also sends the message's own A2A fields (docs/deviations/B8992.yaml)"}
+        - {pointer: /upstream/0/body/structured_messages/0/messageId, why: *a2a}
+        - {pointer: /upstream/0/body/structured_messages/0/contextId, why: *a2a}
+        - {pointer: /upstream/0/body/structured_messages/0/parts, why: *a2a}
+        - {pointer: /upstream/2/body/id, why: the A2A client draws each JSON-RPC request id from a fresh uuid4}
+  - name: message-send-route
+    request:
+      method: POST
+      path: /a2a/oracle-agent/message/send
+      headers: *headers
+      body: *request
+    upstream: [*scan, *card, *answer]
+    compare: *compare
+  - name: versioned-message-send-route
+    request:
+      method: POST
+      path: /v1/a2a/oracle-agent/message/send
+      headers: *headers
+      body: *request
+    upstream: [*scan, *card, *answer]
+    compare: *compare

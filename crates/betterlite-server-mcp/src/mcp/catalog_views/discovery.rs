@@ -56,7 +56,7 @@ pub(crate) struct DiscoveryResponse {
 }
 
 #[derive(Clone)]
-pub(crate) struct DiscoveryCatalog {
+pub struct DiscoveryCatalog {
     servers: Vec<DiscoveryServer>,
 }
 

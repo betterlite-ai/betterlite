@@ -599,6 +599,7 @@ async fn a_configured_slashless_endpoint_answers_before_the_redirect() {
         &shared.secrets,
         &shared.environment,
     )
+    .await
     .unwrap();
     let served = call(app(&state), keyed("POST", "/tinyfish")).await;
     assert_ne!(served.status, StatusCode::TEMPORARY_REDIRECT);

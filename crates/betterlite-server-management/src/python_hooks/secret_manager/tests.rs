@@ -306,7 +306,7 @@ fn secret_manager_sync_read_exception_is_an_operation_failure() {
     let CustomSecretError::Operation(failure) = error else {
         panic!("expected an operation failure");
     };
-    assert_eq!(failure.operation, CustomSecretOperation::SyncRead);
+    assert_eq!(failure.operation, CustomSecretOperation::ReadSynchronously);
     assert_eq!(failure.exception_type, "ValueError");
     assert_eq!(failure.message, "boom");
 }
@@ -320,7 +320,7 @@ fn secret_manager_non_text_return_is_an_operation_failure() {
     let CustomSecretError::Operation(failure) = error else {
         panic!("expected an operation failure");
     };
-    assert_eq!(failure.operation, CustomSecretOperation::SyncRead);
+    assert_eq!(failure.operation, CustomSecretOperation::ReadSynchronously);
     assert_eq!(failure.exception_type, "TypeError");
     assert!(failure.message.contains("returned int"));
 }

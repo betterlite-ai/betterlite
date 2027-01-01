@@ -1,6 +1,6 @@
 use super::{
-    Call, Error, Identity, Json, LogContext as Log, ManagedRegionWorker, Object, ProxiedClient,
-    Reply, Tokenizer, UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
+    Call, Error, Identity, Json, LogContext as Log, Object, ProxiedClient, Reply, Tokenizer,
+    UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
 };
 use crate::bedrock_dispatch::{gateway::stream_failure::stream_error, runtime::Sources};
 use crate::bedrock_other_dispatch::call::{EmbeddingInput as Input, EmbeddingOperation};
@@ -116,8 +116,7 @@ fn operation<'call>(
     })
 }
 pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'_, '_>) -> Reply {
-    let (identity, region) = (call.aws, &workers.region);
-    let worker = region.get_or_try_init(|| async { ManagedRegionWorker::new() });
+    let identity = call.aws;
     let mut bounded = call.context.client.clone();
     let (model, count) = (call.model, call.texts()?.len());
     let batch = embedding_provider(model) == Some(Family::Cohere);
@@ -132,7 +131,6 @@ pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'
     bounded.limits.read_timeout = call.deployment.timeout;
     let services = Services {
         secrets: &call.shared.secrets.lookup,
-        region_worker: worker.await.map_err(internal)?,
         source: &SharedCredentials { inner: &identity },
         factory: &Client(&bounded),
         transport: &bounded,

@@ -1859,6 +1859,7 @@ dependencies = [
 name = "betterlite-db"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "aws-config",
  "aws-credential-types",
  "aws-runtime",
@@ -4355,6 +4356,7 @@ dependencies = [
  "betterlite-tokenizer",
  "betterlite-vertex",
  "chrono",
+ "cookie_store",
  "futures-executor",
  "futures-util",
  "google-cloud-speech-v2",
@@ -4367,6 +4369,7 @@ dependencies = [
  "mime_guess",
  "mutants",
  "pem",
+ "percent-encoding",
  "regex",
  "rstest",
  "rust_decimal",
@@ -4381,6 +4384,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
@@ -4500,6 +4504,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-provider",
+ "betterlite-pyhost",
  "betterlite-rag",
  "betterlite-redact",
  "betterlite-redis",
@@ -4928,6 +4933,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "betterlite-sdk-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-sdk",
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "betterlite-secret-managers"
 version = "0.1.0"
 dependencies = [
@@ -5029,6 +5042,7 @@ dependencies = [
  "betterlite-bedrock",
  "betterlite-billing",
  "betterlite-cache",
+ "betterlite-compression",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
@@ -5075,6 +5089,7 @@ dependencies = [
  "betterlite-server-ops",
  "betterlite-server-passthrough",
  "betterlite-server-spend",
+ "betterlite-sigv4",
  "betterlite-streaming",
  "betterlite-test-ports",
  "betterlite-tokenizer",
@@ -5089,6 +5104,7 @@ dependencies = [
  "deadpool-postgres",
  "encoding_rs",
  "fancy-regex 0.19.2",
+ "flate2",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
@@ -5108,9 +5124,11 @@ dependencies = [
  "num-traits",
  "opentelemetry",
  "opentelemetry-http",
+ "opentelemetry-proto",
  "opentelemetry_sdk",
  "percent-encoding",
  "phf",
+ "prost",
  "pyo3",
  "rand 0.10.3",
  "rcgen",
@@ -5119,6 +5137,7 @@ dependencies = [
  "rstest",
  "rust_decimal",
  "rustls",
+ "scopeguard",
  "secrecy",
  "serde",
  "serde-saphyr",
@@ -5228,11 +5247,15 @@ dependencies = [
  "betterlite-server-base",
  "betterlite-server-management",
  "betterlite-server-ops",
+ "betterlite-server-passthrough",
  "betterlite-server-spend",
  "form_urlencoded",
+ "indexmap 2.14.2",
  "libfuzzer-sys",
+ "percent-encoding",
  "serde",
  "serde_json",
+ "serde_with",
  "thiserror",
  "uuid",
 ]
@@ -5641,6 +5664,7 @@ dependencies = [
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
+ "betterlite-semantic",
  "betterlite-server-base",
  "betterlite-server-guardrails",
  "betterlite-server-inference",

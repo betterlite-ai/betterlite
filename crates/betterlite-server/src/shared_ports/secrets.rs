@@ -2,7 +2,6 @@ pub mod azure;
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,14 +11,13 @@ use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_secret_managers::oidc::http_timeouts::OidcHttpTimeouts;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse, OidcTokenCache,
 };
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
-use tokio::runtime::{Builder, Handle};
-use tokio::task::block_in_place;
 use url::Url;
 
 use self::azure::ProductionAzureTokens;
@@ -56,13 +54,18 @@ impl OidcClock for SystemOidcClock {
     }
 }
 
-// _get_oidc_http_handler's client: a sync GET so the config loader can call it, with B4411's 600 s read and 5 s connect
 pub struct OidcHttpClient {
     pub environment: BTreeMap<String, String>,
 }
 
 impl OidcHttp for OidcHttpClient {
-    fn get(&self, request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
+    fn get(&self, request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(self.fetch(request))
+    }
+}
+
+impl OidcHttpClient {
+    async fn fetch(&self, request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
         let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &self.environment)
             .map_err(request_error)?;
         let limits = transport_limits(request.timeouts);
@@ -77,29 +80,14 @@ impl OidcHttp for OidcHttpClient {
             body: RequestBody::Empty,
             deadline: request.timeouts.read,
         };
-        let outcome = drive(client.send_buffered(outbound))?;
-        let response = outcome.map_err(request_error)?;
+        let response = client
+            .send_buffered(outbound)
+            .await
+            .map_err(request_error)?;
         Ok(OidcResponse {
             status: response.status,
             body: response.body,
         })
-    }
-}
-
-// a blocking call straight on a worker stalls every connection on it, so the request runs off the async threads
-fn drive<F>(future: F) -> Result<F::Output, OidcHttpError>
-where
-    F: Future,
-{
-    match Handle::try_current() {
-        Ok(handle) => Ok(block_in_place(|| handle.block_on(future))),
-        Err(_outside) => {
-            let runtime = Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(request_error)?;
-            Ok(runtime.block_on(future))
-        }
     }
 }
 

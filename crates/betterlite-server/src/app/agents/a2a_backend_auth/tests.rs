@@ -6,8 +6,15 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
+use betterlite_azure::credentials::source::{
+    CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
+};
+use betterlite_azure::oidc_exchange::OidcExchangeInput;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
+use betterlite_foundry::credentials::AZURE_AI_AGENTS_SCOPE;
 use betterlite_foundry::credentials::error::CredentialsError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
@@ -19,12 +26,14 @@ use betterlite_proxy::agent_endpoints::databricks_oauth::error::DatabricksOauthE
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 
 use super::databricks::DatabricksAppAuth;
 use super::entra::EntraHopAuth;
 use super::error::BackendAuthError;
+use crate::routes::tests::state_for;
 
 const TOKEN_REPLY: &str = r#"{"access_token":"dbx-token","expires_in":3600}"#;
 const MISSING_SECRET: &str =
@@ -172,17 +181,20 @@ async fn entra_hop_answers_the_bearer_only_for_a_hop_agent(
     #[case] provider: Option<&str>,
     #[case] expected: Option<&str>,
 ) {
-    let hop = EntraHopAuth {
-        secrets: live(&[("ORACLE_ENTRA_TOKEN", "from-environment")]),
-    };
+    let hop = entra_hop(&[("ORACLE_ENTRA_TOKEN", "from-environment")], None).await;
     let agent_params = serde_json::from_str::<AgentParams>(params).unwrap();
     let header = hop.resolve(&agent_params, provider).await.unwrap();
     assert_eq!(header, expected.map(bearer));
+    // a hop without an Entra token never builds the server's Azure grants
+    assert_eq!(
+        hop.server.azure_runtime.grants.initialized(),
+        expected.is_some()
+    );
 }
 
 #[tokio::test]
 async fn entra_hop_passes_the_unresolved_token_error_through() {
-    let hop = EntraHopAuth { secrets: live(&[]) };
+    let hop = entra_hop(&[], Some(Arc::new(Minted))).await;
     let params =
         serde_json::from_str::<AgentParams>(r#"{"client_secret":"entra-secret"}"#).unwrap();
     let error = hop.resolve(&params, None).await.unwrap_err();
@@ -191,4 +203,97 @@ async fn entra_hop_passes_the_unresolved_token_error_through() {
         BackendAuthError::Entra(CredentialsError::AgentTokenUnresolved { .. })
     ));
     assert!(error.to_string().starts_with(ENTRA_UNRESOLVED));
+}
+
+#[rstest]
+#[case::client_secret(
+    r#"{"tenant_id":"oracle-tenant","client_id":"oracle-client","client_secret":"entra-secret"}"#,
+    "Bearer client-token"
+)]
+#[case::username_password(
+    r#"{"client_id":"oracle-client","azure_username":"oracle-user","azure_password":"entra-password"}"#,
+    "Bearer user-token"
+)]
+#[case::federated_token(
+    r#"{"azure_ad_token":"oidc/entra-assertion","tenant_id":"oracle-tenant","client_id":"oracle-client"}"#,
+    "Bearer federated-token"
+)]
+#[tokio::test]
+async fn entra_hop_mints_the_bearer_through_azure(#[case] params: &str, #[case] expected: &str) {
+    let hop = entra_hop(&[], Some(Arc::new(Minted))).await;
+    let agent_params = serde_json::from_str::<AgentParams>(params).unwrap();
+    let header = hop.resolve(&agent_params, None).await.unwrap();
+    assert_eq!(header, Some(bearer(expected)));
+}
+
+async fn entra_hop(
+    environment: &[(&str, &str)],
+    sources: Option<Arc<dyn CredentialSources + Send + Sync>>,
+) -> EntraHopAuth {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let mut server = state_for(&loader.load("").unwrap());
+    Arc::get_mut(&mut server).unwrap().azure_runtime.sources = sources;
+    let mut live_environment = server.shared.live_secrets.environment.lock().await;
+    for &(name, value) in environment {
+        live_environment.insert(name.to_owned(), value.to_owned());
+    }
+    drop(live_environment);
+    EntraHopAuth { server }
+}
+
+// stands in for azure-identity and checks the grant the hop asks it for
+struct Minted;
+
+struct Token(&'static str);
+
+impl CallableTokenProvider for Token {
+    fn token(&self) -> Result<TokenReply, ProviderFailure> {
+        Ok(TokenReply::Text(SecretString::from(self.0)))
+    }
+}
+
+type Provided<'source> = Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure>;
+
+impl CredentialSources for Minted {
+    fn client_secret<'source>(&'source self, record: &ClientSecretRecord) -> Provided<'source> {
+        assert_eq!(record.tenant_id, "oracle-tenant");
+        assert_eq!(record.client_id, "oracle-client");
+        assert_eq!(record.client_secret.expose_secret(), "entra-secret");
+        assert_eq!(record.scope, AZURE_AI_AGENTS_SCOPE);
+        Ok(Arc::new(Token("client-token")))
+    }
+
+    fn username_password<'source>(
+        &'source self,
+        record: &UsernamePasswordRecord,
+    ) -> Provided<'source> {
+        assert_eq!(record.client_id, "oracle-client");
+        assert_eq!(record.username, "oracle-user");
+        assert_eq!(record.password.expose_secret(), "entra-password");
+        Ok(Arc::new(Token("user-token")))
+    }
+
+    fn sdk_refresh<'source>(&'source self, _scope: &str) -> Provided<'source> {
+        Err(SourceFailure {
+            class: "ValueError".to_owned(),
+            status: None,
+            message: "the hop never refreshes an SDK token".to_owned(),
+        })
+    }
+
+    fn default_credential<'source>(
+        &'source self,
+        _scope: &'source str,
+    ) -> Option<Arc<dyn CallableTokenProvider + 'source>> {
+        None
+    }
+
+    fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
+        assert_eq!(input.azure_ad_token.expose_secret(), "oidc/entra-assertion");
+        assert_eq!(input.azure_tenant_id.as_deref(), Some("oracle-tenant"));
+        assert_eq!(input.azure_client_id.as_deref(), Some("oracle-client"));
+        Ok(SecretString::from("federated-token"))
+    }
 }

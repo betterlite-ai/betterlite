@@ -1,0 +1,32 @@
+# Cancel inside the first classifier call. The retry must reach the judge and the third request must reuse its pin.
+kind: helper
+name: automatic-router-pipeline-cancellation-does-not-persist-unserved-choice
+call:
+  b021:
+    surface: chat
+    model_list:
+      - model_name: smart
+        model_info: {id: smart}
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers: {SIMPLE: fast, MEDIUM: strong}
+            classifier_type: llm
+            classifier_llm_config: {model: judge, timeout_ms: 10000}
+            session_affinity: true
+      - model_name: fast
+        model_info: {id: fast}
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+      - model_name: strong
+        model_info: {id: strong}
+        litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+      - model_name: judge
+        model_info: {id: judge}
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+    mode: cancel_first
+    turns:
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "First attempt."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "Retry."}], "input": null}
+      - {"model": "smart", "request_kwargs": {"metadata": {"session_id": "same"}}, "messages": [{"role": "user", "content": "Replay."}], "input": null}
+env: {}
+compare: {ignore: []}

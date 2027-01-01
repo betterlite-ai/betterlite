@@ -223,3 +223,10 @@ path = "fuzz_targets/openai_chat_reply.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vertex_error_content"
+path = "fuzz_targets/vertex_error_content.rs"
+test = false
+doc = false
+bench = false

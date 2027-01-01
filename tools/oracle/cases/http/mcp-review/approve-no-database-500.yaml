@@ -1,0 +1,11 @@
+name: mcp-review-approve-no-database-500
+config: |
+  general_settings: {master_key: sk-mcp-master}
+env: {}
+upstream: []
+request:
+  method: PUT
+  path: "/v1/mcp/server/docs-id/approve"
+  headers: {authorization: Bearer sk-mcp-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

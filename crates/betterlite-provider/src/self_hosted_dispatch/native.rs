@@ -1,3 +1,5 @@
+use crate::prepared::body::headers::{OrderedHeaders, sources::generated_sources, text_sources};
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Error as IoError;
@@ -50,13 +52,24 @@ pub struct ChatCall {
     // the route asked for a stream, so a buffered upstream still becomes frames
     pub(super) stream: bool,
     pub(super) api_base: Option<String>,
-    pub(super) headers: Option<BTreeMap<String, String>>,
+    pub(super) headers: OrderedHeaders<'static>,
     pub(super) optional_params: Object,
     pub(super) messages: Vec<Message>,
     pub(super) timeout: Duration,
     // the text route names itself in the passthrough, and the Ollama prompt then comes from the messages' text
     pub(super) text_completion: bool,
     pub(super) request: ChatRequest,
+}
+
+pub(super) fn chat_headers(
+    text: Option<&TextHeaders>,
+    resolved: Option<BTreeMap<String, String>>,
+) -> OrderedHeaders<'static> {
+    let mut headers = text.map(text_sources).unwrap_or_default();
+    for (name, value) in generated_sources(resolved.unwrap_or_default()) {
+        headers.entry(name).or_insert(value);
+    }
+    headers
 }
 
 impl fmt::Debug for ChatCall {

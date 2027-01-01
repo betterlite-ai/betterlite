@@ -22,7 +22,8 @@ use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, join, select};
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
@@ -57,17 +58,22 @@ struct Rotation {
     reads: Mutex<Vec<String>>,
 }
 
-impl SyncSecretReader for Rotation {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        self.reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        self.replies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()?
-            .map(SecretString::from)
+impl ManagerSecretReader for Rotation {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            self.reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(secret_name.to_owned());
+            self.replies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()?
+                .map(SecretString::from)
+        })
     }
 }
 

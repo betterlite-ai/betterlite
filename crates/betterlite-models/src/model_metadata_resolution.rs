@@ -10,6 +10,7 @@ use crate::resolution::ResolutionContext;
 
 pub mod dynamic;
 pub mod error;
+pub mod finalize;
 pub mod hf_config;
 mod lookup;
 pub mod names;

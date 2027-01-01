@@ -1,0 +1,61 @@
+# message/stream reads the agent's card, streams the JSON-RPC call from the url inside it with the trace and agent id
+# headers, and relays each status-update event as one data frame under the caller's id, in the agent's order.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L907-L921
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/main.py#L767-L820
+name: a2a-invoke-message-stream
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        name: oracle-agent
+        url: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-trace-id: oracle-trace-stream
+  body:
+    jsonrpc: "2.0"
+    id: oracle-stream
+    method: message/stream
+    params:
+      message:
+        role: user
+        parts: [{kind: text, text: hello}]
+        messageId: oracle-msg-1
+upstream:
+  # GET /.well-known/agent-card.json
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      name: oracle-agent
+      description: Oracle agent
+      url: "{{upstream}}"
+      version: "1.0.0"
+      protocolVersion: "0.3.0"
+      preferredTransport: JSONRPC
+      capabilities: {streaming: true}
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      skills: []
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - >-
+        {"jsonrpc": "2.0", "id": "oracle-upstream", "result": {"kind": "status-update", "taskId": "task-1",
+        "contextId": "ctx-1", "status": {"state": "working"}, "final": false}}
+      - >-
+        {"jsonrpc": "2.0", "id": "oracle-upstream", "result": {"kind": "status-update", "taskId": "task-1",
+        "contextId": "ctx-1", "status": {"state": "completed"}, "final": true}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-litellm-trace-id, x-litellm-agent-id]
+  ignore:
+    - pointer: /upstream/1/body
+      why: a2a-sdk's JSON-RPC transport sends str(uuid4()) as the id of the call

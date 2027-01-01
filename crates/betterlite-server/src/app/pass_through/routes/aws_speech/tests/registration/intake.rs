@@ -155,7 +155,6 @@ async fn the_intake_deadline_ends_before_bounded_region_lookups() {
     // An exhausted pool makes every read wait for its own slot deadline.
     let regions = Arc::new(LiveRegions {
         secrets: state.shared.live_secrets.clone(),
-        tasks: state.shared.http.tracker.clone(),
         slots: Arc::new(Semaphore::new(0)),
     });
     let app = Router::new()
@@ -186,7 +185,6 @@ async fn overlapping_requests_keep_their_own_region_across_reload() {
     live(&state, &[("AWS_REGION_NAME", "us-east-1")]).await;
     let regions = Arc::new(LiveRegions {
         secrets: state.shared.live_secrets.clone(),
-        tasks: state.shared.http.tracker.clone(),
         slots: Arc::new(Semaphore::new(1)),
     });
     let reader = Arc::clone(&regions);

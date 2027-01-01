@@ -8,13 +8,13 @@ use betterlite_server_management::management_effects::wrapper::default_managemen
 use betterlite_server_management::user_update::effects::UserUpdateEffects as _;
 
 use super::BulkState;
-use crate::routes::tests::state_for;
+use crate::routes::tests::auth_state;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
 #[tokio::test]
 async fn bulk_route_evicts_the_live_cache_after_late_installation() {
-    let server = state_for(&shared_config());
+    let server = auth_state(&shared_config());
     let route = BulkState::build(&server);
     assert!(Slot::composed(&server.auth_key_lookup).is_none());
     Slot::install(&server).await.unwrap();
@@ -53,7 +53,7 @@ async fn bulk_route_evicts_the_live_cache_after_late_installation() {
 
 #[tokio::test]
 async fn bulk_route_does_not_construct_an_independent_invalidation() {
-    let server = state_for(&shared_config());
+    let server = auth_state(&shared_config());
     let route = BulkState::build(&server);
     let effects = route.effects(
         default_management_auth(None).unwrap(),

@@ -71,6 +71,7 @@ description: |-
   B10656 already records the distinct second_stop behavior.
 scope:
   paths:
+    - "crates/betterlite-provider/src/stream_frames/reported_usage/closing.rs"
     - crates/betterlite-provider/src/stream_frames/reported_usage.rs
     - crates/betterlite-provider/src/stream_frames/reported_usage/tests.rs
     - crates/betterlite-provider/src/openai_dispatch/tests.rs

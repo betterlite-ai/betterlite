@@ -273,7 +273,7 @@ async fn a_stub_answers_not_built_on_both_sides() {
             monotonic_millis: 42_000,
         },
         samples: Vec::new(),
-        operation: ProbeOperation::AutomaticRouterPipeline(UnbuiltInput::default()),
+        operation: ProbeOperation::AutoRouterPreview(UnbuiltInput::default()),
     };
     let bytes = serde_json::to_vec(&request).unwrap();
     let command = python_command(&root);
@@ -288,8 +288,31 @@ async fn a_stub_answers_not_built_on_both_sides() {
     let python: Reply = parse_message(&output.stdout.bytes).unwrap();
     let expected = Reply::Error {
         kind: ProbeFailure::UnknownOperation,
-        message: "automatic_router_pipeline is not built".to_owned(),
+        message: "auto_router_preview is not built".to_owned(),
     };
     assert_eq!(python, expected);
     assert_eq!(execute(&request), expected);
+}
+
+#[test]
+fn automatic_router_pipeline_routes_a_registered_marker() {
+    let text = request_text(
+        "[]",
+        r#"{"automatic_router_pipeline":{
+        "reload_delay_ms":0,
+        "model_list":[
+          {"model_name":"smart","litellm_params":{"model":"auto_router/quality_router","quality_router_config":{"available_models":["fast"],"default_model":"fast"}}},
+          {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"litellm_routing_preferences":{"quality_tier":1}}}
+        ],
+        "turn":{"model":"smart","messages":[{"role":"user","content":"hi"}],"input":null,"request_kwargs":{"metadata":{}}}
+    }}"#,
+    );
+    let request: Request = parse_message(text.as_bytes()).unwrap();
+    let answer = execute(&request);
+    let wire = serde_json::to_value(&answer).unwrap();
+    assert_eq!(wire["output"]["automatic_router_pipeline"]["model"], "fast");
+    assert_eq!(
+        wire["output"]["automatic_router_pipeline"]["reload_completed"],
+        true
+    );
 }

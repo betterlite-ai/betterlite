@@ -1,25 +1,47 @@
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use axum::Json as AxumJson;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
+use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
+use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
-use betterlite_core::operation::{CallResult, Operation};
+use betterlite_core::operation::{CallResult, Entry, Operation};
+use betterlite_core::routes::CallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
+use betterlite_openai::edenai_common::cost_value;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
 use indexmap::IndexMap;
+use serde::Serialize;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-use crate::api::response_tail::header_input;
+use super::edit::Uploads;
+use super::provider::{EDIT, GENERATE, ImageProvider, RAW_PROMPT};
+use crate::api::llm_api_exception::convert::RouteCallError;
+use crate::api::response_tail::{header_cost, header_input, header_view};
+use crate::api::vector_file_routes::failure::detail_response;
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_routing::failure::class_failure;
+use crate::app::inference::router_routing::images::steps;
+use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::messages_call::outcome::MessagesOutcome::{Message, Stream};
+use crate::state::ServerState;
 
 use super::{ImageState, Incoming, error};
 
@@ -31,7 +53,12 @@ pub(crate) trait ImageHooks: Send + Sync {
             tracker.spawn(async {});
         }
     }
-    async fn post_success(&self, _data: &JsonMap, body: Json) -> Result<Json, ImageRouteFailure> {
+    async fn post_success(
+        &self,
+        _data: &JsonMap,
+        body: Json,
+        _logging: Option<&Logging>,
+    ) -> Result<Json, ImageRouteFailure> {
         Ok(body)
     }
     #[cfg_attr(test, mutants::skip)]
@@ -45,83 +72,108 @@ pub(crate) struct PassthroughHooks;
 
 impl ImageHooks for PassthroughHooks {}
 
+pub(crate) type Logging = Arc<Mutex<LoggingState>>;
+
 pub(super) struct Answer<'call> {
     pub(super) incoming: &'call Incoming,
-    pub(super) deployment: &'call ChatDeployment,
     pub(super) data: JsonMap,
-    pub(super) call_id: &'call str,
-    pub(super) entry: &'static str,
+    pub(super) logging: Option<Logging>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(super) struct ImageMetadata {
+    #[serde(flatten)]
+    pub(super) hidden: ImageHiddenParams,
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    pub(super) optional_params: ImageParams,
 }
 
 pub(super) async fn execute(
     state: &ImageState,
-    operation: Operation,
-    answer: &Answer<'_>,
+    mut data: JsonMap,
+    incoming: &Incoming,
+    edit: Option<(Uploads, Logging)>,
 ) -> Response {
+    let Some(server) = incoming.parts.extensions.get::<Arc<ServerState>>() else {
+        return detail_response(500, "missing server state for the image route");
+    };
+    let calls = match router_calls(server) {
+        Ok(calls) => calls,
+        Err(error) => return detail_response(500, &error.to_string()),
+    };
+    data.remove(RAW_PROMPT);
+    let (guard, logging, route_type) = if let Some((uploads, logging)) = edit {
+        let guard = calls.images.uploads.insert(&incoming.call_id, uploads);
+        data.insert("file".to_owned(), JsonValue::String(guard.key.clone()));
+        (Some(guard), Some(logging), EDIT)
+    } else {
+        (None, None, GENERATE)
+    };
+    let pipeline = steps(state, server, &calls, &incoming.auth, route_type);
+    let admin = auth_is_proxy_admin(&incoming.auth);
+    let outcome = pipeline.call(data.clone(), admin, logging.as_ref()).await;
+    drop(guard);
+    let answer = Answer {
+        incoming,
+        data,
+        logging,
+    };
+    match outcome {
+        Ok(Message { body, hidden }) => complete(state, &answer, body, hidden).await,
+        Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
+        Err(error) => {
+            let failure = RouteCallError { route_type, error };
+            Box::pin(error::failed(state, server, &calls, answer, failure)).await
+        }
+    }
+}
+
+pub(super) async fn dispatch_image(
+    dispatch: &Dispatch,
+    operation: Operation,
+) -> Result<Json, DispatchError> {
     let context = CallContext::start(CallInputs {
         now: SystemTime::now,
         id: Uuid::new_v4,
         deadline: None,
         privacy: false,
     });
-    let executed = match state.dispatch.execute(operation, &context).await {
-        Ok(CallResult::ImageGeneration(mut generated)) => {
-            let cost = reported_cost(&mut generated.body);
-            Ok((generated.body, cost))
-        }
-        Ok(CallResult::ImageEdit(edited)) => Ok((edited.body, None)),
-        Ok(_other) => Err(DispatchError::NotBuilt {
-            entry: answer.entry,
-        }),
-        Err(source) => Err(source),
+    let kind = operation.entry();
+    let result = dispatch.execute(operation, &context).await?;
+    let reply = match (kind, result) {
+        (Entry::ImageGeneration, CallResult::ImageGeneration(generated)) => generated.body,
+        (Entry::ImageEdit, CallResult::ImageEdit(edited)) => edited.body,
+        _other => return Err(DispatchError::NotBuilt { entry: "image" }),
     };
-    match executed {
-        Ok((reply, cost)) => complete(state, answer, reply, cost).await,
-        Err(source) => {
-            let failure = error::dispatch_failure(&source);
-            failure_response(state, &answer.data, &failure, answer.call_id).await
-        }
-    }
+    Ok(reply)
 }
 
 async fn complete(
     state: &ImageState,
     answer: &Answer<'_>,
-    reply: Json,
-    cost: Option<JsonValue>,
+    body: JsonMap,
+    hidden: JsonMap,
 ) -> Response {
     let hooks = state.hooks.as_ref();
-    hooks.success_status(answer.call_id, Some(&answer.incoming.tasks));
-    let final_body = match hooks.post_success(&answer.data, reply).await {
-        Ok(body) => body,
+    let incoming = answer.incoming;
+    hooks.success_status(&incoming.call_id, Some(&incoming.tasks));
+    let reply = match converted(body) {
+        Ok(content) => content,
+        Err(error) => return detail_response(500, &class_failure(&error).to_string()),
+    };
+    let success = hooks.post_success(&answer.data, reply, answer.logging.as_ref());
+    let final_body = match success.await {
+        Ok(processed) => processed,
         Err(failure) => {
-            return failure_response(state, &answer.data, &failure, answer.call_id).await;
+            return failure_response(state, &answer.data, &failure, &incoming.call_id).await;
         }
     };
-    let mut headers = route_headers(state, answer, cost);
-    headers.extend(hooks.response_headers(&answer.data, &final_body).await);
-    (StatusCode::OK, headers, AxumJson(final_body)).into_response()
-}
-
-pub(super) async fn deployment_or_failure<'state>(
-    state: &'state ImageState,
-    data: &JsonMap,
-    call_id: &str,
-) -> Result<&'state ChatDeployment, Box<Response>> {
-    let Some(model) = data.get("model").and_then(JsonValue::as_str) else {
-        let failure = error::missing_model();
-        return Err(Box::new(
-            failure_response(state, data, &failure, call_id).await,
-        ));
+    let mut response_headers = match route_headers(state, answer, &hidden) {
+        Ok(values) => values,
+        Err(error) => return detail_response(500, &error.to_string()),
     };
-    let selected = pick_deployment(&state.calls.executor, model)
-        .map_err(|_reason| error::unknown_model(model));
-    match selected {
-        Ok(deployment) => Ok(deployment),
-        Err(failure) => Err(Box::new(
-            failure_response(state, data, &failure, call_id).await,
-        )),
-    }
+    response_headers.extend(hooks.response_headers(&answer.data, &final_body).await);
+    (StatusCode::OK, response_headers, AxumJson(final_body)).into_response()
 }
 
 pub(super) async fn failure_response(
@@ -134,50 +186,82 @@ pub(super) async fn failure_response(
     error::render(failure, call_id, state.include_call_id)
 }
 
-// Only the internal provider response carries _hidden_params. Remove it before the hooks and public body.
-fn reported_cost(reply: &mut Json) -> Option<JsonValue> {
-    if let Json::Object(body) = reply
-        && let Some(Json::Object(hidden)) = body.shift_remove("_hidden_params")
-        && let Some(Json::Object(headers)) = hidden.get("additional_headers")
-        && let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER)
-    {
-        return Some(JsonValue::Number(cost.clone()));
-    }
-    None
-}
-
-// image_endpoints calls get_custom_headers with the deployment's identity as the response's hidden params
-fn route_headers(state: &ImageState, answer: &Answer<'_>, cost: Option<JsonValue>) -> HeaderMap {
-    let mut hidden = JsonMap::new();
-    hidden.insert(
-        String::from("model_id"),
-        JsonValue::String(answer.deployment.model_id.clone()),
-    );
-    hidden.insert(
-        String::from("api_base"),
-        JsonValue::String(answer.deployment.api_base.clone()),
-    );
-    let key = KeyHeaderView::from_key(&answer.incoming.auth).unwrap_or_default();
-    let mut input = header_input(key, Some(answer.call_id), &hidden, &answer.data, cost);
-    input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
-    custom_headers(&input, state.detailed_timing)
-}
-
-// the trusted call id, model, prompt and messages are route fields; everything else reaches the SDK as optional params
-pub(super) fn optional_fields(data: &JsonMap) -> IndexMap<String, Json> {
-    let mut optional = IndexMap::new();
-    for (name, value) in data {
-        if !matches!(
-            name.as_str(),
-            "model" | "prompt" | "messages" | "litellm_call_id"
-        ) {
-            optional.insert(
-                name.clone(),
-                serde_json::from_value(value.clone()).unwrap_or(Json::Null),
-            );
+pub(super) async fn deployment_cost(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+    reply: &Json,
+    call_type: CallType,
+    params: ImageParams,
+) -> Option<Json> {
+    let (provider, model) = deployment.litellm_model.split_once('/')?;
+    let slot = ImageProvider::deployment_slot(server, deployment)?;
+    let hidden = IndexMap::from([(
+        CUSTOM_LLM_PROVIDER.to_owned(),
+        Json::Text(provider.to_owned()),
+    )]);
+    let view = ResponseView::Typed(TypedResponse {
+        kind: ResponseKind::Image,
+        model: None,
+        usage: BillingUsage::Absent,
+        service_tier: None,
+        hidden_params: Some(&hidden),
+    });
+    // Borrow the response for billing so inline images stay in the single body owned by the route.
+    let inputs = CostInputs::new(params, Json::Null, view);
+    let empty = IndexMap::new();
+    let mut bill = cost_request(deployment, &hidden, &inputs, &empty, call_type);
+    bill.body = Some(reply);
+    let amount = match (provider, call_type) {
+        ("openrouter", _) => calculate(server, slot, bill).await?.amount,
+        ("gemini", CallType::AimageEdit) => {
+            ImageProvider::studio_edit_cost(server, slot, model, &bill)?
         }
+        _other => return None,
+    };
+    Some(decimal_json(amount))
+}
+
+pub(super) fn reported_cost(value: Json) -> Option<Json> {
+    match value {
+        Json::Number(cost) => Some(Json::Number(cost)),
+        Json::Text(text) => {
+            let cost = cost_value(&JsonValue::String(text))?.normalize();
+            // LiteLLM converts the gateway cost to a float but preserves the provider header verbatim.
+            let number = if cost.is_integer() {
+                format!("{cost}.0")
+            } else {
+                cost.to_string()
+            };
+            number.parse().ok().map(Json::Number)
+        }
+        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
     }
-    optional
+}
+
+fn route_headers(
+    state: &ImageState,
+    answer: &Answer<'_>,
+    hidden: &JsonMap,
+) -> Result<HeaderMap, ResponseRewriteError> {
+    let key = KeyHeaderView::from_key(&answer.incoming.auth).unwrap_or_default();
+    let call_id = hidden.get("litellm_call_id").and_then(JsonValue::as_str);
+    let cost = hidden.get("response_cost").cloned();
+    let mut input = header_input(key, call_id, hidden, &answer.data, cost);
+    if let Some(logging) = &answer.logging {
+        let state_guard = logging.lock().unwrap_or_else(PoisonError::into_inner);
+        input.logging = Some(header_view(&state_guard)?);
+        input.response_cost = header_cost(hidden, &answer.data);
+    } else {
+        // Generation passes only named arguments to get_custom_headers.
+        input.extra.clear();
+        input.fastest_batch = None;
+        input.model_id = hidden
+            .get("model_id")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+    }
+    input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    Ok(custom_headers(&input, state.detailed_timing))
 }
 
 pub(super) fn now_seconds() -> i64 {

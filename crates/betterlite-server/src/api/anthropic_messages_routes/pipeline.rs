@@ -1,10 +1,11 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
 use futures_util::future::try_join;
 
@@ -13,22 +14,27 @@ use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
+use crate::app::agents::services::AgentServices;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
+use crate::messages_call::agents::AgentRoute;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::step::HookLog;
 use crate::router_views::RouterViews;
+use crate::spend::estimates::counter::TokenizerCounter;
 use crate::sse_error_frames::SseFailure;
+use crate::state::ServerState;
 
 mod answers;
 pub(crate) mod failures;
 
 use answers::{message_answer, stream_answer};
-use failures::fail;
+use failures::{RouteRequest, fail};
 
 const ROUTE_TYPE: &str = "anthropic_messages";
 const MEDIA_TYPE: &str = "text/event-stream";
@@ -40,6 +46,8 @@ pub(crate) struct MessagesPipeline {
     pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) agents: Arc<AgentServices>,
     pub(crate) calls: MessagesCallParts,
     pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
@@ -79,7 +87,7 @@ impl MessagesPipeline {
                     .map(str::to_owned)
             });
         let request_value = JsonValue::Object(data.clone());
-        let (routing, steps) = self.call_steps();
+        let (routing, steps) = self.call_steps(&parts, &key);
         let keepalive = self.settings.keepalive.as_ref();
         let interval = routing
             .as_deref()
@@ -106,26 +114,60 @@ impl MessagesPipeline {
 
     async fn produce(
         self: Arc<Self>,
-        parts: Parts,
+        mut parts: Parts,
         key: MessagesKey,
         request_data: JsonMap,
         call: RequestCall,
     ) -> ProducedResponse {
+        let slot = HookLog::default();
+        parts.extensions.insert(slot.clone());
         let (request_parts, caller, prepared) = Arc::clone(&self)
             .run_pre_call(parts, key, request_data)
             .await;
         let output = match prepared {
             Ok(ready) => ready,
-            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
+            Err(failure) => {
+                let request = RouteRequest {
+                    key: caller,
+                    parts: request_parts,
+                    logging: slot
+                        .0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                        .map(|state| Arc::new(Mutex::new(state))),
+                };
+                return Box::pin(fail(self, request, failure)).await;
+            }
         };
+        Box::pin(self.dispatch(request_parts, caller, output, call)).await
+    }
+
+    async fn dispatch(
+        self: Arc<Self>,
+        request_parts: Parts,
+        caller: MessagesKey,
+        mut output: PreCallOutput,
+        call: RequestCall,
+    ) -> ProducedResponse {
         let call_id = output.logging.litellm_call_id.clone();
-        let logging = Arc::new(Mutex::new(output.logging));
         let streaming = matches!(output.data.get("stream"), Some(JsonValue::Bool(true)));
+        if streaming {
+            self.hooks.prepare_stream(&mut output.logging);
+        }
+        let logging = Arc::new(Mutex::new(output.logging));
         self.success.defer_for_guardrails(&logging, streaming).await;
         let result = run_call(&self, call.steps, caller.clone(), output.data, &logging).await;
         let (outcome, data, answered_at) = match result {
             Ok(finished) => finished,
-            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
+            Err(failure) => {
+                let request = RouteRequest {
+                    key: caller,
+                    parts: request_parts,
+                    logging: Some(logging),
+                };
+                return Box::pin(fail(self, request, failure)).await;
+            }
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {
@@ -151,9 +193,12 @@ impl MessagesPipeline {
     async fn run_pre_call(
         self: Arc<Self>,
         parts: Parts,
-        key: MessagesKey,
+        mut key: MessagesKey,
         data: JsonMap,
     ) -> (Parts, MessagesKey, Result<PreCallOutput, MessagesFailure>) {
+        // The anonymous key has no route. The proxy uses it to recognize pre-call failures.
+        key.request_route
+            .get_or_insert_with(|| parts.uri.path().to_owned());
         let input = PreCallInput {
             data,
             request: &parts,
@@ -172,7 +217,11 @@ impl MessagesPipeline {
     }
 
     // route_request reads llm_router on every call, so a router installed after startup reaches the next request
-    fn call_steps(&self) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
+    fn call_steps(
+        &self,
+        request: &Parts,
+        key: &MessagesKey,
+    ) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
         let installed = self
             .router_slot
             .as_ref()
@@ -189,7 +238,15 @@ impl MessagesPipeline {
             mock: self.calls.mock,
             user_model: self.calls.user_model.clone(),
         };
-        (routing, MessagesCallSteps::new(ROUTE_TYPE, parts))
+        let mut steps = MessagesCallSteps::new(ROUTE_TYPE, parts);
+        let tokenizer = request.extensions.get::<Arc<Counter>>().cloned();
+        steps.agents = Some(AgentRoute {
+            server: Arc::clone(&self.server),
+            counter: tokenizer.map(|counter| TokenizerCounter { counter }),
+            services: Arc::clone(&self.agents),
+            caller: Arc::new(key.auth.clone()),
+        });
+        (routing, steps)
     }
 }
 

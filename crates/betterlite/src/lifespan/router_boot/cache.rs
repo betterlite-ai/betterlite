@@ -70,7 +70,7 @@ pub(super) fn flag(settings: Option<&ConfigObject>, key: &str) -> bool {
     }
 }
 
-pub(super) fn params(
+pub(super) async fn params(
     settings: Option<&ConfigObject>,
     secrets: &SecretLookup,
     references: &BTreeMap<String, String>,
@@ -79,10 +79,12 @@ pub(super) fn params(
     let value = settings.and_then(|object| object.get(CACHE_PARAMS_KEY));
     match value {
         Some(ConfigValue::Object(object)) if !object.is_empty() => {
-            Ok(resolve_cache_entries(object, secrets, references)?.into_params())
+            Ok(resolve_cache_entries(object, secrets, references)
+                .await?
+                .into_params())
         }
         Some(ConfigValue::Object(_) | ConfigValue::Null) | None => {
-            redis_env_params(secrets, environment)
+            redis_env_params(secrets, environment).await
         }
         Some(
             ConfigValue::Bool(_)
@@ -94,13 +96,15 @@ pub(super) fn params(
 }
 
 // load_config's empty cache_params default: type redis with the REDIS_* environment values
-fn redis_env_params(
+async fn redis_env_params(
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
 ) -> Result<CacheParams, RouterBootError> {
-    let host = secrets.get_secret(environment, "REDIS_HOST", None)?;
-    let port = secrets.get_secret(environment, "REDIS_PORT", None)?;
-    let password = secrets.get_secret(environment, "REDIS_PASSWORD", None)?;
+    let host = secrets.get_secret(environment, "REDIS_HOST", None).await?;
+    let port = secrets.get_secret(environment, "REDIS_PORT", None).await?;
+    let password = secrets
+        .get_secret(environment, "REDIS_PASSWORD", None)
+        .await?;
     let mut defaults = ConfigObject::new();
     defaults.insert("type".to_owned(), ConfigValue::Text("redis".to_owned()));
     insert_secret(&mut defaults, "host", host);
@@ -108,7 +112,9 @@ fn redis_env_params(
     if let Some(value) = password {
         insert_secret(&mut defaults, "password", Some(value));
     }
-    Ok(resolve_cache_entries(&defaults, secrets, environment)?.into_params())
+    Ok(resolve_cache_entries(&defaults, secrets, environment)
+        .await?
+        .into_params())
 }
 
 fn insert_secret(object: &mut ConfigObject, key: &str, value: Option<SecretValue>) {
@@ -120,7 +126,7 @@ fn insert_secret(object: &mut ConfigObject, key: &str, value: Option<SecretValue
     object.insert(key.to_owned(), stored);
 }
 
-pub(super) fn resolve_cache_entries(
+pub(super) async fn resolve_cache_entries(
     entries: &ConfigObject,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
@@ -130,7 +136,8 @@ pub(super) fn resolve_cache_entries(
     for (key, value) in entries {
         let sensitive =
             matches!(key.as_str(), "url" | "redis_url") || masker.is_sensitive_key(key, &[]);
-        let Some(item) = resolve_cache_entry(key, value, sensitive, secrets, environment)? else {
+        let Some(item) = resolve_cache_entry(key, value, sensitive, secrets, environment).await?
+        else {
             continue;
         };
         resolved.push((key.clone(), item));
@@ -138,7 +145,7 @@ pub(super) fn resolve_cache_entries(
     Ok(ResolvedCacheEntries { items: resolved })
 }
 
-fn resolve_cache_entry(
+async fn resolve_cache_entry(
     key: &str,
     value: &ConfigValue,
     sensitive: bool,
@@ -148,7 +155,7 @@ fn resolve_cache_entry(
     let ConfigValue::Text(text) = value else {
         return Ok(Some(raw::config_to_resolved(value, false)));
     };
-    let resolved = raw::resolve_text(text, sensitive, secrets, environment)?;
+    let resolved = raw::resolve_text(text, sensitive, secrets, environment).await?;
     if !text.starts_with(raw::ENVIRONMENT_PREFIX) {
         return Ok(Some(resolved));
     }

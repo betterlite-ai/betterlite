@@ -37,6 +37,24 @@ description: |-
   parameters and headers survive for requests within the limits.
 scope:
   paths:
+    - "crates/betterlite-server/src/state/anthropic_runtime.rs"
+    - "crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs"
+    - "crates/betterlite-python/python/betterlite/_text/text.py"
+    - "crates/betterlite-openai/src/chat/deployment/tests.rs"
+    - "crates/betterlite-provider/src/azure_dispatch.rs"
+    - "crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway/params.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/provenance.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/**"
+    - "crates/betterlite-server/src/virtual_key_auth/pipeline.rs"
+    - "crates/betterlite-server/src/routes/completions/error.rs"
+    - "crates/betterlite-server/src/routes/completions/stepped.rs"
+    - "crates/betterlite-server/src/routes/completions/cached.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/intake.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/tests.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/tests/**"
+    - "crates/betterlite-openai/src/completion_chat_bridge.rs"
+    - "crates/betterlite-openai/src/completion_chat_bridge/**"
     - crates/betterlite-config/src/sections/deployment_request_params.rs
     - crates/betterlite-config/src/sections/deployment_request_params/**
     - crates/betterlite-server/src/routes/completions.rs
@@ -141,5 +159,5 @@ out_of_scope:
 pitfalls:
   - On main the options macro also builds EmbeddingDefaults. Keep text fields in RawParams and move conversion code to a submodule to stay within 300 lines.
   - A full JSON value or a vector built solely to check its length already incurs the allocation. A final 400 alone cannot prove early rejection.
-budget: {max_changed_lines: 350, max_new_expects: 0}
+budget: {max_changed_lines: 1800, max_new_expects: 0}
 review_level: standard

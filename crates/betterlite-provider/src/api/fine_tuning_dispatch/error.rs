@@ -3,11 +3,27 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::vertex_credential_sources::credential_source::CredentialDecodeError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::url_policy::error::UrlPolicyError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::error::FineTuneError;
 use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
+use http::Method;
 use http::header::InvalidHeaderValue;
 use thiserror::Error;
+
+// OpenAI and Azure raise SDK exceptions. Vertex raises the HTTP handler's status error.
+#[derive(Clone, Copy, Debug)]
+pub enum ResponseOrigin {
+    Sdk,
+    Vertex,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WireResponse {
+    pub method: Method,
+    pub url: String,
+    pub bytes: Vec<u8>,
+}
 
 #[derive(Debug, Error)]
 pub enum FineTuningDispatchError {
@@ -26,6 +42,8 @@ pub enum FineTuningDispatchError {
         #[source]
         source: FineTuneError,
     },
+    #[error(transparent)]
+    Base(#[from] UrlPolicyError),
     #[error("the provider request URL is not valid: {source}")]
     Url {
         #[source]
@@ -39,8 +57,10 @@ pub enum FineTuningDispatchError {
     },
     #[error("the provider answered with status {status}")]
     Provider {
+        origin: ResponseOrigin,
         status: u16,
         body: Json,
+        wire: Box<WireResponse>,
         headers: BTreeMap<String, String>,
     },
     #[error("the provider request failed: {source}")]

@@ -1,7 +1,10 @@
+use std::fmt;
 use std::time::Duration;
 
 use betterlite_config::sections::compatible_provider_settings::DEFAULT_COMETAPI_API_BASE;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -10,19 +13,27 @@ use betterlite_openai::cometapi_wire::embed::{
 };
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_openai::compatible_embedding::{
-    EmbeddingCall, Mode, finish_embedding, plan_embedding, send_embedding,
+    EmbeddingCall, EmbeddingPlan, Mode, finish_embedding, plan_embedding, request_body,
+    send_embedding,
 };
-use betterlite_openai::compatible_wire::header_map;
+use betterlite_openai::compatible_wire::{self, EndpointType, header_map};
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::request::passthrough_headers;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use http::Method;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::Serialize;
+use serde::de::Error as _;
 use url::Url;
 
-use crate::operation::OperationError;
-use crate::prepared::body::parse;
+use crate::compatible_providers::error::BindingError;
+use crate::openai_dispatch::{EMBEDDING_BODY_LIMIT, compose::NEVER_SENT};
+use crate::operation::{EmbeddingOperation, OperationError};
+use crate::prepared::body::headers::{supplied_error, url_authorization};
+use crate::prepared::body::{convert, parse};
+use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
 
@@ -81,16 +92,150 @@ impl SharedEmbedding<'_> {
     }
 }
 
-// The ready call's own pre-call log, send and post-call log, which the self-hosted shared arm sends after its dispatch.
-pub async fn send_shared<'source>(
-    call: EmbeddingCall,
-    client: &'source ProxiedClient,
-    state: &'source mut LoggingState,
-    env: &'source PrePostEnv<'_>,
-) -> Result<EmbeddingResponse, EmbeddingError> {
+fn openai_like_call(
+    operation: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<EmbeddingCall, OperationError> {
+    let request = &operation.request;
+    let headers =
+        passthrough_headers(&request.passthrough, None, [None, None]).map_err(supplied_error)?;
+    let mut options: IndexMap<String, Json> = convert(request)?;
+    for name in NEVER_SENT.split(' ').chain(["model", "input"]) {
+        options.shift_remove(name);
+    }
+    let call = SharedEmbedding {
+        model: &operation.model,
+        input: &convert(&request.input)?,
+        api_base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
+        api_key: deployment.api_key.as_ref(),
+        optional_params: &options,
+        headers: Some(&headers),
+        custom_endpoint: false,
+        timeout: deployment.timeout,
+        mode: Mode::Async,
+    }
+    .handler_call();
+    Ok(call)
+}
+
+pub(crate) fn openai_like_embedding(
+    operation: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<PreparedRequest, OperationError> {
+    let call = openai_like_call(operation, deployment)?;
+    let (url, auth) = compatible_wire::validate_environment(
+        call.api_key.as_ref(),
+        call.api_base.as_deref(),
+        EndpointType::Embeddings,
+        call.headers,
+        call.custom_endpoint,
+    )
+    .map_err(|error| supplied_error(serde_json::Error::custom(error)))?;
+    let mut headers = header_map(&auth).map_err(BindingError::from)?;
+    url_authorization(&mut headers, deployment)?;
+    let data = request_body(call.model, &call.input, call.options);
+    let http = PreparedHttp {
+        method: Method::POST,
+        url: Url::parse(&url).map_err(BindingError::from)?,
+        headers,
+        body: serde_json::to_vec(&data).map_err(|source| OperationError::Encode { source })?,
+        deadline: call.timeout,
+        body_limit: Some(EMBEDDING_BODY_LIMIT),
+    };
+    Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
+        http,
+        retry: TransformRetry::DISABLED,
+        client_model: operation.request.model.clone(),
+    })))
+}
+
+pub(crate) struct SharedPlan {
+    plan: EmbeddingPlan,
+    extra_headers: Option<Json>,
+}
+
+impl fmt::Debug for SharedPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedPlan")
+            .field("plan", &self.plan)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn shared_plan(
+    mut call: EmbeddingCall,
+    state: &mut LoggingState,
+    env: &PrePostEnv<'_>,
+) -> Result<SharedPlan, EmbeddingError> {
+    let extra_headers = call.options.shift_remove("extra_headers");
     let plan = plan_embedding(call, state, env)?;
-    let sent = send_embedding(client, &plan).await;
-    finish_embedding(&plan, sent, state, env)
+    Ok(SharedPlan {
+        plan,
+        extra_headers,
+    })
+}
+
+// The plan's data is logged before and after the POST. Only the wire serializer sees the caller's header values.
+#[derive(Serialize)]
+struct WireBody<'plan> {
+    #[serde(flatten)]
+    data: &'plan IndexMap<String, Json>,
+    extra_headers: &'plan Json,
+}
+
+pub async fn send_shared(
+    call: EmbeddingCall,
+    client: &ProxiedClient,
+    state: &mut LoggingState,
+    env: &PrePostEnv<'_>,
+) -> Result<EmbeddingResponse, EmbeddingError> {
+    let ready = shared_plan(call, state, env)?;
+    let sent = match &ready.extra_headers {
+        Some(extra) => post_with_headers(client, &ready.plan, extra).await,
+        None => send_embedding(client, &ready.plan).await,
+    };
+    finish_embedding(&ready.plan, sent, state, env)
+}
+
+async fn post_with_headers(
+    client: &ProxiedClient,
+    plan: &EmbeddingPlan,
+    extra_headers: &Json,
+) -> Result<Json, EmbeddingError> {
+    let payload = WireBody {
+        data: &plan.data,
+        extra_headers,
+    };
+    let post = OutboundRequest {
+        method: Method::POST,
+        url: Url::parse(&plan.url).map_err(EmbeddingError::Url)?,
+        headers: header_map(&plan.headers).map_err(EmbeddingError::Header)?,
+        query: Vec::new(),
+        deadline: plan.timeout,
+        body: RequestBody::Json(serde_json::to_vec(&payload).map_err(EmbeddingError::Encode)?),
+    };
+    let failure = |source| {
+        if matches!(
+            source,
+            TransportError::Deadline(_) | TransportError::ConnectTimeout(_)
+        ) {
+            EmbeddingError::Timeout(source)
+        } else {
+            EmbeddingError::Transport(source)
+        }
+    };
+    let stream = client.send_following(post).await.map_err(failure)?;
+    let reply = stream
+        .buffered(client.limits.body_bytes)
+        .await
+        .map_err(failure)?;
+    let status = reply.status;
+    if (200..300).contains(&status) {
+        return serde_json::from_slice(&reply.body).map_err(EmbeddingError::Reply);
+    }
+    let text = String::from_utf8(reply.body)
+        .map_err(|source| EmbeddingError::StatusBody { status, source })?;
+    Err(EmbeddingError::Status { status, text })
 }
 
 pub struct CometapiEmbedding<'source> {

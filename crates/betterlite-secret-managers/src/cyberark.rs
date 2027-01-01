@@ -10,6 +10,7 @@ use tokio::time::Instant;
 use crate::secret_contracts::options::{DeleteOptions, SecretOptions, SecretRotation, SecretWrite};
 use crate::secret_contracts::{BaseSecretManager, RotationError, SecretFuture};
 use crate::secret_lookup::text_to_bool;
+use crate::secret_read_dispatch::manager_readers::sync_read;
 use cyberark_auth::{TOKEN_KEY, begin_login, finish_login};
 use cyberark_read::finish_read;
 use error::{CyberArkError, CyberArkInitError};
@@ -133,27 +134,11 @@ impl<T: ConjurTransport> CyberArkSecretManager<T> {
         finish_login(self, self.transport.send(request).await)
     }
 
-    fn authorization_blocking(&self) -> Result<SecretString, CyberArkError<T::Error>> {
-        if let Some(header) = self.tokens.get(TOKEN_KEY) {
-            return Ok(header);
-        }
-        let request = begin_login(self);
-        finish_login(self, self.transport.send_blocking(request))
-    }
-
     async fn read(&self, secret_name: &str) -> Option<SecretString> {
         if let Some(cached) = self.values.get(secret_name) {
             return Some(cached);
         }
         let outcome = cyberark_read::fetch(self, secret_name).await;
-        finish_read(self, secret_name, outcome)
-    }
-
-    fn read_blocking(&self, secret_name: &str) -> Option<SecretString> {
-        if let Some(cached) = self.values.get(secret_name) {
-            return Some(cached);
-        }
-        let outcome = cyberark_read::blocking::fetch(self, secret_name);
         finish_read(self, secret_name, outcome)
     }
 }
@@ -174,9 +159,9 @@ impl<T: ConjurTransport> BaseSecretManager for CyberArkSecretManager<T> {
     fn sync_read_secret(
         &self,
         secret_name: &str,
-        _options: SecretOptions<'_, Self::Params>,
+        options: SecretOptions<'_, Self::Params>,
     ) -> Result<Option<SecretString>, Self::Error> {
-        Ok(self.read_blocking(secret_name))
+        sync_read(self, secret_name, options)
     }
 
     fn async_write_secret<'borrowed>(

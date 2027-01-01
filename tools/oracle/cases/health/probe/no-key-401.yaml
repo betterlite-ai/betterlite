@@ -1,0 +1,22 @@
+# GET /health without a key is the auth pipeline's 401, before any probe.
+name: health-probe-no-key-401
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+env: {}
+request:
+  method: GET
+  path: /health
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use betterlite_bedrock::aws_settings::sources::Credentials;
-use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, Timeout, TransferError,
 };
@@ -200,7 +199,6 @@ fn execute_with_source(
     source: Source,
     secrets: &SecretLookup,
 ) -> Result<Execution, Failure> {
-    let region_worker = ManagedRegionWorker::new().map_err(Failure::from)?;
     let seen: Arc<Mutex<Vec<StatusWireRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let factory = Factory {
         status: call.status,
@@ -213,7 +211,6 @@ fn execute_with_source(
     let services = StatusServices {
         source: &source,
         secrets,
-        region_worker: &region_worker,
         factory: &factory,
         signing: &signing,
     };

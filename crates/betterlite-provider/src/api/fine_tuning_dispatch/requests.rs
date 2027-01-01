@@ -11,8 +11,10 @@ use betterlite_core::api::fine_tuning_read::{
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::url_path::encode_segment;
+use betterlite_http::url_policy::base::ConfiguredBase;
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::FineTuneCreate;
+use betterlite_openai::request::is_credential_header;
 use http::Method;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -29,8 +31,9 @@ pub(super) fn insert_header(
     name: &'static str,
     value: &str,
 ) -> Result<(), FineTuningDispatchError> {
-    let parsed = HeaderValue::from_str(value)
+    let mut parsed = HeaderValue::from_str(value)
         .map_err(|source| FineTuningDispatchError::Header { name, source })?;
+    parsed.set_sensitive(is_credential_header(name));
     headers.insert(HeaderName::from_static(name), parsed);
     Ok(())
 }
@@ -69,14 +72,21 @@ pub(super) fn request_for(
     call: WireCall<'_>,
     integrations: Option<&[Json]>,
 ) -> Result<(OutboundRequest, bool), FineTuningDispatchError> {
-    match call {
-        WireCall::OpenAiCreate(inner) => Ok((openai_create(inner, integrations)?, false)),
-        WireCall::AzureCreate(inner) => Ok((azure_create(inner, integrations)?, true)),
-        WireCall::OpenAiRead(inner) => Ok((openai_read(inner)?, false)),
-        WireCall::AzureRead(inner) => Ok((azure_read(inner)?, true)),
-        WireCall::OpenAiCancel(inner) => Ok((openai_cancel(inner)?, false)),
-        WireCall::AzureCancel(inner) => Ok((azure_cancel(inner)?, true)),
+    let (mut request, azure) = match call {
+        WireCall::OpenAiCreate(inner) => (openai_create(inner, integrations)?, false),
+        WireCall::AzureCreate(inner) => (azure_create(inner, integrations)?, true),
+        WireCall::OpenAiRead(inner) => (openai_read(inner)?, false),
+        WireCall::AzureRead(inner) => (azure_read(inner)?, true),
+        WireCall::OpenAiCancel(inner) => (openai_cancel(inner)?, false),
+        WireCall::AzureCancel(inner) => (azure_cancel(inner)?, true),
+    };
+    // HTTPX uses configured Basic auth in preference to the bearer. Redirects inherit only the clean base.
+    let base = ConfiguredBase::parse(request.url, "api_base")?;
+    request.url = base.url;
+    if let Some(basic) = base.authorization {
+        insert_header(&mut request.headers, "authorization", basic.expose_secret())?;
     }
+    Ok((request, azure))
 }
 
 fn openai_create(call: &OpenAiCreateCall, integrations: Option<&[Json]>) -> OutboundResult {

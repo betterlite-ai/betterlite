@@ -40,6 +40,7 @@ pub async fn initialize_pass_through_endpoints_in_db(
     endpoints.extend(configured_endpoints(config)?);
     // ast-grep-ignore: no-long-names
     initialize_pass_through_endpoints(registry, &endpoints, None, secrets, environment)
+        .await
         .map_err(InitializeError::Registration)
 }
 

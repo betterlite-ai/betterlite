@@ -31,9 +31,8 @@ use tokio_util::task::TaskTracker;
 
 #[cfg(any(test, feature = "testing"))]
 use crate::admission_control::in_flight::InFlightRequests;
-use crate::budget_services::BudgetServices;
-use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::{ProductionBudget, build};
+use crate::budget_services::{BudgetServices, error::BudgetServicesError};
 #[cfg(any(test, feature = "testing"))]
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
@@ -44,9 +43,9 @@ use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
 use crate::shared_ports::agents::SharedAgents;
-use crate::state::audit_sink::Parts;
 use crate::state::shared::general_settings::{SettingsPorts, settings_ports};
 use crate::state::shared::{ChatCallsSlot, Shared};
+use crate::state::{audit_sink::Parts, central_auth_checks::build::tracker};
 
 #[cfg(any(test, feature = "testing"))]
 mod in_memory;
@@ -86,7 +85,6 @@ struct SharedValues {
     block_unpriced: bool,
 }
 
-// what Shared builds once over the lifespan's values
 struct Derived {
     aws_credentials: AwsCredentialChain,
     cache: Arc<DualCache<LocalMemoryOps>>,
@@ -171,6 +169,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
     add_proxy_callbacks(logging, Arc::<SemanticFilterSlot>::clone(&semantic_filter));
     Shared {
         model_cost: values.model_cost,
+        anthropic_catalogs: Arc::default(),
         http: values.client.clone(),
         client: values.client,
         aws_credentials: derived.aws_credentials,
@@ -184,6 +183,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         db: values.startup.db,
         db_reconnect: values.startup.db_reconnect,
         routed_db: values.startup.routed_db,
+        lookup_stalls: Arc::new(tracker()),
         redis: values.startup.redis,
         model_sync: values.startup.model_sync,
         config_sync: values.startup.config_sync,
@@ -229,8 +229,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cost_settings: derived.settings.cost_settings,
         setting_publisher: derived.settings.setting_publisher,
         audit: derived.audit,
-        // no lifespan step starts a trace receiver yet, so the trace routes answer 501
-        trace_receiver: None,
+        trace_receiver: values.startup.trace_receiver,
+        trace_exporters: None,
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),

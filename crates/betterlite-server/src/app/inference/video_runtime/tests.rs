@@ -39,7 +39,7 @@ use tower::ServiceExt as _;
 
 use super::VideoRuntime;
 use crate::app::inference::router_calls::router_calls;
-use crate::routes::tests::executor_and_shared;
+use crate::routes::tests::{ServingDatabase, executor_and_shared};
 use crate::server::application;
 use crate::state::ServerState;
 
@@ -162,7 +162,10 @@ pub(crate) fn video_router(config: &Config) -> ProxyRouter {
 }
 
 async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
-    let (chat, shared) = executor_and_shared(config, BTreeMap::new(), None);
+    let (chat, shared) = match ServingDatabase::configured(config, None) {
+        Some(database) => executor_and_shared(config, BTreeMap::new(), database),
+        None => executor_and_shared(config, BTreeMap::new(), None),
+    };
     assert!(shared.router.install(video_router(config)));
     application(config, chat, Arc::new(shared), &TaskTracker::new())
         .await

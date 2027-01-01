@@ -80,7 +80,7 @@ impl Creators {
                 openai: hosted.openai.clone(),
                 env: hosted.eden.env.clone(),
             }),
-            hosted: Creator::Hosted(hosted),
+            hosted: Creator::Hosted(Box::new(hosted)),
         }
     }
 }

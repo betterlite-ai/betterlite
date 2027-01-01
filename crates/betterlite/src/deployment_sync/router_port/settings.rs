@@ -51,7 +51,7 @@ impl RouterSettingsTarget for LiveSettingsTarget<'_> {
         }
     }
 
-    // the live selector was fixed at build time; RouterRuntimeSettings stores the arguments the proxy reports back
+    // Publication pairs the arguments with the strategy so the next selection can rebuild once.
     fn apply_updated_strategy_args(&mut self) -> Result<(), RouterSettingsError> {
         Ok(())
     }

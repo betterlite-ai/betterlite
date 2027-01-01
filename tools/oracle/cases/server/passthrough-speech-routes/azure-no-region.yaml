@@ -1,0 +1,22 @@
+name: speech-routes-azure-no-region
+# A short audio path with neither an API base nor a region answers the same 400 as an unknown path.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AZURE_SPEECH_API_BASE: ""
+  AZURE_SPEECH_REGION: ""
+request:
+  method: POST
+  path: /azure_speech/speech/recognition/conversation/cognitiveservices/v1
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    audio: none
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

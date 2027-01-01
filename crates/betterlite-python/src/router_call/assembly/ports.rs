@@ -7,7 +7,7 @@ use std::sync::Arc;
 use betterlite_config::sections::fallback_plans;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::retry_policy::policy::RetryPolicy;
@@ -162,9 +162,8 @@ fn router_state(
         source: Arc::clone(router),
     });
     let client_handle = Arc::new(client.clone());
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
-    let counted = runtime_counter(config, &client_handle, &catalog)
+    let model_cost = Arc::new(CatalogStore::bundled());
+    let counted = runtime_counter(config, &client_handle, &model_cost)
         .map_err(|source| BuildError::Counter(Box::new(source)))?;
     let tokens: Arc<dyn TokenCounter + Send + Sync> = Arc::new(RouterTokenCounter {
         counter: Arc::new(counted),

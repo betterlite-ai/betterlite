@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::ready;
 use std::mem::take;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -9,6 +10,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_bedrock::signing::request::AwsSignedRequest;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::{
     JsonObject, ParsedJson, RequestBodyError, parse_json_bytes,
 };
@@ -30,7 +32,8 @@ use crate::pass_through_logging::transcribe_logging::TranscribeRates;
 use crate::passthrough_openai_routes::ports::RouteCall;
 use crate::passthrough_openai_routes::tests::testing::credentials;
 use crate::passthrough_speech_routes::ports::{
-    JobLookups, SpeechBodies, SpeechBodyError, SpeechForward, SpeechRelay,
+    JobLookups, SpeechBodies, SpeechBodyError, SpeechForward, SpeechRelay, SpeechSettings,
+    TRANSCRIBE_MEDIA_BUCKETS,
 };
 use crate::passthrough_speech_routes::{SpeechRouteDeps, router};
 
@@ -251,6 +254,14 @@ impl Default for Options {
     }
 }
 
+pub(super) struct SettingsFake(Option<JsonValue>);
+
+impl SpeechSettings for SettingsFake {
+    fn transcribe_media_buckets(&self) -> Option<JsonValue> {
+        self.0.clone()
+    }
+}
+
 pub(super) struct Harness {
     pub(super) relay: Arc<RelayFake>,
     pub(super) bodies: Arc<BodiesFake>,
@@ -282,14 +293,16 @@ pub(super) fn harness_over(credentials: PassthroughEndpointRouter, options: Opti
     let signer_port: Arc<dyn AwsSigner> = signer_handle;
     let lookups_handle = Arc::clone(&lookups);
     let lookups_port: Arc<dyn JobLookups> = lookups_handle;
+    let mut stored: BTreeMap<String, JsonValue> =
+        serde_json::from_str(options.settings).expect("the settings parse");
     let deps = SpeechRouteDeps {
         relay: relay_port,
         bodies: bodies_port,
-        credentials: Arc::new(SharedEndpointRouter::from(credentials)),
+        secrets: Arc::new(SharedEndpointRouter::from(credentials)),
         signer: signer_port,
         lookups: lookups_port,
         rates: Arc::new(RatesFake(options.rate)),
-        general_settings: serde_json::from_str(options.settings).expect("the settings parse"),
+        settings: Arc::new(SettingsFake(stored.remove(TRANSCRIBE_MEDIA_BUCKETS))),
     };
     Harness {
         relay,

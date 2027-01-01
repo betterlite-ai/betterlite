@@ -12,7 +12,6 @@ use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
 use betterlite_router::model_group_usage::counters::UsageCounterCache;
 use betterlite_router::model_group_usage::metadata::GroupMetadata;
-use betterlite_router::model_group_usage::response_headers as usage_headers;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::router_observations::logged::{deployment_usage, request_facts};
@@ -20,6 +19,7 @@ use betterlite_router::router_observations::usage::DeploymentUsage;
 use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
 use betterlite_router_ports::proxy_router::deployment_info::deployment_model_info;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
+use betterlite_router_ports::proxy_router::usage_headers::{self, UsagePorts};
 use betterlite_sdk::call_setup::RequestMap as Args;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
@@ -106,22 +106,12 @@ impl<T: Sync> Observed<T> {
         request: &Args,
     ) -> Result<Args, GenericError> {
         let usage @ Usage(router, _, clock) = self.1.as_ref();
-        let snapshot = router.catalog_snapshot();
-        let rows = router
-            .catalog_queries(&snapshot, &router.indexes_snapshot())
-            .lookup
-            .get_model_list(model_group, None)
-            .map_err(|error| plain_error(&error.to_string()))?;
-        let headers = usage_headers::ResponseHeadersRequest {
-            response,
-            model_group,
-            request_kwargs: Some(request),
-            model_list: Some(&rows),
+        let ports = UsagePorts {
             metadata: usage,
             cache: usage,
             now: SystemTime::from(clock.now()),
         };
-        let stamped = usage_headers::set_response_headers(headers).await;
+        let stamped = usage_headers::stamp(router, model_group, request, response, ports).await;
         match stamped.map_err(|err| plain_error(&err.to_string()))? {
             Response::Object(body) | Response::Attributed(body) => Ok(body),
             Response::Absent | Response::Stream | Response::Opaque => {

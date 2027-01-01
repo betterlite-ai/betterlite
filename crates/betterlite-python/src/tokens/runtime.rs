@@ -8,7 +8,7 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::settings::Settings as CountSettings;
 use betterlite_tokenizer::engine::Engine;
@@ -45,7 +45,7 @@ impl TokensRuntime {
     // the tokenizer_engines and token_counting sections carry LiteLLM's limit, cache directory and download flag
     #[cfg_attr(test, mutants::skip)]
     fn compose(config: &Config, client: &Arc<ProxiedClient>) -> Result<Self, TokensError> {
-        let catalog: Arc<ModelCatalog> = BundledCatalog::default().get();
+        let model_cost = Arc::new(CatalogStore::bundled());
         let counting = CountSettings::from_config(&config.sections.token_counting);
         let engines = &config.sections.tokenizer_engines;
         let service = Arc::new(CountingService::new(
@@ -66,11 +66,11 @@ impl TokensRuntime {
         let selector = Arc::new(Selector::new(
             fetcher,
             hub,
-            Arc::clone(&catalog),
+            Arc::clone(&model_cost),
             Arc::clone(&service),
             engines.disable_hf_tokenizer_download,
         ));
-        let counter = Counter::new(Arc::clone(&selector), service, catalog, counting);
+        let counter = Counter::new(Arc::clone(&selector), service, model_cost, counting);
         Ok(Self { counter, selector })
     }
 }

@@ -53,7 +53,7 @@ impl PointFiveService {
         }
     }
 
-    fn resolved_api_key(
+    async fn resolved_api_key(
         &self,
         params: &PointFiveInitParams,
     ) -> Result<Option<SecretString>, PointFiveError> {
@@ -63,33 +63,41 @@ impl PointFiveService {
                     .api_key
                     .as_ref()
                     .map(secrecy::ExposeSecret::expose_secret),
-            )?
+            )
+            .await?
             .filter(|key| !key.expose_secret().is_empty());
         if configured.is_some() {
             return Ok(configured);
         }
-        self.secret(POINTFIVE_API_KEY_VARIABLE)
+        self.secret(POINTFIVE_API_KEY_VARIABLE).await
     }
 
-    fn resolved_api_url(&self, params: &PointFiveInitParams) -> Result<String, PointFiveError> {
+    async fn resolved_api_url(
+        &self,
+        params: &PointFiveInitParams,
+    ) -> Result<String, PointFiveError> {
         let configured = self
-            .resolved_secret(params.api_url.as_deref())?
+            .resolved_secret(params.api_url.as_deref())
+            .await?
             .filter(|url| !url.expose_secret().is_empty());
         if let Some(url) = configured {
             return Ok(url.expose_secret().to_owned());
         }
-        if let Some(url) = self.secret(POINTFIVE_API_URL_VARIABLE)? {
+        if let Some(url) = self.secret(POINTFIVE_API_URL_VARIABLE).await? {
             return Ok(url.expose_secret().to_owned());
         }
         Ok(DEFAULT_API_URL.to_owned())
     }
 
     // _resolved_secret: an os.environ/ reference that resolves to nothing stays unresolved
-    fn resolved_secret(&self, value: Option<&str>) -> Result<Option<SecretString>, PointFiveError> {
+    async fn resolved_secret(
+        &self,
+        value: Option<&str>,
+    ) -> Result<Option<SecretString>, PointFiveError> {
         let Some(text) = value else {
             return Ok(None);
         };
-        if let Some(resolved) = self.secret(text)? {
+        if let Some(resolved) = self.secret(text).await? {
             return Ok(Some(resolved));
         }
         if text.starts_with(ENV_REFERENCE_PREFIX) {
@@ -99,10 +107,12 @@ impl PointFiveService {
     }
 
     // secret: an empty environment value counts as unset, as Python's truthiness test would
-    fn secret(&self, name: &str) -> Result<Option<SecretString>, PointFiveError> {
+    async fn secret(&self, name: &str) -> Result<Option<SecretString>, PointFiveError> {
+        let environment = self.environment_variable(name);
         Ok(self
             .secrets
-            .get_secret_str(&self.environment_variable(name), name, None)?
+            .get_secret_str(&environment, name, None)
+            .await?
             .filter(|value| !value.expose_secret().is_empty()))
     }
 
@@ -122,11 +132,12 @@ impl UploadClientSource for PointFiveService {
         params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError> {
         let api_key = self
-            .resolved_api_key(params)?
+            .resolved_api_key(params)
+            .await?
             .ok_or(PointFiveError::MissingApiKey)?;
         Ok(PointFiveUploadClient {
             api_key,
-            api_url: self.resolved_api_url(params)?,
+            api_url: self.resolved_api_url(params).await?,
             http: Arc::clone(&self.http),
             url_check: Arc::clone(&self.url_check),
             sleeper: Arc::clone(&self.sleeper),

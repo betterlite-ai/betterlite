@@ -109,7 +109,7 @@ impl BaseSecretManager for StoredKeyManager {
         _secret_name: &str,
         _options: SecretOptions<'_, StoredKeyParams>,
     ) -> Result<Option<SecretString>, StoredKeyError> {
-        Err(StoredKeyError::SyncRead)
+        Err(StoredKeyError::RequiresAsyncWrite)
     }
 
     fn async_write_secret<'borrowed>(

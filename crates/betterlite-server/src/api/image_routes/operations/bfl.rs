@@ -94,7 +94,7 @@ async fn executed(
     prepared: &PreparedGeneration,
 ) -> Result<BflImageResponse, GenerationCallError> {
     GenerationExecutor {
-        provider: &operations.calls.executor.client,
+        provider: operations.client,
         clock: &MonotonicClock {
             origin: Instant::now(),
         },

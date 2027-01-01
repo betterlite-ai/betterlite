@@ -2,6 +2,9 @@ use std::sync::Arc;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_core::api::fine_tuning_create::VertexCreateCall;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::fine_tuning::job::FineTuneJob;
@@ -14,9 +17,39 @@ use betterlite_vertex::vertex_fine_tuning::execution::create::{
 use betterlite_vertex::vertex_fine_tuning::records::request::OriginalHyperparameters;
 use jiff::tz::TimeZone;
 use secrecy::ExposeSecret as _;
+use tokio::sync::OnceCell;
 
-use super::error::FineTuningDispatchError;
+use super::error::{FineTuningDispatchError, ResponseOrigin};
+use super::provider_error::{masked_content, provider_error};
 use super::requests::deadline;
+use super::transport::{HopClient, follow};
+
+// The Vertex helper reduces a failed POST to status and text. Keep the provider response for this attempt only.
+struct Exchange<'call, Transport> {
+    transport: &'call Transport,
+    failure: OnceCell<FineTuningDispatchError>,
+}
+
+impl<Transport> TuningTransport for Exchange<'_, Transport>
+where
+    Transport: HopClient,
+{
+    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        let (mut response, wire) =
+            follow(self.transport, request, self.transport.body_limit(), None).await?;
+        if response.status == 200 {
+            return Ok(response);
+        }
+        if (201..300).contains(&response.status) {
+            response.body = masked_content(&response.body);
+        } else {
+            let _first = self
+                .failure
+                .set(provider_error(&response, ResponseOrigin::Vertex, wire));
+        }
+        Ok(response)
+    }
+}
 
 // The Vertex create's token cache and the catalog its URL resolution reads, built once per session or server.
 #[derive(Clone)]
@@ -33,7 +66,7 @@ impl VertexTuning {
         call: &VertexCreateCall,
     ) -> Result<FineTuneJob, FineTuningDispatchError>
     where
-        Transport: TuningTransport,
+        Transport: HopClient,
     {
         let original = OriginalHyperparameters {
             adapter_size: adapter_size(&call.original_hyperparameters),
@@ -59,16 +92,21 @@ impl VertexTuning {
             local: &local,
             timeout: Some(deadline(&call.timeout)),
         };
-        // the lookup borrows the call's own values, since its future outlives the arguments create_tuning_job lends
-        create_tuning_job(transport, &request, |_credentials, _project| {
-            self.cache
-                .get_access_token(credentials.as_ref(), call.vertex_project.as_deref())
-        })
-        .await
-        // LiteLLM raises a bare Exception with the status in its text, so a Vertex failure is never a provider error
-        .map_err(|source| FineTuningDispatchError::VertexTuning {
-            source: Box::new(source),
-        })
+        let exchange = Exchange {
+            transport,
+            failure: OnceCell::new(),
+        };
+        let lookup = self
+            .cache
+            .get_access_token(request.credentials, request.project);
+        create_tuning_job(&exchange, &request, |_, _| lookup)
+            .await
+            .map_err(|source| {
+                let failed = exchange.failure.into_inner();
+                failed.unwrap_or_else(|| FineTuningDispatchError::VertexTuning {
+                    source: Box::new(source),
+                })
+            })
     }
 }
 
@@ -77,14 +115,17 @@ impl VertexTuning {
 pub fn adapter_size(original: &Extra) -> Option<String> {
     match original.get("adapter_size")? {
         Json::Text(text) if !text.is_empty() => Some(text.clone()),
-        Json::Number(number) if number.as_f64().is_some_and(|value| value != 0.0_f64) => {
-            Some(number.to_string())
+        Json::Number(number) => {
+            // Only the coefficient determines zero. A float conversion can lose a nonzero JSON number.
+            let text = number.as_str();
+            let coefficient = text
+                .split_once(['e', 'E'])
+                .map_or(text, |(digits, _)| digits);
+            coefficient
+                .bytes()
+                .any(|digit| matches!(digit, b'1'..=b'9'))
+                .then(|| text.to_owned())
         }
-        Json::Null
-        | Json::Bool(_)
-        | Json::Number(_)
-        | Json::Text(_)
-        | Json::List(_)
-        | Json::Object(_) => None,
+        Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
     }
 }

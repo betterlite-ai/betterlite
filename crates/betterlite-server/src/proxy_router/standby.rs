@@ -15,7 +15,14 @@ mod tests;
 
 // load_config's Router over the same config, built away from the async threads since the build parses the catalog
 pub(crate) fn config_router(server: &ServerState) -> Result<Arc<ProxyRouter>, ProxyRouterError> {
-    let construction = RouterConstruction::read(&server.shared.secrets, &server.shared.environment);
+    let construction = RouterConstruction::from_snapshot(
+        server.shared.environment.clone(),
+        server
+            .config
+            .sections
+            .deployment_construction
+            .ptu_cost_attribution,
+    );
     ProxyRouter::build(RouterParts::from_config(
         &server.config,
         false,

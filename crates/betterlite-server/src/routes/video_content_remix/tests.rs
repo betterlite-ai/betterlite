@@ -434,7 +434,7 @@ async fn unsupported_responses() {
 }
 
 fn hosted(server: &ServerState) -> Creator {
-    Creator::Hosted(HostedVllm {
+    Creator::Hosted(Box::new(HostedVllm {
         openai: caller(server).unwrap().providers.clone(),
         eden: eden_video_config(),
         environment: BTreeMap::from([(
@@ -442,7 +442,7 @@ fn hosted(server: &ServerState) -> Creator {
             "http://vllm.test/".to_owned(),
         )]),
         allowed_hosts: Vec::new(),
-    })
+    }))
 }
 
 #[tokio::test]
@@ -451,7 +451,7 @@ async fn hosted_vllm_is_picked_by_its_tag() {
     let Creator::Hosted(host) = hosted(&server) else {
         panic!("expected hosted")
     };
-    let creators = Creators::for_call(host, 0, &Params::new());
+    let creators = Creators::for_call(*host, 0, &Params::new());
     let tag = VideoConfigTag::HostedVllm(Some("omni".to_owned()));
     assert!(matches!(
         creators.video_config(&tag),

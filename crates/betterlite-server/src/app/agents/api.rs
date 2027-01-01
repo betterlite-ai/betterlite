@@ -8,7 +8,7 @@ pub mod stores;
 mod tests;
 
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -109,7 +109,8 @@ pub fn agent_routes(
         identity: identity_settings(config),
         jwt: jwt_agent_settings(config),
         groups: PublicAgentGroups {
-            current: Arc::new(Mutex::new(seeded)),
+            overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
+            seed: seeded,
         },
         reads: Arc::new(PgAgentReads {
             store: state.shared.db.clone(),

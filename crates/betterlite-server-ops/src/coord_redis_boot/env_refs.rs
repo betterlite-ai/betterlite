@@ -41,7 +41,10 @@ impl ReferenceRead {
         name: &str,
     ) -> Result<Option<SecretValue>, CoordRedisError> {
         match self {
-            Self::Secret => Ok(secrets.secret(name).await?),
+            Self::Secret => {
+                let snapshot = secrets.environment.lock().await.clone();
+                Ok(secrets.lookup.get_secret(&snapshot, name, None).await?)
+            }
             Self::SecretStr => Ok(secrets.secret_str(name).await?.map(SecretValue::Text)),
         }
     }
@@ -212,10 +215,15 @@ pub(super) async fn redis_text(
     secrets: &LiveSecrets,
     name: &str,
 ) -> Result<Option<String>, CoordRedisError> {
-    Ok(secrets.secret(name).await?.map(|answer| match answer {
-        SecretValue::Text(value) => value.expose_secret().to_owned(),
-        SecretValue::Bool(flag) => flag.to_string(),
-    }))
+    let snapshot = secrets.environment.lock().await.clone();
+    Ok(secrets
+        .lookup
+        .get_secret(&snapshot, name, None)
+        .await?
+        .map(|answer| match answer {
+            SecretValue::Text(value) => value.expose_secret().to_owned(),
+            SecretValue::Bool(flag) => flag.to_string(),
+        }))
 }
 
 // RedisCache adds its named arguments before **kwargs, preserving that order for reference lookups.

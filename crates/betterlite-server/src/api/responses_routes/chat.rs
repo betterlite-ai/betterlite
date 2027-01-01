@@ -155,7 +155,7 @@ fn bridge_answer(outcome: CallOutcome<Assembly>, call: &BridgeCall<'_>) -> Creat
     }
 }
 
-struct ChatChunks(BoxStream<'static, Result<Vec<u8>, SourceFailure>>);
+pub(super) struct ChatChunks(pub(super) BoxStream<'static, Result<Vec<u8>, SourceFailure>>);
 #[async_trait]
 impl PayloadSource for ChatChunks {
     async fn next_payload(&mut self) -> Option<Result<Vec<u8>, SourceFailure>> {

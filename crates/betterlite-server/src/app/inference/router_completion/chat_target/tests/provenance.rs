@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod team;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -15,10 +17,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
-use betterlite_router::deployment_catalog::error::CatalogLookupError;
-use betterlite_router::deployment_catalog::lookup::CatalogResolver;
-use betterlite_router::deployment_catalog::types::{Authority, CandidateView, LookupRequest};
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -30,6 +28,7 @@ use betterlite_sdk::router_completion::types::{Deployment, Selection};
 use rstest::rstest;
 use serde_json::Number;
 
+use self::team::resolve_for_team;
 use super::identities::assert_provider_reply;
 use super::{answering, attempt, target};
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -448,7 +447,7 @@ async fn reservation_leaves_the_ordinary_rows_fingerprint(#[case] index: usize) 
     litellm_params: {{model: bedrock/chat_completions/test, aws_region_name: us-east-1}}"
     );
     let state = state_from(&source, &ptu_environment(true));
-    install_reserved(&state, true);
+    install_reserved(&state, true).await;
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(catalog.models.len(), 2);
     let router = router_completion(&state).unwrap().completion;
@@ -500,7 +499,7 @@ async fn reserved_runtime(attributed: bool) -> JsonObject {
     litellm_params: {{model: bedrock/chat_completions/test, ssl_verify: false, cost_per_second: 0.25, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
 router_settings: {{num_retries: 0}}", upstream.address);
     let state = state_from(&source, &ptu_environment(attributed));
-    install_reserved(&state, attributed);
+    install_reserved(&state, attributed).await;
     let proxy = state.shared.router.get().unwrap();
     let catalog = proxy.catalog_snapshot();
     assert_eq!(catalog.models.len(), 2);
@@ -534,7 +533,11 @@ async fn assert_reserved_runtime(state: &ServerState, request: RequestMap, share
     assert!(Arc::ptr_eq(attempted, &configured["1"].deployments));
     assert!(!Arc::ptr_eq(attempted, &configured["0"].deployments));
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
-    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    let position = identity(
+        &runtime.ids,
+        calls.attempt.bedrock.as_ref().map(|(key, _)| key.as_str()),
+    )
+    .unwrap();
     assert_eq!(position, 1);
     let region = runtime.settings.deployments[position]
         .region_name
@@ -555,8 +558,9 @@ fn ptu_environment(attributed: bool) -> BTreeMap<String, String> {
 }
 
 // RouterParts keeps only id and access_groups, so the reservation's terms go back on as the database stores them.
-fn install_reserved(state: &ServerState, attributed: bool) {
-    let construction = RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
+async fn install_reserved(state: &ServerState, attributed: bool) {
+    let construction =
+        RouterConstruction::read(&state.shared.secrets, &state.shared.environment).await;
     assert_eq!(construction.ptu_cost_attribution, attributed);
     let mut parts = RouterParts::from_config(&state.config, false, construction);
     restore_chat_params(&mut parts, &state.config);
@@ -608,67 +612,6 @@ async fn team_wildcard_keeps_its_startup_runtime() {
             .body
             .contains(r#""model":"gpt-4o""#)
     );
-}
-
-fn resolve_for_team(proxy: &ProxyRouter, model: &str) -> Deployment {
-    let catalog = proxy.catalog_snapshot();
-    let resolver = CatalogResolver {
-        catalog: &catalog,
-        model_group_alias: &BTreeMap::new(),
-        model_alias_map: &BTreeMap::new(),
-        view: &TeamLookup(proxy),
-    };
-    let matched = resolver
-        .resolve(&LookupRequest {
-            model,
-            specific_deployment: false,
-            authority: Authority {
-                team_id: Some("owner"),
-                proxy_admin: false,
-            },
-        })
-        .unwrap();
-    let [row] = matched.candidates.deployments() else {
-        panic!("expected one team row");
-    };
-    Deployment {
-        model_name: row.model_name.clone(),
-        model_info: row.model_info.clone(),
-        litellm_params: row.litellm_params.clone(),
-    }
-}
-
-struct TeamLookup<'router>(&'router ProxyRouter);
-
-impl CandidateView for TeamLookup<'_> {
-    fn routing_group(&self, _model: &str, _team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        None
-    }
-
-    fn filter_access_groups(
-        &self,
-        _model: &str,
-        deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
-    ) -> Vec<DeploymentSpec> {
-        deployments
-    }
-
-    fn filter_reserved(
-        &self,
-        deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
-    ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        Ok(deployments)
-    }
-
-    fn default_fallback(&self) -> Option<String> {
-        None
-    }
-
-    fn inferred_provider(&self, model: &str) -> Option<String> {
-        (self.0.inferred)(model)
-    }
 }
 
 #[rstest]

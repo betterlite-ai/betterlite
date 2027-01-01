@@ -77,13 +77,13 @@ async fn list_submissions(
         .map_err(ReviewError::Store)?;
     let registry = state.registry.read().await;
     let public_ids = registry.public_mcp_servers();
-    let redacted = redact_mcp_credentials_list(&summary.items, &registry, public_ids)
+    let redacted = redact_mcp_credentials_list(&summary.items, &registry, &public_ids)
         .map_err(ReviewError::Redaction)?;
     let items = if user_is_full_admin(auth) {
         redacted
     } else {
         // ast-grep-ignore: no-long-names - B4717's sanitizer keeps LiteLLM's name
-        sanitize_mcp_server_list_for_non_admin(&redacted, &registry, public_ids)
+        sanitize_mcp_server_list_for_non_admin(&redacted, &registry, &public_ids)
             .map_err(ReviewError::Redaction)?
     };
     drop(registry);

@@ -86,13 +86,10 @@ async fn connect(
     };
     let scoped = browser(&mcp, &state, registry, claims, access);
     let Ok(reply) = scoped.oneshot(request).await;
-    match failure.get() {
-        Some(error) => {
-            let detail = error.detail.clone();
-            (error.status, Json(DetailBody { detail })).into_response()
-        }
-        None => reply,
-    }
+    failure.get().map_or(reply, |error| {
+        let detail = error.detail.clone();
+        (error.status, Json(DetailBody { detail })).into_response()
+    })
 }
 
 fn browser(

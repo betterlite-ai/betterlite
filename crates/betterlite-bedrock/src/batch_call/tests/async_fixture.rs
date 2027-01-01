@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::batches::records::BatchObject;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -13,7 +14,6 @@ use secrecy::SecretString;
 
 use crate::batch_call::async_status::{AsyncStatusCall, retrieve_async_status};
 use crate::batch_call::error::BatchCallError;
-use crate::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use crate::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, Timeout, TransferError,
 };
@@ -94,16 +94,21 @@ impl EmbeddingTransport for AsyncClient {
 struct NoPorts;
 
 impl OidcHttp for NoPorts {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the fixture has no OIDC transport".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the fixture has no OIDC transport".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoPorts {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -136,12 +141,10 @@ where
     Invoke: FnOnce(&StatusServices<'_, Source, AsyncFactory>) -> Output,
 {
     let secrets = secret_lookup();
-    let region_worker = ManagedRegionWorker::new().expect("the region worker starts");
     let signing = AwsSigningExecutor::default();
     let services = StatusServices {
         source,
         secrets: &secrets,
-        region_worker: &region_worker,
         factory,
         signing: &signing,
     };

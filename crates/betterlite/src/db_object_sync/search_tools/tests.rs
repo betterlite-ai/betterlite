@@ -26,13 +26,13 @@ fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn parse(
+async fn parse(
     text: &str,
     env: &[(&str, &str)],
 ) -> Result<Option<Vec<ConfigSearchTool>>, SearchToolsError> {
     let config = config_map(text);
     let lookup = SecretLookup::environment_only();
-    parse_search_tools(&config, &lookup, &environment(env))
+    parse_search_tools(&config, &lookup, &environment(env)).await
 }
 
 fn decision(text: &str) -> Json {
@@ -57,13 +57,13 @@ fn config_tool(name: &str) -> ConfigSearchTool {
     }
 }
 
-#[test]
-fn the_top_level_list_is_parsed_and_environment_values_resolved() {
+#[tokio::test]
+async fn the_top_level_list_is_parsed_and_environment_values_resolved() {
     let (logs, _guard) = capture_logs();
     let tools = parse(
         r#"{"search_tools": [{"search_tool_name": "s1", "litellm_params": {"search_provider": "tavily", "api_key": "os.environ/TAVILY_KEY"}}]}"#,
         &[("TAVILY_KEY", "secret")],
-    )
+    ).await
     .expect("parsed")
     .expect("configured");
     assert_eq!(tools.len(), 1);
@@ -89,18 +89,19 @@ fn the_top_level_list_is_parsed_and_environment_values_resolved() {
 #[case::empty_top_level(
     r#"{"search_tools": [], "general_settings": {"search_tools": [{"search_tool_name": "s1", "litellm_params": {"search_provider": "p"}}]}}"#
 )]
-fn general_settings_answer_when_the_top_level_list_is_empty(#[case] text: &str) {
-    let tools = parse(text, &[]).expect("parsed").expect("configured");
+#[tokio::test]
+async fn general_settings_answer_when_the_top_level_list_is_empty(#[case] text: &str) {
+    let tools = parse(text, &[]).await.expect("parsed").expect("configured");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].search_tool_name, "s1");
 }
 
-#[test]
-fn the_top_level_list_wins_over_general_settings() {
+#[tokio::test]
+async fn the_top_level_list_wins_over_general_settings() {
     let tools = parse(
         r#"{"search_tools": [{"search_tool_name": "top", "litellm_params": {"search_provider": "p"}}], "general_settings": {"search_tools": [{"search_tool_name": "general", "litellm_params": {"search_provider": "p"}}]}}"#,
         &[],
-    )
+    ).await
     .expect("parsed")
     .expect("configured");
     assert_eq!(tools.len(), 1);
@@ -112,19 +113,24 @@ fn the_top_level_list_wins_over_general_settings() {
 #[case::empty_list(r#"{"search_tools": []}"#)]
 #[case::null_list(r#"{"search_tools": null, "general_settings": {}}"#)]
 #[case::empty_general_list(r#"{"general_settings": {"search_tools": []}}"#)]
-fn an_unconfigured_search_tools_key_parses_to_nothing(#[case] text: &str) {
-    assert!(parse(text, &[]).expect("parsed").is_none());
+#[tokio::test]
+async fn an_unconfigured_search_tools_key_parses_to_nothing(#[case] text: &str) {
+    assert!(parse(text, &[]).await.expect("parsed").is_none());
 }
 
-#[test]
-fn a_search_tools_value_that_is_not_a_list_is_refused() {
-    let error = parse(r#"{"search_tools": {"a": 1}}"#, &[]).expect_err("not a list");
+#[tokio::test]
+async fn a_search_tools_value_that_is_not_a_list_is_refused() {
+    let error = parse(r#"{"search_tools": {"a": 1}}"#, &[])
+        .await
+        .expect_err("not a list");
     assert_eq!(error.to_string(), "search_tools must be a list");
 }
 
-#[test]
-fn general_settings_that_are_not_an_object_are_refused() {
-    let error = parse(r#"{"general_settings": []}"#, &[]).expect_err("not an object");
+#[tokio::test]
+async fn general_settings_that_are_not_an_object_are_refused() {
+    let error = parse(r#"{"general_settings": []}"#, &[])
+        .await
+        .expect_err("not an object");
     assert_eq!(error.to_string(), "general_settings must be an object");
 }
 
@@ -177,12 +183,13 @@ fn general_settings_that_are_not_an_object_are_refused() {
     r#"{"search_tools": [{"search_tool_name": "bad", "litellm_params": {"search_provider": "p", "api_key": "os.environ/oidc/token"}}, {"search_tool_name": "ok", "litellm_params": {"search_provider": "p"}}]}"#,
     "could not resolve the secret in api_key"
 )]
-fn a_broken_tool_is_logged_and_the_next_one_still_parses(
+#[tokio::test]
+async fn a_broken_tool_is_logged_and_the_next_one_still_parses(
     #[case] text: &str,
     #[case] message: &str,
 ) {
     let (logs, _guard) = capture_logs();
-    let tools = parse(text, &[]).expect("parsed").expect("configured");
+    let tools = parse(text, &[]).await.expect("parsed").expect("configured");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].search_tool_name, "ok");
     let logged = logs.contents();
@@ -190,20 +197,22 @@ fn a_broken_tool_is_logged_and_the_next_one_still_parses(
     assert!(logged.contains(message));
 }
 
-#[test]
-fn a_list_whose_only_tool_fails_parses_to_nothing() {
+#[tokio::test]
+async fn a_list_whose_only_tool_fails_parses_to_nothing() {
     let (logs, _guard) = capture_logs();
-    let tools = parse(r#"{"search_tools": [{"search_tool_name": "bad"}]}"#, &[]).expect("parsed");
+    let tools = parse(r#"{"search_tools": [{"search_tool_name": "bad"}]}"#, &[])
+        .await
+        .expect("parsed");
     assert!(tools.is_none());
     assert!(logs.contents().contains("Error parsing search tool bad:"));
 }
 
-#[test]
-fn every_other_parameter_is_kept_as_it_was_sent() {
+#[tokio::test]
+async fn every_other_parameter_is_kept_as_it_was_sent() {
     let tools = parse(
         r#"{"search_tools": [{"search_tool_name": "s1", "search_tool_id": "db-1", "search_tool_info": {"description": "d"}, "litellm_params": {"search_provider": "p", "api_base": "https://x", "timeout": 30, "max_results": 5, "max_retries": 2}}]}"#,
         &[],
-    )
+    ).await
     .expect("parsed")
     .expect("configured");
     let tool = &tools[0];
@@ -222,12 +231,12 @@ fn every_other_parameter_is_kept_as_it_was_sent() {
     );
 }
 
-#[test]
-fn an_environment_boolean_resolves_to_a_json_boolean() {
+#[tokio::test]
+async fn an_environment_boolean_resolves_to_a_json_boolean() {
     let tools = parse(
         r#"{"search_tools": [{"search_tool_name": "s1", "litellm_params": {"search_provider": "p", "enabled": "os.environ/ENABLED"}}]}"#,
         &[("ENABLED", "true")],
-    )
+    ).await
     .expect("parsed")
     .expect("configured");
     assert_eq!(
@@ -236,12 +245,12 @@ fn an_environment_boolean_resolves_to_a_json_boolean() {
     );
 }
 
-#[test]
-fn a_missing_environment_name_resolves_to_null() {
+#[tokio::test]
+async fn a_missing_environment_name_resolves_to_null() {
     let tools = parse(
         r#"{"search_tools": [{"search_tool_name": "s1", "litellm_params": {"search_provider": "p", "missing": "os.environ/NOT_SET"}}]}"#,
         &[],
-    )
+    ).await
     .expect("parsed")
     .expect("configured");
     assert_eq!(

@@ -9,7 +9,7 @@ use betterlite_core::openai_streaming_assembly::RelayTokenCounter;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::count::Counter;
@@ -72,11 +72,11 @@ impl BundledCounter {
             None,
             Arc::clone(&service),
         ));
-        let catalog = BundledCatalog::default().get();
+        let model_cost = Arc::new(CatalogStore::bundled());
         let selector = Arc::new(Selector::new(
             Arc::clone(&fetcher),
             downloader(client),
-            Arc::clone(&catalog),
+            Arc::clone(&model_cost),
             Arc::clone(&service),
             false,
         ));
@@ -84,7 +84,7 @@ impl BundledCounter {
             counter: Arc::new(Counter::new(
                 selector,
                 service,
-                catalog,
+                model_cost,
                 Settings::default(),
             )),
             runtime,

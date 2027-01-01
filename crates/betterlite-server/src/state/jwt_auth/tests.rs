@@ -3,7 +3,7 @@
 mod dispatch;
 
 use super::admin::AdminReaders;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{auth_state, empty_config, state_for};
 use crate::state::jwt_key_resolution::Services;
 use crate::state::jwt_provisioning::build::{Built, build};
 use crate::state::jwt_team_authorization::backend::TeamBackend;
@@ -241,7 +241,7 @@ async fn production_admin_header_attaches_cached_team() {
     let mut config = empty_config();
     config.sections.database_urls.config_url =
         Some(SecretString::from("postgresql://localhost:1/test"));
-    let state = state_for(&config);
+    let state = auth_state(&config);
     let built = build(&state).unwrap();
     assert!(built.memberships.rows.is_some());
     let cached = LiteLLMTeamTableCachedObj {
@@ -277,7 +277,7 @@ async fn installed_key_resolution_services(database_url: Option<&str>) -> Arc<Se
         .virtual_keys
         .virtual_key_claim_field = Some(String::from("sub"));
     config.sections.database_urls.config_url = database_url.map(SecretString::from);
-    let state = state_for(&config);
+    let state = auth_state(&config);
     state.jwt_auth.install(&state).await.unwrap();
     state
         .jwt_key_resolution

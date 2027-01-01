@@ -1,0 +1,20 @@
+name: mcp-catalog-server-list-blank-team-id-ignored
+config: |
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    docs:
+      server_id: docs-id
+      url: http://127.0.0.1:9/docs
+      transport: http
+      allow_all_keys: true
+      access_groups: [support, billing]
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: "/v1/mcp/server?team_id=%20%20%20"
+      headers: {authorization: Bearer sk-mcp-master}
+      body: null
+    captures: [{name: observed, source: {body: {pointer: /0/server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

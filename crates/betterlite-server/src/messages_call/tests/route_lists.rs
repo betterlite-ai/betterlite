@@ -61,6 +61,8 @@ async fn routed(
 }
 
 #[rstest]
+#[case::content_null("avector_store_file_content", Some(JsonValue::Null))]
+#[case::delete_empty("avector_store_file_delete", Some(text("")))]
 #[case::list_absent("avector_store_file_list", None)]
 #[case::list_null("avector_store_file_list", Some(JsonValue::Null))]
 #[case::list_empty("avector_store_file_list", Some(text("")))]
@@ -78,12 +80,16 @@ async fn a_read_without_a_model_goes_straight_to_the_sdk(
 }
 
 #[rstest]
+#[case::content_unknown("avector_store_file_content", text("mystery"))]
+#[case::delete_unknown("avector_store_file_delete", text("mystery"))]
+#[case::update_null("avector_store_file_update", JsonValue::Null)]
+#[case::update_unknown("avector_store_file_update", text("mystery"))]
 #[case::list_group("avector_store_file_list", text("vs-group"))]
 #[case::retrieve_group("avector_store_file_retrieve", text("vs-group"))]
 #[case::list_unknown("avector_store_file_list", text("mystery"))]
 #[case::retrieve_number("avector_store_file_retrieve", JsonValue::from(7_i64))]
 #[tokio::test]
-async fn a_read_with_a_model_goes_on_to_the_router_checks(
+async fn a_file_call_continues_to_the_router_checks(
     #[case] route_type: &'static str,
     #[case] model: JsonValue,
 ) {

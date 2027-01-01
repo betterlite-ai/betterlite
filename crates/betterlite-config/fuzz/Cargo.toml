@@ -142,3 +142,10 @@ path = "fuzz_targets/mcp_tools.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "text_collections"
+path = "fuzz_targets/text_collections.rs"
+test = false
+doc = false
+bench = false

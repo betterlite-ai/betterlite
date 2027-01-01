@@ -1,0 +1,56 @@
+# The admin stores an agent, the publish form reads GET /v1/agents and sends its id to POST /v1/agents/make_public; an internal user and a proxy_admin_viewer get refused first, and the unauthenticated GET /public/agent_hub then lists the card.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/public_model_hub.tsx#L100-L145
+name: ui-model-hub-agent-publish-then-agent-hub
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-model-hub-agent-publish-then-agent-hub}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-member}, {user_id: ui-viewer}]
+    keys: [{token: sk-ui-member, user_id: ui-member, role: internal_user}, {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}]
+steps:
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: hub_agent
+        agent_card_params: {protocolVersion: "1.0", name: hub_agent, description: Answers hub questions, url: "http://127.0.0.1:9", version: "1.0.0", defaultInputModes: [text], defaultOutputModes: [text], capabilities: {streaming: false}, skills: []}
+    captures: [{name: agent-id, source: {body: {pointer: /agent_id}}}]
+    compare: &record
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
+        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL}
+        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  - request: {method: GET, path: /v1/agents, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/agent_id, why: *id}
+        - {pointer: /0/agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /0/agent_card_params/provider/url, why: *base}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+  - request: {method: POST, path: /v1/agents/make_public, headers: {authorization: Bearer sk-ui-member, content-type: application/json}, body: &publish {agent_ids: ["{{capture:agent-id:raw}}"]}}
+    compare: &refusal {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  - request: {method: POST, path: /v1/agents/make_public, headers: {authorization: Bearer sk-ui-viewer, content-type: application/json}, body: *publish}
+    compare: *refusal
+  - request: {method: POST, path: /v1/agents/make_public, headers: *admin, body: *publish}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /public_agent_groups/0, why: *id}]}
+  - request: {method: GET, path: /public/agent_hub, headers: {content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/url, why: the hub's a2a URL holds each peer's base URL and agent uuid4}
+        - {pointer: /0/supportedInterfaces/0/url, why: *base}
+        - {pointer: /0/provider/url, why: *base}

@@ -1,0 +1,35 @@
+name: proxy-remainder-local-tool-orphan
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    test_srv:
+      server_id: test_srv
+      transport: http
+      url: "https://test.invalid/mcp"
+      available_on_public_internet: true
+      allow_all_keys: true
+  mcp_tools:
+    - name: serialize
+      description: Serialize an object to JSON
+      handler: json.dumps
+      input_schema: {type: object, properties: {obj: {type: object}}}
+env: {ORACLE_CASE_GROUP: proxy-remainder-local-tool-orphan}
+request:
+  method: POST
+  path: /mcp/
+  headers:
+    authorization: Bearer sk-mcp-master
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+  body:
+    jsonrpc: "2.0"
+    id: 1
+    method: tools/call
+    params: {name: serialize, arguments: {obj: {answer: 42}}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

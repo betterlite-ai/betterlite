@@ -7,6 +7,10 @@ use serde_with::skip_serializing_none;
 
 use crate::chat::ToolCall;
 
+// the hidden param that holds the model the provider answered with, before the restamp to the requested model
+pub const PROVIDER_MODEL: &str = "provider_model";
+const HIDDEN_PARAMS: &str = "_hidden_params";
+
 #[skip_serializing_none]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ChatResponse {
@@ -84,6 +88,19 @@ impl ChatResponse {
             choice.message.provider_specific_fields.refusal = choice.message.refusal.take();
         }
         self
+    }
+
+    // for_client, keeping the provider's own model in the hidden params whenever the restamp replaced it, since a batch list answer is never restamped
+    #[must_use]
+    pub fn restamped(self, requested_model: Option<&str>) -> Self {
+        let provider_model = self.model.clone();
+        let mut reply = self.for_client(requested_model);
+        if reply.model != provider_model {
+            let hidden = [(PROVIDER_MODEL.to_owned(), Value::String(provider_model))];
+            let fields = Value::Object(hidden.into_iter().collect());
+            reply.extra.insert(HIDDEN_PARAMS.to_owned(), fields);
+        }
+        reply
     }
 
     // convert_to_model_response_object gives each Message the reasoning _extract_reasoning_content found; a choice without one keeps its own

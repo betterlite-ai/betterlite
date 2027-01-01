@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use betterlite_core::vertex_embedding_dispatch::{
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Extra;
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingResponse};
+use betterlite_openai::text_completion_transport::logging::SecretHeaders;
 use betterlite_vertex::gemini_embedding_call::error::GeminiEmbeddingCallError;
 use betterlite_vertex::gemini_embedding_records::response::EmbeddingReply;
 use betterlite_vertex::multimodal_embedding_records::response::MultimodalEmbeddingAnswer;
@@ -26,7 +28,7 @@ mod tests;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VertexEmbeddingRequest;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VertexEmbeddingInput {
     pub model: String,
     pub input: EmbeddingInput,
@@ -38,6 +40,16 @@ pub struct VertexEmbeddingInput {
     pub extra_headers: BTreeMap<String, String>,
     pub timeout: Option<Duration>,
     pub aembedding: bool,
+}
+
+impl fmt::Debug for VertexEmbeddingInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VertexEmbeddingInput")
+            .field("model", &self.model)
+            .field("timeout", &self.timeout)
+            .field("extra_headers", &SecretHeaders(self.extra_headers.clone()))
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]

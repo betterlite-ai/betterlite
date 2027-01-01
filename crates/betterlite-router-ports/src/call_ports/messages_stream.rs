@@ -3,6 +3,7 @@ use super::fallbacks::GenericFallbacksAdapter;
 use super::messages_attempt::{MessagesAttemptAdapter, MessagesConfig};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::chat_stream_fallback::ports::{Launch, StreamFailure};
@@ -17,7 +18,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream, error::GenericError};
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 use betterlite_sdk::router_generic::ports::{
-    GenericAttempt, GenericFallbacks as _, MessagesAttempt as _,
+    AttemptFailure, AttemptSuccess, GenericAttempt, MessagesAttempt as _,
 };
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -71,6 +72,12 @@ pub(super) struct MessagesLauncher {
 #[async_trait]
 impl GenericAttempt for MessagesLauncher {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.call_for_retry(request)
+            .await
+            .map(|answer| answer.outcome)
+            .map_err(|failure| failure.error)
+    }
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AttemptSuccess, AttemptFailure> {
         MessagesAttemptAdapter {
             source: Arc::clone(&self.source),
             config: Arc::clone(&self.config),
@@ -79,27 +86,31 @@ impl GenericAttempt for MessagesLauncher {
         .await
     }
 }
-fn fallback_run(launch: Launch) -> Result<FallbackRun, StreamFailure> {
+fn fallback_run(
+    launch: Launch,
+    plain: &dyn GenericAttempt,
+) -> Result<(FallbackRun, ErrorClass), StreamFailure> {
     if launch.disable_fallbacks {
         return Err(StreamFailure {
             class: launch.failure,
             original: None,
         });
     }
-    Ok(FallbackRun {
+    let run = FallbackRun {
         request: launch.kwargs,
         fallbacks: launch.fallbacks,
         context_window_fallbacks: launch.context_window_fallbacks,
         content_policy_fallbacks: launch.content_policy_fallbacks,
         include_fallback_errors: launch.include_fallback_errors,
-        // the generic request carries no caller until B10434, so the walk checks it as a keyless call
-        caller: None,
-    })
+        caller: plain.caller(),
+    };
+    Ok((run, launch.failure))
 }
 #[async_trait]
 impl FallbackLauncher for MessagesLauncher {
     async fn launch(&mut self, launch: Launch) -> Result<FallbackResponse, StreamFailure> {
-        let run = fallback_run(launch)?;
+        // Every stream has already called its provider, including a plain fallback hop.
+        let (run, failure) = fallback_run(launch, self.plain.as_ref())?;
         let attempt: Arc<dyn GenericAttempt> = Arc::new(Self {
             source: Arc::clone(&self.source),
             config: Arc::clone(&self.config),
@@ -109,7 +120,7 @@ impl FallbackLauncher for MessagesLauncher {
             source: Arc::clone(&self.source),
             config: Arc::clone(&self.config.fallbacks),
         };
-        match adapter.run(Box::new(run), attempt).await {
+        match adapter.walk(Box::new(run), attempt, Some(failure)).await {
             Ok(GenericOutcome::Json(body)) => Ok(FallbackResponse::NonStreaming(Box::new(body))),
             Ok(GenericOutcome::Stream(stream)) => {
                 Ok(FallbackResponse::Stream(Box::new(HopStream { stream })))

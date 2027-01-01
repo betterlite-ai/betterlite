@@ -12,7 +12,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_management::team_delete::error::{TeamDeleteError, TeamDeleteRejection};
 
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{auth_state, empty_config, state_for};
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -22,7 +22,7 @@ use super::respond;
 
 #[test]
 fn delete_route_audits_through_the_shared_pipeline() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let engine = build(&state);
     let audit = engine
         .audit
@@ -37,7 +37,7 @@ fn delete_route_audits_through_the_shared_pipeline() {
 
 #[test]
 fn team_delete_engine_shares_the_server_values() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let engine = build(&state);
     assert!(ptr::eq(
         &raw const *engine.reconcile_lock,
@@ -123,7 +123,7 @@ async fn team_id_items_must_be_strings() {
 
 #[tokio::test]
 async fn delete_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))

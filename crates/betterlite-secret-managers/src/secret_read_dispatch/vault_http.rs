@@ -67,10 +67,4 @@ impl VaultTransport for VaultHttpTransport {
         let response = self.exchange.send(self.call(&request)).await?;
         vault_response(response, limit)
     }
-
-    fn send_blocking(&self, request: VaultRequest) -> Result<VaultResponse, HttpError> {
-        let limit = request.max_response_bytes;
-        let response = self.exchange.send_blocking(self.call(&request))?;
-        vault_response(response, limit)
-    }
 }

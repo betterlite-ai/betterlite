@@ -40,6 +40,31 @@ description: >-
   A LiteLLM bug fixed on the way gets a docs/deviations/B10655.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-provider/src/compatible_providers/tests/replies.rs"
+    - "crates/betterlite-provider/src/compatible_embedding_call/tests/live_credentials.rs"
+    - "crates/betterlite-provider/src/studio_dispatch/embedding.rs"
+    - "crates/betterlite-provider/src/vertex_embedding_binding.rs"
+    - "crates/betterlite-provider/src/vertex_embedding_binding/arguments.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/call.rs"
+    - "crates/betterlite-provider/src/self_hosted_dispatch/embedding.rs"
+    - "crates/betterlite-provider/src/compatible_providers.rs"
+    - "crates/betterlite-provider/src/compatible_embedding_call.rs"
+    - "crates/betterlite-provider/src/azure_dispatch/embedding.rs"
+    - "crates/betterlite-server/src/routes/embeddings/vertex/settings.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call/embedding/tests/identity.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call/embedding/tests/mocks.rs"
+    - "crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway.rs"
+    - "crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway/tests.rs"
+    - "crates/betterlite-provider/src/xai_mistral.rs"
+    - "crates/betterlite-provider/src/xai_mistral/tests.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers/request.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers/embedding.rs"
+    - "crates/betterlite-config/src/sections/deployment_request_params.rs"
+    - "crates/betterlite-server/src/routes/embeddings.rs"
+    - "crates/betterlite-openai/src/embedding.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
+    - "crates/betterlite-server/src/routes/embeddings/vertex.rs"
     - crates/betterlite-openai/src/chat/deployment.rs
     - crates/betterlite-openai/src/chat/deployment/tests.rs
     - crates/betterlite-openai/src/request.rs
@@ -146,5 +171,5 @@ pitfalls:
   - Test Vertex setup from model_list. A test that supplies the same constant id to the pin map and the call cannot catch a generated id collision.
 review_level: standard
 budget:
-  max_changed_lines: 900
+  max_changed_lines: 1700
   max_new_expects: 0

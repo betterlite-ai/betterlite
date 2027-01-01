@@ -6,25 +6,26 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
+use crate::app::callbacks::telemetry::request::mount;
 use crate::app::mcp::{server_admin, user_routes};
-use crate::app::pass_through;
-use crate::app::pass_through::configured::matching::RouteMatch;
+use crate::app::pass_through::routes::openai_common::{native::ROUTE_METHODS, sockets};
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
-use crate::app::pass_through::routes::{aws_speech, saas_vgw, vertex_azure};
+use crate::app::pass_through::routes::{saas_vgw, vertex_azure};
+use crate::app::pass_through::{self, INTAKE_ROUTES, IntakeDone, configured::matching::RouteMatch};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use axum::extract::{MatchedPath, Request};
-use axum::http::header::ALLOW;
+use axum::http::{Method, StatusCode, header::ALLOW};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, body::Body, http::StatusCode, middleware::Next};
+use axum::{body::Body, middleware::Next};
 pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
-use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
+use betterlite_server_mcp::mcp::submission_review::REVIEW_PATHS;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -59,13 +60,7 @@ pub enum RouteMatchError {
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        (
-            StatusCode::NOT_FOUND,
-            Json(DetailBody {
-                detail: "Not Found",
-            }),
-        )
-            .into_response()
+        detail_response(404, "Not Found")
     }
 }
 
@@ -101,18 +96,26 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
-    admit_route(request, next, &route).await
+    mount(request, |incoming| inference::serve(incoming, next, &route)).await
 }
 
 async fn admit_route(request: Request, next: Next, route: &str) -> Response {
-    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
+    // Key auth buffers the upload, including on the legacy card path omitted from the permission tables.
+    if let Some(path) = matched.filter(|path| agents::A2A_PATHS.contains(&path.as_str())) {
+        if !route_matches_pattern(&RouteValue::Text(route), path.as_str()) {
+            return RouteMatchError::Unrecognized.into_response();
+        }
+        // A2A signals dispatch after backend auth and push URL checks, so agent calls keep their own timeouts.
+        return Box::pin(admit_intake(Intake::Accepted, request, next, route)).await;
+    }
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
     if let Some(admission) = pass_through_admission(&request, route) {
-        return Box::pin(admit_pass_through(admission, request, next, route)).await;
+        return Box::pin(admit_intake(admission, request, next, route)).await;
     }
+    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
@@ -127,26 +130,41 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     if admit(route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
-    if matched.and_then(saas_vgw::matched_root).is_some() {
-        return Box::pin(dispatch_intake(request, next, route, &method)).await;
+    if matched.is_some_and(|path| sockets::native_intake(path.as_str(), request.uri().path())) {
+        return Box::pin(admit_intake(Intake::Native, request, next, route)).await;
     }
-    let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
-        server_admin::is_admin_write(pattern, &method)
-            || pass_through::PATHS.contains(&pattern)
-            || user_routes::SERVER_PATHS.contains(&pattern)
-            || user_routes::LIST_PATHS.contains(&pattern)
-    });
+    if matched.and_then(saas_vgw::matched_root).is_some() {
+        return Box::pin(admit_intake(Intake::Accepted, request, next, route)).await;
+    }
+    let deadline = matched.is_none_or(|path| auth_deadline(path.as_str(), &method));
     dispatch_admitted(request, next, route, &method, deadline).await
+}
+
+fn auth_deadline(pattern: &str, method: &str) -> bool {
+    server_admin::is_admin_write(pattern, method)
+        || REVIEW_PATHS.contains(&pattern)
+        || matches!((pattern, method), ("/v1/mcp/server/health", "DELETE"))
+        || pass_through::PATHS.contains(&pattern)
+        || user_routes::SERVER_PATHS.contains(&pattern)
+        || user_routes::LIST_PATHS.contains(&pattern)
 }
 
 enum Intake {
     Accepted,
+    Native,
     WrongMethod(String),
 }
 
 fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
-        let allowed = aws_speech::methods(path).or_else(|| vertex_azure::methods(path))?;
+        if sockets::shares_intake(path.as_str(), request.method()) {
+            return Some(Intake::Accepted);
+        }
+        // axum answers HEAD through the pass-through GET handler of a shared template, where refuse_head runs only after key auth has read the body
+        if request.method() == Method::HEAD && sockets::shares_intake(path.as_str(), &Method::GET) {
+            return Some(Intake::WrongMethod(ROUTE_METHODS.join(", ")));
+        }
+        let allowed = INTAKE_ROUTES.iter().find_map(|methods| methods(path))?;
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
@@ -164,26 +182,29 @@ fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
     }
 }
 
-async fn admit_pass_through(
-    admission: Intake,
-    request: Request,
-    next: Next,
-    route: &str,
-) -> Response {
-    if let Intake::WrongMethod(allow) = admission {
-        let refusal = detail_response(405, "Method Not Allowed");
-        return ([(ALLOW, allow)], refusal).into_response();
+async fn admit_intake(intake: Intake, mut request: Request, next: Next, route: &str) -> Response {
+    if let Intake::WrongMethod(allow) = intake {
+        return ([(ALLOW, allow)], detail_response(405, "Method Not Allowed")).into_response();
     }
     let method = request.method().as_str().to_owned();
-    dispatch_intake(request, next, route, &method).await
-}
-
-async fn dispatch_intake(mut request: Request, next: Next, route: &str, method: &str) -> Response {
-    let done = Arc::new(Notify::new());
-    let mark = pass_through::IntakeDone(Arc::clone(&done));
-    request.extensions_mut().insert(mark);
-    let serving = dispatch_admitted(request, next, route, method, false);
-    pass_through::within_intake(serving, &done).await
+    let fresh = request.extensions().get::<IntakeDone>().is_none();
+    let done = fresh.then(|| Arc::new(Notify::new()));
+    if let Some(signal) = &done {
+        let mark = IntakeDone(Arc::clone(signal));
+        request.extensions_mut().insert(mark);
+    }
+    let serving = async {
+        if matches!(intake, Intake::Native)
+            && let Err(refusal) = pass_through::buffer_request(&mut request).await
+        {
+            return *refusal;
+        }
+        dispatch_admitted(request, next, route, &method, false).await
+    };
+    match done {
+        Some(signal) => pass_through::within_intake(serving, &signal).await,
+        None => serving.await,
+    }
 }
 
 async fn dispatch_admitted(
@@ -199,13 +220,13 @@ async fn dispatch_admitted(
         _ if deadline => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
-        _ => next.run(admitted).await,
+        _ => inference::dispatch(admitted, next, route).await,
     }
 }
 
 async fn cursor_auth(request: Request, next: Next) -> Response {
     match before_auth(request).await {
-        Ok(resolved) => next.run(resolved).await,
+        Ok(resolved) => inference::dispatch(resolved, next, CHAT_PATH).await,
         Err(response) => *response,
     }
 }

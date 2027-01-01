@@ -39,10 +39,13 @@ use thiserror::Error;
 use super::ServerError;
 use crate::cost_service::success_cost::ProxySuccessCost;
 use crate::proxy_logging::startup::register_callback_loggers;
+use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
+use crate::routing::router_core::strategy_state::switch::LiveSelectors;
 use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
 use crate::routing::routing_budgets::logger::register_budget_logger;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::names::InterceptionName;
+use crate::state::shared::Shared;
 
 pub(crate) mod tests;
 
@@ -106,7 +109,7 @@ pub(crate) fn start_pipeline(
 }
 
 // LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's callbacks, then the proxy hooks
-pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
+pub fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
     let mut registry = state
         .shared
         .callbacks
@@ -168,15 +171,19 @@ pub(crate) fn success_inputs(state: &ServerState) -> Result<SuccessInputs, Succe
                 usize::try_from(config.sections.prompt_affinity.maximum_base64_length).unwrap_or(0),
             )
             .map_err(|source| SuccessInputsError::Truncator { source })?,
-            privacy: Arc::new(LivePrivacy {
-                overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
-                startup: config.sections.logging_privacy,
-                environment: state.shared.environment.clone(),
-            }),
+            privacy: live_privacy(config, &state.shared),
         },
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),
         cost: None,
+    })
+}
+
+pub(crate) fn live_privacy(config: &Config, shared: &Shared) -> Arc<dyn PrivacySource> {
+    Arc::new(LivePrivacy {
+        overrides: Arc::clone(&shared.config_sync.runtime_overrides),
+        startup: config.sections.logging_privacy,
+        environment: shared.environment.clone(),
     })
 }
 
@@ -222,8 +229,13 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
     }
 }
 
-// Router.__init__ adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; both come after load_config's callbacks and before the proxy hooks
+// Router.__init__ registers its strategy selectors, adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; all come after load_config's callbacks and before the proxy hooks
 fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry) {
+    let mut loggers = SelectorLoggers::of_server(state);
+    loggers.register(registry);
+    if let Some(runtime) = &state.token_limits {
+        LiveSelectors::attach(state, runtime, loggers);
+    }
     if let Some(successes) = RouterSuccesses::of_server(state) {
         let identity = CallbackIdentity {
             class_name: SUCCESS_CALLBACK_NAME.to_owned(),

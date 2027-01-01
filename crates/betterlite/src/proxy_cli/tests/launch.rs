@@ -456,6 +456,7 @@ fn production_parts_hold_the_lifespan_steps_and_the_given_serve() {
     let serve: Arc<dyn ProxyServe> = Arc::new(RealProxyServe);
     let parts = production_parts(Arc::clone(&serve));
     assert!(Arc::ptr_eq(parts.serve.as_ref().unwrap(), &serve));
+    assert!(parts.backends.is_some());
     assert!(parts.startup.is_some());
     assert!(parts.shutdown.is_some());
     assert!(parts.tokens.is_some());

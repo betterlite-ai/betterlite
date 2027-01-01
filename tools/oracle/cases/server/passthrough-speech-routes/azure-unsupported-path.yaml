@@ -1,0 +1,21 @@
+name: speech-routes-azure-unsupported-path
+# A path outside the short audio and batch families answers 400 even with a region set and an admin key.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AZURE_SPEECH_REGION: eastus
+request:
+  method: POST
+  path: /azure_speech/texttospeech/v1
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    text: not a speech to text path
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

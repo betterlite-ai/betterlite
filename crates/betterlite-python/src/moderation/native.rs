@@ -1,14 +1,17 @@
 use super::convert::{ConvertError, ModerationCallWire, NativeTextErrorPayload, TextCallWire};
-use super::error::{CallFailure, NativeTextError, SessionError, class_error};
+use super::error::{CallFailure, NativeTextError, Raised, SessionError, class_error, raised};
 use super::moderate::moderate;
 use super::session::{Entry, TextSession};
 use super::text::{TextAnswer, call as text_call, stream::Reader};
+use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
+
+mod tests;
 
 type Blobs<'py> = Bound<'py, PyList>;
 type Pending = PyResult<Py<PyAny>>;
@@ -32,13 +35,13 @@ impl NativeTextSession {
     // the synchronous text completion, this thread waiting on the runtime with the GIL released
     fn text_completion(&self, py: Python<'_>, text: &str, _blobs: &Blobs<'_>) -> Pending {
         py.detach(|| {
-            let call = wire(text)?;
+            let call = text_wire(text)?;
             get_runtime().block_on(text_answer(&self.session, call))
         })
     }
 
     fn atext_completion(&self, py: Python<'_>, text: &str, _blobs: &Blobs<'_>) -> Pending {
-        let call: TextCallWire = wire(text)?;
+        let call = text_wire(text)?;
         let session = Arc::clone(&self.session);
         future_into_py(py, async move { text_answer(&session, call).await }).map(Bound::unbind)
     }
@@ -66,6 +69,15 @@ where
 {
     serde_json::from_str(text)
         .map_err(|source| PyErr::from(SessionError::from(ConvertError::Json { source })))
+}
+
+// LiteLLM bounds none of these lists, so the envelope is counted before TextCallWire copies one
+fn text_wire(text: &str) -> PyResult<TextCallWire> {
+    if let Err(error) = Layout::ENVELOPE.check(text.as_bytes()) {
+        let failure = raised(Raised::BadRequest, error.to_string(), None, None);
+        return Err(class_error(&failure.0));
+    }
+    wire(text)
 }
 
 fn encoded<T>(outcome: Result<T, CallFailure>) -> PyResult<String>

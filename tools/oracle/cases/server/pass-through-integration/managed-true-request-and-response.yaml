@@ -1,0 +1,32 @@
+name: pass-through-integration-managed-true-request-and-response
+config: |
+  general_settings:
+    master_key: oracle-master
+    passthrough_managed_object_ids: true
+env:
+  OPENAI_API_BASE: "{{upstream}}"
+  OPENAI_API_KEY: oracle-openai-upstream-key
+request:
+  method: POST
+  path: /openai_passthrough/v1/batches
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    input_file_id: bGl0ZWxsbV9wcm94eTpwYXNzdGhyb3VnaDtwcm92aWRlcjpvcGVuYWk7dW5pZmllZF9pZCx1dWlkLWFiYztyYXdfaWQsZmlsZS14eXo
+    endpoint: /v1/chat/completions
+    completion_window: 24h
+upstream:
+  - status: 201
+    headers: {content-type: application/json}
+    body:
+      id: batch_raw
+      object: batch
+      status: completed
+      input_file_id: file-xyz
+      output_file_id: file-result
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, api-key, openai-beta]
+  ignore: []

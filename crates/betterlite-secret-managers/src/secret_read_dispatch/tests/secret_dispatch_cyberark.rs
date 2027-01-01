@@ -5,11 +5,11 @@ mod http;
 mod reader;
 mod socket;
 
-use super::support::{assert_secret, cyberark_client, empty_environment, sync_reader_fake};
+use super::support::{assert_secret, cyberark_client, empty_environment, reader_fake};
 
-#[test]
-fn cyberark_returns_the_secret() {
-    let fake = sync_reader_fake(Some("cyberark-value"));
+#[tokio::test]
+async fn cyberark_returns_the_secret() {
+    let fake = reader_fake(Some("cyberark-value"));
     let client = cyberark_client(&fake);
     let result = get_secret_from_manager(
         &client,
@@ -17,7 +17,8 @@ fn cyberark_returns_the_secret() {
         "db/password",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert_secret(result, "cyberark-value");
     assert_eq!(fake.names(), ["db/password"]);
 }

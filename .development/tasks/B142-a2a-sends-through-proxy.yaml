@@ -95,6 +95,11 @@ description: >-
   Value, so there is no decoder and no fuzz target.
 scope:
   paths:
+    - "crates/betterlite-server/src/utility_routes/token_count.rs"
+    - "crates/betterlite-server/src/routes/realtime/production.rs"
+    - "crates/betterlite-server/src/app/inference/google_sdk_call.rs"
+    - "crates/betterlite-server/src/api/realtime_secret_routes.rs"
+    - "crates/betterlite-server/src/app/agents/a2a/runtime.rs"
     - crates/betterlite-server/src/app/agents/a2a_ports.rs
     - crates/betterlite-server/src/app/agents/a2a_ports/**
     - crates/betterlite-server/src/app/agents/a2a/state.rs

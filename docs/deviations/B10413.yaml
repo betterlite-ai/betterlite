@@ -1,0 +1,6 @@
+task: B10413
+deviations:
+  - what: The Bedrock credentials stage (bedrock_dispatch/credentials.rs routed_plan) picks its route and AWS reads from the cost map the AnthropicRuntime was built with, so after a cost map reload it can stage reads for a route the live map no longer gives while the request itself routes on the live map.
+    why: credentials.rs came from B10707 after this task's scope was set and stays outside it. It reads the runtime's `map` field, so the field keeps the expanded map of the build-time snapshot (no second asset parse) until a task that owns credentials.rs reads the store per call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/common_utils.py#L837-L839
+kept_bugs: []

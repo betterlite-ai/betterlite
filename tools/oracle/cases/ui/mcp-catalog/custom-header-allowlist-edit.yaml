@@ -1,0 +1,119 @@
+# With general_settings.litellm_key_header_name set, the servers page sends "Bearer <key>" under that header on every
+# read and write, and the stock Authorization header alone is refused with the 401 auth_error envelope. The create
+# carries the builder's logo_url, cost info and a picked allowlist, so tool_allowlist_enforced is true. The edit of a
+# server that already has an allowlist always sends allowed_tools, spreads the stored mcp_info, sends the cleared cost
+# info as null, and turns oauth_passthrough on because the auth type is none and Authorization is a forwarded header.
+# An internal user's create, edit and delete get the proxy-admin 403 of each route.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/mcp-servers/_components/createServerPayload.ts#L192-L232
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/mcp-servers/_components/editServerPayload.ts#L319-L390
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1827-L1834
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2384-L2393
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2978-L2987
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1533-L1538
+name: ui-mcp-catalog-custom-header-allowlist-edit
+config: |
+  general_settings: {master_key: oracle-master, litellm_key_header_name: X-Oracle-Key}
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-custom-header-allowlist-edit}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: support-agent, user_email: agent@example.com}]
+    keys: [{token: sk-support, user_id: support-agent, role: internal_user}]
+steps:
+  - request: &list {method: GET, path: /v1/mcp/server, headers: &admin {x-oracle-key: Bearer oracle-master, content-type: application/json}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the same complete create body under Authorization alone is not read once a custom name is configured
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: &create
+        server_name: docs_portal
+        alias: docs_portal
+        description: Product docs search
+        url: http://127.0.0.1:9/docs
+        transport: http
+        auth_type: none
+        mcp_info:
+          server_name: docs_portal
+          description: Product docs search
+          logo_url: "https://brand.example.test/docs.png"
+          mcp_server_cost_info: {default_cost_per_query: 0.5, tool_name_to_cost_per_query: {search_docs: 0.25}}
+          tool_allowlist_enforced: true
+        mcp_access_groups: [docs]
+        allowed_tools: [search_docs, read_page]
+        tool_name_to_display_name: {search_docs: search-docs}
+        tool_name_to_description: {read_page: Read one page}
+        allow_all_keys: true
+        available_on_public_internet: false
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {}
+        env_vars: []
+    compare: &refused {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  # an internal user under the configured header is past the key check but not a proxy admin
+  - request: {method: POST, path: /v1/mcp/server, headers: &member {x-oracle-key: Bearer sk-support, content-type: application/json}, body: *create}
+    compare: *same
+  - request: {method: POST, path: /v1/mcp/server, headers: *admin, body: *create}
+    captures: [{name: docs-id, source: {body: {pointer: /server_id}}}]
+    compare: &stored {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own server uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}]}
+  - request: *list
+    compare: &listed {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/server_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}]}
+  # buildEditServerPayload: one tool dropped from the kept allowlist and disallowed, Authorization forwarded upstream,
+  # the cost config and the description map cleared, the display-name map and the logo kept
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *admin
+      body: &edit
+        server_name: docs_portal
+        alias: docs_portal
+        description: Product docs search
+        url: http://127.0.0.1:9/docs
+        transport: http
+        auth_type: none
+        server_id: "{{capture:docs-id:raw}}"
+        mcp_info:
+          server_name: docs_portal
+          description: Product docs search
+          logo_url: "https://brand.example.test/docs.png"
+          mcp_server_cost_info: null
+          tool_allowlist_enforced: true
+          is_public: false
+          is_public_explicit: false
+        mcp_access_groups: [docs]
+        extra_headers: [Authorization]
+        allowed_tools: [search_docs]
+        tool_name_to_display_name: {search_docs: search-docs}
+        tool_name_to_description: null
+        disallowed_tools: [read_page]
+        static_headers: {}
+        env_vars: []
+        allow_all_keys: true
+        available_on_public_internet: false
+        delegate_auth_to_upstream: false
+        oauth_passthrough: true
+        dcr_bridge: false
+    compare: *stored
+  - request: {method: PUT, path: /v1/mcp/server, headers: *member, body: *edit}
+    compare: *same
+  # the edited row survives the refetch
+  - request: *list
+    compare: *listed
+  - request: {method: DELETE, path: "/v1/mcp/server/{{capture:docs-id:query}}", headers: {authorization: Bearer oracle-master}, body: null}
+    compare: *refused
+  - request: {method: DELETE, path: "/v1/mcp/server/{{capture:docs-id:query}}", headers: {x-oracle-key: Bearer sk-support}, body: null}
+    compare: *same
+  - request: {method: DELETE, path: "/v1/mcp/server/{{capture:docs-id:query}}", headers: {x-oracle-key: Bearer oracle-master}, body: null}
+    compare: *same
+  - request: *list
+    compare: *same
+  # no key under either header
+  - request: {method: GET, path: /v1/mcp/server, headers: {}, body: null}
+    compare: *refused

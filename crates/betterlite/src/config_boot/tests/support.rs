@@ -8,6 +8,7 @@ use std::time::Instant;
 use betterlite_config::loader::parse_view;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_secret_managers::custom_interface::CustomParams;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::ports::{
@@ -15,7 +16,8 @@ use betterlite_secret_managers::secret_lookup::ports::{
     OidcTokenCache,
 };
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::SecretString;
@@ -32,9 +34,11 @@ pub(crate) fn config_from_yaml(source: &str) -> ConfigMap {
 struct NoOidcHttp;
 
 impl OidcHttp for NoOidcHttp {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "a config boot test has no OIDC provider".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "a config boot test has no OIDC provider".to_owned(),
+            })
         })
     }
 }
@@ -42,8 +46,11 @@ impl OidcHttp for NoOidcHttp {
 struct NoAzureTokens;
 
 impl AzureOidcTokens for NoAzureTokens {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -71,9 +78,12 @@ pub(crate) fn secret_lookup(manager: Option<ManagerState>) -> SecretLookup {
 
 pub(crate) struct FixedReader(pub(crate) Option<&'static str>);
 
-impl SyncSecretReader for FixedReader {
-    fn sync_read_secret(&self, _secret_name: &str) -> Option<SecretString> {
-        self.0.map(SecretString::from)
+impl ManagerSecretReader for FixedReader {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        _secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move { self.0.map(SecretString::from) })
     }
 }
 

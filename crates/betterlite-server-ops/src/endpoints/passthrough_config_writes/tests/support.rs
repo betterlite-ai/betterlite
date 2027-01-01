@@ -26,6 +26,7 @@ use betterlite_auth::auth_identity::roles::Role;
 use betterlite_auth::pass_through_registry::PassThroughMetadata;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::AzureOidcError;
 use betterlite_secret_managers::secret_lookup::ports::AzureOidcTokens;
@@ -225,16 +226,21 @@ impl ConfigEndpointsSource for FakeConfig {
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the test has no OIDC transport".to_owned(),
+    fn get(&self, _: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the test has no OIDC transport".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -304,17 +310,19 @@ pub(crate) fn seeded(id: &str, path: &str) -> PassThroughEndpoint {
     }
 }
 
-pub(crate) fn seed(registry: &SharedPassThroughRoutes, items: &[(&str, &str)]) {
+pub(crate) async fn seed(registry: &SharedPassThroughRoutes, items: &[(&str, &str)]) {
     let endpoints: Vec<PassThroughEndpoint> =
         items.iter().map(|(id, path)| seeded(id, path)).collect();
     initialize_pass_through_endpoints(registry, &endpoints, None, &secrets(), &environment(&[]))
+        .await
         .expect("seed");
 }
 
-pub(crate) fn seed_subpath(registry: &SharedPassThroughRoutes, id: &str, path: &str) {
+pub(crate) async fn seed_subpath(registry: &SharedPassThroughRoutes, id: &str, path: &str) {
     let mut endpoint = seeded(id, path);
     endpoint.include_subpath = Some(Json::Bool(true));
     initialize_pass_through_endpoints(registry, &[endpoint], None, &secrets(), &environment(&[]))
+        .await
         .expect("seed");
 }
 

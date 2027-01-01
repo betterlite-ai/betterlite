@@ -35,6 +35,7 @@ use betterlite_http::user_url::error::UserUrlError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::SecretString;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
@@ -149,20 +150,22 @@ impl KeyAuthPort for FakeKeyAuth {
 
 #[derive(Default)]
 struct FakeLogging {
-    vars: Mutex<Option<HashMap<String, String>>>,
+    vars: Mutex<Option<IndexMap<String, SecretString>>>,
 }
 
 impl FakeLogging {
     fn set(&self, vars: HashMap<String, String>) {
-        self.vars
-            .lock()
-            .expect("the callback vars lock")
-            .replace(vars);
+        self.vars.lock().expect("the callback vars lock").replace(
+            vars.into_iter()
+                .map(|(key, value)| (key, SecretString::from(value)))
+                .collect(),
+        );
     }
 }
 
+#[async_trait]
 impl LoggingSettingsPort for FakeLogging {
-    fn callback_vars(&self, _key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
+    async fn callback_vars(&self, _key: &UserAPIKeyAuth) -> Option<IndexMap<String, SecretString>> {
         self.vars.lock().expect("the callback vars lock").clone()
     }
 }
@@ -197,8 +200,9 @@ impl FakeSecrets {
     }
 }
 
+#[async_trait]
 impl SecretPort for FakeSecrets {
-    fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
         self.lookups
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -217,7 +221,8 @@ impl SecretPort for FakeSecrets {
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
             .cloned()
-            .flatten())
+            .flatten()
+            .map(SecretString::from))
     }
 }
 

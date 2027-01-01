@@ -144,7 +144,7 @@ impl UserRouterSource {
     // _route_user_config_request's litellm.Router(**filtered_config)
     pub async fn build(&self, user_config: Json) -> Result<UserRouter, UserConfigRefusal> {
         let environment = self.state.shared.environment.clone();
-        let construction = RouterConstruction::read(&self.state.shared.secrets, &environment);
+        let construction = RouterConstruction::read(&self.state.shared.secrets, &environment).await;
         let model_cost = Arc::clone(&self.state.shared.model_cost);
         let random = draw_random(&self.state.executor);
         let mut blocking = JoinSet::new();

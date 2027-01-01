@@ -20,15 +20,14 @@ mod tests;
 
 // LiteLLM's _complete_ragflow arm; the skip keeps the long no-op arm short enough for clippy's 40-line limit
 #[rustfmt::skip]
-#[must_use]
-pub fn dispatch<R>(
+pub async fn dispatch<R>(
     tag: ChatConfigTag,
     context: &DispatchContext<'_>,
     handler: &dyn ChatCompletionHandler<Reply = R>,
     log: &mut LogContext<'_, '_>,
 ) -> Option<Result<R, DispatchError>> {
     match tag {
-        ChatConfigTag::RagFlow => Some(complete_ragflow(context, handler, log)),
+        ChatConfigTag::RagFlow => Some(complete_ragflow(context, handler, log).await),
         ChatConfigTag::A2a | ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText
         | ChatConfigTag::AzureAiStudio | ChatConfigTag::AzureAnthropic | ChatConfigTag::AzureModelRouter | ChatConfigTag::AzureOpenAi | ChatConfigTag::AzureOpenAiGpt5
         | ChatConfigTag::AzureOpenAiO1 | ChatConfigTag::AzureOpenAiText | ChatConfigTag::Baseten | ChatConfigTag::Bedrock(_) | ChatConfigTag::BedrockMantleChat
@@ -56,7 +55,7 @@ pub fn dispatch<R>(
 }
 
 // _complete_ragflow: the provider info pair, the caller's headers and provider_config, then the failure record
-fn complete_ragflow<R>(
+async fn complete_ragflow<R>(
     context: &DispatchContext<'_>,
     handler: &dyn ChatCompletionHandler<Reply = R>,
     log: &mut LogContext<'_, '_>,
@@ -71,7 +70,8 @@ fn complete_ragflow<R>(
         },
         secrets: context.secrets,
         environment: context.environment,
-    })?;
+    })
+    .await?;
     let call = CompletionCall {
         model: context.model.to_owned(),
         stream: context.stream,

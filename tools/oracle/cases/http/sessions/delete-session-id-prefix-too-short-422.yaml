@@ -1,0 +1,24 @@
+name: session_delete_prefix_too_short_422
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-sessions-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: DELETE
+      path: /v1/mcp/sessions?session_id_prefix=1234567
+      headers: {authorization: Bearer sk-sessions-master}
+      body: null
+    captures:
+      - {name: short_prefix, source: {body: {pointer: /detail/0/type}}}
+    compare: &issues {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: DELETE
+      path: /v1/mcp/sessions?user_id=
+      headers: {authorization: Bearer sk-sessions-master}
+      body: null
+    captures:
+      - {name: empty_user, source: {body: {pointer: /detail/0/type}}}
+    compare: *issues

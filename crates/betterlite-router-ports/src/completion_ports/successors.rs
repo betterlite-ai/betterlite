@@ -68,14 +68,26 @@ impl<'chain> Resolved<'chain> {
         }
     }
 
-    // the external fallbacks an order walk appends: client fallbacks as given, a group chain as it resolved
-    fn external(&self) -> OrderExternal<'_> {
-        if self.client {
-            return OrderExternal::ClientFallbacks;
-        }
-        match self.ordinary {
-            ChainState::Resolved(_) => OrderExternal::Targets(self.ordinary.decided()),
-            ChainState::Absent | ChainState::Unresolved => OrderExternal::Absent,
+    fn order<'plan>(
+        &'plan self,
+        model_group: &'plan str,
+        deployment_orders: &'plan [Option<i64>],
+        request: &JsonMap,
+    ) -> OrderFallbacks<'plan> {
+        // After the ordered deployments, client fallbacks run as given and group fallbacks as resolved.
+        let external = if self.client {
+            OrderExternal::ClientFallbacks
+        } else {
+            match self.ordinary {
+                ChainState::Resolved(_) => OrderExternal::Targets(self.ordinary.decided()),
+                ChainState::Absent | ChainState::Unresolved => OrderExternal::Absent,
+            }
+        };
+        OrderFallbacks {
+            model_group,
+            deployment_orders,
+            current_target: request.get("_target_order").and_then(integer),
+            external,
         }
     }
 
@@ -166,6 +178,9 @@ impl Successors {
         failed: &mut FailedHop<'_>,
         walk: &Walk<'_, '_>,
     ) -> Result<Next, FallbackError> {
+        if self.source.chains.disabled {
+            return Ok(Next::Stop);
+        }
         let state = request_metadata(failed.request);
         let group = failed.group.as_deref();
         let (chains, client) =
@@ -179,12 +194,7 @@ impl Successors {
         let levels: Vec<_> = deployments.iter().map(OrderedDeployment::order).collect();
         let pool = weighted::Pool::load(self, failed, &indexes, &deployments).await;
         let class = failed.error.class();
-        let order = OrderFallbacks {
-            model_group: order_group,
-            deployment_orders: &levels,
-            current_target: failed.request.get("_target_order").and_then(integer),
-            external: resolved.external(),
-        };
+        let order = resolved.order(order_group, &levels, failed.request);
         let decision = decide(&SuccessorRequest {
             failure: failure_of(&class),
             original_model_group: group,

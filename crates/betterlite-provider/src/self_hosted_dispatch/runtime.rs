@@ -9,7 +9,8 @@ use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::reload::CatalogInput;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -51,6 +52,7 @@ impl MediaSource for Arc<ProxiedClient> {
 
 // One server's self-hosted settings, environment and redactor, built once and shared by every deployment.
 pub struct SelfHostedRuntime {
+    pub model_cost: Arc<CatalogStore>,
     pub settings: SectionSettings,
     pub environment: BTreeMap<String, String>,
     pub redactor: Redactor,
@@ -70,18 +72,23 @@ impl fmt::Debug for SelfHostedRuntime {
 }
 
 impl SelfHostedRuntime {
-    pub fn new(
+    pub fn new<Source>(
         config: &Config,
         environment: BTreeMap<String, String>,
         media_source: &dyn MediaSource,
-        catalog: &Arc<ModelCatalog>,
-    ) -> Result<Self, SelfHostedRuntimeError> {
+        catalog: &Arc<Source>,
+    ) -> Result<Self, SelfHostedRuntimeError>
+    where
+        Source: CatalogInput,
+    {
         let media = media_source.media_client(config);
+        let model_cost = Arc::clone(catalog).into_store();
         Ok(Self {
             settings: config.sections.self_hosted_dispatch.clone(),
             environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-            counter: Arc::new(runtime_counter(config, &media.client, catalog)?),
+            counter: Arc::new(runtime_counter(config, &media.client, &model_cost)?),
+            model_cost,
             fetcher: media.fetcher(config)?,
             prompt_factory: PromptFactory {
                 cache: Mutex::new(BTreeMap::new()),

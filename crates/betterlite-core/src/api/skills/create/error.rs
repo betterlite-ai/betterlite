@@ -7,7 +7,7 @@ use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
 use crate::api::skills::get_delete::error::SkillsCallError;
-use crate::api::skills::get_delete::handler::SkillsHandlerError;
+use crate::api::skills::get_delete::handler::{SkillResponseHeaders, SkillsHandlerError};
 
 use super::call::CreateSkillCall;
 
@@ -45,15 +45,31 @@ pub struct CreateSkillFailureError {
     #[source]
     pub error: CreateSkillError,
     pub class: ErrorClass,
+    pub response_headers: SkillResponseHeaders,
+}
+
+impl CreateSkillError {
+    fn without_headers(self) -> (Self, SkillResponseHeaders) {
+        match self {
+            Self::Call(call) => {
+                let (unheaded, headers) = call.without_headers();
+                (Self::Call(unheaded), headers)
+            }
+            unheaded @ (Self::Unsupported { .. } | Self::FieldType { .. }) => {
+                (unheaded, SkillResponseHeaders::default())
+            }
+        }
+    }
 }
 
 // LiteLLM's exception_type(model=None, custom_llm_provider=..., original_exception=...)
 #[must_use]
 pub fn failure(
-    error: CreateSkillError,
+    raised: CreateSkillError,
     call: &CreateSkillCall<'_>,
     redactor: &Redactor,
 ) -> CreateSkillFailureError {
+    let (error, response_headers) = raised.without_headers();
     let provider = call.params.provider();
     let class = match &error {
         // docs/compatibility.md rejects a value outside the declared type with a 400 naming the field, not a provider error
@@ -77,7 +93,11 @@ pub fn failure(
             redactor,
         ),
     };
-    CreateSkillFailureError { error, class }
+    CreateSkillFailureError {
+        error,
+        class,
+        response_headers,
+    }
 }
 
 fn raw_exception(error: &CreateSkillError, provider: &str) -> RawException {

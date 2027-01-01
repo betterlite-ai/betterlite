@@ -5,22 +5,38 @@ use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
-use crate::server::shared_state::tests::shared_for;
+use crate::server::shared_state::tests::{DatabaseFixture, shared_for};
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
+use crate::state::sdk_callbacks::code_interpreter::sandbox::ToolRegistry;
 use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_context::agentic_callback::AgenticLoopCall;
+use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
+use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::serving::{
+    ReaderRecreate, ReaderRecreateFailure, ServingEngine, ServingReconnect,
+};
+use betterlite_db::database_refresh::handle::{
+    PoolFuture, PoolHandle as _, PoolProvider as _, PoolTransport,
+};
+use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::sandbox_lifecycle::resolution::resolve_sandbox_tool;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::access_group_read::types::AccessGroupResource;
 use clap::Parser;
@@ -30,6 +46,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -57,7 +74,23 @@ pub(crate) fn snapshot_over(json: &str) -> Arc<CatalogSnapshot> {
 
 #[must_use]
 pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
-    state_over(config, None)
+    // Route tests supply literal database URLs without running the binary's startup.
+    let stores = config
+        .sections
+        .database_urls
+        .config_url
+        .as_ref()
+        .and_then(|url| NativePoolProvider.build(url, None).ok())
+        .map(|pool| RoutedStores::writer_only(Arc::new(pool.store())));
+    state_over(config, stores)
+}
+
+#[must_use]
+pub(crate) fn auth_state(config: &Config) -> Arc<ServerState> {
+    ServingDatabase::configured(config, None).map_or_else(
+        || state_over(config, None),
+        |database| state_over(config, database),
+    )
 }
 
 // routes::router over the RouterCalls application() builds from the same state once at startup
@@ -68,8 +101,11 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
 
 // a server whose startup handed over routed stores, as a lifespan with a read replica does; the writer is the database the audit rows and every shared store reach
 #[must_use]
-pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
-    assembled(config, routed_db, BTreeMap::new())
+pub(crate) fn state_over<Database: DatabaseFixture>(
+    config: &Config,
+    database: Database,
+) -> Arc<ServerState> {
+    assembled(config, database, BTreeMap::new())
 }
 
 // a server whose process environment holds these variables, which the callback builders read at startup
@@ -78,12 +114,12 @@ pub(crate) fn state_in(config: &Config, environment: BTreeMap<String, String>) -
     assembled(config, None, environment)
 }
 
-fn assembled(
+fn assembled<Database: DatabaseFixture>(
     config: &Config,
-    routed_db: Option<RoutedStores>,
+    database: Database,
     environment: BTreeMap<String, String>,
 ) -> Arc<ServerState> {
-    let (executor, shared) = executor_and_shared(config, environment, routed_db);
+    let (executor, shared) = executor_and_shared(config, environment, database);
     Arc::new(ServerState::new(
         config,
         Arc::new(executor),
@@ -93,10 +129,10 @@ fn assembled(
 
 // the executor and the in-memory Shared state_over builds over the process environment and routed stores, so a test can set a Shared field before the state exists
 #[must_use]
-pub(crate) fn executor_and_shared(
+pub(crate) fn executor_and_shared<Database: DatabaseFixture>(
     config: &Config,
     environment: BTreeMap<String, String>,
-    routed_db: Option<RoutedStores>,
+    database: Database,
 ) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared_for(
@@ -104,10 +140,171 @@ pub(crate) fn executor_and_shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
-        routed_db,
+        database,
     )
     .unwrap();
     (executor, values)
+}
+
+pub(crate) struct ServingDatabase {
+    pub(crate) stores: RoutedStores,
+    pub(crate) reconnect: Arc<ServingReconnect>,
+}
+
+impl ServingDatabase {
+    pub(crate) fn configured(config: &Config, transport: Option<&PoolTransport>) -> Option<Self> {
+        let url = config.sections.database_urls.config_url.as_ref()?;
+        let pool = NativePoolProvider.build(url, transport).ok()?;
+        Some(Self::new(config, Arc::new(pool), url))
+    }
+
+    // The test may have seeded a different writer from the URL advertised in its proxy settings.
+    pub(crate) fn new(config: &Config, pool: Arc<NativePool>, url: &SecretString) -> Self {
+        let stores = RoutedStores::writer_only(Arc::new(pool.store()));
+        Self::routed(config, pool, stores, None, url)
+    }
+
+    fn routed(
+        config: &Config,
+        pool: Arc<NativePool>,
+        stores: RoutedStores,
+        reader: Option<Arc<dyn ReaderRecreate>>,
+        url: &SecretString,
+    ) -> Self {
+        let engine = ServingEngine {
+            pool,
+            availability: Arc::clone(&stores.availability),
+            reader,
+        };
+        let reconnect = ServingReconnect::new(
+            engine,
+            config.sections.auth_reconnect,
+            Arc::new(SystemClock),
+            Some(url.clone()),
+        );
+        Self {
+            stores,
+            reconnect: Arc::new(reconnect),
+        }
+    }
+}
+
+impl DatabaseFixture for ServingDatabase {
+    fn install(self, startup: &mut StartupOutputs) {
+        startup.db = Some(Arc::clone(&self.stores.writer));
+        startup.routed_db = Some(self.stores);
+        startup.db_reconnect = Some(self.reconnect);
+    }
+}
+
+#[tokio::test]
+async fn serving_fixture_uses_the_injected_writer_without_a_master_key() {
+    let catalog = CatalogDatabase::open(2).await;
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    catalog
+        .execute("CREATE TABLE seeded_writer (id INT); INSERT INTO seeded_writer VALUES (42)")
+        .await;
+    let database = ServingDatabase::new(
+        &config,
+        Arc::clone(&catalog.pool),
+        &catalog.fixture.options.url,
+    );
+    let writer = Arc::clone(&database.stores.writer);
+    let reconnect = Arc::clone(&database.reconnect);
+    let state = state_over(&config, database);
+    assert!(Arc::ptr_eq(state.shared.db.as_ref().unwrap(), &writer));
+    assert!(Arc::ptr_eq(
+        state.shared.db_reconnect.as_ref().unwrap(),
+        &reconnect
+    ));
+    assert!(Slot::install(&state).await.is_some());
+    let session = writer.session().await.unwrap();
+    let row = session
+        .query_one("SELECT id FROM seeded_writer", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i32>(0), 42);
+    drop(session);
+    drop(state);
+    catalog.close().await;
+}
+
+#[tokio::test]
+async fn serving_fixture_installs_the_same_writer_and_reconnect_in_startup_outputs() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    let database = ServingDatabase::configured(&config, None).unwrap();
+    let writer = Arc::clone(&database.stores.writer);
+    let reconnect = Arc::clone(&database.reconnect);
+    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let mut startup = StartupOutputs::in_memory(&executor.model_cost).unwrap();
+    database.install(&mut startup);
+    assert!(Arc::ptr_eq(startup.db.as_ref().unwrap(), &writer));
+    assert!(Arc::ptr_eq(
+        &startup.routed_db.as_ref().unwrap().writer,
+        &writer
+    ));
+    let shared = shared_from_startup(&config, &executor, startup, &TaskTracker::new(), false)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        shared.db_reconnect.as_ref().unwrap(),
+        &reconnect
+    ));
+    let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
+    assert!(Slot::install(&state).await.is_some());
+}
+
+#[tokio::test]
+async fn configured_authentication_fixture_does_not_require_a_master_key() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    let state = auth_state(&config);
+    assert!(state.shared.db.is_some());
+    assert!(state.shared.db_reconnect.is_some());
+    assert!(Slot::install(&state).await.is_some());
+}
+
+#[tokio::test]
+async fn replica_pair_reconnect_recreates_the_pools_behind_its_stores() {
+    let pair = ReplicaPair::open().await;
+    pair.degrade();
+    let database = pair.serving(&empty_config());
+    assert!(Arc::ptr_eq(
+        &database.stores.availability,
+        &pair.stores.availability
+    ));
+    assert!(
+        database
+            .reconnect
+            .force_recreate("replica pair", None)
+            .await
+    );
+    assert_eq!(pair.writer_pool.observe().generation, 1);
+    assert_eq!(pair.reader_pool.observe().generation, 1);
+    let flags = &pair.stores.availability;
+    assert!(!flags.reader_unavailable.load(Ordering::SeqCst));
+    drop(database);
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn a_url_alone_does_not_replace_an_in_memory_fixture_with_a_serving_pool() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    let state = state_over(&config, None);
+    assert!(state.shared.db.is_none());
+    assert!(state.shared.routed_db.is_none());
+    assert!(state.shared.db_reconnect.is_none());
+    let writer_only = state_for(&config);
+    assert!(writer_only.shared.db.is_some());
+    assert!(writer_only.shared.db_reconnect.is_none());
+    assert!(Slot::install(&writer_only).await.is_none());
 }
 
 #[derive(Parser)]
@@ -120,7 +317,27 @@ struct Environment {
 pub(crate) struct ReplicaPair {
     pub(crate) writer: PostgresFixture,
     pub(crate) reader: PostgresFixture,
+    writer_pool: Arc<NativePool>,
+    reader_pool: Arc<NativePool>,
     pub(crate) stores: RoutedStores,
+}
+
+// The lifespan's reader refresh recreates the replica pool after the writer; here that is the pair's own replica pool.
+struct ReplicaRecreate(Arc<NativePool>);
+
+impl ReaderRecreate for ReplicaRecreate {
+    fn recreate(&self) -> PoolFuture<'_, (), ReaderRecreateFailure> {
+        Box::pin(async move {
+            let hold = self.0.acquire_recreate_gate(None).await;
+            let recreated = self.0.recreate_locked(None).await;
+            drop(hold);
+            recreated
+                .map(|_replaced| ())
+                .map_err(|error| ReaderRecreateFailure {
+                    source: Arc::new(error),
+                })
+        })
+    }
 }
 
 async fn catalog_database() -> PostgresFixture {
@@ -135,6 +352,50 @@ async fn catalog_database() -> PostgresFixture {
         .expect("a Postgres database fixture")
 }
 
+async fn pooled_catalog(transport: Option<&PoolTransport>) -> (PostgresFixture, Arc<NativePool>) {
+    let fixture = catalog_database().await;
+    let pool = NativePoolProvider
+        .build(&fixture.options.url, transport)
+        .expect("the fixture pool builds");
+    (fixture, Arc::new(pool))
+}
+
+// Seed, serve and simulate outages on the same pool, even when the proxy config names another URL.
+pub(crate) struct CatalogDatabase {
+    fixture: PostgresFixture,
+    pub(crate) pool: Arc<NativePool>,
+}
+
+impl CatalogDatabase {
+    pub(crate) async fn open(max_size: usize) -> Self {
+        let transport = PoolTransport {
+            max_size: Some(max_size),
+        };
+        let (fixture, pool) = pooled_catalog(Some(&transport)).await;
+        Self { fixture, pool }
+    }
+
+    pub(crate) fn state(&self, config: &Config) -> Arc<ServerState> {
+        let database =
+            ServingDatabase::new(config, Arc::clone(&self.pool), &self.fixture.options.url);
+        state_over(config, database)
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        self.fixture.options.url.expose_secret()
+    }
+
+    pub(crate) async fn execute(&self, sql: &str) {
+        let client = self.pool.session().await.unwrap();
+        client.batch_execute(sql).await.unwrap();
+    }
+
+    pub(crate) async fn close(self) {
+        self.pool.close();
+        self.fixture.close_async().await.unwrap();
+    }
+}
+
 fn store_over(fixture: &PostgresFixture) -> Arc<PostgresStore> {
     let url = fixture.options.url.expose_secret();
     let manager = Manager::new(url.parse().expect("the fixture URL parses"), NoTls);
@@ -146,16 +407,18 @@ fn store_over(fixture: &PostgresFixture) -> Arc<PostgresStore> {
 
 impl ReplicaPair {
     pub(crate) async fn open() -> Self {
-        let writer = catalog_database().await;
-        let reader = catalog_database().await;
+        let (writer, writer_pool) = pooled_catalog(None).await;
+        let (reader, reader_pool) = pooled_catalog(None).await;
         let stores = RoutedStores {
-            writer: store_over(&writer),
-            reader: store_over(&reader),
+            writer: Arc::new(writer_pool.store()),
+            reader: Arc::new(reader_pool.store()),
             availability: Arc::new(Availability::default()),
         };
         Self {
             writer,
             reader,
+            writer_pool,
+            reader_pool,
             stores,
         }
     }
@@ -173,6 +436,19 @@ impl ReplicaPair {
                 .await
                 .expect("the seed rows insert");
         }
+    }
+
+    // the pair's stores with a reconnect over the same pools and availability flags
+    pub(crate) fn serving(&self, config: &Config) -> ServingDatabase {
+        let replica: Arc<dyn ReaderRecreate> =
+            Arc::new(ReplicaRecreate(Arc::clone(&self.reader_pool)));
+        ServingDatabase::routed(
+            config,
+            Arc::clone(&self.writer_pool),
+            self.stores.clone(),
+            Some(replica),
+            &self.writer.options.url,
+        )
     }
 
     // what the replica probe records when the reader stops answering
@@ -369,5 +645,119 @@ async fn the_state_builds_its_chat_calls_once() {
     assert!(Arc::ptr_eq(
         &first.subscription,
         &state.subscription_runtime
+    ));
+}
+
+fn sandbox_state() -> (Arc<ServerState>, Arc<RecordingReader>) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  callbacks: [code_interpreter_interception]\nsandbox_tools:\n  - sandbox_tool_name: local\n    litellm_params: {sandbox_provider: test, api_key: os.environ/TOOL_KEY}\n")
+    .unwrap();
+    let state = state_for(&config);
+    let reader = Arc::new(RecordingReader::default());
+    let live = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.write().unwrap().take();
+    state.sdk_callbacks.install(&config, &state.shared).unwrap();
+    (state, reader)
+}
+
+#[tokio::test]
+async fn the_server_reads_rotated_sandbox_credentials_after_installation() {
+    let (state, reader) = sandbox_state();
+    let registry = ToolRegistry {
+        entries: state.config.sections.sandbox_dispatch.sandbox_tools.clone(),
+        secrets: Arc::clone(&state.shared.secrets),
+        environment: state.shared.environment.clone(),
+    };
+    let assert_read = async |key: &str| {
+        reader
+            .answers
+            .lock()
+            .unwrap()
+            .insert("TOOL_KEY".to_owned(), key.to_owned());
+        let tools = registry.resolved().await;
+        let found = resolve_sandbox_tool(Some("local"), &tools).unwrap();
+        assert_eq!(found.api_key.unwrap().expose_secret(), key);
+        assert!(resolve_sandbox_tool(Some("unknown"), &tools).is_none());
+    };
+    assert_read("original").await;
+    assert_read("rotated").await;
+}
+
+#[tokio::test]
+async fn installed_sandbox_hooks_consult_the_manager_at_each_phase() {
+    let (state, reader) = sandbox_state();
+    let callbacks = state.sdk_callbacks.snapshot().unwrap();
+    let hook = callbacks.agentic_callbacks().pop().unwrap();
+    let empty = JsonMap::new();
+    let response = RawValue::from_string("{}".to_owned()).unwrap();
+    let call = AgenticLoopCall {
+        tools: &empty,
+        model: "test",
+        messages: &[],
+        response: &response,
+        optional_params: &empty,
+        logging: None,
+        stream: false,
+        kwargs: &empty,
+    };
+    // Without a selected provider the plan fails before any container is created.
+    hook.build_agentic_loop_plan(&call).await.unwrap_err();
+    let plan = AgenticLoopPlan::default();
+    let reply = hook
+        .post_agentic_loop_response(response, &plan, &empty)
+        .await
+        .unwrap();
+    assert_eq!(reply.get(), "{}");
+    hook.agentic_loop_cleanup(&plan, &empty).await.unwrap();
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["TOOL_KEY"; 3]);
+}
+
+#[tokio::test]
+async fn sandbox_response_inserts_the_execution_before_the_message() {
+    let (state, reader) = sandbox_state();
+    let callbacks = state.sdk_callbacks.snapshot().unwrap();
+    let hook = callbacks.agentic_callbacks().pop().unwrap();
+    let response = RawValue::from_string(r#"{"output":[{"type":"message"}]}"#.to_owned()).unwrap();
+    let plan: AgenticLoopPlan = serde_json::from_str(
+        r#"{"metadata":{"code_interpreter_calls":[{"type":"code_interpreter_call"}]}}"#,
+    )
+    .unwrap();
+    let reply = hook
+        .post_agentic_loop_response(response, &plan, &JsonMap::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.get(),
+        r#"{"output":[{"type":"code_interpreter_call"},{"type":"message"}]}"#
+    );
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["TOOL_KEY"]);
+}
+
+#[tokio::test]
+async fn sandbox_cleanup_captures_the_container_before_remote_deletion() {
+    use crate::state::sdk_callbacks::code_interpreter::sandbox::{
+        DispatchRegistry, InterceptionSandboxError,
+    };
+    use betterlite_openai::sandbox_lifecycle::lifecycle::{Container, SandboxRegistry as _};
+    use betterlite_openai::sandbox_lifecycle::resolution::SandboxToolParams;
+
+    let (state, _reader) = sandbox_state();
+    let registry = DispatchRegistry::new(&state.shared.http, &state.shared.environment);
+    let cleanup = registry.defer_delete();
+    let params = SandboxToolParams {
+        sandbox_provider: "test".to_owned(),
+        api_base: None,
+        api_key: None,
+    };
+    let container = Container::String("uncached".to_owned());
+    cleanup.delete(&params, &container).await.unwrap();
+    let (owned, handle) = cleanup.deletion.unwrap().into_inner().unwrap();
+    assert_eq!(owned.sandbox_provider, "test");
+    assert_eq!(handle, container);
+    assert!(matches!(
+        registry.delete(&owned, &handle).await,
+        Err(InterceptionSandboxError::UnknownContainer)
     ));
 }

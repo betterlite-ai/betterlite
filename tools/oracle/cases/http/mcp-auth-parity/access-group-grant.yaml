@@ -1,0 +1,62 @@
+# B10078: alpha's config access group adds alpha on top of a key that names only beta, so the key lists both
+# LiteLLM returns the granted servers as an unordered set, so each server is listed on its own
+name: mcp-auth-parity-access-group-grant
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    alpha: {server_id: test-alpha, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json", access_groups: [group-a]}
+    beta: {server_id: test-beta, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json"}
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-access-group-grant, PROXY_BASE_URL: "https://gateway.example.test"}
+database: {seed: {}}
+# both gateways read each server's spec, fixtures/openapi.json, from disk at startup
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {object_permission: {mcp_servers: [test-beta], mcp_access_groups: [group-a]}}
+    captures: [{name: key, source: {body: {pointer: /key}}, secret: true}]
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each gateway mints its own key}
+        - {pointer: /key_name, why: each gateway mints its own key}
+        - {pointer: /token, why: each gateway mints its own key}
+        - {pointer: /token_id, why: each gateway mints its own key}
+        - {pointer: /object_permission_id, why: each gateway allocates its own permission id}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+  - request:
+      method: GET
+      path: "/mcp-rest/tools/list?server_id=test-alpha"
+      headers: {authorization: "Bearer {{capture:key:raw}}"}
+      body: null
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: "/mcp-rest/tools/list?server_id=test-beta"
+      headers: {authorization: "Bearer {{capture:key:raw}}"}
+      body: null
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

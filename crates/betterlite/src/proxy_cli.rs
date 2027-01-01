@@ -2,7 +2,7 @@ pub mod args;
 mod database;
 pub mod deps;
 mod diagnostics;
-mod error;
+pub mod error;
 mod launch;
 mod options;
 mod setup;
@@ -59,7 +59,7 @@ pub async fn run_cli(
 }
 
 // clap's usage and parse errors print like click's and keep its exit code 2
-fn parse(args: &[String], io: &CliIo) -> Result<Cli, u8> {
+pub fn parse(args: &[String], io: &CliIo) -> Result<Cli, u8> {
     let parsed = Cli::try_parse_from(once("litellm".to_owned()).chain(args.iter().cloned()));
     match parsed {
         Ok(cli) => Ok(cli),

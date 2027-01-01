@@ -1,0 +1,50 @@
+# Two plugins are registered and read-alpha is switched off. The skill form then reads GET /claude-code/plugins?enabled_only=false and sends one write per changed skill, alpha on and beta off; an internal user and a proxy_admin_viewer get refused first. The enabled list and the unauthenticated skill hub then hold only read-alpha.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/claude_code_plugins/MakeSkillPublicForm.tsx#L66-L103
+name: ui-model-hub-skill-toggle-then-skill-hub
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-model-hub-skill-toggle-then-skill-hub}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-member}, {user_id: ui-viewer}]
+    keys: [{token: sk-ui-member, user_id: ui-member, role: internal_user}, {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}]
+steps:
+  - request:
+      method: POST
+      path: /claude-code/plugins
+      headers: &admin {content-type: application/json, authorization: Bearer oracle-master}
+      body: {name: read-alpha, source: {source: github, repo: org/read-alpha}, version: "2.1.0", description: First skill}
+    compare: &registered {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /plugin/id, why: &id each peer generates its own plugin id}]}
+  - request:
+      method: POST
+      path: /claude-code/plugins
+      headers: *admin
+      body: {name: read-beta, source: {source: url, url: "https://github.com/org/read-beta.git"}}
+    compare: *registered
+  - request: {method: POST, path: /claude-code/plugins/read-alpha/disable, headers: *admin, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/claude-code/plugins?enabled_only=false", headers: *admin, body: null}
+    compare: &listed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /plugins/0/id, why: *id}
+        - {pointer: /plugins/0/created_at, why: &clock each peer stamps the row with its own clock}
+        - {pointer: /plugins/0/updated_at, why: *clock}
+        - {pointer: /plugins/1/id, why: *id}
+        - {pointer: /plugins/1/created_at, why: *clock}
+        - {pointer: /plugins/1/updated_at, why: *clock}
+  - request: {method: POST, path: /claude-code/plugins/read-alpha/enable, headers: {content-type: application/json, authorization: Bearer sk-ui-member}, body: null}
+    compare: &refusal {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  - request: {method: POST, path: /claude-code/plugins/read-alpha/enable, headers: {content-type: application/json, authorization: Bearer sk-ui-viewer}, body: null}
+    compare: *refusal
+  - request: {method: POST, path: /claude-code/plugins/read-alpha/enable, headers: *admin, body: null}
+    compare: *same
+  - request: {method: POST, path: /claude-code/plugins/read-beta/disable, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: "/claude-code/plugins?enabled_only=true", headers: *admin, body: null}
+    compare: *listed
+  - request: {method: GET, path: /public/skill_hub, headers: {content-type: application/json}, body: null}
+    compare: *listed

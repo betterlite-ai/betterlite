@@ -34,7 +34,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     // The model info routes are already mounted, so the extension reaches both.
     let listed = router
         .layer(Extension(rows))
-        .layer(from_fn_with_state(tracker, track_publication));
+        .layer(from_fn_with_state(tracker, track_publication))
+        .merge(a2a::routes(state));
     match agent_routes(state, services) {
         Ok(agents) => listed.merge(with_request_timeout(agents)),
         Err(error) => {

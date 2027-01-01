@@ -54,8 +54,8 @@ async fn startup_installs_the_resolved_plugins_on_the_router() {
         .unwrap();
     assert!(resolved.tiers.first().unwrap().is_none());
     let env = BootEnv::new(environment(&[]));
-    let cache = env.boot(&config_from("{}")).unwrap();
-    env.run(&mut config, &cache, resolved).unwrap();
+    let cache = env.boot(&config_from("{}")).await.unwrap();
+    env.run(&mut config, &cache, resolved).await.unwrap();
     let router = env.router().unwrap();
     assert_eq!(router.routing_plugins.len(), 2);
     // config order: narrow drops the first candidate, wide keeps both
@@ -89,8 +89,8 @@ async fn the_pinned_model_id_keys_a_tier_without_an_id() {
         .await
         .unwrap();
     let env = BootEnv::new(environment(&[]));
-    let cache = env.boot(&config_from("{}")).unwrap();
-    env.run(&mut config, &cache, resolved).unwrap();
+    let cache = env.boot(&config_from("{}")).await.unwrap();
+    env.run(&mut config, &cache, resolved).await.unwrap();
     let pinned = config.model_list[1].model_info.id.clone().unwrap();
     let router = env.router().unwrap();
     let keys: Vec<&String> = router.tier_plugins.keys().collect();
@@ -117,8 +117,8 @@ async fn a_plugin_error_comes_before_a_deployment_check_error() {
     };
     assert!(matches!(error, PluginResolveError::Load { .. }));
     let env = BootEnv::new(environment(&[]));
-    let cache = env.boot(&config_from("{}")).unwrap();
-    let Err(checked) = env.run(&mut config, &cache, BootPlugins::default()) else {
+    let cache = env.boot(&config_from("{}")).await.unwrap();
+    let Err(checked) = env.run(&mut config, &cache, BootPlugins::default()).await else {
         panic!("the deployment check stops startup too");
     };
     assert!(matches!(checked, RouterBootError::Deployment(_)));

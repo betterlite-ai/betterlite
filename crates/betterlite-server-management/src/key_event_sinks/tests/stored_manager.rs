@@ -346,6 +346,6 @@ async fn stored_manager_rejects_sync_read() {
             },
         )
         .unwrap_err();
-    assert!(matches!(error, StoredKeyError::SyncRead));
+    assert!(matches!(error, StoredKeyError::RequiresAsyncWrite));
     assert!(take_calls(&fixture.calls).is_empty());
 }

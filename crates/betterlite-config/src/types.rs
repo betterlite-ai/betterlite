@@ -270,6 +270,7 @@ pub enum RoutingStrategy {
     LatencyBasedRouting,
     CostBasedRouting,
     UsageBasedRoutingV2,
+    ProviderBudgetRouting,
     Lar1,
 }
 pub type RouterFallback = BTreeMap<String, Vec<FallbackTarget>>;

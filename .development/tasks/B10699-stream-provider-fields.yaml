@@ -30,6 +30,10 @@ description: |-
   chunk. Keep the existing tool execution, follow-up and [DONE] assertions.
 scope:
   paths:
+    - "crates/betterlite-provider/src/stream_frames/reported_usage/totals.rs"
+    - "crates/betterlite-provider/src/stream_frames/reported_usage.rs"
+    - "crates/betterlite-provider/src/stream_frames.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/frames/projection/root_fields.rs"
     - crates/betterlite-provider/src/bedrock_dispatch/frames/projection.rs
     - crates/betterlite-provider/src/bedrock_dispatch/frames/projection/tests.rs
     - crates/betterlite-provider/src/bedrock_dispatch/frames/projection/tests/**

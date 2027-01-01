@@ -9,8 +9,8 @@ use super::support::{
     empty_environment,
 };
 
-#[test]
-fn aws_secrets_receives_the_primary_secret_name_from_settings() {
+#[tokio::test]
+async fn aws_secrets_receives_the_primary_secret_name_from_settings() {
     let fake = aws_secrets_fake(Some("primary-value"));
     let client = aws_secrets_client(&fake);
     let settings = SecretManagerSettings {
@@ -23,7 +23,8 @@ fn aws_secrets_receives_the_primary_secret_name_from_settings() {
         "db",
         Some(&settings),
         &empty_environment(),
-    );
+    )
+    .await;
     assert_secret(result, "primary-value");
     assert_eq!(
         fake.calls(),
@@ -31,8 +32,8 @@ fn aws_secrets_receives_the_primary_secret_name_from_settings() {
     );
 }
 
-#[test]
-fn aws_secrets_without_settings_passes_no_primary_name() {
+#[tokio::test]
+async fn aws_secrets_without_settings_passes_no_primary_name() {
     let fake = aws_secrets_fake(Some("direct-value"));
     let client = aws_secrets_client(&fake);
     let result = get_secret_from_manager(
@@ -41,13 +42,14 @@ fn aws_secrets_without_settings_passes_no_primary_name() {
         "db",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert_secret(result, "direct-value");
     assert_eq!(fake.calls(), [("db".to_owned(), None)]);
 }
 
-#[test]
-fn aws_secrets_read_failure_propagates() {
+#[tokio::test]
+async fn aws_secrets_read_failure_propagates() {
     let client = aws_secrets_client(&aws_secrets_failing_fake());
     let result = get_secret_from_manager(
         &client,
@@ -55,7 +57,8 @@ fn aws_secrets_read_failure_propagates() {
         "db",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert!(matches!(
         result,
         Err(SecretDispatchError::AwsSecretManager(_))

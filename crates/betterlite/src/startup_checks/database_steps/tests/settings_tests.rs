@@ -82,12 +82,13 @@ async fn migrated_value(database: &ConfigDatabase) -> String {
     row.value
 }
 
-#[test]
-fn effective_master_key_falls_back_to_environment() {
+#[tokio::test]
+async fn effective_master_key_falls_back_to_environment() {
     let config = load_config("", &[]);
     let unset = BTreeMap::new();
     assert!(
         settings::effective_master_key(&config, &unset, &SecretLookup::environment_only())
+            .await
             .unwrap()
             .is_none()
     );
@@ -95,6 +96,7 @@ fn effective_master_key_falls_back_to_environment() {
     let numeric = environment_map(&[("LITELLM_MASTER_KEY", "1")]);
     assert_eq!(
         settings::effective_master_key(&config, &numeric, &SecretLookup::environment_only())
+            .await
             .unwrap()
             .as_ref()
             .map(ExposeSecret::expose_secret),
@@ -103,6 +105,7 @@ fn effective_master_key_falls_back_to_environment() {
     let present = environment_map(&[("LITELLM_MASTER_KEY", "env-key")]);
     assert_eq!(
         settings::effective_master_key(&config, &present, &SecretLookup::environment_only())
+            .await
             .unwrap()
             .as_ref()
             .map(ExposeSecret::expose_secret),
@@ -110,31 +113,34 @@ fn effective_master_key_falls_back_to_environment() {
     );
 }
 
-#[test]
-fn boolean_values_do_not_supply_a_master_key() {
+#[tokio::test]
+async fn boolean_values_do_not_supply_a_master_key() {
     let config = load_config("", &[]);
     let enabled = environment_map(&[("LITELLM_MASTER_KEY", "true")]);
     assert!(
         settings::effective_master_key(&config, &enabled, &SecretLookup::environment_only())
+            .await
             .unwrap()
             .is_none()
     );
     let disabled = environment_map(&[("LITELLM_MASTER_KEY", "false")]);
     assert!(
         settings::effective_master_key(&config, &disabled, &SecretLookup::environment_only())
+            .await
             .unwrap()
             .is_none()
     );
     let spaced = environment_map(&[("LITELLM_MASTER_KEY", " TRUE ")]);
     assert!(
         settings::effective_master_key(&config, &spaced, &SecretLookup::environment_only())
+            .await
             .unwrap()
             .is_none()
     );
 }
 
-#[test]
-fn effective_master_key_prefers_the_configured_key() {
+#[tokio::test]
+async fn effective_master_key_prefers_the_configured_key() {
     let configured = load_config("general_settings:\n  master_key: configured-key\n", &[]);
     let environment = environment_map(&[("LITELLM_MASTER_KEY", "env-key")]);
     let resolved = settings::effective_master_key(
@@ -142,6 +148,7 @@ fn effective_master_key_prefers_the_configured_key() {
         &environment,
         &SecretLookup::environment_only(),
     )
+    .await
     .unwrap();
     assert_eq!(
         resolved.as_ref().map(ExposeSecret::expose_secret),
@@ -151,12 +158,14 @@ fn effective_master_key_prefers_the_configured_key() {
     let nulled = load_config("general_settings:\n  master_key: null\n", &[]);
     let null_resolved =
         settings::effective_master_key(&nulled, &environment, &SecretLookup::environment_only())
+            .await
             .unwrap();
     assert!(null_resolved.is_none());
 
     let empty = load_config("general_settings:\n  master_key: ''\n", &[]);
     let empty_resolved =
         settings::effective_master_key(&empty, &environment, &SecretLookup::environment_only())
+            .await
             .unwrap();
     assert_eq!(
         empty_resolved.as_ref().map(ExposeSecret::expose_secret),
@@ -197,28 +206,29 @@ fn outage_tolerated_reads_the_availability_policy() {
     assert!(!settings::outage_tolerated(&unsupported));
 }
 
-#[test]
-fn health_check_disabled_reads_the_environment_flag() {
+#[tokio::test]
+async fn health_check_disabled_reads_the_environment_flag() {
     let lookup_name = "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP";
     let config = load_config("", &[]);
     let lookup = SecretLookup::environment_only();
-    let disabled_flag = |env| {
+    let disabled_flag = async |env| {
         settings::startup_secrets(&config, env, &lookup, StartupMasterKey::Resolve)
+            .await
             .unwrap()
             .health_check_disabled
     };
     let unset = BTreeMap::new();
-    assert!(!disabled_flag(&unset));
+    assert!(!disabled_flag(&unset).await);
     let enabled = environment_map(&[(lookup_name, "true")]);
-    assert!(disabled_flag(&enabled));
+    assert!(disabled_flag(&enabled).await);
     let spaced = environment_map(&[(lookup_name, " TRUE ")]);
-    assert!(disabled_flag(&spaced));
+    assert!(disabled_flag(&spaced).await);
     let disabled = environment_map(&[(lookup_name, "false")]);
-    assert!(!disabled_flag(&disabled));
+    assert!(!disabled_flag(&disabled).await);
     let numeric = environment_map(&[(lookup_name, "1")]);
-    assert!(!disabled_flag(&numeric));
+    assert!(!disabled_flag(&numeric).await);
     let blank = environment_map(&[(lookup_name, "")]);
-    assert!(!disabled_flag(&blank));
+    assert!(!disabled_flag(&blank).await);
 }
 
 #[test]
@@ -359,6 +369,7 @@ async fn run_migrations_reencrypts_with_environment_master_key() {
         &SecretLookup::environment_only(),
         StartupMasterKey::Resolve,
     )
+    .await
     .unwrap()
     .master_key;
     let outcome = run_migrations(&database.handle, &config, key.as_ref())
@@ -397,6 +408,7 @@ async fn run_migrations_prefers_the_configured_master_key() {
         &SecretLookup::environment_only(),
         StartupMasterKey::Resolve,
     )
+    .await
     .unwrap()
     .master_key;
     let outcome = run_migrations(&database.handle, &config, key.as_ref())

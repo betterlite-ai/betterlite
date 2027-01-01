@@ -39,7 +39,6 @@ where
     };
     let dependencies = Dependencies {
         secrets: services.secrets,
-        region_worker: services.region_worker,
         source: services.source,
         factory: services.factory,
         transport: services.transport,

@@ -10,6 +10,7 @@ use betterlite_auth::auth_model_patterns::pattern::ProviderInference;
 use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
 use betterlite_auth::auth_pricing::catalog::PricingCatalog;
+use betterlite_auth::auth_read::table::ReadContext;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::auth_tag_budgets::cache::TagBudgetCache;
 use betterlite_auth::auth_tag_budgets::rows::{BudgetRows, ModelAccessGroupBudgetRow};
@@ -151,8 +152,11 @@ fn read_parts(parts: &Parts<'_>) -> ReadParts {
         }),
         resources: Arc::new(ObjectPermissions {
             stores: parts.stores.cloned(),
-            deadline_seconds: parts.deadline_seconds,
-            tasks: parts.tasks.clone(),
+            reads: ReadContext {
+                default_deadline_seconds: parts.deadline_seconds,
+                tracker: Arc::clone(&parts.state.lookup_stalls),
+                tasks: parts.tasks.clone(),
+            },
         }),
         end_user_budget: Arc::new(EndUserBudgets {
             budget: Arc::clone(&budget),

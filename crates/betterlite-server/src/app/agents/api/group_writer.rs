@@ -187,7 +187,9 @@ impl Publication {
     }
 }
 
-fn listed_groups(value: Option<&JsonValue>) -> Result<Option<Vec<String>>, GroupWriteError> {
+pub(super) fn listed_groups(
+    value: Option<&JsonValue>,
+) -> Result<Option<Vec<String>>, GroupWriteError> {
     match value {
         None | Some(JsonValue::Null) => Ok(None),
         Some(listed) => Ok(Some(serde_json::from_value(listed.clone())?)),

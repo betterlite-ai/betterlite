@@ -84,6 +84,10 @@ scope:
     - crates/betterlite/src/lifespan/ports.rs
     - crates/betterlite/src/lifespan/startup/runner.rs
     - crates/betterlite/src/lifespan/tests/fakes.rs
+    - crates/betterlite/src/lifespan/tests/lifecycle_cases.rs
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/picked_row.rs
     - crates/betterlite/src/proxy_cli/tests/doubles.rs
     - crates/betterlite/src/startup_checks/stores.rs
     - crates/betterlite/src/startup_checks/stores/health_probe.rs

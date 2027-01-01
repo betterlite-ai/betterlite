@@ -1,0 +1,72 @@
+kind: http_scenario
+name: interception-websearch-chat-tool-rewrite
+# On a chat call LiteLLM's deployment hook swaps the native web_search tool for the chat-shaped litellm_web_search function.
+config: |-
+  model_list:
+    - model_name: claude-search
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: gpt-search
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  search_tools:
+    - search_tool_name: oracle-search
+      litellm_params:
+        search_provider: perplexity
+        api_key: oracle-search-key
+        api_base: "{{upstream}}"
+  litellm_settings:
+    callbacks: ["websearch_interception"]
+    websearch_interception_params:
+      enabled_providers: ["anthropic", "openai"]
+      search_tool_name: oracle-search
+  router_settings:
+    num_retries: 0
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: native-tool-reaches-the-provider-as-a-chat-function
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        model: gpt-search
+        messages:
+          - role: user
+            content: Say hello.
+        tools:
+          - type: web_search_20250305
+            name: web_search
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: chatcmpl-ws-plain
+          object: chat.completion
+          created: 1741476542
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message:
+                role: assistant
+                content: Hello.
+              finish_reason: stop
+          usage:
+            prompt_tokens: 12
+            completion_tokens: 2
+            total_tokens: 14
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []

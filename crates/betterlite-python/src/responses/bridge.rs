@@ -24,6 +24,7 @@ use betterlite_core::api::responses_create::error::BridgeError;
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
+use betterlite_http::error::StreamReadError;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest};
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
@@ -32,6 +33,7 @@ use betterlite_openai::chat::{ChatRequest, execution::ChatError};
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
 use betterlite_streaming::streamed_response_assembly::{AssemblyError, response::Response};
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -217,9 +219,8 @@ impl CompletionClient for Bridge<'_> {
             self.deployment(named.model.as_deref(), named.custom_llm_provider.as_deref())?;
         if request.stream {
             let response = self.state.executor.stream(&deployment, &request).await?;
-            return Ok(CompletionOutput::Stream(CompletionBody(
-                response.body_stream(),
-            )));
+            let body = response.body_stream().map_err(StreamReadError::from);
+            return Ok(CompletionOutput::Stream(CompletionBody(body.boxed())));
         }
         let outcome = self.state.executor.send(&deployment, &request).await?;
         let response = serde_json::to_vec(&outcome.response)

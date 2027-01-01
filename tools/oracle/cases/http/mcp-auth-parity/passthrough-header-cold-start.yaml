@@ -1,0 +1,41 @@
+# B7490: an x-mcp-servers pass-through target with no credential is admitted as a cold start, the gateway probes the
+# upstream and relays the upstream's own WWW-Authenticate unchanged
+name: mcp-auth-parity-passthrough-header-cold-start
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    pass:
+      server_id: test-pass
+      transport: http
+      url: "{{upstream}}/mcp"
+      available_on_public_internet: true
+      auth_type: true_passthrough
+      authorization_url: "{{upstream}}/authorize"
+      token_url: "{{upstream}}/token"
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-passthrough-header-cold-start, PROXY_BASE_URL: "https://gateway.example.test"}
+request:
+  method: POST
+  path: /mcp/
+  headers:
+    x-mcp-servers: pass
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body: {jsonrpc: "2.0", id: 1, method: initialize, params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: oracle-client, version: "1"}}}
+# A separate startup challenge catches a cached header being returned in place of the probe's challenge.
+upstream:
+  - status: 401
+    headers: {content-type: application/json, www-authenticate: 'Bearer realm="startup"'}
+    body: {error: invalid_token}
+  - status: 401
+    headers:
+      content-type: application/json
+      www-authenticate: 'Bearer resource_metadata="https://upstream.example.test/.well-known/oauth-protected-resource/mcp"'
+    body: {error: invalid_token}
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: [www-authenticate]
+  upstream_headers: [accept, authorization]
+  ignore:
+    - {pointer: /upstream/0/body/params/_meta, why: rmcp adds progress metadata without a callback as documented in B9653}

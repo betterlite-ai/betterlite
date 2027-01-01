@@ -13,12 +13,13 @@ use super::support::{
     optional_text_removed, provider_name, release_slot, text_field,
 };
 use super::types::{
-    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RouterError,
-    RouterService, Selection, StreamTakeover,
+    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, PromptCalls, RetryFailure,
+    RouterError, RouterService, Selection, StreamTakeover,
 };
 use super::{CountKind, INCLUDE_FALLBACK_ERRORS, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
+use crate::call_wrapper::state::LoggingHandle;
 
 // Every retry, fallback hop and stream fallback of one call runs through the same compaction handle.
 pub(crate) struct RouterAsyncAttempt {
@@ -29,10 +30,30 @@ pub(crate) struct RouterAsyncAttempt {
 
 #[async_trait]
 impl AsyncAttempt for RouterAsyncAttempt {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        self.scope.logging.as_ref()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        self.router
-            .acompletion_attempt(request, &self.compaction, &self.scope)
-            .await
+        Ok(self.call_for_retry(request).await?)
+    }
+
+    // Router._acompletion, whose failure hands the walk the pick the attempt's pre-routing hook stamped
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        let router = &self.router;
+        let mut context = begin_attempt(router, &self.compaction, &self.scope, request).await?;
+        let outcome = complete_attempt(router, &self.compaction, &mut context).await;
+        outcome.map_err(|error| {
+            let deployed = text_field(&context.deployment.litellm_params, "model").ok();
+            let model_name = context.model_name.as_ref().and(deployed);
+            let deployment = Some(&context.deployment);
+            let failed = attempt_error(router, error, deployment, model_name, &context.request);
+            RetryFailure {
+                error: Box::new(failed),
+                retry_skip_deployment_id: None,
+                pre_routing: router.parts.stamps.pre_routing_stamps(&context.request),
+            }
+        })
     }
 }
 
@@ -70,22 +91,24 @@ pub(crate) async fn begin_attempt(
     compaction: &Arc<dyn CallCompaction>,
     scope: &AttemptScope,
     mut request: RequestMap,
-) -> Result<AttemptContext, RouterError> {
+) -> Result<AttemptContext, RetryFailure> {
     let parts = router.parts.as_ref();
     let (group, mut messages, stream_request, specific) = attempt_request(&mut request)?;
-    let handle = Some(compaction.as_ref());
     let selection = Selection(
         &group,
         &messages,
         specific.as_deref(),
         &request,
         scope.caller.as_deref(),
-        handle,
+        Some(compaction.as_ref()),
     );
     let started = parts.clock.now();
-    let deployment = match parts.routing.select_editing(&selection).await {
+    let deployment = match parts.routing.select_for_retry(&selection).await {
         Ok(picked) => picked.apply(&mut request, &mut messages),
-        Err(error) => return Err(attempt_error(router, error, None, None, &request)),
+        Err(failure) => {
+            let error = Box::new(attempt_error(router, *failure.error, None, None, &request));
+            return Err(RetryFailure { error, ..failure });
+        }
     };
     parts
         .reasoning

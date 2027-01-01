@@ -22,7 +22,7 @@ use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::request_form::decode_request_form;
 use crate::routes::tests::{router, state_for};
 
-const LIMIT: usize = 1_048_576;
+const LIMIT: usize = 0x0010_0000;
 const MULTIPART: &str = "multipart/form-data; boundary=docs";
 
 fn milvus_app(target: &str) -> Router {
@@ -165,7 +165,7 @@ fn sized_form(size: usize) -> (String, String) {
 }
 
 #[rstest]
-#[case::below(1_048_560)]
+#[case::below(0x000F_FFF0)]
 #[case::exact(LIMIT)]
 #[tokio::test]
 async fn accepted_multipart_can_expand_past_the_upload_limit(#[case] size: usize) {
@@ -184,7 +184,7 @@ async fn accepted_multipart_can_expand_past_the_upload_limit(#[case] size: usize
 
 #[tokio::test]
 async fn incoming_multipart_over_the_limit_is_refused() {
-    let (body, _data) = sized_form(1_048_577);
+    let (body, _data) = sized_form(0x0010_0001);
     let app = milvus_app("http://127.0.0.1:9");
     let (status, text) = answered(&app, upload(MULTIPART, body)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");

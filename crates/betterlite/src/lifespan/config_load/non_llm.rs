@@ -16,7 +16,6 @@ use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
 use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
-use tokio::runtime::Handle;
 
 use super::error::ConfigLoadError;
 use super::values::{credential_entries, json_object, json_value};
@@ -93,10 +92,8 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
         snapshot,
         inputs.secrets,
     ));
-    let record = Handle::current()
-        .spawn_blocking(move || vertex_config_from(vertex, &environment, &lookup))
+    let record = vertex_config_from(vertex, &environment, &lookup)
         .await
-        .map_err(|source| ConfigLoadError::VertexConfigTask { source })?
         .map_err(|source| ConfigLoadError::VertexDefault(Box::new(source)))?;
     state
         .credentials

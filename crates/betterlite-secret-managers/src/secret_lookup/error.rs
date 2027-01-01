@@ -35,11 +35,15 @@ pub enum SecretLookupError {
     UnsupportedOidcProvider,
     #[error("OIDC secret name needs a provider and an audience")]
     MissingOidcAudience,
+    #[error("OIDC path validation task failed")]
+    PathTask(#[from] JoinError),
+    #[error("OIDC path validation task did not start")]
+    PathTaskMissing,
     #[error(transparent)]
     OidcPath(#[from] OidcError),
     #[error("OIDC request failed: {source}")]
     OidcRequest {
-        #[source]
+        #[from]
         source: OidcHttpError,
     },
     #[error("OIDC token file {} could not be read", path.display())]
@@ -59,10 +63,5 @@ pub enum SecretLookupError {
     GithubTokenDocument {
         #[source]
         source: serde_json::Error,
-    },
-    #[error("the secret lookup task failed")]
-    ReadTask {
-        #[source]
-        source: JoinError,
     },
 }

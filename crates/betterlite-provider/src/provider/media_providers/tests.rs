@@ -20,3 +20,24 @@ fn valid_error_headers_survive() {
     assert_eq!(response.headers.len(), 1);
     assert_eq!(response.headers.get("retry-after").unwrap(), "5");
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use crate::operation::OperationRequest;
+    use crate::prepared::PreparedRequest;
+    use betterlite_openai::chat::ChatRequest;
+    let mut operation = fixture::chat("up");
+    let OperationRequest::Chat(chat) = &mut operation else {
+        panic!("expected chat")
+    };
+    chat.request=ChatRequest::parse(br#"{"model":"vision","messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"https://test.example/file"}}]}]}"#).unwrap();
+    let PreparedRequest::Fal(sent) =
+        fixture::prepare("fal_ai", fixture::target("up"), &operation).await
+    else {
+        panic!("expected Fal")
+    };
+    fixture::wire(&sent.chat.http.headers, &sent.chat.http.body);
+    assert_eq!(sent.chat.http.headers["authorization"], "Key provider-key");
+}

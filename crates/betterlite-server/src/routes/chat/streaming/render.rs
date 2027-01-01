@@ -49,8 +49,12 @@ pub(crate) async fn render_stream(
     prepared: PreparedChat,
 ) -> Response {
     let request = prepared.request;
-    let (stepped, stream) = (prepared.stepped, prepared.stream);
-    let mut resolved = route_headers(&answer, deployment, call);
+    let (mut stepped, stream) = (prepared.stepped, prepared.stream);
+    let routed = stepped.as_mut().and_then(|step| step.routed.take());
+    let mut resolved = routed.map_or_else(
+        || route_headers(&answer, deployment, call),
+        |(headers, _)| headers,
+    );
     let built = match Box::pin(resolved_caller(stepped, stream, &mut resolved)).await {
         Ok(built) => built,
         Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),

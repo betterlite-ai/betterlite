@@ -156,13 +156,14 @@ pub(super) fn chat_messages(messages: &[Message]) -> Result<Vec<ChatMessage>, Bo
     Ok(converted)
 }
 
-fn dispatched(
+async fn dispatched(
     tag: ChatConfigTag,
     context: &DispatchContext<'_>,
     handler: &Recorder,
     log: &mut LogContext<'_, '_>,
 ) -> Result<(Result<String, DispatchError>, CompletionCall), Box<HelperError>> {
     let outcome = dispatch(tag, context, handler, log)
+        .await
         .ok_or_else(|| super::input_failure(String::from("the chat table has no arm")))?;
     let call = handler.first()?;
     Ok((outcome, call))
@@ -188,7 +189,8 @@ pub(super) fn run(runtime: &Runtime, case: &Case) -> HelperResult {
         state: &mut state,
         env: &prepost,
     };
-    let (outcome, call) = dispatched(case.provider.chat_tag(), &context, &handler, &mut log)?;
+    let tag = case.provider.chat_tag();
+    let (outcome, call) = runtime.block_on(dispatched(tag, &context, &handler, &mut log))?;
     let (url, headers) = runtime.block_on(request_for(
         case,
         &call,
@@ -210,7 +212,7 @@ async fn request_for(
     match case.provider {
         Provider::Databricks => databricks_request(call, source, tokens, optional_params).await,
         Provider::Snowflake => snowflake_request(call, source, optional_params),
-        Provider::Oci => oci_request(call, &case.messages, source, optional_params),
+        Provider::Oci => oci_request(call, &case.messages, source, optional_params).await,
     }
 }
 
@@ -220,7 +222,7 @@ async fn databricks_request(
     tokens: &dyn OauthTokenSource,
     optional_params: &Object,
 ) -> Result<(String, HeaderMap), Box<HelperError>> {
-    let databricks = databricks_environment(&source).or_value_error()?;
+    let databricks = databricks_environment(&source).await.or_value_error()?;
     let mut params = optional_params.clone();
     let resolved = databricks_headers(
         EnvironmentRequest {
@@ -259,20 +261,20 @@ fn snowflake_request(
     Ok((url, header_map(&headers).or_value_error()?))
 }
 
-fn oci_request(
+async fn oci_request(
     call: &CompletionCall,
     messages: &[Message],
     source: EnvironmentSource<'_>,
     optional_params: &Object,
 ) -> Result<(String, HeaderMap), Box<HelperError>> {
-    let (credentials, headers) = oci_prepared(call, messages, source, optional_params)?;
+    let (credentials, headers) = oci_prepared(call, messages, source, optional_params).await?;
     oci_url(&credentials, call.api_base.as_deref())
         .or_value_error()
         .map(|url| (url, headers))
 }
 
 // the OCI chat config signs the converted messages, so the credentials and headers come out together
-fn oci_prepared(
+async fn oci_prepared(
     call: &CompletionCall,
     messages: &[Message],
     source: EnvironmentSource<'_>,
@@ -283,7 +285,7 @@ fn oci_prepared(
         |given| header_map(given).or_value_error(),
     )?;
     let explicit = oci_explicit_params(optional_params).or_value_error()?;
-    let oci_environment = source.oci().or_value_error()?;
+    let oci_environment = source.oci().await.or_value_error()?;
     let credentials = resolve_oci_credentials(&explicit, &oci_environment);
     oci_headers(
         &mut headers,

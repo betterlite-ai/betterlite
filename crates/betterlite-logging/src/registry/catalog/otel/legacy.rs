@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
+use betterlite_config::sections::logging_privacy::Settings;
 use chrono::{Offset as _, Utc};
 use opentelemetry::logs::LoggerProvider as _;
 
-use super::super::{CatalogError, CatalogInputs};
+use super::super::{CatalogError, CatalogInputs, CatalogSources};
 use super::attributes::AttributeSettings;
 use super::env;
+use super::legacy_config;
 use super::shared::SharedOtel;
 use crate::callback_logger::CallbackLogger;
 use crate::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
@@ -121,9 +123,26 @@ impl Prepared<'_> {
     }
 }
 
-// The plain legacy lifecycle: these arms add no dynamic hooks to the OpenTelemetry it wraps.
+pub(super) fn build(
+    sources: CatalogSources<&CatalogInputs>,
+    shared: &SharedOtel,
+) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
+    let config = legacy_config(sources.inputs, shared);
+    let mut prepared = prepare(sources.inputs, shared, config, None)?;
+    let options = prepared.options()?;
+    let lifecycle = LegacyLifecycle::from_otel(prepared.otel, options);
+    Ok(Arc::new(LegacyOtelLogger::new(
+        Arc::new(lifecycle),
+        sources.privacy,
+    )))
+}
+
+// These arms already receive a payload filtered with live settings. Reapplying startup privacy would mask a later override.
 pub fn plain(mut prepared: Prepared<'_>) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
     let options = prepared.options()?;
     let lifecycle = LegacyLifecycle::from_otel(prepared.otel, options);
-    Ok(Arc::new(LegacyOtelLogger::new(Arc::new(lifecycle))))
+    Ok(Arc::new(LegacyOtelLogger::new(
+        Arc::new(lifecycle),
+        Arc::new(Settings::default()),
+    )))
 }

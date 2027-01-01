@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 mod attempts;
+mod bedrock_settings;
+mod bedrock_streams;
 mod deadlines;
 mod identities;
 mod overrides;
@@ -10,11 +12,12 @@ mod selection;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, SystemTime};
 
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::{startup_ids, startup_row};
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -96,11 +99,18 @@ fn installed(address: SocketAddr) -> Arc<ServerState> {
     state
 }
 
-fn target(state: &ServerState) -> LoggedTarget {
+pub(in crate::app::inference::router_completion) fn target(state: &ServerState) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
+        callbacks: state.sdk_callbacks.clone(),
+        input: Arc::new(InputHooks {
+            registry: Arc::clone(&state.shared.callbacks),
+            least_busy: None,
+        }),
         failure: Arc::new(exit),
+        server: Weak::new(),
+        now: SystemTime::now,
         picker: ChatTarget {
             client: Arc::new(Client::over_calls(state, seam.calls)),
             rows: Arc::new(RowInputs::new(
@@ -635,11 +645,11 @@ async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
     let seam = proxy_seam(&state).unwrap();
     let leg: Arc<dyn CallTarget> = Arc::new(target(&state));
     let summary = Arc::new(RouterSummary::default());
-    let (built, _services) = parts(&state, &seam, Arc::clone(&leg), leg, &summary).unwrap();
+    let built = parts(&state, &seam, Arc::clone(&leg), leg, &summary).unwrap();
     let calls = chat_calls(&state).unwrap();
     // Drop just the assembled metadata port, leaving every other counter owner alive.
     let owners = Arc::strong_count(&calls.counter);
-    drop(built.metadata);
+    drop(built.completion.metadata);
     assert_eq!(
         owners.checked_sub(1),
         Some(Arc::strong_count(&calls.counter))

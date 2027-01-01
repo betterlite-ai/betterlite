@@ -8,8 +8,8 @@ use crate::oci_common::environment::DEFAULT_LITELLM_VERSION;
 use super::lookup::secrets;
 use super::support::environment;
 
-#[test]
-fn databricks_environment_reads_the_environment() {
+#[tokio::test]
+async fn databricks_environment_reads_the_environment() {
     let secrets = secrets();
     let environment = environment(&[
         ("DATABRICKS_CLIENT_ID", "client-id"),
@@ -22,7 +22,9 @@ fn databricks_environment_reads_the_environment() {
         secrets: &secrets,
         environment: &environment,
     };
-    let resolved = databricks_environment(&source).expect("the environment is read");
+    let resolved = databricks_environment(&source)
+        .await
+        .expect("the environment is read");
     assert_eq!(resolved.client_id.as_deref(), Some("client-id"));
     assert_eq!(
         resolved
@@ -39,20 +41,22 @@ fn databricks_environment_reads_the_environment() {
     assert_eq!(resolved.version, DEFAULT_LITELLM_VERSION);
 }
 
-#[test]
-fn databricks_environment_falls_back_to_the_databricks_user_agent() {
+#[tokio::test]
+async fn databricks_environment_falls_back_to_the_databricks_user_agent() {
     let secrets = secrets();
     let environment = environment(&[("DATABRICKS_USER_AGENT", "agent/2")]);
     let source = EnvironmentSource {
         secrets: &secrets,
         environment: &environment,
     };
-    let resolved = databricks_environment(&source).expect("the environment is read");
+    let resolved = databricks_environment(&source)
+        .await
+        .expect("the environment is read");
     assert_eq!(resolved.user_agent_override.as_deref(), Some("agent/2"));
 }
 
-#[test]
-fn an_empty_environment_value_counts_as_unset() {
+#[tokio::test]
+async fn an_empty_environment_value_counts_as_unset() {
     let secrets = secrets();
     let environment = environment(&[("DATABRICKS_API_BASE", ""), ("DATABRICKS_API_KEY", "")]);
     let source = EnvironmentSource {
@@ -62,12 +66,14 @@ fn an_empty_environment_value_counts_as_unset() {
     assert_eq!(
         source
             .text("DATABRICKS_API_BASE")
+            .await
             .expect("the setting is read"),
         None
     );
     assert!(
         source
             .secret("DATABRICKS_API_KEY")
+            .await
             .expect("the setting is read")
             .is_none()
     );

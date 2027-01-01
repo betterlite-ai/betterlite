@@ -9,7 +9,7 @@ use crate::nova_chat::invoke::{self, InlineRequest};
 
 const SECRET_TEXT: &str = "sk-nova-secret-value";
 
-fn resolved_key(
+async fn resolved_key(
     api_key: Option<&SecretString>,
     environment: &BTreeMap<String, String>,
 ) -> Option<String> {
@@ -23,27 +23,31 @@ fn resolved_key(
         environment,
         &secret_lookup(),
     )
+    .await
     .expect("the endpoint resolves");
     endpoint.api_key.map(|key| key.expose_secret().to_owned())
 }
 
 // Every credential enters through the call, so one call's key never reaches another endpoint and an earlier key never stands in for a later keyless call.
-#[test]
-fn nova_chat_credential_identity_isolation() {
+#[tokio::test]
+async fn nova_chat_credential_identity_isolation() {
     let empty = BTreeMap::new();
-    let first = resolved_key(Some(&secret("first-key")), &empty);
+    let first = resolved_key(Some(&secret("first-key")), &empty).await;
     assert_eq!(first.as_deref(), Some("first-key"));
-    let second = resolved_key(Some(&secret("second-key")), &empty);
+    let second = resolved_key(Some(&secret("second-key")), &empty).await;
     assert_eq!(second.as_deref(), Some("second-key"));
     let environment =
         BTreeMap::from([(String::from("AMAZON_NOVA_API_KEY"), String::from("env-key"))]);
-    assert_eq!(resolved_key(None, &environment).as_deref(), Some("env-key"));
-    assert_eq!(resolved_key(None, &empty), None);
+    assert_eq!(
+        resolved_key(None, &environment).await.as_deref(),
+        Some("env-key")
+    );
+    assert_eq!(resolved_key(None, &empty).await, None);
 }
 
 // A failure names the request member it refused, never the configured credential.
-#[test]
-fn nova_chat_secret_safe_failure() {
+#[tokio::test]
+async fn nova_chat_secret_safe_failure() {
     let secrets = secret_lookup();
     let key = secret(SECRET_TEXT);
     let endpoint = direct::resolve_endpoint(
@@ -56,6 +60,7 @@ fn nova_chat_secret_safe_failure() {
         &BTreeMap::new(),
         &secrets,
     )
+    .await
     .expect("the endpoint resolves");
     assert!(!format!("{endpoint:?}").contains(SECRET_TEXT));
     let messages = vec![json(r#"{"content": []}"#)];

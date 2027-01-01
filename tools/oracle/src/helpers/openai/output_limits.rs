@@ -10,7 +10,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::output_limits::ErrorBody;
 use betterlite_openai::output_limits::build::Recovery;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -44,7 +44,7 @@ impl Helper for Op {
             ProxiedClient::outbound(&Arc::new(policy))
                 .map_err(|error| failure("ClientError", None, error.to_string()))?,
         );
-        let tokens = runtime_counter(&config, &client, &BundledCatalog::default().get())
+        let tokens = runtime_counter(&config, &client, &Arc::new(CatalogStore::bundled()))
             .map_err(|error| failure("PromptCountError", None, error.to_string()))?;
         // the same injected clock and id the Rust tests use, so the recovered shape stays comparable
         let recovery = Recovery {

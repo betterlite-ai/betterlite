@@ -163,6 +163,7 @@ fn config(upstream: &Serving, settings: &str) -> Config {
 }
 
 async fn create(state: Arc<ServerState>, body: &'static str) -> Response {
+    super::install(&state);
     router(state, Router::new(), Router::new())
         .oneshot(
             Request::post("/v1/responses")

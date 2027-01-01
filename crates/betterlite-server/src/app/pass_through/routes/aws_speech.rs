@@ -1,4 +1,5 @@
 pub mod adapters;
+pub mod speech;
 
 mod tests;
 
@@ -19,10 +20,14 @@ use betterlite_bedrock::signing::executor::{AWS_SIGNING_MAX_THREADS, AwsSigningE
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_passthrough::passthrough_speech_routes::{
+    AZURE_SPEECH_ROOT, AZURE_SPEECH_ROUTE, TRANSCRIBE_ROUTE, TRANSCRIBE_SDK_ROUTE,
+};
 use opentelemetry::context::FutureExt as _;
 use tokio::sync::Semaphore;
 
 use self::adapters::{Answered, AnsweredProcessor, LiveRegions, RouterCatalog};
+use self::speech::speech_router;
 use super::deps::{PassThroughState, RequestRoutes};
 use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::configured::answers::exception_response;
@@ -39,16 +44,20 @@ const AGENT_RUNTIME_SETTING: &str = "disable_bedrock_agent_runtime_passthrough";
 // FastAPI checks the method before key auth and adds no HEAD to GET.
 pub(crate) fn methods(path: &MatchedPath) -> Option<&'static [&'static str]> {
     match path.as_str() {
-        BEDROCK_ROUTE => Some(&["GET", "POST", "PUT", "DELETE", "PATCH"]),
-        COMPREHEND_OPERATION_ROUTE | COMPREHEND_SDK_ROUTE => Some(&["POST"]),
+        BEDROCK_ROUTE | AZURE_SPEECH_ROUTE | AZURE_SPEECH_ROOT => {
+            Some(&["GET", "POST", "PUT", "DELETE", "PATCH"])
+        }
+        COMPREHEND_OPERATION_ROUTE
+        | COMPREHEND_SDK_ROUTE
+        | TRANSCRIBE_ROUTE
+        | TRANSCRIBE_SDK_ROUTE => Some(&["POST"]),
         _ => None,
     }
 }
 
-// B3621's one router, inside the auth layers the app puts around every family
+// B3621's and B3625's routers, inside the auth layers the app puts around every family
 pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
-    let server = &ps.routes.server;
-    let shared = &server.shared;
+    let shared = &ps.routes.server.shared;
     let agent_runtime_disabled = ps
         .config
         .sections
@@ -56,9 +65,10 @@ pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
         .bedrock_agent_runtime_disabled;
     let regions = Arc::new(LiveRegions {
         secrets: shared.live_secrets.clone(),
-        tasks: shared.http.tracker.clone(),
         slots: Arc::new(Semaphore::new(AWS_SIGNING_MAX_THREADS)),
     });
+    // run_aws_signing's one bounded pool, shared by every signing route of this mount
+    let signing = Arc::new(AwsSigningExecutor::default());
     let deps = BedrockComprehendDeps::<Answered> {
         processor: Arc::new(AnsweredProcessor {
             processor: Arc::clone(&ps.pipeline.processor),
@@ -69,18 +79,18 @@ pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
         tokens: Arc::<BedrockCountTokens>::clone(&ps.ports.count_tokens),
         routes: Arc::<RequestRoutes>::clone(&ps.routes),
         credentials: Arc::new(shared.aws_credentials.clone()),
-        // run_aws_signing's one bounded pool, shared by both signing routes of this mount
-        signing: Arc::new(AwsSigningExecutor::default()),
+        signing: Arc::clone(&signing),
         clock: Arc::new(SystemClock),
         environment: Arc::<LiveRegions>::clone(&regions),
         general_settings: BTreeMap::from([(
             AGENT_RUNTIME_SETTING.to_owned(),
             JsonValue::Bool(agent_runtime_disabled),
         )]),
-        filters: caller_filters(server),
+        filters: caller_filters(&ps.routes.server),
     };
     let bedrock_routes = router(Arc::new(deps))
         .route_layer(from_fn_with_state(regions, with_live_regions))
+        .merge(speech_router(ps, signing))
         .route(BEDROCK_ROUTE, head(refused))
         .method_not_allowed_fallback(refused);
     router_in.merge(bedrock_routes)

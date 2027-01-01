@@ -1,13 +1,14 @@
 mod admin;
+mod assembly;
 pub mod error;
 pub mod parts;
 pub mod ports;
+pub mod public_source;
 mod tests;
 
 use std::collections::BTreeMap;
 use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::Duration;
 use std::vec::IntoIter;
 
 use betterlite_config::loader::EnvironmentLookup;
@@ -21,14 +22,11 @@ use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::config_loader::loader::ConfigLoader;
-use betterlite_mcp::credential_contracts::byok_cache::{
-    BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
-    SystemClock,
-};
+use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
-use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
+use betterlite_mcp::registry::public_list::{HeldPublicServers, PublicServersSource as _};
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::{ConfigOrigin, ToolRoutingCleanup as _};
@@ -44,12 +42,15 @@ use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
+use self::assembly::assemble;
 use self::error::McpRegistryError;
-use self::parts::{Collaborators, collaborators, prefix_policy, prepare_load, readers};
+use self::parts::{Collaborators, prepare_load};
 use self::ports::{
     DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
     RegistryToolSink, ToolListerCell,
 };
+use self::public_source::OverridePublicServers;
+use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
 type McpBuilder<'registry, S = ConfigStdioPolicy> =
     ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, S, McpSlots>;
@@ -106,36 +107,32 @@ struct ConfigBatch {
 }
 
 impl McpRegistry {
+    // tests and the in-memory server hold the config's public list in the registry itself
     pub fn new<L>(inputs: McpRegistryInputs<'_, L>) -> Result<Self, McpRegistryError>
     where
         L: EnvironmentLookup,
     {
-        let discovery = DiscoverySettings::from_lookup(inputs.environment)?;
-        let fetcher = HttpMetadataFetcher {
-            client: Arc::clone(&inputs.http),
-        };
-        let held = readers(inputs.config, &fetcher, &discovery, &inputs.tasks)?;
-        let prefixes = prefix_policy(inputs.config);
-        let parts = collaborators(inputs, fetcher, discovery, &held);
-        Ok(Self {
-            servers: held.servers,
-            config_servers: RwLock::default(),
-            tools: held.tools,
-            owners: held.owners,
-            oauth_metadata: held.oauth_metadata,
-            byok_credentials: Arc::new(ByokCredentialCache {
-                max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
-                ttl: Duration::from_secs(BYOK_CREDENTIAL_CACHE_TTL_SECS),
-                clock: Box::new(SystemClock),
-                entries: Mutex::default(),
-            }),
-            lists: held.lists,
-            instructions: Arc::new(InstructionsCacheCell::default()),
-            lister: Arc::new(ToolListerCell::default()),
-            slots: held.slots,
-            prefixes,
-            parts,
-        })
+        let held = HeldPublicServers::default();
+        if let Some(listed) = &inputs.config.sections.public_discovery.public_mcp_servers {
+            held.set(listed.clone());
+        }
+        assemble(inputs, Arc::new(held))
+    }
+
+    // the proxy's registry reads and writes its public list in the store the database sync writes
+    pub fn over_store<L>(
+        inputs: McpRegistryInputs<'_, L>,
+        overrides: Arc<RuntimeOverrides>,
+    ) -> Result<Self, McpRegistryError>
+    where
+        L: EnvironmentLookup,
+    {
+        let configured = &inputs.config.sections.public_discovery.public_mcp_servers;
+        let startup = configured.clone().unwrap_or_default();
+        assemble(
+            inputs,
+            Arc::new(OverridePublicServers { overrides, startup }),
+        )
     }
 
     // startup opens the database after the config load, then hands its store to the registry once

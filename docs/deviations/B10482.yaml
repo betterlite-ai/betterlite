@@ -1,0 +1,38 @@
+task: B10482
+deviations:
+  - what: >-
+      The api_base on the hidden params of a full /v1/responses reply or a full /v1/completions
+      reply goes through mask_api_base before the success callbacks and the merged metadata
+      see it. That base is the router's winning row on /v1/responses, and get_api_base over
+      the deployment's params on /v1/completions. Userinfo and credential query values are
+      masked.
+    why: >-
+      This security fix keeps secrets out of logs. A base written with userinfo or a key in
+      its query reaches LiteLLM's hidden params unmasked through get_api_base.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L126
+  - what: >-
+      The text endpoint drops a provider-supplied _hidden_params field from the SDK dump
+      before recording original_response. The dump preserves the provider's null usage.
+    why: >-
+      Serializing the provider's private fields could put an unmasked api_base back into
+      the log alongside the router's masked value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L207
+  - what: >-
+      Full text completion and Responses success logs omit cookies, authorization headers
+      and API keys from both headers and additional_headers, including llm_provider- copies.
+    why: >-
+      LiteLLM copies raw provider headers into hidden params. Merging them into callback
+      metadata can expose session credentials in logs. LiteLLM merges them at
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2404-L2412
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L482-L492
+  - what: >-
+      When global or per-request message redaction applies, full replies omit original_response
+      from the hidden params merged into success callback metadata. The text endpoint also
+      redacts the choices in the SDK dump in call details. With message logging enabled,
+      the serialized completion remains available.
+    why: >-
+      LiteLLM's message cleanup leaves the serialized answer in metadata, logging output
+      the operator chose to exclude. LiteLLM copies the answer into metadata at
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2410-L2412
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L263-L275
+kept_bugs: []

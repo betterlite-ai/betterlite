@@ -1,14 +1,19 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_vertex::token_cache::key::CredentialKey;
+use betterlite_vertex::token_cache::record::{CacheRecord, CredentialSnapshot};
+use secrecy::SecretString;
 
 use super::TuningCore;
 use crate::tuning_calls::convert::{CreateCall, NativeCall, ReadCall};
+use crate::tuning_calls::error::Raised;
 
 const JOB: &str = r#"{"id":"ft_a","object":"fine_tuning.job","created_at":1720000000,"model":"gpt-4o-mini","status":"queued","training_file":"file_train","organization_id":"org_a","result_files":[],"seed":3,"hyperparameters":{"n_epochs":3}}"#;
 const PAGE: &str = r#"{"object":"list","data":[{"id":"ft_page"}],"has_more":false}"#;
@@ -98,4 +103,45 @@ async fn session_reads_azure_secrets() {
             .lines()
             .any(|line| line.eq_ignore_ascii_case("api-key: session-key"))
     );
+}
+
+#[tokio::test]
+async fn session_vertex_create_uses_the_session_cache_and_live_project() {
+    let core = TuningCore::build(BTreeMap::new()).unwrap();
+    let env = &core.secrets.environment;
+    env.lock()
+        .await
+        .insert("VERTEXAI_PROJECT".to_owned(), "p1".to_owned());
+    let key = CredentialKey {
+        credential: Some(SecretString::from("credentials.json")),
+        project: Some("p1".to_owned()),
+    };
+    // A cached record without a token fails differently from loading a missing credentials file.
+    let record = CacheRecord::Paired {
+        credential: Arc::new(CredentialSnapshot {
+            token: None,
+            state: None,
+            expires_at: None,
+            expired: None,
+            valid: None,
+            quota_project_id: None,
+            project_id: None,
+        }),
+        project: None,
+    };
+    core.vertex.cache.store_record(key, record);
+    let call: CreateCall = serde_json::from_str(
+        r#"{"call":{"model":"gemini-1.5-pro","training_file":"gs://bucket/train.jsonl","custom_llm_provider":"vertex_ai","params":{"vertex_credentials":"credentials.json","vertex_location":"us-central1"}}}"#,
+    ).unwrap();
+    let Err(Raised::Failure(failure)) = core.execute(NativeCall::Create(Box::new(call))).await
+    else {
+        panic!("the session should report the failed token lookup");
+    };
+    assert_eq!(failure.kind, "Exception");
+    let message = failure.message;
+    assert!(
+        message.contains("Could not resolve credentials token"),
+        "{message}"
+    );
+    assert_eq!(failure.status_code, None);
 }

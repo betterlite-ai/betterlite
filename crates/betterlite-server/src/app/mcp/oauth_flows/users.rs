@@ -51,9 +51,10 @@ impl UserAccess for Users {
     async fn session_user_id(&self, request: &RequestParts) -> Option<String> {
         let subjects = &self.0.as_ref()?.bridge.subjects;
         let master = subjects.settings.master_key.as_ref()?;
-        let keys = &subjects.store.key_lookups;
-        let lookup = keys.reader.as_ref().map(|_| HashedKeyAuthenticator {
-            lookups: Arc::clone(keys),
+        // Only a database-free server skips revocation checks. A missing reader must fail the key lookup.
+        let store = &subjects.store;
+        let lookup = store.database.as_ref().map(|_| HashedKeyAuthenticator {
+            lookups: Arc::clone(&store.key_lookups),
         });
         let authenticator = lookup
             .as_ref()

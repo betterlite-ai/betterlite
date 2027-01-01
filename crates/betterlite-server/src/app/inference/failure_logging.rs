@@ -69,6 +69,14 @@ impl FailureExit {
         })
     }
 
+    pub(crate) fn with_costs(&self, costs: Arc<dyn ResponseCostService>) -> Arc<Self> {
+        Arc::new(Self {
+            runtime: Arc::clone(&self.runtime),
+            proxy_logging: Arc::clone(&self.proxy_logging),
+            costs: Some(costs),
+        })
+    }
+
     // the request's own pre-call state as LiteLLM's logging object, which the failure hook logs a proxy-only error on
     pub(crate) fn logging(&self, state: &Arc<Mutex<LoggingState>>) -> Arc<dyn FailureLogging> {
         Arc::new(ProxyFailureLogging {

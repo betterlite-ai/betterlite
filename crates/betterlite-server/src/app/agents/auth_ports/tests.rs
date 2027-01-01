@@ -59,7 +59,7 @@ use super::team::ResolverAgentTeam;
 use crate::app::agents::services::AgentServices;
 use crate::app::agents::services::targets::StoreTargets;
 use crate::app::agents::services::tests::{Groups, access_reads, caller_reads};
-use crate::routes::tests::{empty_config, state_for, state_over};
+use crate::routes::tests::{CatalogDatabase, empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
 use crate::state::jwt_provisioning::build::build;
@@ -885,10 +885,9 @@ async fn subject_sources_filter_teams_and_keep_personal_grants() {
 
 #[tokio::test]
 async fn delegated_subjects_accept_only_user_credentials() {
-    let database = AgentDatabase::start().await;
-    database.run(DELEGATED_GRANTS).await;
-    let stores = RoutedStores::writer_only(Arc::new(database.store()));
-    let state = state_over(&empty_config(), Some(stores));
+    let database = CatalogDatabase::open(2).await;
+    database.execute(DELEGATED_GRANTS).await;
+    let state = database.state(&empty_config());
     let built = build(&state).unwrap();
     let services = AgentServices::new(&state.config, &state.shared);
     let resolver = services.delegated_access(&built.central, 10).unwrap();

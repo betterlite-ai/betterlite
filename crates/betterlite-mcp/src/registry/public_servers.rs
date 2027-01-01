@@ -7,6 +7,9 @@ pub trait PublicServers {
 
     #[must_use]
     fn public_servers(&self) -> Vec<&MCPServer>;
+
+    #[must_use]
+    fn public_servers_among(&self, public_ids: &[String]) -> Vec<&MCPServer>;
 }
 
 impl PublicServers for ServerRegistry {
@@ -18,15 +21,23 @@ impl PublicServers for ServerRegistry {
         else {
             return false;
         };
-        let published_ids = public_ids.unwrap_or(self.settings.public_mcp_servers.as_slice());
-        published_ids
-            .iter()
-            .any(|published_id| published_id.as_str() == server_id)
-            || (!self.settings.public_hub_strict && record.fields.available_on_public_internet)
+        let listed = public_ids.map_or_else(
+            || {
+                self.public
+                    .current()
+                    .iter()
+                    .any(|id| id.as_str() == server_id)
+            },
+            |published_ids| published_ids.iter().any(|id| id.as_str() == server_id),
+        );
+        listed || (!self.settings.public_hub_strict && record.fields.available_on_public_internet)
     }
 
     fn public_servers(&self) -> Vec<&MCPServer> {
-        let public_ids = self.settings.public_mcp_servers.as_slice();
+        self.public_servers_among(&self.public.current())
+    }
+
+    fn public_servers_among(&self, public_ids: &[String]) -> Vec<&MCPServer> {
         self.get_registry()
             .into_iter()
             .filter(|server| self.is_server_public(&server.fields.server_id, Some(public_ids)))

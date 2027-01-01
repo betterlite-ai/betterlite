@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -9,6 +8,7 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Extra;
 use betterlite_openai::embedding::{EmbeddingResponse, EmbeddingUsage};
 use betterlite_openai::huggingface_rerank::TextTokenCounter as _;
+use betterlite_openai::text_completion_transport::logging::SecretHeaders;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_vertex::endpoint_target::error::EndpointTargetError;
 use betterlite_vertex::endpoint_target::target::TargetProvider;
@@ -44,7 +44,7 @@ pub(super) struct PreparedEmbedding {
     pub(super) api_key: Option<SecretString>,
     pub(super) api_base: Option<String>,
     pub(super) timeout: Option<Duration>,
-    pub(super) extra_headers: BTreeMap<String, String>,
+    pub(super) extra_headers: SecretHeaders,
     pub(super) reply: Arc<Mutex<Option<EmbeddingReply>>>,
 }
 
@@ -54,7 +54,10 @@ pub(super) fn prepare(
     deployment: &Deployment,
 ) -> Result<PreparedEmbedding, OperationError> {
     let input = embedding_input(&operation.request.input, &operation.model)?;
-    let fields = request_fields(&operation.request, "embedding")?;
+    let mut fields = request_fields(&operation.request, "embedding")?;
+    let extra_headers = SecretHeaders(headers(&fields)?);
+    fields.shift_remove("headers");
+    fields.shift_remove("extra_headers");
     let (policy, _call_drop) = parameter_policy(&fields, deployment)?;
     unsupported_params(operation, &policy)?;
     Ok(PreparedEmbedding {
@@ -65,7 +68,7 @@ pub(super) fn prepare(
         api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone()),
         // LiteLLM's gemini branch leaves batch_embeddings' own 300 second timeout in place
         timeout: Some(DEFAULT_TIMEOUT),
-        extra_headers: headers(&fields)?,
+        extra_headers,
         reply: Arc::new(Mutex::new(None)),
     })
 }
@@ -109,7 +112,7 @@ where
         vertex_project: None,
         vertex_location: None,
         timeout: prepared.timeout,
-        extra_headers: &prepared.extra_headers,
+        extra_headers: &prepared.extra_headers.0,
     };
     let dependencies = Dependencies {
         catalog: &catalog,

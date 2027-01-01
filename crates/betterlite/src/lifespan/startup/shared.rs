@@ -107,7 +107,8 @@ pub(super) async fn resolve(
         config_path.map(Path::new),
         &inputs.environment,
         &inputs.python_hooks,
-    )?;
+    )
+    .await?;
     let environment =
         resolve_environment(&mut inputs.config, &inputs.environment, secrets.as_ref()).await?;
     let references = inputs.environment.clone();
