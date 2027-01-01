@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -508,10 +509,10 @@ fn usage_ttl_comes_from_the_registering_selector(
 ) {
     let listed = format!("{settings}  routing_groups:\n{}", entries.concat());
     let config = strategy_config(strategy, &listed);
-    assert_eq!(usage_ttl(&config, &BTreeMap::new()).unwrap(), expected);
+    assert_eq!(usage_ttl(&config), expected);
 }
 
-const NOT_SECONDS: &str = "router_settings.routing_groups.0.routing_strategy_args.ttl must be a whole number of seconds, not negative";
+const TTL_PATH: &str = "router_settings.routing_groups.0.routing_strategy_args.ttl";
 
 const TTL_GROUP: &str = "  routing_groups:\n    - group_name: pool-usage\n      models: [chat]\n      routing_strategy: usage-based-routing\n      routing_strategy_args:\n        ttl: GIVEN\n";
 
@@ -524,63 +525,64 @@ const TTL_GROUP: &str = "  routing_groups:\n    - group_name: pool-usage\n      
 #[case::null_ttl("null", "5", 60_i64)]
 #[case::quoted_seconds("'8'", "5", 8_i64)]
 #[case::zero_seconds("0", "5", 0_i64)]
+#[case::whole_float("42.0", "5", 42_i64)]
+#[case::largest("9223372036854775807", "5", i64::MAX)]
 fn usage_ttl_resolves_the_group_ttl(
     #[case] ttl: &str,
     #[case] variable: &str,
     #[case] expected: i64,
 ) {
-    let environment = BTreeMap::from([("USAGE_TTL".to_owned(), variable.to_owned())]);
-    let config = strategy_config("simple-shuffle", &TTL_GROUP.replace("GIVEN", ttl));
-    assert_eq!(usage_ttl(&config, &environment).unwrap(), expected);
+    let lookup = BTreeMap::from([("USAGE_TTL".to_owned(), variable.to_owned())]);
+    let source = format!("router_settings:\n{}", TTL_GROUP.replace("GIVEN", ttl));
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    assert_eq!(usage_ttl(&config), expected);
 }
 
-// RoutingArgs(**routing_strategy_args) raises in Router.__init__ on a ttl that isn't whole seconds, so startup stops
+// The loader validates every usage group, even when the default already has its own selector.
 #[rstest]
-#[case::missing_variable(
-    "os.environ/ABSENT_TTL",
-    "router_settings.routing_groups.0.routing_strategy_args.ttl reads the environment variable ABSENT_TTL, which is not set"
-)]
-#[case::variable_not_a_number(
-    "os.environ/USAGE_TTL",
-    "environment variable USAGE_TTL must be a number"
-)]
-#[case::negative_variable("os.environ/NEGATIVE_TTL", NOT_SECONDS)]
-#[case::negative_number("-1", NOT_SECONDS)]
-#[case::fraction("1.5", NOT_SECONDS)]
-#[case::word("soon", NOT_SECONDS)]
-#[case::flag("true", NOT_SECONDS)]
-#[case::list("[5]", NOT_SECONDS)]
-fn usage_ttl_refuses_a_ttl_that_is_not_seconds(#[case] ttl: &str, #[case] message: &str) {
-    let environment = BTreeMap::from([
+#[case::missing_variable("os.environ/ABSENT_TTL", "ABSENT_TTL")]
+#[case::variable_not_a_number("os.environ/USAGE_TTL", "USAGE_TTL")]
+#[case::negative_variable("os.environ/NEGATIVE_TTL", TTL_PATH)]
+#[case::negative_number("-1", TTL_PATH)]
+#[case::fraction("1.5", TTL_PATH)]
+#[case::overflow("9223372036854775808", TTL_PATH)]
+#[case::word("soon", TTL_PATH)]
+#[case::flag("true", TTL_PATH)]
+#[case::list("[5]", TTL_PATH)]
+#[case::map("{}", TTL_PATH)]
+fn usage_ttl_refuses_a_ttl_that_is_not_seconds(#[case] ttl: &str, #[case] field: &str) {
+    let lookup = BTreeMap::from([
         ("USAGE_TTL".to_owned(), "soon".to_owned()),
         ("NEGATIVE_TTL".to_owned(), "-3".to_owned()),
     ]);
-    let config = strategy_config("simple-shuffle", &TTL_GROUP.replace("GIVEN", ttl));
-    let error = usage_ttl(&config, &environment).unwrap_err();
-    assert_eq!(error.to_string(), message);
+    let source = format!(
+        "router_settings:\n  routing_strategy: usage-based-routing\n{}",
+        TTL_GROUP.replace("GIVEN", ttl)
+    );
+    let error = ConfigLoader { lookup }.load(&source).unwrap_err();
+    assert!(error.to_string().contains(field), "{error}");
 }
 
-// a group of another strategy keeps its args unread, and a later usage group's ttl is still checked under its own index
 #[rstest]
-#[case::later_seconds("7", Ok(7_i64))]
-#[case::later_word(
-    "soon",
-    Err(
-        "router_settings.routing_groups.1.routing_strategy_args.ttl must be a whole number of seconds, not negative"
-    )
-)]
-fn usage_ttl_skips_the_args_of_other_groups(
-    #[case] ttl: &str,
-    #[case] expected: Result<i64, &str>,
-) {
+#[case::later_seconds("7", Some(7_i64))]
+#[case::later_word("soon", None)]
+fn usage_ttl_skips_the_args_of_other_groups(#[case] ttl: &str, #[case] expected: Option<i64>) {
     let latency = "    - group_name: pool-latency\n      models: [chat]\n      routing_strategy: latency-based-routing\n      routing_strategy_args:\n        ttl: soon\n";
     let later = TTL_GROUP
         .replace("GIVEN", ttl)
         .replace("  routing_groups:\n", latency);
-    let listed = format!("  routing_groups:\n{later}");
-    let config = strategy_config("simple-shuffle", &listed);
-    let read = usage_ttl(&config, &BTreeMap::new()).map_err(|error| error.to_string());
-    assert_eq!(read, expected.map_err(str::to_owned));
+    let source = format!("router_settings:\n  routing_groups:\n{later}");
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let loaded = loader.load(&source);
+    if let Some(seconds) = expected {
+        assert_eq!(usage_ttl(&loaded.unwrap()), seconds);
+    } else {
+        let error = loaded.unwrap_err();
+        assert!(matches!(error, ConfigError::InvalidInteger { path, .. }
+            if path == "router_settings.routing_groups.1.routing_strategy_args.ttl"));
+    }
 }
 
 // Router.__init__ registers the default strategy, then each group's once, in config order, skipping a name it can't build

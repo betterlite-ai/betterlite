@@ -37,7 +37,6 @@ use uuid::Uuid;
 use self::entry::{EntryInputs, EntrySections, resolve_entry};
 use self::vertex_embedding::VertexEmbeddingSetupError;
 use crate::routes::anthropic_messages::gateway::bridge::clients;
-use crate::routing::router_core::strategy_state::loggers::selectors::usage_ttl;
 use crate::state::{azure_runtime, shared::Shared};
 
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
@@ -64,7 +63,6 @@ pub fn chat_executor_over(
     random: StdRng,
     model_cost: Arc<CatalogStore>,
 ) -> Result<ChatExecutor, ChatSetupError> {
-    usage_ttl(config, environment)?;
     let mut deployments = chat_deployments(config, environment, &model_cost)?;
     let mock = startup_mocks(config, &mut deployments);
     Ok(ChatExecutor {

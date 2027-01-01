@@ -1,16 +1,15 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use betterlite_models::decisions::Json;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use serde_json::Number;
 
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
 use crate::routing::strategy_dispatch::strategy_from_config;
-use crate::server::chat_setup::{ChatSetupError, chat_executor};
 
 const DEPLOYMENT: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-a\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: key\n";
 
@@ -63,17 +62,26 @@ async fn strategy_usage_group_keeps_the_ttl_from_before_exports(
 #[rstest]
 #[case::refused("soon", false)]
 #[case::seconds("5", true)]
-fn chat_setup_checks_the_usage_group_ttl(#[case] ttl: &str, #[case] starts: bool) {
+fn strategy_loader_checks_the_usage_group_ttl(#[case] ttl: &str, #[case] starts: bool) {
     let source = format!(
         "{DEPLOYMENT}router_settings:\n  routing_groups:\n    - group_name: pool\n      models: [chat]\n      routing_strategy: usage-based-routing\n      routing_strategy_args:\n        ttl: {ttl}\n"
     );
     let loader = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     };
-    let config = loader.load(&source).unwrap();
-    let built = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1_u64));
-    assert_eq!(built.is_ok(), starts);
-    if let Err(error) = built {
-        assert!(matches!(error, ChatSetupError::UsageTtl { .. }), "{error}");
+    let loaded = loader.load(&source);
+    if starts {
+        let config = loaded.unwrap();
+        let usage = config.sections.routing_groups.as_ref().unwrap();
+        let args = usage.groups[0].routing_strategy_args.as_ref().unwrap();
+        assert_eq!(args["ttl"], Json::Number(Number::from(5_i64)));
+    } else {
+        let error = loaded.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("router_settings.routing_groups.0.routing_strategy_args.ttl"),
+            "{error}"
+        );
     }
 }

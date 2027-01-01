@@ -16,7 +16,6 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::strategy_dispatch::args::UsageArgs;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use indexmap::IndexMap;
 
@@ -51,17 +50,12 @@ pub struct SelectorLoggers {
     pub order: Vec<RoutingStrategy>,
 }
 
-// Chat setup validates group TTLs before startup. A missing setting uses the selector's default.
 fn usage_logger(state: &ServerState, clock: Clock) -> Arc<UsageLogger> {
-    let ttl_seconds = usage_ttl(&state.config, &state.shared.environment).unwrap_or_else(|error| {
-        tracing::error!(%error, "the usage selector keeps the one minute ttl");
-        UsageArgs::default().ttl_seconds
-    });
     Arc::new(UsageLogger {
         windows: Arc::new(CacheWindows {
             cache: Arc::clone(&state.shared.cache),
         }),
-        ttl_seconds,
+        ttl_seconds: usage_ttl(&state.config),
         clock,
     })
 }

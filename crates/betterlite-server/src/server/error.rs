@@ -1,4 +1,3 @@
-use crate::routing::router_core::strategy_state::loggers::selectors::error::UsageTtlError;
 use crate::server::chat_setup::provider_call::CallError;
 use betterlite_core::operation::chat::ChatFailure;
 use std::collections::BTreeMap;
@@ -90,11 +89,6 @@ pub enum ChatSetupError {
     Redactor {
         #[from]
         source: RedactionError,
-    },
-    #[error(transparent)]
-    UsageTtl {
-        #[from]
-        source: UsageTtlError,
     },
 }
 
