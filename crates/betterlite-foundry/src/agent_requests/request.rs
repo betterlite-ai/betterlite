@@ -42,7 +42,7 @@ pub struct AgentRequestPayload {
 }
 
 // LiteLLM's "explicit or AZURE_AI_API_BASE/AZURE_AI_API_KEY" chain: an empty explicit api_key reads the env too
-pub fn provider_info(
+pub async fn provider_info(
     api_base: Option<&str>,
     api_key: Option<&SecretString>,
     secrets: &SecretLookup,
@@ -50,12 +50,13 @@ pub fn provider_info(
 ) -> Result<ProviderInfo, AgentRequestError> {
     let base = match api_base.filter(|base| !base.is_empty()) {
         Some(base) => Some(String::from(base)),
-        None => secret_text(secrets, environment, AZURE_AI_API_BASE_VAR)?
+        None => secret_text(secrets, environment, AZURE_AI_API_BASE_VAR)
+            .await?
             .map(|text| text.expose_secret().to_owned()),
     };
     let key = match api_key.filter(|key| !key.expose_secret().is_empty()) {
         Some(key) => Some(key.clone()),
-        None => secret_text(secrets, environment, AZURE_AI_API_KEY_VAR)?,
+        None => secret_text(secrets, environment, AZURE_AI_API_KEY_VAR).await?,
     };
     Ok(ProviderInfo {
         api_base: base,
@@ -63,13 +64,14 @@ pub fn provider_info(
     })
 }
 
-fn secret_text(
+async fn secret_text(
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
     name: &'static str,
 ) -> Result<Option<SecretString>, AgentRequestError> {
     secrets
         .get_secret_str(environment, name, None)
+        .await
         .map_err(|source| AgentRequestError::Secret { name, source })
 }
 

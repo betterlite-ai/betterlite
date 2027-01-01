@@ -48,7 +48,9 @@ pub(crate) async fn chat(
     request: &ChatRequest,
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
     let started = Instant::now();
-    let selected = select_handler(legacy, missing, deployment).map_err(chat_error)?;
+    let mut inputs = Deployment::from_chat(deployment);
+    inputs.legacy = legacy.and_then(|all| all.inputs(deployment));
+    let selected = select_handler(legacy, missing, inputs).map_err(chat_error)?;
     let result = chat_answer(&selected, request).await.map_err(chat_error)?;
     Ok((result, HeaderMap::new(), started.elapsed()))
 }
@@ -108,11 +110,11 @@ fn streamed(
 pub(crate) async fn embed(
     legacy: Option<&Arc<LegacyProviders>>,
     missing: OperationError,
-    deployment: &ChatDeployment,
+    inputs: Deployment,
     request: &EmbeddingRequest,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
     let started = Instant::now();
-    let selected = select_handler(legacy, missing, deployment).map_err(embedding_error)?;
+    let selected = select_handler(legacy, missing, inputs).map_err(embedding_error)?;
     let arguments =
         HandlerArguments::embedding(request, &selected.inputs).map_err(embedding_error)?;
     let returned = called(&selected, "aembedding", &arguments, Arm::Embedding)
@@ -124,17 +126,15 @@ pub(crate) async fn embed(
 }
 
 // a caller with no Shared holds no handlers, so the adapter error stands
-fn select_handler<'legacy>(
-    legacy: Option<&'legacy Arc<LegacyProviders>>,
+fn select_handler(
+    legacy: Option<&Arc<LegacyProviders>>,
     missing: OperationError,
-    deployment: &ChatDeployment,
-) -> Result<Selected<'legacy>, OperationError> {
+    mut inputs: Deployment,
+) -> Result<Selected<'_>, OperationError> {
     let Some(all) = legacy else {
         return Err(missing);
     };
     let (provider, hook) = all.custom_handler(missing)?;
-    let mut inputs = Deployment::from_chat(deployment);
-    inputs.legacy = all.inputs(deployment);
     // get_llm_provider splits the registered prefix off, so the handler sees my-model for my-llm/my-model
     let prefix = format!("{provider}/");
     if let Some(bare) = inputs.model.strip_prefix(&prefix).map(str::to_owned) {

@@ -1,0 +1,27 @@
+task: B8640
+deviations:
+  - what: Every pass-through family is mounted at startup instead of on the first request to its prefix.
+    why: LiteLLM's lazy slot only delays the Python import; the routes and their order are the same once loaded.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19966
+  - what: A configured pass-through target is always a URL. A target that names a Python CustomLogger adapter is not imported, so the endpoint forwards to that text as a URL.
+    why: get_instance_fn imports a Python callable from the config folder, and betterlite runs no Python code, so the adapter branch has nothing to call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2004-L2024
+  - what: The /config/pass_through_endpoint routes answer 408 "request timed out" when key auth, the body read and the settings call together take longer than 30 seconds.
+    why: LiteLLM sets no inbound deadline, so a stalled body holds the authentication and settings stack open forever; the 30 seconds and the 408 body are the ones the other management writes use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3750-L3790
+  - what: A request to a configured pass-through endpoint answers 408 "request timed out" when key auth and the body read together take longer than 90 seconds.
+    why: LiteLLM awaits the body with no deadline, so a client that trickles bytes holds the request open forever. The deadline ends once the body is in, so the endpoint's own upstream timeout and a streamed reply keep their length.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1128
+  - what: An admitted path that no router and no configured endpoint serves answers 408 "request timed out" when key auth and its body read take longer than 30 seconds, and 404 Not Found otherwise.
+    why: Key auth buffers the body with no deadline, so a stalled body on a path that ends in the fallback's 404 would hold the request open forever. The fallback itself reads no body for a path the table does not serve.
+    link: ""
+  - what: The pass-through endpoint writes take one of 32 write slots and answer 500 at once when none is free. The locked read, the B8520 handler and the commit have 20 seconds, and the live publication 5 seconds; past either the write answers 500. A row committed before its publication fails is published by the next read or write. Each audit row is inserted in the background with at most 64 waiting and a 10 second deadline; a row past either limit is logged and dropped. In the server the route gate answers 408 at 30 seconds first.
+    why: LiteLLM awaits the database and the router rebuild with no deadline and starts every audit insert with asyncio.create_task and no limit, so a stalled database would hold requests and pile up tasks without end. The row lock on the writer keeps two creates from building on the same list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18360
+  - what: Endpoint edits and publication each have four seconds for header resolution. At most 32 lookups run at once. OIDC file references must point to regular files.
+    why: A stalled secret source can otherwise hold a write open through shutdown. Pipes and devices can block a file read indefinitely.
+    link: ""
+  - what: Pass-through WebSocket sessions use max_in_flight_requests_per_worker as their capacity, with a default of 1024. Excess upgrades receive 503.
+    why: The listener releases its connection permit on upgrade, but a session still holds a socket and can hold a budget reservation until it finishes.
+    link: ""
+kept_bugs: []

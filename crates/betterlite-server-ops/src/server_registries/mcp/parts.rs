@@ -1,4 +1,4 @@
-use std::sync::{Arc, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -9,15 +9,18 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::DiscoverySlots;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::transport::ProxiedTransport;
+use betterlite_mcp::registry::public_list::PublicServersSource;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry_reload::WarnedIds;
+use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
@@ -27,15 +30,16 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 // ast-grep-ignore: no-long-names
 use betterlite_server_management::sso_identity_bridge::provider::id_jag_assertion_capture_gap_at_startup as id_jag_gap;
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
+use indexmap::IndexMap;
 use tokio::sync::{OnceCell, RwLock as AsyncRwLock};
 use tokio_util::task::TaskTracker;
 
-use super::McpRegistryInputs;
 use super::error::McpRegistryError;
 use super::ports::{
     DatabaseSlot, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots,
     RegistryToolSink,
 };
+use super::{ConfigBatch, ConfigLoad, McpRegistry, McpRegistryInputs};
 use crate::cache_settings_read::route::stored_cipher;
 
 // RegistryMutator and ConfigLoader borrow these, so the registry owns them and lends them per call
@@ -72,12 +76,10 @@ pub(super) fn readers(
     fetcher: &HttpMetadataFetcher,
     discovery: &DiscoverySettings,
     tasks: &TaskTracker,
+    public: Arc<dyn PublicServersSource>,
 ) -> Result<Readers, McpRegistryError> {
-    let servers: SharedRegistry = Arc::new(AsyncRwLock::new(ServerRegistry::new(
-        registry_settings(config),
-        Vec::new(),
-        Vec::new(),
-    )));
+    let registry = ServerRegistry::new(registry_settings(config), Vec::new(), Vec::new());
+    let servers: SharedRegistry = Arc::new(AsyncRwLock::new(registry.with_public_source(public)));
     let slots = Arc::new(DiscoverySlots::new(
         Arc::clone(&servers),
         fetcher.clone(),
@@ -119,8 +121,9 @@ where
             cipher,
         },
         sink: RegistryToolSink {
+            registrations: Arc::default(),
+            latest: Mutex::default(),
             tools: Arc::clone(&readers.tools),
-            owners: Arc::clone(&readers.owners),
             transport: Arc::new(ProxiedTransport(Arc::clone(&inputs.http))),
         },
         invalidator: DiscoveryInvalidator {
@@ -135,6 +138,19 @@ where
         warned_capturing: WarnedIds::default(),
         id_jag_gap: id_jag_gap(&load_bridge_settings(inputs.environment)),
     }
+}
+
+pub(super) fn prepare_load<'load>(
+    live: &'load McpRegistry,
+    config: &IndexMap<String, McpServerConfig>,
+    aliases: Option<&IndexMap<String, String>>,
+) -> ConfigLoad<'load> {
+    let batch = Mutex::new(ConfigBatch {
+        origins: ConfigOrigin::from_config(config, aliases).into_iter(),
+        staged: None,
+        accepted: Vec::new(),
+    });
+    ConfigLoad { live, batch }
 }
 
 // DcrHydration owns its cipher, so it gets its own copy of the stored cipher settings
@@ -184,7 +200,8 @@ fn registry_settings(config: &Config) -> RegistrySettings {
         Some(_) | None => None,
     };
     RegistrySettings {
-        public_mcp_servers: public.public_mcp_servers.clone().unwrap_or_default(),
+        // readers() replaces this seed with the constructor's public list source
+        public_mcp_servers: Vec::new(),
         public_hub_strict: public.public_mcp_hub_strict,
         internal_ip_ranges,
     }

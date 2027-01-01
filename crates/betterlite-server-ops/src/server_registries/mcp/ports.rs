@@ -1,15 +1,17 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::filter::ServerFilter;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp::table_access::user_tables::db_find_dcr_client_blob;
-use betterlite_db::mcp::table_access::{db_find_mcp_server_rows, readable_mcp_servers};
+use betterlite_db::mcp::table_access::{McpRows, db_find_mcp_server_rows, readable_mcp_servers};
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
@@ -23,28 +25,34 @@ use betterlite_mcp::oauth_discovery::fetch::{FetchError, FetchedDocument, Metada
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
+use betterlite_mcp::registry::servers::ServerRegistry;
+use betterlite_mcp::registry_reload::cleanup::{ConfigOrigin, server_names};
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, SharedToolOwners, ToolListError, ToolLister,
-    ToolRegistrySink as ToolPrefixSink,
+    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
+    ToolChange, ToolListError, ToolLister, ToolRegistrySink,
 };
+use betterlite_mcp::server_build::StdioPolicy;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::openapi_handler::OpenApiToolHandler;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_server_mcp::mcp::tool_listing::error::ListingError;
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
 
+use super::ConfigLoad;
+
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
 pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
-pub type ListedTools<'call> =
-    Pin<Box<dyn Future<Output = Result<Vec<McpTool>, ToolListError>> + Send + 'call>>;
+type ListingResult = Result<Vec<McpTool>, ToolListError<ListingError>>;
+pub type ListedTools<'call> = Pin<Box<dyn Future<Output = ListingResult> + Send + 'call>>;
 
-// reload_servers_from_database reads every loadable row; a proxy without a database has none
 pub struct DbServerRows {
     pub db: DatabaseSlot,
     pub cipher: Arc<DbCipher>,
@@ -56,12 +64,19 @@ impl ServerRows for DbServerRows {
             return Ok(Vec::new());
         };
         let table = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))?;
-        let rows = db_find_mcp_server_rows(&table, Some(ServerFilter::Loadable)).await?;
-        readable_mcp_servers(rows, &self.cipher)
+        let mut rows = db_find_mcp_server_rows(&table, Some(ServerFilter::Loadable)).await?;
+        // The MCP migration left mcp_access_groups nullable. Prisma reads a null scalar list as empty.
+        for row in &mut rows {
+            if let JsonData::Object(fields) = row
+                && let Some(groups @ JsonData::Null) = fields.get_mut("mcp_access_groups")
+            {
+                *groups = JsonData::Array(Vec::new());
+            }
+        }
+        readable_mcp_servers(McpRows::Registry(rows), &self.cipher)
     }
 }
 
-// _invalidate_server_definition_caches: the three discovery lists and the OAuth metadata cache
 pub struct DiscoveryInvalidator {
     pub lists: Arc<Lists>,
     pub oauth_metadata: OAuthMetadataCache,
@@ -74,9 +89,43 @@ impl CacheInvalidator for DiscoveryInvalidator {
     }
 }
 
-impl ServerDefinitionCaches for DiscoveryInvalidator {
-    fn invalidate(&self, server_id: &str) {
-        self.invalidate_server(server_id);
+impl StdioPolicy for ConfigLoad<'_> {
+    fn is_blocked(&self) -> bool {
+        // ConfigLoader checks every entry's policy after the prior spec succeeds and before waiting to install.
+        self.publish();
+        self.live.parts.stdio.is_blocked()
+    }
+}
+
+impl ServerDefinitionCaches for ConfigLoad<'_> {
+    type Revision = ConfigOrigin;
+
+    fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        self.publish();
+        self.live.parts.sink.config_generation(server_id)
+    }
+
+    fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
+        let live = self.live;
+        live.parts.invalidator.invalidate_server(server_id);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(origin) = batch.origins.next() else {
+            tracing::error!("Missing MCP configuration for {server_id}");
+            return;
+        };
+        let sink = &live.parts.sink;
+        let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = server_id.to_owned();
+        let previous = latest.insert(id.clone(), Arc::clone(&origin));
+        let mut retired = StagedTools::new();
+        if previous.is_some_and(|prior| prior != origin) {
+            retired.insert(id.clone(), ServerTools::new());
+        }
+        let change = ToolChange::Configure(retired, server_names(held, &live.prefixes));
+        sink.publish_tools(change, &live.owners);
+        drop(latest);
+        batch.accepted.push((id.clone(), Arc::clone(&origin)));
+        batch.staged = Some((id, ServerTools::new(), origin));
     }
 }
 
@@ -122,14 +171,14 @@ impl MetadataFetcher for HttpMetadataFetcher {
     }
 }
 
-// the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 pub struct RegistryToolSink {
+    pub registrations: SharedRegistrations,
+    pub latest: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
     pub tools: Arc<ToolRegistry>,
-    pub owners: SharedToolOwners,
     pub transport: Arc<ProxiedTransport>,
 }
 
-impl OpenApiToolSink for RegistryToolSink {
+impl OpenApiToolSink for ConfigLoad<'_> {
     fn register_tool(
         &self,
         name: &str,
@@ -137,29 +186,56 @@ impl OpenApiToolSink for RegistryToolSink {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
+        let sink = &self.live.parts.sink;
+        let tool = sink.prepare(name, description, input_schema, config);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, entry, _)) = batch.staged.as_mut() {
+            entry.insert(name.to_owned(), tool);
+        } else {
+            tracing::error!("MCP configuration supplied an operation without a server definition");
+        }
+    }
+
+    // Publication resolves both spellings, and the registry initializes owners after the load.
+    fn set_tool_owner(&self, _: &str, _: &str) {}
+    fn rebuild_tool_name_mapping(&self) {}
+}
+
+impl ToolRegistrySink for RegistryToolSink {
+    fn prepare(
+        &self,
+        name: &str,
+        description: &str,
+        input_schema: Object,
+        config: OpenApiToolConfig,
+    ) -> Arc<LocalTool> {
         let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
         let handler = OpenApiToolHandler {
             tool: OpenApiTool::new(config),
             transport,
         };
-        self.tools
-            .register_tool(name, description, input_schema, Arc::new(handler));
+        Arc::new(LocalTool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema,
+            handler: Arc::new(handler),
+        })
     }
 
-    fn set_tool_owner(&self, tool_name: &str, server_prefix: &str) {
-        let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
-        owners
-            .mapping
-            .insert(tool_name.to_owned(), server_prefix.to_owned());
+    fn registrations(&self) -> &SharedRegistrations {
+        &self.registrations
     }
 
-    // McpRegistry runs initialize_tool_owners once the config load returns, since that pass needs the mutator
-    fn rebuild_tool_name_mapping(&self) {}
-}
+    fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
+        let store = &self.registrations;
+        let mut registrations = store.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = owners.write().unwrap_or_else(PoisonError::into_inner);
+        registrations.publish(change, &self.tools, &mut held);
+    }
 
-impl ToolPrefixSink for RegistryToolSink {
-    fn unregister_prefix(&self, prefix: &str) -> usize {
-        self.tools.unregister_tools_with_prefix(prefix)
+    fn config_generation(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        latest.get(server_id).map(Arc::clone)
     }
 }
 
@@ -209,7 +285,8 @@ pub struct ToolListerCell {
 }
 
 impl ToolLister for ToolListerCell {
-    async fn list_tools(&self, server: &MCPServer) -> Result<Vec<McpTool>, ToolListError> {
+    type Cause = ListingError;
+    async fn list_tools(&self, server: &MCPServer) -> ListingResult {
         let Some(lister) = self.lister.get() else {
             return Err(ToolListError::Failed(
                 "no MCP tool lister is installed yet".to_owned(),

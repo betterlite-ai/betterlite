@@ -72,7 +72,7 @@ pub(super) async fn install_spend_runtime(
         .map_err(|_installed| Box::new(SpendRuntimeError::AlreadyInstalled))?;
     if let Some(handle) = selecting.database {
         runtime
-            .attach_flush(flush_parts(inputs, handle)?)
+            .attach_flush(flush_parts(inputs, handle).await?)
             .map_err(Box::new)?;
     }
     Ok(())
@@ -82,10 +82,9 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
     let runner = inputs.runner;
     let (config, environment) = (&runner.inputs.config, &runner.inputs.environment);
     let chat = inputs.selecting.chat;
-    let model_cost = chat.model_cost.load();
     let cost_inputs = CostInputs {
         environment,
-        bundled_catalog: &model_cost.catalog,
+        model_cost: &chat.model_cost,
         http: &chat.client,
         overrides: inputs.overrides,
     };
@@ -116,17 +115,18 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
 }
 
 // one SpendFlushParts over the opened store, the gateway key cache, start's spend counters and its failure alerts
-fn flush_parts(
+async fn flush_parts(
     inputs: &SpendInstall<'_>,
     handle: &DatabaseHandle,
 ) -> Result<Arc<SpendFlushParts>, SpendInstallError> {
     let (runner, selecting) = (inputs.runner, inputs.selecting);
     let first = selecting.first;
     let canceller = statement_canceller(
-        &runner.inputs.config,
+        &runner.inputs.config.sections.database_urls,
         &runner.inputs.environment,
         &selecting.shared.secrets,
-    );
+    )
+    .await;
     let store = &handle.store;
     Ok(Arc::new(SpendFlushParts {
         store: Arc::clone(store),

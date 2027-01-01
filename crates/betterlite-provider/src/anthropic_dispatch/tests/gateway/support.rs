@@ -6,8 +6,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -41,7 +41,7 @@ pub(crate) struct Harness {
 }
 
 impl Harness {
-    pub(super) async fn start(answers: Vec<wire::Answer>) -> Self {
+    pub(crate) async fn start(answers: Vec<wire::Answer>) -> Self {
         let (base, server) = listen(answers).await;
         let client = client();
         let secrets = environment_secrets(BTreeMap::new());
@@ -78,16 +78,24 @@ impl Harness {
     }
 }
 
-pub(crate) async fn upstream(
+pub(crate) fn prepare(
     harness: &Harness,
-    operation: OperationRequest,
-) -> Result<(PreparedRequest, Upstream), OperationError> {
+    operation: &OperationRequest,
+) -> (Provider, PreparedRequest) {
     let provider = Provider::Anthropic(Anthropic {
         surface: Surface::Messages,
     });
     let prepared = provider
-        .prepare(&operation, &harness.deployment, &catalog())
+        .prepare(operation, &harness.deployment, &catalog())
         .expect("the anthropic adapter prepares chat");
+    (provider, prepared)
+}
+
+pub(crate) async fn upstream(
+    harness: &Harness,
+    operation: OperationRequest,
+) -> Result<(PreparedRequest, Upstream), OperationError> {
+    let (provider, prepared) = prepare(harness, &operation);
     let upstream = provider
         .execute(&harness.client, &prepared, &harness.deployment)
         .await?;
@@ -114,7 +122,7 @@ pub(crate) fn chat(body: &str) -> OperationRequest {
     }))
 }
 
-pub(super) fn stream(body: &str) -> OperationRequest {
+pub(crate) fn stream(body: &str) -> OperationRequest {
     OperationRequest::Stream(Box::new(ChatOperation {
         model: String::from(MODEL),
         request: serde_json::from_str(body).expect("the test request"),
@@ -167,14 +175,14 @@ fn runtime(client: &ProxiedClient, secrets: LiveSecrets) -> Arc<AnthropicRuntime
     let config = ConfigLoader { lookup }
         .load(TEST_CONFIG)
         .expect("the test config loads");
-    let catalog = Arc::new(ModelCatalog::default());
+    let catalog = Arc::new(CatalogStore::bundled());
     Arc::new(live_runtime(&config, client, catalog, secrets))
 }
 
 pub(crate) fn live_runtime(
     config: &Config,
     client: &ProxiedClient,
-    catalog: Arc<ModelCatalog>,
+    catalog: Arc<CatalogStore>,
     secrets: LiveSecrets,
 ) -> AnthropicRuntime {
     let beta = Arc::new(beta_config(config, client));

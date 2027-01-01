@@ -1,0 +1,6 @@
+task: B9822
+deviations:
+  - what: With compression_interception in callbacks and an embedding_model in compression_interception_params or callback_settings.compression_interception, startup fails with "no callback adapter is installed for 'compression_interception.embedding_model'" instead of scoring messages with BM25 plus litellm.embedding.
+    why: betterlite has no executor for the embedding call compress makes, and scoring with BM25 alone would drop the configured key without a word. Proven by an_embedding_model_is_refused_at_startup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/compression/compress.py#L428-L440
+kept_bugs: []

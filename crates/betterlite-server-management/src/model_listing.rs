@@ -3,6 +3,7 @@ pub mod available;
 pub mod caller_aliases;
 pub mod display_names;
 pub mod info;
+pub mod listing_view;
 pub mod response;
 pub mod team_names;
 

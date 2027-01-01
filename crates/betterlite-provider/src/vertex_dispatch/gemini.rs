@@ -15,10 +15,12 @@ use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
 use betterlite_vertex::gemini_http::call::{Clients, SuppliedClient};
+use betterlite_vertex::gemini_http::error::get_error_class;
 use betterlite_vertex::gemini_http::error::{GeminiHttpError, GeminiStreamError};
 use betterlite_vertex::gemini_http::post::{self, GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_request::error::RequestError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
+use betterlite_vertex::gemini_stream::error::StreamError;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::vertex_embedding_call::post::{ClientTimeout, PostError, Timeout};
@@ -27,16 +29,15 @@ use jiff::Timestamp;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use crate::studio_dispatch::MODEL_PREFIX;
-
 use super::body;
 use super::error::{envelope, warn_rejection};
 use super::execution::{read_failure, rejected};
 use super::frames;
 use super::options::mapped_options;
-use super::runtime::VertexChatRuntime;
+use super::runtime::{LiveLookup, VertexChatRuntime};
+use crate::prepared::body::headers::CallerHeaders as _;
+use crate::studio_dispatch::MODEL_PREFIX;
 
-// B1327's GeminiCall, given the composition's catalog, credentials, cache and counters
 pub(crate) async fn dispatch<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     request: &VertexChatRequest,
@@ -52,11 +53,12 @@ where
     let non_default: Object =
         serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
     let (model, capability_provider) = studio_capability(&request.model, request.entry);
-    let optional_params = mapped_options(&non_default, model, settings, runtime.catalog.as_ref())?;
+    let lookup = LiveLookup::load(runtime);
+    let optional_params = mapped_options(&non_default, model, settings, &lookup.snapshot.catalog)?;
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
-    let extra_headers = request.request.supplied_headers()?.unwrap_or_default();
+    let extra_headers = request.request.caller_headers()?.unwrap_or_default();
     let call = GeminiCall {
         provider: capability_provider,
         model,
@@ -75,20 +77,20 @@ where
         now: Timestamp::now(),
         call_mode: call_mode(&non_default),
     };
-    run_call(runtime, client, request, &call).await
+    run_call(runtime, client, request, &call, &lookup).await
 }
 
-// the deployment's own client answers the call, as LiteLLM hands its handler the client the deployment built
 async fn run_call<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     client: &ProxiedClient,
     request: &VertexChatRequest,
     call: &GeminiCall<'_>,
+    lookup: &LiveLookup,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
-    let entries = request.request.supplied_header_entries()?;
+    let entries = request.request.caller_entries()?;
     let supplied = entries
         .into_iter()
         .map(|(name, value)| (name, SecretString::from(value)))
@@ -98,10 +100,10 @@ where
         pooled: Arc::clone(&runtime.clients.pooled),
     };
     let deps = CallDeps {
-        catalog: &runtime.catalog,
+        catalog: &lookup.snapshot.catalog,
         llm: &runtime.llm,
         clients: &clients,
-        capabilities: &runtime.capabilities,
+        capabilities: lookup,
         cache: client,
         fetcher: &runtime.fetcher,
         gcs: client,
@@ -124,7 +126,6 @@ where
     }
 }
 
-// a deployment's own client answers with the deployment's deadline, not the handler's hundred-minute read timeout
 pub(super) struct DeploymentTransport {
     client: ProxiedClient,
     timeout: Duration,
@@ -195,7 +196,6 @@ fn call_mode(optional_params: &Object) -> CallMode {
     CallMode::Tools
 }
 
-// a cache request keeps LiteLLM's VertexAIError status, and a body failure answers the caller's own 400
 pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
     match error {
         GeminiCallError::Request(request) => request_failure(request),
@@ -211,22 +211,30 @@ fn request_failure(cause: RequestError) -> VertexChatFailure {
     }
 }
 
-// a frame's typed failure becomes the seam failure the relay logs, and a provider refusal keeps its status
 pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
     match error {
         GeminiStreamError::Http(http) => http_failure(http),
         GeminiStreamError::Timeout => VertexChatFailure::Timeout,
         GeminiStreamError::Body { source } => read_failure(source),
+        GeminiStreamError::Chunk(StreamError::Embedded { status, message }) => {
+            let vertex = get_error_class(message, status, &HeaderMap::new());
+            provider_failure(&vertex)
+        }
         other @ (GeminiStreamError::Line { .. }
         | GeminiStreamError::TooLarge { .. }
-        | GeminiStreamError::Chunk(_)) => rejected(500, VertexRejection::Body, &other),
+        | GeminiStreamError::Chunk(
+            StreamError::Utf8 { .. }
+            | StreamError::NotAnObject
+            | StreamError::TooLarge { .. }
+            | StreamError::Decode(_)
+            | StreamError::Candidates(_)
+            | StreamError::Usage(_)
+            | StreamError::Close,
+        )) => rejected(500, VertexRejection::Body, &other),
     }
 }
 
 fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
-    if let Some(vertex) = http.provider() {
-        return provider_failure(vertex);
-    }
     match http {
         GeminiHttpError::Credentials { source } => {
             warn_rejection(&source);
@@ -253,26 +261,15 @@ fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
             }
         }
         GeminiHttpError::Encode { source } => VertexChatFailure::Encode { source },
-        GeminiHttpError::Transport { source } => post_failure(source),
+        GeminiHttpError::Transport { source: post } => match post {
+            PostError::Timeout => VertexChatFailure::Timeout,
+            PostError::Send { source } => VertexChatFailure::Transport { source },
+            refused @ (PostError::Url(_)
+            | PostError::HeaderName { .. }
+            | PostError::HeaderValue { .. }) => rejected(400, VertexRejection::Refused, &refused),
+        },
         GeminiHttpError::Timeout(vertex) | GeminiHttpError::Provider(vertex) => {
             provider_failure(&vertex)
-        }
-    }
-}
-
-fn post_failure(cause: PostError) -> VertexChatFailure {
-    match cause {
-        PostError::Timeout => VertexChatFailure::Timeout,
-        PostError::Send { source } => VertexChatFailure::Transport { source },
-        refused @ (PostError::Url(_)
-        | PostError::HeaderName { .. }
-        | PostError::HeaderValue { .. }) => {
-            warn_rejection(&refused);
-            VertexChatFailure::Rejected {
-                status: 400,
-                kind: VertexRejection::Refused,
-                message: refused.to_string(),
-            }
         }
     }
 }

@@ -118,6 +118,7 @@ impl StartupOutputs {
     #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn in_memory(model_cost: &Arc<CatalogStore>) -> Result<Self, InMemoryError> {
         memory_values(model_cost).map(|values| Self {
+            trace_receiver: None,
             db: None,
             db_reconnect: None,
             routed_db: None,
@@ -136,6 +137,7 @@ impl StartupOutputs {
             proxy_logging: values.services.proxy_logging,
             callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
             router: values.router,
+            strategies: Arc::default(),
             credentials: Arc::default(),
             periodic_reloads: values.periodic_reloads,
             model_reconcile_lock: ModelReconcileLock::default(),

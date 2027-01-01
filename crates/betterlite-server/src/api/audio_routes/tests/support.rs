@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 use std::vec::IntoIter;
 
 use async_trait::async_trait;
@@ -22,16 +24,30 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
+use betterlite_http_fixture::{reply::reply, request::read_request, server::serve};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::speech::request::SpeechOptions;
-use futures_util::Stream;
-use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use futures_util::{Stream, StreamExt as _};
+use rcgen::{Certificate, generate_simple_self_signed};
+use rstest::rstest;
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs,
+    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    server::Acceptor,
+};
 use secrecy::SecretString;
+use tokio::fs::write;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tower::ServiceExt as _;
 
 use crate::api::audio_routes::calls::{
@@ -42,9 +58,9 @@ use crate::api::audio_routes::calls::{
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
 use crate::api::request_setup::RoutePreparation;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::tests::router as server_router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router as server_router, state_for, state_in};
 
 pub(super) const SPEECH_BODY: &str = r#"{"model":"tts","input":"hello","voice":"alloy"}"#;
 
@@ -185,6 +201,7 @@ pub(super) struct SpeechRecord {
     pub(super) model: String,
     pub(super) input: String,
     pub(super) voice: String,
+    pub(super) headers_supplied: bool,
     pub(super) options: SpeechOptions,
 }
 
@@ -312,8 +329,9 @@ impl AudioCalls for FakeCalls {
         self.speech_calls.lock().unwrap().push(SpeechRecord {
             model: call.model.to_owned(),
             input: call.input.to_owned(),
-            voice: call.voice.to_owned(),
-            options: call.options.clone(),
+            voice: call.named_voice()?.to_owned(),
+            headers_supplied: call.headers_supplied,
+            options: call.options,
         });
         let mut plan = self.speech_plan.lock().unwrap();
         if let Some(failure) = plan.failure.clone() {
@@ -329,6 +347,7 @@ impl AudioCalls for FakeCalls {
             |streamed| streamed,
         );
         Ok(ServedSpeech {
+            response_cost: None,
             content_type: plan.content_type.clone(),
             body,
             model_id: String::from("model-id-speech"),
@@ -380,19 +399,23 @@ pub(super) struct SeenCall {
     pub(super) data: JsonObject,
 }
 
+#[derive(Default)]
 pub(super) struct FakeHooks {
     pre_call_failure: Mutex<Option<AudioFailure>>,
     answer: Mutex<Option<HeaderMap>>,
     seen: Mutex<Vec<SeenCall>>,
+    failures: Mutex<Vec<AudioFailure>>,
 }
 
 impl FakeHooks {
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            pre_call_failure: Mutex::new(None),
-            answer: Mutex::new(None),
-            seen: Mutex::new(Vec::new()),
-        })
+        Arc::default()
+    }
+
+    pub(super) fn only_failure(&self) -> AudioFailure {
+        let mut failures = self.failures.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        failures.pop().unwrap()
     }
 
     pub(super) fn fail_pre_call(&self, failure: AudioFailure) {
@@ -456,8 +479,9 @@ impl AudioHooks for FakeHooks {
         &self,
         _key: &UserAPIKeyAuth,
         _data: &JsonObject,
-        _failure: &AudioFailure,
+        failure: &AudioFailure,
     ) {
+        self.failures.lock().unwrap().push(failure.clone());
     }
 }
 
@@ -612,6 +636,117 @@ pub(super) async fn post_json(state: AudioState, uri: &str, body: &str) -> Respo
     .await
 }
 
+pub(super) async fn receive<T>(socket: &mut T) -> String
+where
+    T: AsyncRead + Unpin + Send,
+{
+    let mut buffer = Vec::new();
+    while read_request(&mut buffer.as_slice()).is_err() {
+        assert!(buffer.len() < 8192);
+        assert_ne!(socket.read_buf(&mut buffer).await.unwrap(), 0);
+    }
+    String::from_utf8(buffer).unwrap()
+}
+
+pub(super) fn speech_tls(protocol: &[u8]) -> TlsAcceptor {
+    let (mut server, _certificate) = speech_server();
+    server.alpn_protocols.push(protocol.to_vec());
+    TlsAcceptor::from(Arc::new(server))
+}
+
+fn speech_server() -> (ServerConfig, Certificate) {
+    let pair = generate_simple_self_signed(vec![String::from("localhost")]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
+    let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![pair.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
+        .unwrap();
+    (server, pair.cert)
+}
+
+pub(super) async fn trusted_submission(path: &Path) -> TlsAcceptor {
+    let (server, certificate) = speech_server();
+    write(path, certificate.pem()).await.unwrap();
+    TlsAcceptor::from(Arc::new(server))
+}
+
+pub(super) async fn reject_untrusted_poll(listener: &TcpListener, trusted: TlsAcceptor) {
+    let (initial, _peer) = listener.accept().await.unwrap();
+    let mut submit = trusted.accept(initial).await.unwrap();
+    let sent = receive(&mut submit).await;
+    assert!(sent.starts_with("POST /shared/v1/text_to_speech "));
+    assert!(sent.contains("authorization: Bearer deployed\r\n"));
+    submit
+        .write_all(&reply("200 OK", &[], r#"{"id":"job"}"#))
+        .await
+        .unwrap();
+    let (poll, _address) = listener.accept().await.unwrap();
+    // A different certificate on the same origin must fail before the poll sends its bearer.
+    speech_tls(b"http/1.1").accept(poll).await.unwrap_err();
+}
+
+pub(super) async fn serve_untrusted_artifact(listener: &TcpListener) {
+    let (socket, _peer) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stream = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+    let request = receive(&mut stream).await;
+    assert!(request.starts_with("GET /audio "));
+    assert!(!request.contains("authorization:"));
+    stream
+        .write_all(&reply("200 OK", &[], "ID3"))
+        .await
+        .unwrap();
+}
+
+pub(super) async fn speech_tunnel(proxy: &TcpListener, host: &str, establish: bool) -> TcpStream {
+    let (mut socket, _peer) = proxy.accept().await.unwrap();
+    assert!(
+        receive(&mut socket)
+            .await
+            .starts_with(&format!("CONNECT {host}:443 "))
+    );
+    if establish {
+        socket
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+    }
+    socket
+}
+
+pub(super) enum ConnectFailure {
+    BeforeReply,
+    Eof,
+    Reset,
+    Alert,
+}
+
+pub(super) async fn fail_tunnel(proxy: &TcpListener, failure: ConnectFailure) {
+    let establish = !matches!(failure, ConnectFailure::BeforeReply);
+    let initial = speech_tunnel(proxy, "speech.test", establish).await;
+    if !establish {
+        return;
+    }
+    // Wait for the ClientHello so the failure happens after the client accepted CONNECT.
+    let mut hello = LazyConfigAcceptor::new(Acceptor::default(), initial)
+        .await
+        .unwrap();
+    match failure {
+        ConnectFailure::BeforeReply | ConnectFailure::Eof => {}
+        ConnectFailure::Reset => hello.io.set_zero_linger().unwrap(),
+        // TLS fatal handshake_failure.
+        ConnectFailure::Alert => hello
+            .io
+            .write_all(b"\x15\x03\x03\x00\x02\x02\x28")
+            .await
+            .unwrap(),
+    }
+}
+
 pub(super) async fn body_json(response: Response) -> JsonValue {
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
@@ -684,6 +819,7 @@ pub(super) fn transcription_form(model: &str) -> (String, Vec<u8>) {
 
 pub(super) fn full_router(config: &Config) -> Router {
     let server_state = state_for(config);
+    assert!(install_router(&server_state, false));
     server_router(server_state, Router::new(), Router::new())
 }
 
@@ -766,4 +902,98 @@ pub(super) fn json_list(items: &[&str]) -> Json {
             .map(|item| Json::Text((*item).to_owned()))
             .collect(),
     )
+}
+
+fn eden_audio_router(alias: &str, model: &str, base: &str) -> Router {
+    let source = format!(
+        "general_settings: {{master_key: sk-test}}\nrouter_settings: {{num_retries: 0}}\nmodel_list:\n  - model_name: {alias}\n    litellm_params: {{model: edenai/{model}}}\n",
+    );
+    let pairs = [
+        ("EDENAI_API_BASE", base),
+        ("EDENAI_API_KEY", "sk-eden-test"),
+    ];
+    let environment = pairs.map(|(key, value)| (key.to_owned(), value.to_owned()));
+    let state = state_in(&config_with(&source, &pairs), BTreeMap::from(environment));
+    assert!(install_router(&state, false));
+    server_router(state, Router::new(), Router::new())
+}
+
+const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit exceeded"}}"#;
+const MISTRAL_ERROR: &str = r#"{"error":{"message":"Mistral API raised a streaming error"}}"#;
+
+#[derive(Clone, Copy)]
+enum EdenAudio {
+    Speech,
+    Transcription,
+    TranscriptionWithoutCost,
+    InvalidTranscription,
+    Embedded(u16),
+}
+
+#[rstest]
+#[case::speech(EdenAudio::Speech)]
+#[case::transcription(EdenAudio::Transcription)]
+#[case::untrusted_string_cost(EdenAudio::TranscriptionWithoutCost)]
+#[case::invalid_transcription(EdenAudio::InvalidTranscription)]
+#[case::embedded_rate_limit(EdenAudio::Embedded(429))]
+#[case::embedded_mistral_error(EdenAudio::Embedded(500))]
+#[tokio::test]
+async fn eden_audio_gateway(#[case] kind: EdenAudio) {
+    let speech = matches!(kind, EdenAudio::Speech);
+    let (alias, model, endpoint) = if speech {
+        ("tts", "openai/tts-1", "speech")
+    } else {
+        ("whisper", "openai/whisper-1", "transcriptions")
+    };
+    let (media, body) = match kind {
+        EdenAudio::Speech => ("audio/mpeg", "eden-speech"),
+        EdenAudio::Transcription => ("application/json", r#"{"text":"lake","cost":0.125}"#),
+        EdenAudio::TranscriptionWithoutCost => ("application/json", r#"{"text":"lake"}"#),
+        EdenAudio::InvalidTranscription => ("application/json", "{"),
+        EdenAudio::Embedded(429) => ("application/json", RATE_LIMITED),
+        EdenAudio::Embedded(_) => ("application/json", MISTRAL_ERROR),
+    };
+    let mut headers = vec![("content-type", media), ("x-edenai-cost", "0.125")];
+    if matches!(kind, EdenAudio::TranscriptionWithoutCost) {
+        headers.push(("x-litellm-response-cost", "99"));
+    }
+    let upstream = serve(reply("200 OK", &headers, body), Duration::ZERO).unwrap();
+    let app = eden_audio_router(alias, model, &format!("http://{}/v3", upstream.address));
+    let request = authenticated_request(&format!("/v1/audio/{endpoint}"), Some("Bearer sk-test"));
+    let response = app.oneshot(request).await.unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    let line = format!("POST /v3/audio/{endpoint} ");
+    assert!(sent.line.starts_with(&line));
+    let head = sent.head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer sk-eden-test\r\n"));
+    assert!(sent.body.contains(model));
+    assert_eden_audio(response, kind).await;
+}
+
+async fn assert_eden_audio(response: Response, kind: EdenAudio) {
+    if matches!(kind, EdenAudio::InvalidTranscription) {
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    } else if let EdenAudio::Embedded(status) = kind {
+        let expected = JsonValue::from((status == 429).then_some("throttling_error"));
+        assert_eq!(response.status().as_u16(), status);
+        let error = body_json(response).await;
+        assert_eq!(error.pointer("/error/type"), Some(&expected));
+    } else {
+        assert_eden_success(response, kind).await;
+    }
+}
+
+async fn assert_eden_success(response: Response, kind: EdenAudio) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let cost = header_text(&response, "x-litellm-response-cost");
+    let expected = (!matches!(kind, EdenAudio::TranscriptionWithoutCost)).then_some("0.125");
+    assert_eq!(cost.as_deref(), expected);
+    if matches!(kind, EdenAudio::Speech) {
+        assert_eq!(response.headers()["content-type"], "audio/mpeg");
+        assert_eq!(body_bytes(response).await, b"eden-speech");
+    } else {
+        assert_eq!(body_json(response).await["text"], "lake");
+    }
 }

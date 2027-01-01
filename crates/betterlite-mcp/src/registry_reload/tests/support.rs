@@ -117,27 +117,34 @@ impl ServerRows for FakeRows {
 
 #[derive(Default)]
 struct SinkState {
-    tools: BTreeSet<String>,
     owners: BTreeMap<String, String>,
     rebuilds: usize,
-    unregistered: Vec<String>,
 }
+
+type Generations = Arc<Mutex<BTreeMap<String, Arc<ConfigOrigin>>>>;
 
 #[derive(Default)]
 struct FakeSink {
+    registrations: SharedRegistrations,
+    generations: Generations,
+    registry: ToolRegistry,
     state: Mutex<SinkState>,
 }
 
 impl FakeSink {
     fn seed_tools(&self, names: &[&str]) {
-        let mut state = self.state.lock().unwrap();
         for name in names {
-            state.tools.insert((*name).to_owned());
+            self.registry
+                .register_tool(name, "", Object::new(), Arc::new(Uncalled));
         }
     }
 
     fn tools(&self) -> BTreeSet<String> {
-        self.state.lock().unwrap().tools.clone()
+        self.registry
+            .list_tools(None)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
     }
 
     fn owners(&self) -> BTreeMap<String, String> {
@@ -147,21 +154,18 @@ impl FakeSink {
     fn rebuilds(&self) -> usize {
         self.state.lock().unwrap().rebuilds
     }
-
-    fn unregistered(&self) -> Vec<String> {
-        self.state.lock().unwrap().unregistered.clone()
-    }
 }
 
 impl OpenApiToolSink for FakeSink {
     fn register_tool(
         &self,
         name: &str,
-        _description: &str,
-        _input_schema: Object,
+        description: &str,
+        input_schema: Object,
         _config: OpenApiToolConfig,
     ) {
-        self.state.lock().unwrap().tools.insert(name.to_owned());
+        self.registry
+            .register_tool(name, description, input_schema, Arc::new(Uncalled));
     }
 
     fn set_tool_owner(&self, tool_name: &str, server_prefix: &str) {
@@ -178,22 +182,61 @@ impl OpenApiToolSink for FakeSink {
     }
 }
 
+use std::pin::Pin;
+
+use super::cleanup::Registrations;
+use super::ports::{ServerTools, SharedRegistrations, ToolChange};
+use crate::openapi_tools::output::OpenApiToolOutput;
+use crate::openapi_tools::request_headers::OpenApiCallContext;
+use crate::tool_registry::handler::{LocalTool, ToolHandler, ToolHandlerError};
+use crate::tool_registry::registry::ToolRegistry;
+
+struct Uncalled;
+
+impl ToolHandler for Uncalled {
+    fn call<'call>(
+        &'call self,
+        _: &'call Object,
+        _: &'call OpenApiCallContext,
+    ) -> Pin<Box<dyn Future<Output = Result<OpenApiToolOutput, ToolHandlerError>> + Send + 'call>>
+    {
+        panic!("fake registry never executes handlers")
+    }
+}
+
 impl ToolRegistrySink for FakeSink {
-    fn unregister_prefix(&self, prefix: &str) -> usize {
-        let mut state = self.state.lock().unwrap();
-        state.unregistered.push(prefix.to_owned());
-        let doomed: Vec<String> = state
-            .tools
-            .iter()
-            .filter(|name| name.starts_with(prefix))
-            .cloned()
-            .collect();
-        for name in &doomed {
-            state.tools.remove(name);
-        }
-        // significant_drop_tightening cannot see that the loop needs the guard
-        drop(state);
-        doomed.len()
+    fn prepare(
+        &self,
+        name: &str,
+        description: &str,
+        input_schema: Object,
+        _: OpenApiToolConfig,
+    ) -> Arc<LocalTool> {
+        Arc::new(LocalTool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema,
+            handler: Arc::new(Uncalled),
+        })
+    }
+
+    fn registrations(&self) -> &SharedRegistrations {
+        &self.registrations
+    }
+
+    fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
+        let mut entries = self.registrations.lock().unwrap();
+        let mut held = owners.write().unwrap();
+        entries.publish(change, &self.registry, &mut held);
+        self.state.lock().unwrap().owners.clone_from(&held.mapping);
+    }
+
+    fn config_generation(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        self.generations
+            .lock()
+            .unwrap()
+            .get(server_id)
+            .map(Arc::clone)
     }
 }
 
@@ -231,10 +274,13 @@ impl CacheInvalidator for FakeCaches {
     }
 }
 
+type RegistryEdit = fn(&mut ServerRegistry, &str);
+
 #[derive(Default)]
 struct HydratorState {
     result: bool,
-    evict_from: Option<SharedRegistry>,
+    live_edit: Option<(SharedRegistry, RegistryEdit)>,
+    renew: Option<Generations>,
     calls: Vec<String>,
 }
 
@@ -248,14 +294,20 @@ impl FakeHydrator {
         Self {
             state: Mutex::new(HydratorState {
                 result,
-                evict_from: None,
+                live_edit: None,
+                renew: None,
                 calls: Vec::new(),
             }),
         }
     }
 
-    fn evicting(self, registry: &SharedRegistry) -> Self {
-        self.state.lock().unwrap().evict_from = Some(Arc::clone(registry));
+    fn editing(self, registry: &SharedRegistry, edit: RegistryEdit) -> Self {
+        self.state.lock().unwrap().live_edit = Some((Arc::clone(registry), edit));
+        self
+    }
+
+    fn renewing(self, generations: &Generations) -> Self {
+        self.state.lock().unwrap().renew = Some(Arc::clone(generations));
         self
     }
 
@@ -269,14 +321,22 @@ impl DcrHydrator for FakeHydrator {
         let mut state = self.state.lock().unwrap();
         state.calls.push(server.fields.server_id.clone());
         let result = state.result;
-        let evict_from = state.evict_from.clone();
+        let live_edit = state.live_edit.clone();
+        let renew = state.renew.clone();
         drop(state);
-        if let Some(registry) = evict_from {
-            let mut held = registry.try_write().unwrap();
-            held.config_servers.shift_remove(&server.fields.server_id);
+        if let Some((registry, edit)) = live_edit {
+            edit(&mut registry.try_write().unwrap(), &server.fields.server_id);
+        }
+        // An install while the store is read starts a new generation of the ID.
+        if let Some(generations) = renew {
+            let renewed = Arc::new(ConfigOrigin::from_fields(&server.fields, None));
+            generations
+                .lock()
+                .unwrap()
+                .insert(server.fields.server_id.clone(), renewed);
         }
         if result {
-            server.fields.instructions = Some(String::from("hydrated"));
+            server.fields.client_id = Some(String::from("hydrated"));
         }
         ready(result)
     }
@@ -314,7 +374,9 @@ impl FakeLister {
     }
 }
 
+use std::convert::Infallible;
 impl ToolLister for FakeLister {
+    type Cause = Infallible;
     fn list_tools(
         &self,
         server: &MCPServer,

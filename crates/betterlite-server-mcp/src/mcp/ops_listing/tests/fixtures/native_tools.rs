@@ -109,6 +109,7 @@ pub(super) fn clients() -> UpstreamClients {
     UpstreamClients::new(services, settings, None, Arc::new(TokioClock))
 }
 
+use crate::mcp::tool_listing::OwnerStore;
 use crate::mcp::tool_listing::{
     ToolListing,
     error::Failure,
@@ -116,7 +117,6 @@ use crate::mcp::tool_listing::{
 };
 use crate::mcp::upstream_client::PreparedClient;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
-use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
@@ -190,12 +190,12 @@ pub(super) fn listing(servers: Vec<MCPServer>) -> ToolListing<Fetch, Instruction
         Vec::new(),
     );
     ToolListing {
-        clients: clients(),
+        clients: Arc::new(clients()),
         fetcher: Fetch::default(),
         instructions: Instructions::default(),
         registry: Arc::new(RwLock::new(registry)),
-        local_tools: ToolRegistry::default(),
-        owners: Mutex::new(ToolOwners::default()),
+        local_tools: Arc::new(ToolRegistry::default()),
+        owners: OwnerStore::default(),
         prefix_policy: PrefixPolicy::default(),
         timeout: Duration::from_secs(30),
         clock: Arc::new(FixedClock),

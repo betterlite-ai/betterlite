@@ -18,6 +18,8 @@ use std::sync::Arc;
 use axum::Router;
 
 use crate::app::inference::router_calls::RouterCalls;
+use crate::app::mcp::state::McpState;
+use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::server::ServerError;
 use crate::state::ServerState;
 
@@ -53,9 +55,14 @@ pub fn mount_public(application: Router, state: &Arc<ServerState>) -> Router {
 
 #[cfg_attr(test, mutants::skip)]
 pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    health::start(state).await?;
+    let mcp = McpState::shared(state);
+    let upstream = mcp.upstream.as_ref().map_err(Arc::clone)?;
+    upstream.validate_tls().await?;
     mcp::start(state).await;
     inference::start(state).await?;
-    pass_through::start(state).await;
+    // /v1/messages streams log through the shared runtime, so it exists before the first pass-through request
+    shared_runtime(state)?;
     agents::start(state).await;
     cache_secrets::start(state).await;
     callbacks::start(state).await?;
@@ -63,7 +70,6 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     guardrails::start(state).await;
     management::start(state).await;
     admin::start(state).await;
-    health::start(state).await;
     edge::start(state).await;
     Ok(())
 }

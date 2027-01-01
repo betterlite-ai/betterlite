@@ -8,6 +8,7 @@ use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
 use crate::skill_calls::error::{SkillFailure, native_error};
 use crate::skill_calls::session::{Call, Mode, SkillCore, SkillOutcome};
+use crate::user_secret_manager::session_lookup;
 
 mod tests;
 
@@ -47,7 +48,7 @@ impl NativeSkillSession {
     #[new]
     fn new(settings: &str) -> PyResult<Self> {
         Ok(Self {
-            core: Arc::new(SkillCore::build(settings)?),
+            core: Arc::new(SkillCore::build(settings, session_lookup())?),
         })
     }
 

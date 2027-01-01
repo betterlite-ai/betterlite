@@ -12,11 +12,11 @@ use betterlite_core::compatible_providers::DescriptorProjection;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
-use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::FutureExt as _;
 
@@ -53,8 +53,30 @@ impl ChatParams<'_, '_> {
         custom_llm_provider: Option<&str>,
         base_model: Option<&str>,
     ) -> Option<Vec<String>> {
-        let named = provider(self.resolution, model, custom_llm_provider)?;
-        let catalog = openai::catalog(self.resolution);
+        self.supported_with_catalog(
+            model,
+            custom_llm_provider,
+            base_model,
+            &openai::catalog(self.resolution),
+        )
+    }
+
+    // A router retains chat and text memberships even when a new price map replaces the model's row.
+    #[must_use]
+    pub fn supported_with_catalog(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+        base_model: Option<&str>,
+        catalog: &CatalogCapabilities,
+    ) -> Option<Vec<String>> {
+        let inferred;
+        let named = if let Some(name) = custom_llm_provider.filter(|name| !name.is_empty()) {
+            name
+        } else {
+            inferred = inferred_provider(model, self.resolution)?;
+            inferred.slug()
+        };
         let sources = Sources {
             resolution: self.resolution,
             cost_map: self.cost_map,
@@ -64,24 +86,20 @@ impl ChatParams<'_, '_> {
             },
             providers: Catalog::new(),
         };
-        let selection = match known(&named) {
-            Some(id) => self.selected(id, model, base_model, &catalog)?,
-            None => Selection::Fallback,
-        };
+        let selection = self.selected(named, model, base_model, catalog)?;
         let (config_family, config_provider, joined_base) = match selection {
             Selection::Config(selected, tag) => (family(tag), <&str>::from(selected), base_model),
             // the per-provider branches answer without the base model join
-            Selection::Fallback => (
-                branch(&named, model, self.resolution.custom_providers)?,
-                named.as_str(),
-                None,
-            ),
+            Selection::Fallback => {
+                let fallback = branch(named, model, self.resolution.custom_providers)?;
+                (fallback, named, None)
+            }
         };
         let lookup = Lookup {
             family: config_family,
             provider: config_provider,
             sources: &sources,
-            catalog: &catalog,
+            catalog,
         };
         joined(&lookup, model, joined_base)
     }
@@ -89,22 +107,16 @@ impl ChatParams<'_, '_> {
     // ProviderConfigManager.get_provider_chat_config as B2230 ported it, with the facts its rows read.
     fn selected(
         &self,
-        provider: ProviderId,
+        named: &str,
         model: &str,
         base_model: Option<&str>,
         catalog: &CatalogCapabilities,
     ) -> Option<Selection> {
-        let bedrock_base = get_bedrock_base_model(model);
-        // only the Bedrock row reads these facts, and its route needs the cost map rows
-        let bedrock = if provider == ProviderId::Bedrock {
-            bedrock::facts(self.cost_map, model, &bedrock_base)?
-        } else {
-            BedrockFacts {
-                route: BedrockRoute::Invoke,
-                invoke_provider: None,
-                base_model: &bedrock_base,
-            }
+        let Some(provider) = known(named) else {
+            return Some(Selection::Fallback);
         };
+        let bedrock_base = get_bedrock_base_model(model);
+        let bedrock = self.bedrock_facts(provider, model, &bedrock_base)?;
         let mistral: Vec<String> = self.cost_map.vertex.mistral.iter().cloned().collect();
         let ai21: Vec<String> = self.cost_map.vertex.ai21.iter().cloned().collect();
         let request = ChatConfigRequest {
@@ -127,6 +139,24 @@ impl ChatParams<'_, '_> {
             Selection::Config(provider, config.tag)
         }))
     }
+
+    // Only the Bedrock row reads these facts, and its route needs the cost map rows.
+    fn bedrock_facts<'model>(
+        &self,
+        provider: ProviderId,
+        model: &str,
+        base_model: &'model str,
+    ) -> Option<BedrockFacts<'model>> {
+        if provider == ProviderId::Bedrock {
+            bedrock::facts(self.cost_map, model, base_model)
+        } else {
+            Some(BedrockFacts {
+                route: BedrockRoute::Invoke,
+                invoke_provider: None,
+                base_model,
+            })
+        }
+    }
 }
 
 impl SupportedParameterSource for ChatParams<'_, '_> {
@@ -145,29 +175,6 @@ impl SupportedParameterSource for ChatParams<'_, '_> {
 enum Selection {
     Config(ProviderId, ChatConfigTag),
     Fallback,
-}
-
-// The provider name get_supported_openai_params holds: the caller's, then the declared authenticating one, then get_llm_provider's.
-fn provider(
-    resolution: &ResolutionContext<'_>,
-    model: &str,
-    custom_llm_provider: Option<&str>,
-) -> Option<String> {
-    if let Some(named) = custom_llm_provider.filter(|name| !name.is_empty()) {
-        return Some(named.to_owned());
-    }
-    if let Some(declared) = authenticating_provider(Some(model), None) {
-        return Some(declared.to_string());
-    }
-    let request = ResolutionRequest {
-        model,
-        custom_llm_provider: None,
-        api_base: None,
-        api_key: None,
-    };
-    // a model get_llm_provider can't map has no list
-    let resolved = resolve(&request, resolution).ok()?;
-    Some(resolved.provider.slug().to_owned())
 }
 
 // LiteLLM looks the whole name up among its providers, then the head before a slash.

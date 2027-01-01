@@ -20,7 +20,7 @@ pub(super) fn environment_url(
         .filter(|value| !value.is_empty())
         .map(|value| SecretString::from(value.as_str()))
 }
-pub fn effective_master_key(
+pub async fn effective_master_key(
     config: &Config,
     environment: &BTreeMap<String, String>,
     lookup: &SecretLookup,
@@ -29,12 +29,16 @@ pub fn effective_master_key(
     if general.contains_key(MASTER_KEY_SETTING) {
         return Ok(config.general_settings.master_key.clone());
     }
-    let key = lookup.get_secret_str(environment, MASTER_KEY_ENV_VAR, None)?;
+    let key = lookup
+        .get_secret_str(environment, MASTER_KEY_ENV_VAR, None)
+        .await?;
     if !general.is_empty()
         && let Some(reference) = &key
         && reference.expose_secret().starts_with("os.environ/")
     {
-        return lookup.get_secret_str(environment, reference.expose_secret(), None);
+        return lookup
+            .get_secret_str(environment, reference.expose_secret(), None)
+            .await;
     }
     Ok(key)
 }
@@ -48,15 +52,28 @@ pub struct StartupSecrets {
     pub master_key: Option<SecretString>,
     pub health_check_disabled: bool,
 }
-pub fn startup_secrets(
+
+#[derive(Clone, Copy)]
+pub enum StartupMasterKey<'key> {
+    Resolved(Option<&'key SecretString>),
+    Resolve,
+}
+
+pub async fn startup_secrets(
     config: &Config,
     environment: &BTreeMap<String, String>,
     lookup: &SecretLookup,
+    master_key: StartupMasterKey<'_>,
 ) -> Result<StartupSecrets, SecretLookupError> {
-    let master_key = effective_master_key(config, environment, lookup)?;
-    let disabled = lookup.get_secret_bool(environment, HEALTH_CHECK_DISABLE_VARIABLE, None)?;
+    let selected = match master_key {
+        StartupMasterKey::Resolved(key) => key.cloned(),
+        StartupMasterKey::Resolve => effective_master_key(config, environment, lookup).await?,
+    };
+    let disabled = lookup
+        .get_secret_bool(environment, HEALTH_CHECK_DISABLE_VARIABLE, None)
+        .await?;
     Ok(StartupSecrets {
-        master_key,
+        master_key: selected,
         health_check_disabled: disabled.unwrap_or(false),
     })
 }

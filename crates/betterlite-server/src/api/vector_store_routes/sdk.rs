@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Mutex;
 
 use axum::response::Response;
@@ -16,19 +17,27 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_path_to_error::Segment;
 
+use super::Call;
+use super::executor::Action;
+use super::projection::FailureReply;
 use super::provider::Provider;
 use super::reply::Failure;
-use super::{Call, Operation};
-use crate::api::vector_file_routes::failure::detail_response;
+use crate::api::vector_search_routes::registry::Stores;
+use crate::api::vector_search_routes::router_port::dispatch::{check_mock, take_user_config};
+use crate::credentials::registry::CredentialRegistry;
 use crate::messages_call::merge_overrides;
-use crate::messages_call::steps::mock_params_disallowed;
+use crate::pre_call::step_port::PreCallOutput;
+
+mod credentials;
+mod tests;
 
 #[derive(Deserialize)]
 pub(super) struct Arguments {
+    litellm_credential_name: Option<String>,
     vector_store_id: Option<String>,
     after: Option<String>,
     before: Option<String>,
@@ -38,7 +47,7 @@ pub(super) struct Arguments {
     api_base: Option<String>,
     api_key: Option<SecretString>,
     ssl_verify: Option<bool>,
-    extra_headers: Option<BTreeMap<String, String>>,
+    extra_headers: Option<BTreeMap<String, SecretString>>,
     extra_body: Option<JsonObject>,
     timeout: Option<f64>,
     request_timeout: Option<f64>,
@@ -46,29 +55,75 @@ pub(super) struct Arguments {
     kwargs: JsonObject,
 }
 
-impl Arguments {
-    pub(super) fn parse(call: &Call<'_>, prepared: &Object) -> Result<Self, Box<Response>> {
-        let settings = &call.state.server.config.sections;
-        let allowed = settings.mock_testing_params.allowed;
-        if let Err(error) = mock_params_disallowed(prepared, allowed) {
-            return Err(Box::new(detail_response(400, &error.to_string())));
-        }
-        let mut fields = prepared.clone();
+// the fields the call sends, and an update's user_config when route_request hands it to its own router
+pub(super) fn prepare(
+    call: &Call<'_>,
+    action: Action,
+    prepared: &PreCallOutput,
+) -> Result<(Object, Option<JsonValue>), Box<Response>> {
+    let reply = FailureReply {
+        state: call.state,
+        key: call.key,
+        id: &prepared.logging.litellm_call_id,
+    };
+    check_mock(&reply, call.request, &prepared.data)?;
+    let mut fields = prepared.data.clone();
+    let user_config = if matches!(action, Action::Update) {
+        take_user_config(&mut fields)
+    } else {
         let direct = fields
             .keys()
             .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
         if !direct {
             merge_overrides(&mut fields);
         }
-        if let Some(name) = call
-            .stores
-            .credentials
-            .fill_missing(&mut fields)
-            .map_err(|error| Box::new(detail_response(400, &error.to_string())))?
-        {
-            tracing::debug!(credential = %name, "unknown vector store credential");
+        None
+    };
+    Ok((fields, user_config))
+}
+
+impl Arguments {
+    // Bind only SDK inputs. Credential values must never spill into the logged kwargs.
+    fn fill_credentials(
+        &mut self,
+        registry: &CredentialRegistry,
+        action: Action,
+    ) -> Result<(), Failure> {
+        let Some(name) = self.litellm_credential_name.as_deref() else {
+            return Ok(());
+        };
+        if matches!(action, Action::Update) {
+            return Ok(());
         }
-        serde_path_to_error::deserialize(JsonValue::Object(fields)).map_err(|error| {
+        let Some(mut item) = registry.find_credential(name) else {
+            tracing::warn!(
+                "litellm_credential_name={name} matched none of the {} loaded credentials; the request runs without it",
+                registry.credential_list().len()
+            );
+            return Ok(());
+        };
+        credentials::fill_defaults(self, &mut item.credential_values, action)
+    }
+
+    // the direct branch and the router's executor bind here; the outer error is the registry's own credential error, answered by each caller
+    pub(super) fn bind(
+        stores: &Stores,
+        action: Action,
+        mut arguments: JsonValue,
+    ) -> Result<Result<Self, Failure>, impl StdError + Send + Sync + use<>> {
+        // Update accepts a caller body and retains its configured credential field restrictions.
+        if matches!(action, Action::Update)
+            && let JsonValue::Object(fields) = &mut arguments
+        {
+            match stores.credentials.fill_missing(fields) {
+                Ok(Some(name)) => {
+                    tracing::debug!(credential = %name, "unknown vector store credential");
+                }
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let parsed = serde_path_to_error::deserialize(arguments).map_err(|error| {
             let field = error
                 .path()
                 .iter()
@@ -77,52 +132,74 @@ impl Arguments {
                     Segment::Seq { .. } | Segment::Enum { .. } | Segment::Unknown => None,
                 })
                 .unwrap_or("request");
-            Box::new(detail_response(
-                400,
-                &format!("invalid vector store field: {field}"),
-            ))
+            Failure::InvalidField {
+                field: field.to_owned(),
+                source: error.into_inner(),
+            }
+        });
+        Ok(parsed)
+    }
+
+    fn transport_headers(headers: BTreeMap<String, SecretString>) -> BTreeMap<String, String> {
+        headers
+            .into_iter()
+            .map(|(name, value)| (name, value.expose_secret().to_owned()))
+            .collect()
+    }
+
+    // the parameters the SDK call sends, read after the named credential filled what the call left out
+    fn write_params(
+        &mut self,
+        registry: &CredentialRegistry,
+        operation: Action,
+    ) -> Result<WriteParams, Failure> {
+        self.fill_credentials(registry, operation)?;
+        Ok(WriteParams {
+            api_key: self.api_key.take(),
+            api_base: self.api_base.take(),
+            ssl_verify: self.ssl_verify,
         })
     }
 
     pub(super) async fn invoke<Source>(
-        self,
+        mut self,
         provider: &Provider<'_, Source>,
-        operation: Operation<'_>,
+        operation: Action,
         logging: &Mutex<LoggingState>,
     ) -> Result<Json, Failure>
     where
         Source: ClientSource<Client: WriteTransport>,
     {
-        let params = WriteParams {
-            api_key: self.api_key,
-            api_base: self.api_base,
-            ssl_verify: self.ssl_verify,
-        };
+        let params = self.write_params(&provider.server.shared.credentials, operation)?;
+        let headers = self.extra_headers.map(Self::transport_headers);
         let transport = read::TransportRequest {
             extra_query: None,
-            extra_headers: self.extra_headers.as_ref(),
+            extra_headers: headers.as_ref(),
             extra_body: self.extra_body.as_ref(),
             timeout: self.timeout.or(self.request_timeout),
             custom_llm_provider: self.custom_llm_provider.as_deref(),
             params: &params,
             kwargs: &self.kwargs,
         };
+        let id = self
+            .vector_store_id
+            .as_deref()
+            .ok_or(Failure::Expected("vector_store_id", "a string"));
         let target = match operation {
-            Operation::List => Read::List(VectorStoreListRequest {
+            Action::List => Read::List(VectorStoreListRequest {
                 transport,
                 after: self.after.as_deref(),
                 before: self.before.as_deref(),
                 limit: self.limit.map(Some),
                 order: self.order.as_deref().map(Some),
             }),
-            Operation::Retrieve(_) => Read::Retrieve(VectorStoreReadRequest {
+            Action::Retrieve => Read::Retrieve(VectorStoreReadRequest {
                 transport,
-                vector_store_id: self.vector_store_id.as_deref().ok_or(Failure::MissingId)?,
+                vector_store_id: id?,
             }),
-            Operation::Update(_) | Operation::Delete(_) => {
-                let id = self.vector_store_id.as_deref().ok_or(Failure::MissingId)?;
+            Action::Update | Action::Delete => {
                 return provider
-                    .write_store(operation, logging, id, transport)
+                    .write_store(operation, logging, id?, transport)
                     .await;
             }
         };
@@ -161,7 +238,7 @@ impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
 
     async fn write_store(
         &self,
-        operation: Operation<'_>,
+        action: Action,
         logging: &Mutex<LoggingState>,
         vector_store_id: &str,
         common: read::TransportRequest<'_>,
@@ -169,7 +246,8 @@ impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
         let Ok(service) = &self.server.cost_service.service else {
             return Err(Failure::Unavailable);
         };
-        let resolution = service.lookup.resolution();
+        let cost_snapshot = service.lookup.model_cost.load();
+        let resolution = service.lookup.resolution(&cost_snapshot);
         let deps = VectorStoreWriteDeps {
             logging,
             redactor: &self.server.executor.redactor,
@@ -197,7 +275,7 @@ impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
             metadata: None,
             expires_after: None,
         };
-        let result = if matches!(operation, Operation::Update(_)) {
+        let result = if matches!(action, Action::Update) {
             writes.aupdate(&request).await
         } else {
             writes.adelete(&request).await

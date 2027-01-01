@@ -1,9 +1,17 @@
+use betterlite_auth::model_grant_intersection::token::GrantToken;
+use betterlite_router::access_windows::reservation::reserved_deployments;
+use betterlite_router::model_group_usage::access_filter::{
+    AccessFilterRequest, KeyGrants, filter_by_access_groups,
+};
+use chrono::{DateTime, Utc};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::router_weights::{Group, Weights};
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_catalog::types::CandidateView;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::targets::target_model_group;
@@ -22,21 +30,37 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
-use super::errors::{RETRY_SKIPPED, integer, list, text};
+use super::errors::{integer, list, text};
 use super::routing::RoutingConfig;
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 
 // the request field the proxy's pre-call step writes the key's or team's validated router weights into
 const ROUTER_WEIGHTS: &str = "_router_weights";
 
+pub(super) type SelectionClock = dyn Fn() -> DateTime<Utc> + Send + Sync;
+
+// Tags, access grants and reservations all follow the group after alias and fallback resolution.
+pub(super) struct TagGroup<'router> {
+    pub(super) name: Cell<String>,
+    pub(super) grants: Option<&'router KeyGrants>,
+    pub(super) now: DateTime<Utc>,
+}
+
 pub(super) struct RoutingView<'router> {
+    pub(super) tag_group: Option<TagGroup<'router>>,
+    pub(super) indexes: &'router RouterIndexes,
     pub(super) router: &'router ProxyRouter,
     pub(super) snapshot: &'router DeploymentCatalog,
 }
 
 impl CandidateView for RoutingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        let group = self.router.routing_groups.callable_group(model)?;
+        // The resolver has applied aliases here. A callable group keeps its own name for tag policy.
+        if let Some(policy) = &self.tag_group {
+            policy.name.set(model.to_owned());
+        }
+        let group = self.indexes.routing_groups.callable_group(model)?;
         let members = group.models.iter();
         let rows =
             members.flat_map(|member| get_all_deployments(self.snapshot, member, None, team_id));
@@ -48,29 +72,69 @@ impl CandidateView for RoutingView<'_> {
 
     fn filter_access_groups(
         &self,
-        _model: &str,
+        model: &str,
         deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
+        team_id: Option<&str>,
     ) -> Vec<DeploymentSpec> {
-        deployments
+        let Some(key) = self.tag_group.as_ref().and_then(|group| group.grants) else {
+            return deployments;
+        };
+        let queries = self.router.catalog_queries(self.snapshot, self.indexes);
+        let filter = AccessFilterRequest {
+            team_id,
+            metadata: Some(key),
+            litellm_metadata: None,
+            model,
+            deployments: &deployments,
+        };
+        filter_by_access_groups(&filter, queries.access_groups, &queries.lookup)
+            .inspect_err(|error| tracing::warn!(%error, "deployment access group lookup failed"))
+            .unwrap_or_default()
     }
 
     fn filter_reserved(
         &self,
         deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
+        team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        Ok(deployments)
+        let Some(group) = &self.tag_group else {
+            return Ok(deployments);
+        };
+        let resolved = group.name.take();
+        let model = resolved.as_str();
+        // Direct ID resolution skips the group filter and names the backend in its refusal.
+        let name = match deployments.as_slice() {
+            [row] if row.id() == Some(model) && !self.snapshot.model_names.contains(model) => {
+                litellm_model(row)
+            }
+            _ => model,
+        };
+        let zones = &self.router.timezones;
+        let filtered = reserved_deployments(name, &deployments, team_id, group.now, zones);
+        group.name.set(resolved);
+        filtered
     }
 
     fn default_fallback(&self) -> Option<String> {
         let first = first_default_fallback(&self.router.settings.fallbacks)?;
-        Some(target_model_group(first).to_owned())
+        let fallback = target_model_group(first);
+        if let Some(policy) = &self.tag_group {
+            policy.name.set(fallback.to_owned());
+        }
+        Some(fallback.to_owned())
     }
 
     fn inferred_provider(&self, model: &str) -> Option<String> {
         (self.router.inferred)(model)
     }
+}
+
+pub(super) fn caller_grants(selection: &Selection<'_>) -> Option<KeyGrants> {
+    let token = GrantToken::of(selection.4?);
+    Some(KeyGrants {
+        models: token.models,
+        team_models: token.team_models,
+    })
 }
 
 pub(super) fn group_deployments(snapshot: &DeploymentCatalog, model: &str) -> Vec<DeploymentSpec> {
@@ -109,13 +173,13 @@ pub(super) async fn pre_call_tokens(
 
 // _replace_routing_groups over the router's index; every alias and model name shadows a same-named group
 pub(super) fn routing_scope(
-    router: &ProxyRouter,
+    indexes: &RouterIndexes,
     snapshot: &DeploymentCatalog,
     dispatch: &mut StrategyDispatch,
     aliases: &BTreeMap<String, String>,
 ) -> Result<(RoutingGroups, BTreeSet<String>), RouterError> {
     // routing_strategy_args are not decoded per group yet, so each group selector runs on its strategy's defaults
-    let groups = router
+    let groups = indexes
         .routing_groups
         .dispatch_groups(dispatch, &|_group| None)
         .map_err(|error| RouterError::from(error.to_string()))?;
@@ -158,8 +222,8 @@ pub(super) fn facts_for(selection: &Selection<'_>, request: &RequestMap) -> Requ
     }
 }
 
-pub(super) fn skipped_ids(request: &RequestMap) -> Vec<String> {
-    if let Some(Json::List(items)) = request.get(RETRY_SKIPPED) {
+pub(super) fn skipped_ids(request: &RequestMap, key: &str) -> Vec<String> {
+    if let Some(Json::List(items)) = request.get(key) {
         items
             .iter()
             .filter_map(|item| {
@@ -192,7 +256,7 @@ pub(super) fn first_choice(response: &Json) -> (bool, Option<&str>) {
 }
 
 // _scoped_weights: the request's weights for the group model_group_alias resolves the requested name to
-pub(super) fn scoped_weights(router: &ProxyRouter, selection: &Selection<'_>) -> Option<Group> {
+pub(super) fn scoped_weights(indexes: &RouterIndexes, selection: &Selection<'_>) -> Option<Group> {
     let stored = selection
         .3
         .get(ROUTER_WEIGHTS)
@@ -202,7 +266,7 @@ pub(super) fn scoped_weights(router: &ProxyRouter, selection: &Selection<'_>) ->
         .and_then(serde_json::from_value::<Weights>)
         .inspect_err(|error| tracing::warn!(%error, "ignoring undecodable _router_weights"))
         .ok()?;
-    let group = router
+    let group = indexes
         .aliases
         .get(selection.0)
         .and_then(AliasTarget::resolved)

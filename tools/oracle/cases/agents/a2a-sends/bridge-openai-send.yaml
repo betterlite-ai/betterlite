@@ -1,0 +1,67 @@
+# An agent whose litellm_params name a custom_llm_provider goes through the completion bridge instead of the A2A
+# client: message/send becomes one chat completion against the agent's api_base with its api_key, and the chat answer
+# comes back as an agent message.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/main.py#L403-L552
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/litellm_completion_bridge/handler.py#L113-L181
+name: a2a-sends-bridge-openai-send
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - {agent_name: localhost-agent, agent_card_params: {protocolVersion: "0.3", name: localhost-agent, url: "{{upstream}}"}}
+    - {agent_name: v1-agent, agent_card_params: {name: v1-agent, url: "{{upstream}}"}}
+    - {agent_name: stream-agent, agent_card_params: {protocolVersion: "0.3", name: stream-agent, url: "{{upstream}}"}}
+    - {agent_name: cardless-agent, agent_card_params: {protocolVersion: "0.3", name: cardless-agent, url: "{{upstream}}"}}
+    - agent_name: chat-agent
+      agent_card_params: {name: chat-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: openai, model: gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-oracle-agent}
+    - agent_name: pydantic-agent
+      agent_card_params: {name: pydantic-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: pydantic_ai_agents, model: pydantic_ai_agents/oracle-agent, api_base: "{{upstream}}"}
+    - agent_name: watsonx-agent
+      agent_card_params: {name: watsonx-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: watsonx_orchestrate, model: watsonx_orchestrate/oracle-agent,
+        cp4d_host: "{{upstream}}", instance_id: oracle-instance, wxo_agent_id: oracle-wxo-agent, username: oracle-user,
+        api_key: wxo-oracle-key}
+    - agent_name: agentcore-agent
+      agent_card_params: {name: agentcore-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: bedrock,
+        model: "bedrock/agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/oracle-agent",
+        aws_bedrock_runtime_endpoint: "{{upstream}}", api_key: agentcore-oracle-jwt,
+        runtimeSessionId: oracle-session-0123456789abcdef0123456789}
+    - agent_name: langflow-agent
+      agent_card_params: {name: langflow-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: langflow, model: langflow/oracle-flow, api_base: "{{upstream}}"}
+env: {}
+request:
+  method: POST
+  path: /a2a/chat-agent/message/send
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: Say hello.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle
+      object: chat.completion
+      created: 1767225600
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello from the agent.}
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 5, total_tokens: 14}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /result/messageId, why: the bridge draws the reply's messageId from uuid4}

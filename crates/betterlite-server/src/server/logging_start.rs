@@ -3,6 +3,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::request_intake::parse_turn_off_message_logging;
+use betterlite_config::sections::service_callback::SettingsValues;
 use betterlite_config::types::Config;
 use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
@@ -36,11 +37,15 @@ use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::ServerError;
+use crate::cost_service::success_cost::ProxySuccessCost;
 use crate::proxy_logging::startup::register_callback_loggers;
+use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
+use crate::routing::router_core::strategy_state::switch::LiveSelectors;
 use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
 use crate::routing::routing_budgets::logger::register_budget_logger;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::names::InterceptionName;
+use crate::state::shared::Shared;
 
 pub(crate) mod tests;
 
@@ -68,20 +73,43 @@ pub(crate) fn start_logging(
     registry: Arc<RwLock<CallbackRegistry>>,
     stream_assembler: Arc<dyn StreamAssembler>,
 ) -> Result<LoggingWiring, ServerError> {
+    start_pipeline(
+        &state.config.sections.service_callback,
+        registry,
+        stream_assembler,
+        priced_success_inputs(state)?,
+    )
+}
+
+// Failure callbacks share the payload inputs, but only the success handler needs a PTU secret lookup.
+pub(crate) fn priced_success_inputs(
+    state: &ServerState,
+) -> Result<SuccessInputs, SuccessInputsError> {
+    let mut inputs = success_inputs(state)?;
+    inputs.cost = ProxySuccessCost::from_state(state);
+    Ok(inputs)
+}
+
+pub(crate) fn start_pipeline(
+    settings: &SettingsValues,
+    registry: Arc<RwLock<CallbackRegistry>>,
+    stream_assembler: Arc<dyn StreamAssembler>,
+    success: SuccessInputs,
+) -> Result<LoggingWiring, ServerError> {
     let clock: Arc<dyn SuccessClock> = Arc::new(SystemClock);
     let sink: Arc<dyn ServiceEventSink> = Arc::new(TracingSink);
     Ok(LoggingWiring::start(LoggingInputs {
-        settings: &state.config.sections.service_callback,
+        settings,
         clock,
         sink,
         registry,
         stream_assembler,
-        success: success_inputs(state)?,
+        success,
     })?)
 }
 
 // LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's callbacks, then the proxy hooks
-pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
+pub fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
     let mut registry = state
         .shared
         .callbacks
@@ -143,15 +171,19 @@ pub(crate) fn success_inputs(state: &ServerState) -> Result<SuccessInputs, Succe
                 usize::try_from(config.sections.prompt_affinity.maximum_base64_length).unwrap_or(0),
             )
             .map_err(|source| SuccessInputsError::Truncator { source })?,
-            privacy: Arc::new(LivePrivacy {
-                overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
-                startup: config.sections.logging_privacy,
-                environment: state.shared.environment.clone(),
-            }),
+            privacy: live_privacy(config, &state.shared),
         },
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),
         cost: None,
+    })
+}
+
+pub(crate) fn live_privacy(config: &Config, shared: &Shared) -> Arc<dyn PrivacySource> {
+    Arc::new(LivePrivacy {
+        overrides: Arc::clone(&shared.config_sync.runtime_overrides),
+        startup: config.sections.logging_privacy,
+        environment: shared.environment.clone(),
     })
 }
 
@@ -197,8 +229,13 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
     }
 }
 
-// Router.__init__ adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; both come after load_config's callbacks and before the proxy hooks
+// Router.__init__ registers its strategy selectors, adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; all come after load_config's callbacks and before the proxy hooks
 fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry) {
+    let mut loggers = SelectorLoggers::of_server(state);
+    loggers.register(registry);
+    if let Some(runtime) = &state.token_limits {
+        LiveSelectors::attach(state, runtime, loggers);
+    }
     if let Some(successes) = RouterSuccesses::of_server(state) {
         let identity = CallbackIdentity {
             class_name: SUCCESS_CALLBACK_NAME.to_owned(),

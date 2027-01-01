@@ -1,0 +1,113 @@
+id: B10699
+title: Preserve provider fields at the root of streamed chat chunks
+description: |-
+  B140 keeps MCP metadata in choices[].delta.provider_specific_fields.
+  The provider can also send provider_specific_fields on the enclosing
+  chunk. In B140's attempt 25, projection.rs:282 restored that object
+  but lost chunk.citations on the terminal tool_calls event. Fix the
+  shared chat projection after B10656's closing usage change in PR #4807.
+
+  Follow streaming_handler.py:814-816. Keep the chunk's provider_specific_fields
+  object and copy its public entries to the root. Preserve the separate
+  per-choice delta objects. Apply a valid string id and integer created
+  to the typed Chunk so they replace the original values once. The
+  exclusion at projection.rs:247 in the B140 review dropped both overrides.
+  At line 249 it also dropped an explicit hidden_params object. Even {}
+  is public when supplied by the provider. Keep the gateway's own
+  _hidden_params private.
+
+  On a nonempty chunk, streaming_handler.py:983-992 restores the original
+  root system_fingerprint and citations and preserves upstream extra
+  attributes. If the root had no citations, omit that key from the SSE
+  event even when the nested list exists. The fallback at projection.rs:250
+  published it on the first tool call. An empty delta ending the initial
+  stream skips that reset and keeps the copied citations. Decide from the
+  provider event before the MCP iterator adds delta metadata.
+
+  Use four named rstest cases of chat_auto_streams in app/mcp/llm_tools/tests.rs.
+  Reuse chat_events and exchange for streamed POST /v1/chat/completions.
+  Decode individual SSE data events and check key presence on the matching
+  chunk. Keep the existing tool execution, follow-up and [DONE] assertions.
+scope:
+  paths:
+    - "crates/betterlite-provider/src/stream_frames/reported_usage/totals.rs"
+    - "crates/betterlite-provider/src/stream_frames/reported_usage.rs"
+    - "crates/betterlite-provider/src/stream_frames.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/frames/projection/root_fields.rs"
+    - crates/betterlite-provider/src/bedrock_dispatch/frames/projection.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/frames/projection/tests.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/frames/projection/tests/**
+    - crates/betterlite-server/src/app/mcp/llm_tools/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L814-L816
+    why: The response keeps the provider object and receives each entry as a root attribute.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1432-L1437
+    why: Provider fields are copied after the stream sets its response ID.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L759-L771
+    why: The wrapper stores its internal metadata separately in _hidden_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L825-L838
+    why: A tool call makes a chunk nonempty even without text.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L983-L992
+    why: Nonempty chunks restore the original root fingerprint and citations before preserving extra attributes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1041-L1055
+    why: The terminal branch preserves custom attributes without clearing copied citations.
+dod:
+  - text: >-
+      chat_auto_streams case terminal_citations supplies citations only in
+      the enclosing chunk's provider_specific_fields on the empty delta with
+      finish_reason tool_calls. Assert the same nonempty list at /citations
+      and /provider_specific_fields/citations on that event alongside
+      mcp_tool_calls and mcp_call_results in the delta's provider_specific_fields.
+    proof: [terminal-citations, projection-regression]
+  - text: >-
+      chat_auto_streams case tool_citations puts a distinct nested citation
+      list on the first nonempty tool-call chunk with no root citations.
+      Assert the nested list survives, the root key is absent and the delta
+      still carries mcp_list_tools. Give system_fingerprint different root
+      and nested values and assert the original root value wins.
+    proof: [tool-citations]
+  - text: >-
+      chat_auto_streams case public_hidden_params sends
+      provider_specific_fields.hidden_params equal to {} on one event.
+      Assert both the nested and root hidden_params equal {} there.
+      Check another event without that input has no hidden_params and
+      no event exposes _hidden_params or the gateway's private metadata.
+    proof: [public-hidden-params]
+  - text: >-
+      chat_auto_streams case provider_identity starts with id chatcmpl-model
+      and created 1700000000. Supply a different string id and a different
+      integer created in provider_specific_fields. Assert both typed root
+      values match the overrides and the nested values survive unchanged.
+    proof: [provider-identity, projection-regression]
+checks:
+  optional: []
+  commands:
+    - id: terminal-citations
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::llm_tools::tests::chat_auto_streams::case_[0-9]+_terminal_citations$/)'
+      why: A nested list alone leaves clients reading chunk.citations without sources.
+    - id: tool-citations
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::llm_tools::tests::chat_auto_streams::case_[0-9]+_tool_citations$/)'
+      why: Unconditional copying leaks nested citations onto the first tool call.
+    - id: public-hidden-params
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::llm_tools::tests::chat_auto_streams::case_[0-9]+_public_hidden_params$/)'
+      why: The blanket exclusion and absence assertion at B140 review tests.rs:486 confuse public and private fields.
+    - id: provider-identity
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::llm_tools::tests::chat_auto_streams::case_[0-9]+_provider_identity$/)'
+      why: Distinct values expose a typed projection that silently keeps the original identity.
+    - id: projection-regression
+      run: >-
+        test -n "$(git diff --name-only "$GATE_BASE" -- crates/betterlite-provider/src/bedrock_dispatch/frames/projection.rs)"
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::frames::projection::tests::/) | test(/^regional_host_dispatch::gateway::tests::regional_calls::(typed_projection_|grafted_projection_|provider_origin_)/)'
+      why: The shared projection must preserve existing typed and grafted usage handling.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B140 owns MCP tool execution, delta metadata and follow-up calls. Leave Responses and nonstreaming chat unchanged.
+  - B10656 owns usage accumulation, billing and the separate closing usage chunk.
+pitfalls:
+  - The terminal tool_calls event precedes the follow-up answer. Searching the whole SSE body can match a different event or the nested key.
+  - Chunk rejects unknown fields. Preserve public extensions across the strict parse without relaxing validation or emitting duplicate typed keys.
+  - Share the fixture across cases. B140's tests.rs already has 992 lines and B10656's projection.rs has 298.
+budget: {max_changed_lines: 300, max_new_expects: 0}
+review_level: standard

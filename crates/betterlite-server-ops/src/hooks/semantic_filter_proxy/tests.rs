@@ -189,10 +189,10 @@ fn sources(variables: &[(&str, &str)]) -> BlockSources {
 }
 
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Captured(Arc<Mutex<Vec<u8>>>);
 
 impl Captured {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         String::from_utf8(
             self.0
                 .lock()
@@ -217,7 +217,7 @@ impl io::Write for Captured {
     }
 }
 
-fn capture() -> (Captured, DefaultGuard) {
+pub(super) fn capture() -> (Captured, DefaultGuard) {
     let captured = Captured::default();
     let writer = captured.clone();
     let subscriber = fmt()
@@ -252,6 +252,27 @@ fn slot_remove_all_empties_and_reports_a_held_hook() {
     assert!(!slot.remove_all());
     assert!(slot.add(hook(fake_index(true), "again")));
     assert_eq!(slot.current().unwrap().settings.embedding_model, "again");
+}
+
+#[test]
+fn slot_remove_holding_removes_only_the_hook_over_that_index() {
+    let slot = SemanticFilterSlot::default();
+    let held: Arc<dyn SemanticToolIndex> = fake_index(true);
+    let other: Arc<dyn SemanticToolIndex> = fake_index(true);
+    assert!(!slot.remove_holding(&held));
+    assert!(slot.add(hook(fake_index(true), "reloaded")));
+    assert!(!slot.remove_holding(&held));
+    assert_eq!(slot.current().unwrap().settings.embedding_model, "reloaded");
+    assert!(slot.remove_all());
+    let waiting = Arc::new(SemanticToolFilterHook {
+        settings: settings("waiting", 10_usize, 0.3_f64),
+        index: Arc::clone(&held),
+        runtime: runtime(false),
+    });
+    assert!(slot.add(waiting));
+    assert!(!slot.remove_holding(&other));
+    assert!(slot.remove_holding(&held));
+    assert!(slot.current().is_none());
 }
 
 #[tokio::test]
@@ -627,8 +648,8 @@ async fn startup_block_without_enabled_true_builds_nothing(#[case] raw: Option<C
     assert!(!logs.text().contains("Semantic filter init failed"));
 }
 
-#[test]
-fn startup_block_null_fields_keep_the_hook_defaults() {
+#[tokio::test]
+async fn startup_block_null_fields_keep_the_hook_defaults() {
     let raw = block(vec![
         ("enabled", ConfigValue::Bool(true)),
         ("embedding_model", ConfigValue::Null),
@@ -636,7 +657,7 @@ fn startup_block_null_fields_keep_the_hook_defaults() {
         ("similarity_threshold", ConfigValue::Null),
     ]);
     assert_eq!(
-        filter_config(&raw, &sources(&[])).unwrap(),
+        filter_config(&raw, &sources(&[])).await.unwrap(),
         enabled_config()
     );
 }
@@ -665,10 +686,12 @@ async fn startup_block_reads_environment_references() {
     );
 }
 
-#[test]
-fn startup_block_reads_an_environment_flag_for_enabled() {
+#[tokio::test]
+async fn startup_block_reads_an_environment_flag_for_enabled() {
     let raw = block(vec![("enabled", reference("FILTER_ON"))]);
-    let parsed = filter_config(&raw, &sources(&[("FILTER_ON", "on")])).unwrap();
+    let parsed = filter_config(&raw, &sources(&[("FILTER_ON", "on")]))
+        .await
+        .unwrap();
     assert_eq!(parsed, enabled_config());
 }
 
@@ -676,14 +699,17 @@ fn startup_block_reads_an_environment_flag_for_enabled() {
 #[case::unset(&[])]
 #[case::empty(&[("EMBED_MODEL", ""), ("FILTER_TOP_K", ""), ("FILTER_THRESHOLD", "")])]
 #[case::blank_model(&[("EMBED_MODEL", "  ")])]
-fn startup_block_unset_or_empty_references_keep_the_defaults(#[case] variables: &[(&str, &str)]) {
+#[tokio::test]
+async fn startup_block_unset_or_empty_references_keep_the_defaults(
+    #[case] variables: &[(&str, &str)],
+) {
     let raw = block(vec![
         ("enabled", ConfigValue::Bool(true)),
         ("embedding_model", reference("EMBED_MODEL")),
         ("top_k", reference("FILTER_TOP_K")),
         ("similarity_threshold", reference("FILTER_THRESHOLD")),
     ]);
-    let parsed = filter_config(&raw, &sources(variables)).unwrap();
+    let parsed = filter_config(&raw, &sources(variables)).await.unwrap();
     assert_eq!(parsed, enabled_config());
 }
 
@@ -718,7 +744,10 @@ async fn startup_block_bad_environment_value_fails_the_step(
     ]);
     let environment = sources(&[("FILTER_VALUE", text)]);
     assert_eq!(
-        filter_config(&raw, &environment).unwrap_err().to_string(),
+        filter_config(&raw, &environment)
+            .await
+            .unwrap_err()
+            .to_string(),
         message
     );
     let (logs, _guard) = capture();
@@ -760,7 +789,7 @@ async fn startup_block_of_the_wrong_type_fails_the_step(
     #[case] raw: ConfigValue,
     #[case] expected: FilterBlockError,
 ) {
-    let error = filter_config(&raw, &sources(&[])).unwrap_err();
+    let error = filter_config(&raw, &sources(&[])).await.unwrap_err();
     assert_eq!(error.to_string(), expected.to_string());
     let (logs, _guard) = capture();
     let filter_runtime = runtime(false);

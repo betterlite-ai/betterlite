@@ -1,0 +1,21 @@
+name: health-wiring-services-ms-teams-no-webhook
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-health-master
+    alerting: [ms_teams]
+env: {}
+request:
+  method: GET
+  path: /health/services?service=ms_teams
+  headers:
+    Authorization: Bearer sk-health-master
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own webhook configuration error

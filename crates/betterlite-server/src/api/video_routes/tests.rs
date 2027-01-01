@@ -1,32 +1,255 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallArgs;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
 use betterlite_core::operation::video_generation::Job;
+use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Captured;
+use betterlite_http_fixture::server::serve_each;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use rstest::rstest;
 use tokio::sync::OnceCell;
+use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use super::mount;
+use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::video_content_remix_routes::tests::{
     VIDEO, captured, error_fields, fixture, request, send, state,
 };
 use crate::api::video_content_remix_routes::{Resolver, Routes, Startup};
+use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::user_router::video::video_ports;
+use crate::app::tests::started_state;
+use crate::guardrails::pre_call_hook::record_evaluations;
+use crate::management_effects::wrapper::default_management_auth;
+use crate::pre_call::failure::PreCallFailure;
+use crate::pre_call::ports::PreCallHooks;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call::step_port::PreCallInput;
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::routes::key_auth::with_key_auth;
+use crate::routes::tests::router;
 
 mod create_upload;
+
+async fn guardrailed_app(address: SocketAddr, include_call_id: bool) -> Router {
+    let source = format!(
+        "general_settings: {{master_key: sk-master, include_call_id_in_error_body: {include_call_id}}}
+model_list:
+  - model_name: cinema
+    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{address}'}}
+    model_info: {{id: cinema}}
+guardrails:
+  - guardrail_name: prisma
+    litellm_params: {{guardrail: panw_prisma_airs, mode: pre_call, api_base: 'http://{address}', api_key: scanner, profile_name: profile}}
+  - guardrail_name: first
+    litellm_params: {{guardrail: generic_guardrail_api, mode: pre_call, default_on: true, api_base: 'http://{address}', api_key: sk-first}}
+  - guardrail_name: second
+    litellm_params: {{guardrail: generic_guardrail_api, mode: pre_call, default_on: true, api_base: 'http://{address}', api_key: sk-second}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = started_state(&config).await;
+    start_from_config(
+        &state.shared.guardrails.runtime,
+        &config.sections.guardrail_params,
+    )
+    .await
+    .unwrap();
+    start(&state).await.unwrap();
+    router(state, Router::new(), Router::new())
+}
+
+async fn denied_video(
+    path: &str,
+    request_body: &str,
+    include_call_id: bool,
+    allow: Option<&str>,
+) -> (HeaderMap, Vec<Captured>) {
+    let fields = [("content-type", "application/json")];
+    let block = r#"{"action":"BLOCKED","blocked_reason":"restricted prompt"}"#;
+    let answers = allow
+        .into_iter()
+        .chain([block])
+        .map(|body| reply("200 OK", &fields, body));
+    let upstream = serve_each(answers.collect()).unwrap();
+    let app = guardrailed_app(upstream.address, include_call_id).await;
+    let mut input = request(Method::POST, path, request_body);
+    input
+        .headers_mut()
+        .insert("x-litellm-call-id", "video-call".parse().unwrap());
+    let (headers, bytes) = send(app, input, StatusCode::BAD_REQUEST).await;
+    assert_eq!(headers["x-litellm-call-id"], "video-call");
+    assert_eq!(headers["x-litellm-response-cost"], "0");
+    assert_eq!(headers["x-litellm-key-spend"], "0");
+    error_fields(&bytes, "invalid_request_error", None, "400");
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    let expected = include_call_id.then(|| JsonValue::from("video-call"));
+    assert_eq!(body.pointer("/error/litellm_call_id"), expected.as_ref());
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    (headers, sent)
+}
+
+#[rstest]
+#[case::generation("/v1/videos".to_owned(), r#"{"model":"cinema","prompt":"new"}"#.to_owned())]
+#[case::remix(
+    format!("/v1/videos/{}/remix", encode_video_id_with_provider("video_123", "openai", Some("cinema"))),
+    PROMPT.to_owned(),
+)]
+#[case::edit("/v1/videos/edits".to_owned(), video_reference())]
+#[case::extension("/v1/videos/extensions".to_owned(), video_reference())]
+#[tokio::test]
+async fn guardrail_denial(
+    #[case] path: String,
+    #[case] request_body: String,
+    #[values(false, true)] include_call_id: bool,
+) {
+    let allow = r#"{"action":"NONE"}"#;
+    let (headers, sent) = denied_video(&path, &request_body, include_call_id, Some(allow)).await;
+    assert_eq!(headers["x-litellm-applied-guardrails"], "first,second");
+    assert_eq!(sent.len(), 2);
+    let first = scan_trace(&sent[0].body);
+    assert_eq!(first, scan_trace(&sent[1].body));
+}
+
+#[rstest]
+#[case::explicit(
+    r#"{"model":"cinema","prompt":"new","guardrails":["first","second"]}"#,
+    "first,second"
+)]
+#[case::default_on(r#"{"model":"cinema","prompt":"new"}"#, "first")]
+#[tokio::test]
+async fn first_block_keeps_selection(#[case] body: &str, #[case] applied: &str) {
+    let (headers, sent) = denied_video("/v1/videos", body, false, None).await;
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0]
+            .head
+            .lines()
+            .any(|header| { header.eq_ignore_ascii_case("x-api-key: sk-first") })
+    );
+    assert_eq!(headers["x-litellm-applied-guardrails"], applied);
+    assert!(!headers.contains_key("x-litellm-guardrail-scan-id"));
+    assert!(!headers.contains_key("x-litellm-guardrail-scan-metadata"));
+}
+
+#[tokio::test]
+async fn block_keeps_prisma_scan() {
+    let body = r#"{"model":"cinema","prompt":"new","guardrails":["prisma","first"]}"#;
+    let allow = r#"{"action":"allow","category":"benign","scan_id":"video-1","report_id":"Rvideo-1","profile_name":"profile","tr_id":"video-call"}"#;
+    let (headers, sent) = denied_video("/v1/videos", body, false, Some(allow)).await;
+    assert_eq!(sent.len(), 2);
+    let prisma: JsonValue = serde_json::from_str(&sent[0].body).unwrap();
+    let generic: JsonValue = serde_json::from_str(&sent[1].body).unwrap();
+    assert_eq!(prisma["contents"][0_usize]["prompt"], "new");
+    assert_eq!(generic["texts"][0_usize], "new");
+    assert_eq!(headers["x-litellm-applied-guardrails"], "prisma,first");
+    assert_eq!(headers["x-litellm-guardrail-scan-id"], "video-1");
+    assert_eq!(headers["x-litellm-guardrail-scan-metadata"], PRISMA_SCAN);
+}
+
+const PRISMA_SCAN: &str = r#"[{"guardrail":"prisma","stage":"pre_call","provider":"panw_prisma_airs","scan_id":"video-1"}]"#;
+
+struct BlockAfterScan(&'static str);
+
+#[async_trait]
+impl PreCallHooks<MessagesKey> for BlockAfterScan {
+    async fn pre_call_hook(
+        &self,
+        _key: &MessagesKey,
+        _data: Object,
+        _route_type: RouteType,
+        _skip_guardrails: bool,
+    ) -> Result<Object, PreCallFailure> {
+        let scan = JsonValue::from_iter([
+            ("guardrail_scan_ids", JsonValue::from(["video-1"])),
+            (
+                "guardrail_scan_metadata",
+                serde_json::from_str(PRISMA_SCAN).unwrap(),
+            ),
+        ]);
+        record_evaluations(&Object::from_iter([(self.0.to_owned(), scan)]));
+        Err(PreCallFailure::Http {
+            status: 400,
+            detail: JsonValue::from("restricted prompt"),
+        })
+    }
+}
+
+#[rstest]
+#[case::metadata("metadata")]
+#[case::litellm_metadata("litellm_metadata")]
+#[tokio::test]
+async fn failure_keeps_prisma_scan(#[case] bucket: &'static str) {
+    let server = state("http://127.0.0.1:9", "");
+    let mut step =
+        PreCallStep::standalone(PreCallSettings::default(), Arc::clone(&server.redactor));
+    step.ports.hooks = Arc::new(BlockAfterScan(bucket));
+    let auth = default_management_auth(None).unwrap();
+    let key = MessagesKey::new(&auth).unwrap();
+    let (parts, _) = request(Method::POST, "/v1/videos", "").into_parts();
+    let input = PreCallInput {
+        data: serde_json::from_str(r#"{"model":"cinema","prompt":"new","metadata":{"keep":"standard"},"litellm_metadata":{"keep":"litellm"}}"#).unwrap(),
+        request: &parts,
+        key: &key,
+        route_type: RouteType::VideoGeneration,
+        version: None,
+        model: None,
+        skip_guardrails: false,
+    };
+    let Err(error) = step.run(input.data.clone(), &input, None).await else {
+        panic!("the guardrail must reject the request")
+    };
+    assert_eq!(
+        error.failure,
+        PreCallFailure::Http {
+            status: 400,
+            detail: JsonValue::from("restricted prompt"),
+        }
+    );
+    assert_eq!(error.data["metadata"]["keep"], "standard");
+    assert_eq!(error.data["litellm_metadata"]["keep"], "litellm");
+    let snapshot = &error.data[bucket];
+    assert_eq!(snapshot["guardrail_scan_ids"], JsonValue::from(["video-1"]));
+    let details: JsonValue = serde_json::from_str(PRISMA_SCAN).unwrap();
+    assert_eq!(snapshot["guardrail_scan_metadata"], details);
+}
+
+fn video_reference() -> String {
+    let id = encode_video_id_with_provider("video_123", "openai", Some("cinema"));
+    format!(r#"{{"prompt":"new","video":{{"id":"{id}"}}}}"#)
+}
+
+fn scan_trace(body: &str) -> Uuid {
+    let scan: JsonValue = serde_json::from_str(body).unwrap();
+    let trace = Uuid::parse_str(scan["litellm_trace_id"].as_str().unwrap()).unwrap();
+    assert_eq!(trace.get_version_num(), 4_usize);
+    assert_eq!(scan["litellm_call_id"], "video-call");
+    trace
+}
 
 // The pre-call step routes every call to the cinema deployment at the mock provider.
 const DEFAULTS: &str = "  completion_model: cinema\n";
@@ -73,11 +296,12 @@ fn recording_app(recorder: &Arc<Recorder>) -> Router {
         ready: OnceCell::new(),
         build: Box::new(move |state| {
             let calls = Arc::clone(&direct);
+            let server_state = Arc::clone(state);
             Routes {
                 server: Arc::clone(state),
                 step: pre_call_step(state),
                 resolve: Arc::clone(&resolve),
-                bind: Arc::new(move |output, _| {
+                bind: Arc::new(move |output, key| {
                     Ok(VideoContentRequest {
                         fields: output.data,
                         uploads: Vec::new(),
@@ -85,6 +309,7 @@ fn recording_app(recorder: &Arc<Recorder>) -> Router {
                         user_model: Some("user".to_owned()),
                         direct: Arc::<Recorder>::clone(&calls),
                         router: None,
+                        users: video_ports(&server_state, key),
                         team_id: None,
                         admin_without_team: false,
                     })
@@ -107,6 +332,13 @@ async fn recorded(input: Request<Body>) -> (Job, VideoOptions) {
     let (job, args) = recorded_call(input).await;
     assert!(args.uploads.is_empty());
     (job, args.fields)
+}
+
+#[tokio::test]
+async fn list_omits_video_scan_trace() {
+    let (job, fields) = recorded(request(Method::GET, "/v1/videos", "")).await;
+    assert_eq!(job, Job::List);
+    assert!(!fields.contains_key("litellm_trace_id"));
 }
 
 fn hinted(method: Method, path: &str, header: Option<&str>, body: &str) -> Request<Body> {

@@ -1,0 +1,13 @@
+id: B10670
+milestone: R2 bug fixes
+title: "Chat dispatch uses the row the router selected even when deployments share model_info.id"
+status: done
+depends_on: [B9946]
+file: tasks/B10670-chat-dispatch-selected-row.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4876

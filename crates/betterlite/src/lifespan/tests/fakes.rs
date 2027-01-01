@@ -1,3 +1,5 @@
+use betterlite_server::app::callbacks::telemetry::fixtures::CountingReceiver;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
@@ -13,8 +15,10 @@ use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
@@ -27,10 +31,12 @@ use betterlite_server_management::proxy_request_contracts::coordination_redis::B
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use rust_decimal::Decimal;
+use std::sync::RwLock;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
@@ -49,9 +55,9 @@ use super::super::error::StepError;
 use super::super::ports::shutdown_step::ShutdownStep;
 use super::super::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ShutdownSteps, StartupSteps,
-    StepFuture, StepUnit, TracingSession, UsageRedisInputs,
+    StepFuture, StepUnit, TraceStart, TraceStep, TracingSession, UsageRedisInputs,
 };
-use super::handoff_support::{address, address_of};
+use super::handoff_support::{address, address_of, registered_jobs};
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
 
@@ -123,7 +129,7 @@ struct FakeTracing {
 }
 
 impl TracingSession for FakeTracing {
-    fn close(&self) -> BoxFuture<'_, Result<(), StepError>> {
+    fn close(self: Box<Self>) -> StepUnit<'static> {
         self.log.push("tracing_close");
         Box::pin(async move { self.closes.require("tracing close", "client stopped") })
     }
@@ -136,6 +142,7 @@ pub(super) struct RecordingStartup {
     pub(super) model_info: Answer,
     pub(super) usage_redis: Answer,
     pub(super) buffer_redis: Answer,
+    pub(super) receiver: Arc<dyn TraceRuntime>,
     pub(super) tracing: Answer,
     pub(super) tracing_close: Answer,
     pub(super) budget: Decimal,
@@ -146,8 +153,7 @@ pub(super) struct RecordingStartup {
     pub(super) track_worker_task: bool,
     pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
     pub(super) audit_token: Mutex<Option<CancellationToken>>,
-    // what register_jobs hands back, taken once; None answers as a proxy without background jobs
-    pub(super) jobs: Mutex<Option<RegisteredJobs>>,
+    pub(super) job_inputs: Mutex<Option<BackgroundJobInputs>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -160,6 +166,7 @@ impl RecordingStartup {
             model_info: Answer::No,
             usage_redis: Answer::No,
             buffer_redis: Answer::No,
+            receiver: Arc::new(CountingReceiver::default()),
             tracing: Answer::No,
             tracing_close: Answer::Yes,
             budget: Decimal::ZERO,
@@ -170,7 +177,7 @@ impl RecordingStartup {
             track_worker_task: false,
             opened_store: Mutex::new(None),
             audit_token: Mutex::new(None),
-            jobs: Mutex::new(None),
+            job_inputs: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -390,7 +397,7 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
+        _secrets: &'run LiveSecrets,
         factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.point("build_buffer_redis factory", address(factory));
@@ -455,28 +462,12 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::WarmSpend)
     }
 
-    fn register_jobs(
-        &self,
-        _inputs: BackgroundJobInputs,
-    ) -> BoxFuture<'_, Result<RegisteredJobs, StepError>> {
-        Box::pin(async {
-            Err(StepError::new(
-                "register_jobs",
-                io::Error::other("background job inputs are not built yet"),
-            ))
-        })
-    }
-
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         let logged = self.log_step(StartupStep::BackgroundJobs);
         Box::pin(async move {
             logged.await?;
-            let registered = self
-                .jobs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            Ok(registered)
+            *self.job_inputs.lock().unwrap() = Some(inputs);
+            Ok(registered_jobs())
         })
     }
 
@@ -530,14 +521,19 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::RoiScheduledSync)
     }
 
-    fn start_tracing(&self) -> BoxFuture<'_, Result<Option<Box<dyn TracingSession>>, StepError>> {
+    fn start_tracing<'run>(
+        &'run self,
+        _config: &'run Config,
+        _callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> TraceStep<'run> {
         self.log.push("start_tracing");
         if self.tracing.is_yes() {
             let session: Box<dyn TracingSession> = Box::new(FakeTracing {
                 log: self.log.clone(),
                 closes: self.tracing_close,
             });
-            return Box::pin(async move { Ok(Some(session)) });
+            let receiver = Arc::clone(&self.receiver);
+            return Box::pin(async move { Ok(Some(TraceStart { receiver, session })) });
         }
         Box::pin(async { Ok(None) })
     }
@@ -685,8 +681,11 @@ impl ShutdownSteps for RecordingShutdown {
         })
     }
 
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        self.trace_step(ShutdownStep::DeregisterHeartbeat, running.stop_heartbeat())
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepUnit<'run> {
+        self.trace_step(ShutdownStep::DeregisterHeartbeat, heartbeat.deregister())
     }
 
     fn flush_gateway_requests<'run>(

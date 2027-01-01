@@ -6,17 +6,23 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use betterlite_config::credentials::CredentialValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::resolver::LoggerResolver;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::error::RegistryError;
+use betterlite_logging::registry::startup::set_resolver;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
 use betterlite_server_management::model_team_assignment::types::ModelEviction as _;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::deployment_sync::callback_lists::RegistryCallbackLists;
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackList, CallbackLists, CallbackState,
 };
@@ -440,6 +446,79 @@ fn callbacks_restore_displaced_strings() {
             .entries_of(CallbackList::AsyncSuccessCallback)
             .is_empty()
     );
+}
+
+struct Built(String);
+
+impl CallbackLogger for Built {
+    fn callback_name(&self) -> &str {
+        &self.0
+    }
+}
+
+struct BuildAll;
+
+impl LoggerResolver for BuildAll {
+    fn resolve(
+        &self,
+        name: &str,
+        _params: &BTreeMap<String, String>,
+    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
+        Ok(Some(Arc::new(Built(name.to_owned()))))
+    }
+}
+
+#[test]
+fn pointfive_requires_configured_key_without_environment() {
+    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(BuildAll));
+    let lists: Arc<dyn CallbackLists> =
+        Arc::new(RegistryCallbackLists::new(Arc::new(RwLock::new(registry))));
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let missing = json_value(r#"{"failure_callback":["pointfive"]}"#);
+    state.sync(Some(&missing)).unwrap();
+    assert!(lists.entries().is_empty());
+    let configured = json_value(
+        r#"{"failure_callback":["pointfive"],"pointfive_params":{"api_key":"fixture"}}"#,
+    );
+    state.sync(Some(&configured)).unwrap();
+    let logger = logger_entry("pointfive");
+    assert_eq!(
+        lists.entries(),
+        [
+            (CallbackList::FailureCallback, logger.clone()),
+            (CallbackList::AsyncFailureCallback, logger),
+        ]
+    );
+}
+
+// proxy_server.py:7537-7543 keeps a name outside LiteLLM's compatible set as a string in its own list, even once the resolver could build it
+#[test]
+fn incompatible_name_stays_plain() {
+    let registry = Arc::new(RwLock::new(CallbackRegistry::new(100)));
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(Arc::clone(&registry)));
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let settings = json_value(r#"{"success_callback":["my_handler","athina","langfuse"]}"#);
+    state.sync(Some(&settings)).unwrap();
+    let handler = CallbackEntry::Name("my_handler".to_owned());
+    let plain = CallbackEntry::Name("athina".to_owned());
+    let expected = [
+        (CallbackList::SuccessCallback, handler),
+        (CallbackList::SuccessCallback, plain.clone()),
+    ];
+    assert_eq!(lists.entries(), expected);
+    set_resolver(&mut registry.write().unwrap(), Arc::new(BuildAll));
+    state.sync(Some(&settings)).unwrap();
+    let langfuse = (CallbackList::AsyncSuccessCallback, logger_entry("langfuse"));
+    let entries = lists.entries();
+    assert!(entries.contains(&langfuse));
+    assert!(entries.contains(&(CallbackList::SuccessCallback, plain.clone())));
+    let built = (CallbackList::AsyncSuccessCallback, logger_entry("athina"));
+    assert!(!entries.contains(&built));
+    let general = json_value(r#"{"callbacks":["athina"]}"#);
+    state.sync(Some(&general)).unwrap();
+    assert_eq!(lists.entries(), [(CallbackList::Callbacks, plain)]);
+    state.sync(None).unwrap();
+    assert!(lists.entries().is_empty());
 }
 
 // The row's other settings apply first, then routing_groups alone; its Target failure is logged and skipped

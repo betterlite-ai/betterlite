@@ -24,6 +24,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::send::{
 };
 
 use super::super::host::{GatewayHost, capabilities, resolution};
+use super::super::live_keys;
 use super::super::optional_params::drop_host_params;
 use super::{Call, PortError, host_failure, prompt_request};
 
@@ -45,7 +46,7 @@ pub(super) async fn request(
     let catalogs = CatalogSources {
         patterns: &provider.patterns,
         runtime: &provider.source,
-        packaged: &provider.source,
+        packaged: &provider.packaged,
     };
     let mut thinking = AnthropicCapabilities {
         environment: &mut environment,
@@ -117,6 +118,7 @@ async fn host_request<Capabilities>(
 where
     Capabilities: ThinkingCapabilities + Send,
 {
+    let sources = live_keys::sources(host, config, &input).await?;
     let host_call = MessagesHostCall {
         model: input.model,
         messages: input.messages,
@@ -125,26 +127,21 @@ where
         api_key: input.api_key,
         sources: MessagesHostSources {
             hosts: &host.hosts,
-            anthropic: &host.anthropic.settings,
-            eden: &host.eden,
-            lookup: &host.anthropic.environment,
+            host: &sources.host,
+            anthropic: &sources.anthropic,
+            eden: &sources.eden,
+            lookup: &sources.lookup,
         },
     };
-    let prepared = config
-        .validate_environment(&host_call, input.headers)
-        .map_err(|error| host_failure(&error))?;
-    let url = config
-        .complete_url(&host_call, prepared.api_base.as_deref())
-        .map_err(|error| host_failure(&error))?;
-    let body = config
-        .transform_request(thinking, &host_call)
+    let prepared = host_call
+        .prepare(config, input.headers, thinking)
         .await
         .map_err(|error| host_failure(&error))?;
     Ok((
         PreparedTarget {
-            url,
-            headers: prepared.headers,
+            url: prepared.url,
+            headers: prepared.environment.headers,
         },
-        body,
+        prepared.body,
     ))
 }

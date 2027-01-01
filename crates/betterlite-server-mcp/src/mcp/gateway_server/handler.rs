@@ -8,6 +8,8 @@ mod tests;
 use std::future::{Future, ready};
 
 use betterlite_logging::otel::plumbing::context::context_slots::RequestTraceContext;
+use betterlite_logging::otel::proxy_runtime::slot::enter_message_slot;
+use opentelemetry::{Context, context::FutureExt as _};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, DiscoverResult, ErrorCode, ErrorData,
     GetPromptRequestParams, GetPromptResponse, InitializeRequestParams, InitializeResult,
@@ -18,8 +20,7 @@ use rmcp::service::{MaybeSendFuture, RequestContext};
 use rmcp::{RoleServer, ServerHandler};
 
 use self::context::{operation_context, session_version};
-use self::dispatch::{Listing, Request, list_with, request_with};
-use self::progress::host_progress;
+use self::dispatch::{Listing, Request, execute, list_with, request_with};
 use self::results::{
     discover_result, gateway_error, get_prompt, list_prompts, list_resource_templates,
     list_resources, list_tools, read_resource, tool_call,
@@ -29,6 +30,24 @@ use super::{GatewayServer, OperationsPort, convert, invalid_request_params};
 use crate::mcp::message_tracing::{MessageTrace, MessageTraceScope, meta_carrier};
 use crate::mcp::ops_gateway::error::{GatewayError, http_detail_message};
 use crate::mcp::ops_gateway::operation::{CallToolParams, GatewayOperation};
+
+// Only tools/list and tools/call consume the message's trace.
+async fn traced<F>(context: &RequestContext<RoleServer>, operation: F) -> F::Output
+where
+    F: Future,
+{
+    let message = context.extensions.get::<MessageTrace>();
+    let carrier = meta_carrier(Some(&context.meta.0));
+    if message.is_none() && carrier.is_none() {
+        return operation.await;
+    }
+    let live = message
+        .and_then(|snapshot| snapshot.context.clone())
+        .unwrap_or_else(Context::current);
+    let mut trace = RequestTraceContext::default();
+    let scope = MessageTraceScope::enter(&mut trace, carrier, message);
+    enter_message_slot(scope.as_ref().clone(), live, operation).await
+}
 
 impl<Operations> ServerHandler for GatewayServer<Operations>
 where
@@ -65,6 +84,7 @@ where
         let result = self
             .operations
             .execute(GatewayOperation::Discover, &operation_context, None)
+            .with_context(Context::current_with_value(context))
             .await
             .map_err(|error| gateway_error(&error))?;
         discover_result(result)
@@ -76,20 +96,9 @@ where
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let version = session_version(&self.policy, &context)?;
-        // tools/list and tools/call are the only methods that read the envelope's trace
-        let mut trace = RequestTraceContext::default();
-        let _scope = MessageTraceScope::enter(
-            &mut trace,
-            meta_carrier(Some(&context.meta.0)),
-            context.extensions.get::<MessageTrace>(),
-        );
-        let operation_context = operation_context(&self.auth, &self.context, &version);
-        let progress = host_progress(&context);
-        match self
-            .operations
-            .execute(GatewayOperation::ListTools, &operation_context, progress)
-            .await
-        {
+        let input = operation_context(&self.auth, &self.context, &version);
+        let listing = execute(self, &context, GatewayOperation::ListTools, &input);
+        match traced(&context, listing).await {
             Ok(result) => list_tools(result),
             Err(error @ GatewayError::Mcp { .. }) => Err(gateway_error(&error)),
             Err(GatewayError::Http { detail, .. }) => Err(ErrorData::new(
@@ -98,7 +107,8 @@ where
                 None,
             )),
             Err(
-                error @ (GatewayError::UpstreamAuth { .. }
+                error @ (GatewayError::Execution(_)
+                | GatewayError::UpstreamAuth(_)
                 | GatewayError::Guardrail(_)
                 | GatewayError::Other { .. }),
             ) => {
@@ -114,21 +124,13 @@ where
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let version = session_version(&self.policy, &context)?;
-        let mut trace = RequestTraceContext::default();
-        let _scope = MessageTraceScope::enter(
-            &mut trace,
-            meta_carrier(Some(&context.meta.0)),
-            context.extensions.get::<MessageTrace>(),
-        );
         let operation_context = operation_context(&self.auth, &self.context, &version);
         let operation = GatewayOperation::CallTool(CallToolParams {
             name: request.name.to_string(),
             arguments: convert(&request.arguments).map_err(|_error| invalid_request_params())?,
         });
-        let progress = host_progress(&context);
-        let result = self
-            .operations
-            .execute(operation, &operation_context, progress)
+        let call = execute(self, &context, operation, &operation_context);
+        let result = traced(&context, call)
             .await
             .map_err(|error| gateway_error(&error))?;
         tool_call(result)

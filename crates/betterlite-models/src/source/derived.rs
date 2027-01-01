@@ -3,10 +3,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::source::CatalogSnapshot;
 
 // a value a reader builds from the cost map once per reload: kept while the snapshot stays, rebuilt after a swap
+#[derive(Debug)]
 pub struct CatalogDerived<T> {
     last: Mutex<Option<Derived<T>>>,
 }
 
+#[derive(Debug)]
 struct Derived<T> {
     snapshot: Arc<CatalogSnapshot>,
     value: Arc<T>,

@@ -57,6 +57,7 @@ pub struct GuardrailToolParam {
     pub extra: BTreeMap<String, GuardrailExtraValue>,
 }
 
+#[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct GenericGuardrailAPIMetadata {
     pub user_api_key_hash: Option<String>,

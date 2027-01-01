@@ -22,7 +22,6 @@ use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::ports::{CaptureRateJobs, SpendLockManager};
-use super::worker::{OffRuntimeError, merge_oidc_cache, run_off_runtime};
 use crate::db_config_overlay::environ::Workers;
 use crate::job_scheduler::Clock;
 
@@ -55,16 +54,11 @@ where
 
     async fn resolve_admin_key(&self) -> Result<Option<SecretString>, ResolveKeyError> {
         let environment = self.parts.environment.lock().await.clone();
-        let lookup = self.parts.secrets.clone();
-        let outcome = run_off_runtime(&self.parts.workers, move || {
-            let key = lookup.get_secret_str(&environment, OPENAI_ADMIN_KEY_ENV_VAR, None);
-            (key, lookup)
-        })
-        .await
-        .map_err(ResolveKeyError::Worker)?;
-        let (key, fetched) = outcome;
-        merge_oidc_cache(&self.parts.secrets, fetched);
-        key.map_err(ResolveKeyError::Lookup)
+        self.parts
+            .secrets
+            .get_secret_str(&environment, OPENAI_ADMIN_KEY_ENV_VAR, None)
+            .await
+            .map_err(ResolveKeyError::Lookup)
     }
 }
 
@@ -72,16 +66,15 @@ where
 enum ResolveKeyError {
     #[error("the billing admin credential could not be read")]
     Lookup(#[source] SecretLookupError),
-    #[error("the background worker for the billing credential failed: {0}")]
-    Worker(#[source] OffRuntimeError),
 }
 
 struct ResolvedBillingCredentials {
     key: Option<SecretString>,
 }
 
+#[async_trait]
 impl BillingCredentials for ResolvedBillingCredentials {
-    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
         Ok(self.key.clone())
     }
 }

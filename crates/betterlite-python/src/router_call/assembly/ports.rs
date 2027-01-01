@@ -7,7 +7,7 @@ use std::sync::Arc;
 use betterlite_config::sections::fallback_plans;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::retry_policy::policy::RetryPolicy;
@@ -27,7 +27,7 @@ use betterlite_router_ports::proxy_router::pre_call_inputs::{
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::reads::{CacheServices, CooldownReads};
-use betterlite_router_ports::router_source::RouterSource;
+use betterlite_router_ports::router_source::{CallSource, RouterSource};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -71,7 +71,7 @@ pub(super) struct RouterState {
 
 impl Wiring {
     #[cfg_attr(test, mutants::skip)]
-    pub(super) fn new(input: AssemblyInput) -> Result<Self, BuildError> {
+    pub(super) fn new(input: AssemblyInput, calls: CallSource) -> Result<Self, BuildError> {
         let AssemblyInput {
             config: parsed,
             client,
@@ -80,6 +80,7 @@ impl Wiring {
             scheduler,
             clock,
             runtime,
+            ..
         } = input;
         let RouterConfig {
             config,
@@ -94,7 +95,7 @@ impl Wiring {
         );
         let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
         let plans = plans_of(&config, &settings)?;
-        let backing = backing_of(&config, retry_policy, &caches, &source, &scheduler)?;
+        let backing = backing_of((&config, retry_policy), &caches, &source, &scheduler, calls)?;
         let state = router_state(&config, &client, &source, tool_calls)?;
         Ok(Self {
             router,
@@ -115,11 +116,11 @@ impl Wiring {
 
 #[cfg_attr(test, mutants::skip)]
 fn backing_of(
-    config: &Config,
-    retry_policy: Option<RetryPolicy>,
+    (config, retry_policy): (&Config, Option<RetryPolicy>),
     caches: &RouterCaches,
     source: &Arc<dyn RouterSource>,
     scheduler: &Arc<RequestScheduler>,
+    calls: CallSource,
 ) -> Result<Backing, BuildError> {
     let services: Arc<dyn RouteServices> = Arc::new(CacheServices {
         cooldowns: CooldownReads {
@@ -129,7 +130,13 @@ fn backing_of(
         scheduler: Arc::clone(scheduler),
     });
     let timeouts = resolve_timeouts(&config.sections.routing_timeouts)?;
-    let fallbacks = Arc::new(fallbacks_config(config, retry_policy, &services, timeouts));
+    let fallbacks = Arc::new(fallbacks_config(
+        config,
+        retry_policy,
+        &services,
+        timeouts,
+        calls,
+    ));
     let counters = Arc::clone(&caches.counters);
     let cooldown = Arc::clone(&caches.cooldowns);
     Ok(Backing {
@@ -155,9 +162,8 @@ fn router_state(
         source: Arc::clone(router),
     });
     let client_handle = Arc::new(client.clone());
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
-    let counted = runtime_counter(config, &client_handle, &catalog)
+    let model_cost = Arc::new(CatalogStore::bundled());
+    let counted = runtime_counter(config, &client_handle, &model_cost)
         .map_err(|source| BuildError::Counter(Box::new(source)))?;
     let tokens: Arc<dyn TokenCounter + Send + Sync> = Arc::new(RouterTokenCounter {
         counter: Arc::new(counted),

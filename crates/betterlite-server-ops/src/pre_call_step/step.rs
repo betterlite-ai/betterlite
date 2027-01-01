@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
@@ -9,12 +9,18 @@ use betterlite_core::api::request_destination::parameters::tags_from_request_bod
 use betterlite_core::api::request_metadata_safety::metadata;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_guardrails::guardrail_metadata::{SCAN_IDS_KEY, SCAN_METADATA_KEY};
 use betterlite_logging::datadog::apm::NullTracer;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use betterlite_server_guardrails::guardrails::hook_execution::bridge::merge_metadata;
+use betterlite_server_guardrails::guardrails::hook_execution::execute::HookExecution;
+use betterlite_server_guardrails::guardrails::pre_call_hook::EvaluationSink;
+use betterlite_server_guardrails::guardrails::pre_call_hook::metadata::process_guardrail_metadata;
 use chrono::{DateTime, Utc};
 use http::request::Parts;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use super::call_logging::{build_logging, identify, stream_usage};
 use super::guardrail_phase::{attach, check_added_tags, finish, hook, merge_guardrails, prefetch};
@@ -31,6 +37,21 @@ use betterlite_server_management::pre_call::failure::PreCallFailure;
 use betterlite_server_management::pre_call::key::PreCallKey;
 use betterlite_server_management::pre_call::ports::PreCallPorts;
 use betterlite_server_management::pre_call::rewrites::write_queue_time;
+use betterlite_server_management::pre_call::route_type::RouteType;
+
+// Routes that log rejected requests keep the initialized state while callbacks run.
+#[derive(Clone, Default)]
+pub struct HookLog(pub Arc<Mutex<Option<LoggingState>>>);
+
+struct VideoGuardrails(Arc<Mutex<JsonMap>>);
+
+// The hook discards its request on error, so apply the same finalizer to the last evaluation.
+pub fn finish_video_guardrails(execution: &HookExecution) {
+    if let Some(snapshot) = Context::current().get::<VideoGuardrails>() {
+        let mut data = snapshot.0.lock().unwrap_or_else(PoisonError::into_inner);
+        process_guardrail_metadata(execution, &mut data);
+    }
+}
 
 impl<K: PreCallKey> PreCallStep<K> {
     // the stand-in every B1100 route module builds until B8804 hands it the production ports
@@ -77,18 +98,32 @@ impl<K: PreCallKey> PreCallStep<K> {
         tags_before: &mut Option<BTreeSet<String>>,
     ) -> Result<PreCallOutput, PreCallError> {
         let started = SystemTime::now();
-        let (mut final_data, mut logging) = self.front_half(data, input, started).await?;
+        let (mut final_data, logging) = self.front_half(data, input, started).await?;
         final_data = merge_guardrails(self, final_data, rate_limited_model).await;
         self.ports.compression.arm(&mut final_data).await;
         record_tags(&final_data, tags_before);
         prefetch(self, &final_data);
-        final_data = hook(self, final_data, input).await?;
+        let mut local = Some(logging);
+        let slot = input.request.extensions.get::<HookLog>();
+        if let Some(log) = slot {
+            *log.0.lock().unwrap_or_else(PoisonError::into_inner) = local.take();
+        }
+        final_data = self.run_hook(final_data, input).await?;
         check_added_tags(self, &final_data, input, tags_before).await?;
         attach(self, &mut final_data, input).await;
-        finish(self, &mut final_data, &mut logging)?;
+        let mut guard = slot.map(|log| log.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let pending = guard.as_deref_mut().unwrap_or(&mut local);
+        let mut state = pending.take().ok_or_else(|| PreCallError {
+            failure: internal(String::from("Missing pre-call logging state")),
+            data: final_data.clone(),
+        })?;
+        if let Err(error) = finish(self, &mut final_data, &mut state) {
+            *pending = Some(state);
+            return Err(error);
+        }
         Ok(PreCallOutput {
             data: final_data,
-            logging,
+            logging: state,
         })
     }
 
@@ -115,8 +150,76 @@ impl<K: PreCallKey> PreCallStep<K> {
         stream_usage(self, &mut data, input.route_type, input.key.team_id());
         let wall_clock = DateTime::<Utc>::from(started).fixed_offset();
         let logging = build_logging(self, &mut data, input, &call_id, wall_clock)?;
+        if is_video_prompt_route(input.route_type) {
+            // Video translations read correlation IDs from the request when the hook has no logging object.
+            data.insert(
+                String::from("litellm_trace_id"),
+                JsonValue::String(logging.litellm_trace_id.clone()),
+            );
+        }
         Ok((data, logging))
     }
+
+    async fn run_hook(
+        &self,
+        data: JsonMap,
+        input: &PreCallInput<'_, K>,
+    ) -> Result<JsonMap, PreCallError> {
+        let pending = hook(self, data, input);
+        if !is_video_prompt_route(input.route_type) {
+            return pending.await;
+        }
+        let snapshot = Arc::new(Mutex::new(JsonMap::new()));
+        let recorded = Arc::clone(&snapshot);
+        let sink = EvaluationSink(Arc::new(move |request| {
+            *recorded.lock().unwrap_or_else(PoisonError::into_inner) = video_guardrails(request);
+        }));
+        let context = Context::current_with_value(VideoGuardrails(Arc::clone(&snapshot)));
+        pending
+            .with_context(context.with_value(sink))
+            .await
+            .map_err(|mut error| {
+                let mut latest = snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+                // Keep the original request's selection once the finalizer has used it.
+                for bucket in latest.values_mut().filter_map(JsonValue::as_object_mut) {
+                    bucket.remove("guardrails");
+                }
+                merge_metadata(&mut error.data, &JsonMap::new(), &latest);
+                error
+            })
+    }
+}
+
+fn video_guardrails(request: &JsonMap) -> JsonMap {
+    let keys = [
+        "guardrails",
+        "applied_guardrails",
+        SCAN_IDS_KEY,
+        SCAN_METADATA_KEY,
+    ];
+    ["metadata", "litellm_metadata"]
+        .into_iter()
+        .filter_map(|bucket| {
+            let fields = request.get(bucket)?.as_object()?;
+            let entries = keys
+                .into_iter()
+                .filter_map(|name| fields.get_key_value(name))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            Some((bucket.to_owned(), JsonValue::Object(entries)))
+        })
+        .collect()
+}
+
+#[must_use]
+pub const fn is_video_prompt_route(route: RouteType) -> bool {
+    matches!(
+        route,
+        RouteType::VideoGeneration
+            | RouteType::VideoRemix
+            | RouteType::VideoEdit
+            | RouteType::VideoExtension
+    )
 }
 
 fn reject_model(data: &JsonMap) -> Option<PreCallFailure> {

@@ -1,7 +1,11 @@
 #![cfg(test)]
 
 mod live_reads;
+mod minimax;
+mod providers;
+mod runway;
 
+use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +28,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use serde_json::Number;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::config_source::SpeechProviderConfigs;
 use super::elevenlabs::ElevenLabsSpeechConfig;
@@ -168,6 +173,73 @@ fn assert_eleven_request(request: OutboundRequest) {
     assert!(!payload.contains_key("__elevenlabs_query_params__"));
 }
 
+#[tokio::test]
+async fn eden_speech_uses_configured_wire_plan() {
+    let transport = SpeechRequestCapture {
+        request: Mutex::new(None),
+    };
+    let settings = Settings::default();
+    let configs = SpeechProviderConfigs::default();
+    let tag = TextToSpeechConfigTag::EdenAI;
+    let config = configs.config(tag).unwrap();
+    let operation = SpeechOperation {
+        kind: SpeechOperationKind::Generic,
+        provider: "edenai".to_owned(),
+        config: Some(config),
+        config_tag: Some(tag),
+        model: "openai/tts-1".to_owned(),
+        voice: Some(SpeechVoice::Name("alloy".to_owned())),
+        optional_params: object(r#"{"response_format":"mp3","speed":0,"unused":null}"#),
+        litellm_params: Object::new(),
+        extra_headers: Some(object(
+            r#"{"authorization":"Bearer caller-speech-test","content-type":"application/vnd.eden+json","x-request-id":"speech-test"}"#,
+        )),
+        ..eleven_operation(config)
+    };
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &settings,
+        secrets: &LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::from([
+                (
+                    "EDENAI_API_BASE".to_owned(),
+                    "https://eden.test/test/v3".to_owned(),
+                ),
+                ("EDENAI_API_KEY".to_owned(), "test-eden-key".to_owned()),
+            ]))),
+        },
+        credentials: None,
+    };
+    operations.execute(operation).await.unwrap();
+    let request = transport.request.lock().unwrap().take().unwrap();
+    assert_eden_request(request);
+}
+
+fn assert_eden_request(request: OutboundRequest) {
+    assert_eq!(
+        request.url.as_str(),
+        "https://eden.test/test/v3/audio/speech"
+    );
+    assert_eq!(
+        request.headers["authorization"],
+        "Bearer caller-speech-test"
+    );
+    assert!(request.headers["authorization"].is_sensitive());
+    assert!(!format!("{request:?}").contains("caller-speech-test"));
+    assert_eq!(request.headers["x-request-id"], "speech-test");
+    assert_eq!(request.headers["content-type"], "application/vnd.eden+json");
+    let RequestBody::Json(body) = request.body else {
+        panic!("the Eden speech request body is JSON");
+    };
+    assert_eq!(
+        serde_json::from_slice::<Object>(&body).unwrap(),
+        object(
+            r#"{"model":"openai/tts-1","input":"hello","voice":"alloy","response_format":"mp3","speed":0}"#
+        )
+    );
+}
+
 #[test]
 fn soniox_sync_client() {
     let none = Json::Bool(false);
@@ -276,17 +348,23 @@ fn soniox_headers_and_config() {
 }
 
 #[test]
-fn speech_config_source_tags() {
+fn eden_speech_config_source_tags() {
     let configs = SpeechProviderConfigs::default();
     assert!(!configs.is_lyria_model("lyria-002"));
     assert!(configs.config(TextToSpeechConfigTag::ElevenLabs).is_some());
     assert!(configs.config(TextToSpeechConfigTag::AWSPolly).is_some());
     assert!(configs.config(TextToSpeechConfigTag::VertexAI).is_none());
     assert!(configs.config(TextToSpeechConfigTag::AzureAVA).is_none());
-    assert!(configs.config(TextToSpeechConfigTag::RunwayML).is_none());
-    assert!(configs.config(TextToSpeechConfigTag::Minimax).is_none());
+    assert!(configs.config(TextToSpeechConfigTag::RunwayML).is_some());
+    assert!(configs.config(TextToSpeechConfigTag::Minimax).is_some());
     assert!(configs.config(TextToSpeechConfigTag::Mistral).is_none());
-    assert!(configs.config(TextToSpeechConfigTag::EdenAI).is_none());
+    let eden = configs.config(TextToSpeechConfigTag::EdenAI).unwrap();
+    let params = object(r#"{"speed":2,"extension":"kept"}"#);
+    let voice = Some(SpeechVoice::Options(object(r#"{"id":"other"}"#)));
+    assert_eq!(
+        eden.map_openai_params("openai/tts-1", params.clone(), &options(voice, "{}")),
+        (None, params),
+    );
     assert!(
         configs
             .config(TextToSpeechConfigTag::VertexAILyria)

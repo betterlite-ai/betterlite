@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod a2a_agents;
+mod acompletion_calls;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -31,7 +34,8 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{routed, router_routing, stream_items, take_hidden_params};
+use super::{calls_routing, routed, router_routing, stream_items, take_hidden_params};
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -121,6 +125,11 @@ fn generic(state: &Arc<ServerState>) -> Arc<RouterGeneric> {
 
 fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
     router_routing(route_type, Arc::clone(&state.shared.router), generic(state))
+}
+
+fn table_routing(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
+    let calls = router_calls(state).unwrap();
+    calls_routing(route_type, Arc::clone(&state.shared.router), &calls)
 }
 
 fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {
@@ -650,4 +659,88 @@ fn take_hidden_params_takes_only_an_object(#[case] text: &str, #[case] model_id:
     assert_eq!(hidden.is_empty(), model_id.is_none());
     assert!(!fields.contains_key("_hidden_params"));
     assert!(fields.contains_key("id"));
+}
+
+#[rstest]
+#[case::create("avector_store_file_create", "POST /vector_stores/vs_a/files")]
+#[case::list("avector_store_file_list", "GET /vector_stores/vs_a/files")]
+#[case::retrieve("avector_store_file_retrieve", "GET /vector_stores/vs_a/files/f")]
+#[case::content(
+    "avector_store_file_content",
+    "GET /vector_stores/vs_a/files/f/content"
+)]
+#[case::update("avector_store_file_update", "POST /vector_stores/vs_a/files/f")]
+#[case::delete("avector_store_file_delete", "DELETE /vector_stores/vs_a/files/f")]
+#[tokio::test]
+async fn vector_file_route_uses_its_call_type(#[case] route: &'static str, #[case] target: &str) {
+    let mock = upstream("200 OK", &JSON_HEADERS, r#"{"id":"f"}"#);
+    let source = format!(
+        "{FACTS}\nlitellm_settings:\n  api_base: http://{}\n  api_key: sk-global\n",
+        mock.address
+    );
+    let state = installed(&source);
+    let routing = table_routing(route, &state);
+    let data = serde_json::from_str(
+        r#"{"model":null,"vector_store_id":"vs_a","file_id":"f","attributes":{}}"#,
+    )
+    .unwrap();
+    let handle = logging(3.0_f64);
+    let outcome = routing
+        .route_call(data, false, Some(Arc::clone(&handle.state)))
+        .await
+        .unwrap();
+    let MessagesOutcome::Message { body, hidden } = outcome else {
+        panic!("file calls do not stream");
+    };
+    assert_eq!(body.get("id").and_then(JsonValue::as_str), Some("f"));
+    assert!(!body.contains_key("_hidden_params"));
+    assert_eq!(
+        hidden.get("litellm_call_id").and_then(JsonValue::as_str),
+        Some("state-call")
+    );
+    assert!(
+        handle
+            .state
+            .lock()
+            .unwrap()
+            .optional_params
+            .contains_key("vector_store_id")
+    );
+    assert_eq!(mock.finish().unwrap().line, format!("{target} HTTP/1.1"));
+}
+
+#[tokio::test]
+async fn vector_file_fallback_keeps_the_request_log() {
+    let primary = upstream(
+        "500 Internal Server Error",
+        &JSON_HEADERS,
+        "try another deployment",
+    );
+    let backup = upstream("200 OK", &JSON_HEADERS, r#"{"id":"f"}"#);
+    let source = FALLBACK
+        .replace("PRIMARY_HOST", &primary.address.to_string())
+        .replace("BACKUP_HOST", &backup.address.to_string())
+        .replace("gemini/gemini-2.0-flash", "openai/text-embedding-3-small")
+        .replace("gemini/gemini-1.5-flash", "openai/text-embedding-3-large");
+    let state = installed(&source);
+    let routing = table_routing("avector_store_file_create", &state);
+    let data =
+        serde_json::from_str(r#"{"model":"primary","vector_store_id":"vs_a","file_id":"f"}"#)
+            .unwrap();
+    let handle = logging(0.0_f64);
+    let outcome = routing
+        .route_call(data, false, Some(handle.state))
+        .await
+        .unwrap();
+    let MessagesOutcome::Message { body, hidden } = outcome else {
+        panic!("file calls do not stream");
+    };
+    assert_eq!(body.get("id").and_then(JsonValue::as_str), Some("f"));
+    assert_eq!(
+        hidden.get("litellm_call_id").and_then(JsonValue::as_str),
+        Some("state-call")
+    );
+    let target = "POST /vector_stores/vs_a/files HTTP/1.1";
+    assert_eq!(primary.finish().unwrap().line, target);
+    assert_eq!(backup.finish().unwrap().line, target);
 }

@@ -3,19 +3,26 @@ use std::fs;
 use std::ptr;
 use std::sync::Arc;
 
+use super::TRACING_CONFIG;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_server::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
+use betterlite_server::routing::strategy_registration;
+use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::shared_state::shared_from_startup;
+use betterlite_server::state::ServerState;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use tempfile::TempDir;
 
 use super::fakes::StartupStep;
 use super::{Answer, BASE_CONFIG, Harness, Prepared, finish_run};
-use crate::background_jobs::RegisteredJobs;
 use crate::background_jobs::ports::WorkerHeartbeat;
+use crate::background_jobs::{BackgroundJobInputs, RegisteredJobs};
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::cleanup_schedule::schedule::CleanupSchedule;
 use crate::job_scheduler::env::JobDefaults;
@@ -90,7 +97,7 @@ pub(crate) enum Extra {
     Tracked,
     LegacyLimiter,
     LateFailure,
-    Jobs,
+    Tracing,
 }
 
 pub(crate) struct HandoffSetup<'setup> {
@@ -98,6 +105,12 @@ pub(crate) struct HandoffSetup<'setup> {
     pub(crate) environment: &'setup [(&'setup str, &'setup str)],
     pub(crate) extras: &'setup [Extra],
 }
+
+pub(crate) const WITH_TRACING: HandoffSetup<'static> = HandoffSetup {
+    config: TRACING_CONFIG,
+    extras: &[Extra::Tracing],
+    ..PLAIN
+};
 
 pub(crate) const PLAIN: HandoffSetup<'static> = HandoffSetup {
     config: BASE_CONFIG,
@@ -143,6 +156,9 @@ fn stage_extras(harness: &mut Harness, extras: &[Extra]) {
         harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
         harness.startup.buffer_redis = Answer::Yes;
     }
+    if extras.contains(&Extra::Tracing) {
+        harness.startup.tracing = Answer::Yes;
+    }
     if extras.contains(&Extra::Usage) {
         harness.startup.usage_redis = Answer::Yes;
     }
@@ -157,9 +173,6 @@ fn stage_extras(harness: &mut Harness, extras: &[Extra]) {
         failing.push(StartupStep::PromptInjection);
     }
     harness.startup.track_worker_task = extras.contains(&Extra::Tracked);
-    if extras.contains(&Extra::Jobs) {
-        *harness.startup.jobs.lock().unwrap() = Some(registered_jobs());
-    }
     if extras.contains(&Extra::LegacyLimiter) {
         harness
             .environment
@@ -186,8 +199,23 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
 }
 
 impl Handoff {
+    pub(crate) fn take_job_inputs(&self) -> Option<BackgroundJobInputs> {
+        self.prepared.recording.job_inputs.lock().unwrap().take()
+    }
+
     pub(crate) fn started(&self) -> &Started {
         &self.startup.as_ref().unwrap().started
+    }
+
+    pub(crate) fn assert_trace_handoff(&self) {
+        let started = self.started();
+        let receiver = started.trace_receiver.as_ref().unwrap();
+        assert!(Arc::ptr_eq(
+            receiver,
+            started.outputs().trace_receiver.as_ref().unwrap()
+        ));
+        let recorded = &self.prepared.recording.receiver;
+        assert!(Arc::ptr_eq(recorded, receiver));
     }
 
     pub(crate) fn entries(&self) -> Vec<String> {
@@ -236,4 +264,41 @@ impl Handoff {
     pub(crate) async fn close(&self) {
         finish_run(&self.prepared.recording, Ok(())).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn handoff_shares_strategies() {
+    let run = start_handoff(PLAIN).await;
+    let started = run.started();
+    let outputs = started.outputs();
+    assert!(Arc::ptr_eq(&started.strategies, &outputs.strategies));
+    assert!(outputs.strategies.get().is_none());
+    let config = &run.prepared.inputs.config;
+    let chat = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
+    let shared = shared_from_startup(config, &chat, outputs, &started.tasks, false)
+        .await
+        .unwrap();
+    let state = Arc::new(ServerState::new(config, Arc::new(chat), shared));
+    strategy_registration::start(&state).await.unwrap();
+    let row = serde_json::from_str(
+        r#"{"model_id":"db-router","model_name":"late","model_info":{},
+        "litellm_params":{"model":"auto_router/adaptive_router",
+        "adaptive_router_config":{"available_models":["small"]}}}"#,
+    )
+    .unwrap();
+    started
+        .model_sync
+        .deployment_sync
+        .add_rows(vec![row])
+        .await
+        .unwrap();
+    assert!(
+        strategy_registration::strategy_snapshot(&state)
+            .unwrap()
+            .adaptive
+            .entries
+            .contains_key("late")
+    );
+    drop(state);
+    run.stop().await;
 }

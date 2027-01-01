@@ -3,7 +3,8 @@ import logging
 from collections.abc import Awaitable, Mapping
 from typing import Final
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, SkipValidation, TypeAdapter
+from typing_extensions import TypedDict
 
 from betterlite._completion.arguments import (
     JSON,
@@ -18,7 +19,10 @@ from betterlite._completion.arguments import (
 )
 from betterlite._completion.errors import UnsupportedCallArgument, raise_native_error
 from betterlite._completion.mock import (
+    MAX_MOCK_BYTES,
+    MAX_MOCK_CHOICES,
     araise_mock_timeout,
+    charge_mock,
     mock_response_value,
     provider_name,
     raise_mock_timeout,
@@ -28,10 +32,11 @@ from betterlite._completion.stream import (
     CustomStreamWrapper,
     response_from_wire,
 )
-from betterlite._completion.wire import RESPONSE
-from betterlite._native import NativeChatStream, NativeError, NativeSession
+from betterlite._completion.wire import RESPONSE, WireResponse
+from betterlite._native import REGISTERED_PRICES, NativeChatStream, NativeError, NativeSession
+from betterlite.exceptions._openai_base import APIError as ProviderError
 from betterlite.llms.base_llm.base_utils import ResponseFormatModel
-from betterlite.types.utils import Message, ModelResponse
+from betterlite.types.utils import Message, ModelResponse, ModelResponseStream, StreamingChoices
 
 LOGGER: Final = logging.getLogger("LiteLLM")
 # LiteLLM's own bookkeeping, never a provider argument: the flag, the Python clients and the loggers
@@ -39,7 +44,73 @@ SKIPPED_KWARGS: Final[tuple[str, ...]] = (
     "acompletion", "client", "litellm_logging_obj", "logger_fn", "mock_response",
 )
 MODEL: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
+MAX_MOCK_TIERS: Final = 128
+MAX_TIER_BYTES: Final = 64 * 1024
 
+class MockTiers(TypedDict, total=False):
+    tiered_pricing: SkipValidation[JsonValue]
+    model_info: dict[str, SkipValidation[JsonValue]] | None
+
+MOCK_TIERS: Final[TypeAdapter[MockTiers]] = TypeAdapter(MockTiers)
+
+def tier_bytes(value: JsonValue, remaining: int) -> int:
+    match value:
+        case dict():
+            remaining -= 2 * len(value) + 1 if value else 2
+            for key, item in value.items():
+                remaining = tier_bytes(item, tier_bytes(key, remaining))
+        case list():
+            remaining -= len(value) + 1 if value else 2
+            for item in value:
+                remaining = tier_bytes(item, remaining)
+        case str() if len(value) > remaining:
+            remaining = -1
+        case str() | int() | float() | None:
+            remaining -= len(json.dumps(value, ensure_ascii=False).encode(errors="surrogatepass"))
+    if remaining < 0:
+        raise ValueError("mock_response exceeds byte limit")
+    return remaining
+
+def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
+    mocked = values.get("mock_response") is not None or values.get("mock_tool_calls") is not None
+    if values.get("stream") is not True or not (mocked or values.get("mock_timeout") is True):
+        return
+    tables = MOCK_TIERS.validate_python(values)
+    info = tables.get("model_info")
+    nested = None if info is None else info.get("tiered_pricing")
+    for tiers in (tables.get("tiered_pricing"), nested):
+        match tiers:
+            case list() if len(tiers) > MAX_MOCK_TIERS:
+                raise ValueError("too many pricing tiers")
+            case object():
+                tier_bytes(tiers, MAX_TIER_BYTES)
+
+def mock_errors(mock: CallValue) -> tuple[type[Exception], ...]:
+    match mock:
+        case Exception():
+            return ProviderError, type(mock)
+        case object():
+            return (ProviderError,)
+
+def mock_value(value: CallValue, model: str, provider: str, *, stream: bool) -> JsonValue:
+    match value:
+        case ModelResponse() if stream:
+            if len(value.choices) > MAX_MOCK_CHOICES:
+                raise ValueError("mock_response exceeds choice limit")
+            charge_mock(value, MAX_MOCK_BYTES)
+            choices = [
+                StreamingChoices(
+                    index=choice.index, delta=choice.message, finish_reason=choice.finish_reason,
+                )
+                for choice in value.choices
+            ]
+            chunk = ModelResponseStream(
+                choices=choices, id=value.id, created=value.created, model=value.model,
+                usage=value.get("usage"),
+            )
+            return mock_response_value(chunk, model, provider)
+        case object():
+            return mock_response_value(value, model, provider)
 
 async def settle_outcome(
     outcome: CompletionOutcome | Awaitable[CompletionOutcome],
@@ -51,31 +122,31 @@ async def settle_outcome(
         case Awaitable():
             return await outcome
 
+def mock_reply(reply: WireResponse, mock: CallValue) -> ModelResponse:
+    match mock:
+        case dict() | ModelResponse():
+            return ModelResponse.model_validate(reply)
+        case object():
+            return response_from_wire(reply)
 
-def outcome_from_native(answer: str | NativeChatStream) -> CompletionOutcome:
+def outcome_from_native(answer: str | NativeChatStream, mock: CallValue) -> CompletionOutcome:
     match answer:
         case str():
-            return response_from_wire(RESPONSE.validate_json(answer))
+            return mock_reply(RESPONSE.validate_json(answer), mock)
         case NativeChatStream():
             return CustomStreamWrapper(answer)
 
-
-def call_sync(text: str) -> CompletionOutcome:
+async def call_async(text: str, mock: CallValue, failure: Exception | None) -> CompletionOutcome:
     answer: str | NativeChatStream
     try:
-        answer = NativeSession("{}").completion(text)
+        session = NativeSession.priced("{}", REGISTERED_PRICES)
+        if failure is not None:
+            await session.aregister_prices(text)
+            raise failure
+        answer = await session.acompletion(text)
     except NativeError as error:
         raise_native_error(error)
-    return outcome_from_native(answer)
-
-
-async def call_async(text: str) -> CompletionOutcome:
-    answer: str | NativeChatStream
-    try:
-        answer = await NativeSession("{}").acompletion(text)
-    except NativeError as error:
-        raise_native_error(error)
-    return outcome_from_native(answer)
+    return outcome_from_native(answer, mock)
 
 
 def call_arguments_from(
@@ -85,13 +156,39 @@ def call_arguments_from(
     positional = dict(zip(("model", "messages", "timeout"), args, strict=False))
     return {**kwargs, **positional}
 
-
 def reject_unsupported_arguments(values: dict[str, CallValue]) -> None:
     # the completion runs in Rust, so LiteLLM's Python client and session cannot be passed on
     for name in ("shared_session", "client"):
         if values.pop(name, None) is not None:
             raise UnsupportedCallArgument(name)
 
+def dispatch_completion(
+    model: str, fields: dict[str, JsonValue], mock: CallValue,
+    delay: JsonValue, *, asynchronous: bool,
+) -> CompletionOutcome | Awaitable[CompletionOutcome]:
+    failure: Exception | None = None
+    try:
+        if delay is None and mock is not None:
+            provider = provider_name(fields.get("custom_llm_provider"))
+            stream = fields.get("stream") is True
+            fields["mock_response"] = mock_value(mock, model, provider, stream=stream)
+    except mock_errors(mock) as error:
+        failure, fields["mock_response"] = error, "registered"
+    payload: dict[str, JsonValue] = {"arguments": fields, "settings": settings_snapshot()}
+    text = json.dumps(payload)
+    if asynchronous:
+        return call_async(text, mock, failure)
+    try:
+        session = NativeSession.priced("{}", REGISTERED_PRICES)
+        if delay is not None or failure is not None:
+            session.register_prices(text)
+        if delay is not None:
+            raise_mock_timeout(delay, model)
+        if failure is not None:
+            raise failure
+        return outcome_from_native(session.completion(text), mock)
+    except NativeError as error:
+        raise_native_error(error)
 
 def completion_from_arguments(
     arguments: Mapping[str, CallValue],
@@ -101,17 +198,16 @@ def completion_from_arguments(
     if model is None:
         raise ValueError("model param not passed in.")
     reject_unsupported_arguments(values)
+    check_mock_tiers(values)
     logger_fn = values.pop("logger_fn", None)
     if logger_fn is not None:
         LOGGER.warning("logger_fn is not called: the completion runs in Rust")
-    provider = provider_name(values.get("custom_llm_provider"))
     timeout = values.pop("timeout", None)
     forwarded_timeout = None if timeout is None else timeout_value(timeout)
-    acompletion_flag = values.get("acompletion")
-    if values.get("mock_timeout") is True and forwarded_timeout is not None:
-        if acompletion_flag is True:
-            return araise_mock_timeout(forwarded_timeout, model)
-        raise_mock_timeout(forwarded_timeout, model)
+    asynchronous = values.get("acompletion") is True
+    delay = forwarded_timeout if values.get("mock_timeout") is True else None
+    if delay is not None and asynchronous:
+        return araise_mock_timeout(delay, model)
     forwarded: dict[str, JsonValue] = {
         "model": model,
         "messages": MESSAGES.validate_python(values.pop("messages", [])),
@@ -122,19 +218,12 @@ def completion_from_arguments(
     if forwarded_timeout is not None:
         forwarded["timeout"] = forwarded_timeout
     mock_response = values.pop("mock_response", None)
-    if mock_response is not None:
-        forwarded["mock_response"] = mock_response_value(mock_response, model, provider)
     forwarded |= {
         name: JSON.validate_python(value)
         for name, value in values.items()
         if value is not None and name not in SKIPPED_KWARGS
     }
-    payload: dict[str, JsonValue] = {"arguments": forwarded, "settings": settings_snapshot()}
-    text = json.dumps(payload)
-    if acompletion_flag is True:
-        return call_async(text)
-    return call_sync(text)
-
+    return dispatch_completion(model, forwarded, mock_response, delay, asynchronous=asynchronous)
 
 def completion(
     model: str | None,

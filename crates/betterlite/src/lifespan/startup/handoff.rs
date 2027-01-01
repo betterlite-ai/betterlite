@@ -18,11 +18,12 @@ use super::loading::Loaded;
 use super::redis::RedisSelection;
 use super::shared::Shared;
 use crate::background_jobs::ModelInfoRefresh;
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
-use crate::lifespan::ports::{Env, TracingSession};
+use crate::lifespan::ports::{Env, TraceStart};
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::lifespan::started::{Started, StopParts};
@@ -37,9 +38,10 @@ const SHUTDOWN_VARIABLES: [&str; 2] = [
 // what start hands to stop: the audit service and the steps after the database
 pub(super) struct Ending {
     pub(super) audit: Arc<AuditService>,
+    pub(super) heartbeat: Option<Arc<dyn WorkerHeartbeat>>,
     pub(super) model_info: Option<ModelInfoRefresh>,
     pub(super) scheduler: Option<Arc<AsyncMutex<ProxyScheduler>>>,
-    pub(super) tracing: Option<Box<dyn TracingSession>>,
+    pub(super) tracing: Option<TraceStart>,
     pub(super) jwt_handler: JwtHandler,
     pub(super) deployment_sync: Arc<DeploymentSync>,
     pub(super) config_workers: Arc<Workers>,
@@ -81,6 +83,7 @@ pub(super) fn stop_parts(
         running,
         lifecycle,
         scheduler: ending.scheduler,
+        heartbeat: ending.heartbeat,
         model_info: ending.model_info,
         tracing: ending.tracing,
         jwt_handler: ending.jwt_handler,
@@ -102,7 +105,9 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         buffer: booted.redis.buffer.clone(),
     });
     let proxy_state = Arc::clone(&first.proxy_state);
+    let tracing = booted.stop.tracing.as_ref();
     Started {
+        trace_receiver: tracing.map(|trace| Arc::clone(&trace.receiver)),
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
         reader_slot: Arc::clone(&first.reader_slot),
@@ -125,6 +130,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         secrets: shared.secrets,
         environment: shared.environment,
         router: shared.router,
+        strategies: booted.loaded.cache.strategies,
         callbacks: shared.callbacks,
         proxy_logging: shared.proxy_logging,
         guardrail_runtime: booted.loaded.guardrails.runtime,

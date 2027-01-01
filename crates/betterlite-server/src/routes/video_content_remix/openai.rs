@@ -1,4 +1,10 @@
+use betterlite_core::api::fal::{
+    video_prepare::error::FalVideoError, video_results::error::VideoResultsError,
+};
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::runway::{
+    video_create::error::RunwayVideoError, video_lifecycle::error::VideoLifecycleError,
+};
 use betterlite_core::api::video_content_call::providers::{Selection, VideoContentProviders};
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_remix_call::config::VideoConfigLookup;
@@ -12,6 +18,7 @@ use betterlite_core::api::video_router_calls::types::VideoUpload;
 use betterlite_core::api::video_selection::{
     VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
 };
+use betterlite_core::api::video_status_transport::error::{ProviderFailure, provider_failure};
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply,
     VideoRequestContext, request_file,
@@ -19,6 +26,7 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::edenai_videos::EdenAiVideoError;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::hosted_vllm_media::videos::HostedVllmVideoError;
 use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, MultipartPart};
@@ -30,6 +38,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
+use std::sync::Arc;
 use thiserror::Error;
 
 #[derive(Clone)]
@@ -40,14 +49,33 @@ pub(super) struct OpenAi {
     pub(super) upload: Option<VideoUpload>,
 }
 
+#[derive(Clone, Debug, Error)]
+pub(super) enum AuthorizationError {
+    #[error("{0}")]
+    Fal(#[source] Arc<FalVideoError>),
+    #[error("{0}")]
+    Runway(#[source] Arc<RunwayVideoError>),
+}
 #[derive(Debug, Error)]
 pub(super) enum Failure {
     #[error(transparent)]
     Video(#[from] VideoError),
     #[error(transparent)]
+    Eden(#[from] EdenAiVideoError),
+    #[error(transparent)]
     Shape(#[from] ResponseRewriteError),
     #[error("the route does not support this video operation")]
     Operation,
+    #[error(transparent)]
+    Queue(#[from] AuthorizationError),
+    #[error(transparent)]
+    Fal(#[from] FalVideoError),
+    #[error(transparent)]
+    Result(#[from] VideoResultsError),
+    #[error(transparent)]
+    Runway(#[from] RunwayVideoError),
+    #[error(transparent)]
+    Lifecycle(#[from] VideoLifecycleError),
     #[error("the video reference could not be read: {0}")]
     Io(#[from] IoError),
     #[error(transparent)]
@@ -247,5 +275,21 @@ impl VideoRemixListConfig for OpenAi {
         headers: ErrorHeaders,
     ) -> ProviderError {
         get_error_class(message, status_code, text_headers(headers))
+    }
+}
+
+pub(super) fn eden_error(error: EdenAiVideoError) -> ProviderFailure {
+    match error {
+        EdenAiVideoError::EdenAi(reply) => ProviderFailure {
+            message: reply.message,
+            status_code: Some(reply.status_code),
+            headers: Some(reply.headers.into_iter().collect()),
+        },
+        EdenAiVideoError::MissingKey(missing) => ProviderFailure {
+            message: missing.to_string(),
+            status_code: Some(missing.status_code),
+            headers: None,
+        },
+        EdenAiVideoError::Video(source) => provider_failure(source),
     }
 }

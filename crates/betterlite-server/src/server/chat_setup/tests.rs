@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod tls;
+mod url_policy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -24,6 +25,8 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
+use betterlite_router::deployment_identity::stable_id::generated_ids;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -37,13 +40,89 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::startup::tls_state;
+use crate::app::inference::router_completion::tests::{chat_request, state_from};
 use crate::server::application;
+use crate::server::chat_setup::entry::RowInputs;
 use crate::server::shared_state::shared_from_process;
 
 use self::tls::{serve_tls, server_identity};
 use super::{ChatSetupError, chat_executor, chat_executor_over};
 
 mod row_resolution;
+mod strategy_boot;
+
+#[test]
+fn row_live_and_startup_share_custom_provider_names() {
+    let yaml = "model_list:\n  - model_name: custom\n    litellm_params:\n      model: my-llm/my-model\nlitellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: handlers.instance}\n";
+    let state = state_from(yaml, &BTreeMap::new());
+    let chat = &state.executor;
+    let rows = RowInputs::new(
+        &state.config,
+        BTreeMap::new(),
+        Arc::clone(&chat.model_cost),
+        Arc::clone(&state.azure_runtime.composition),
+    );
+    let mut live = state.config.model_list[0].clone();
+    live.model_info.id = Some("new-id".to_owned());
+    let params = serde_json::from_str(r#"{"model":"my-llm/my-model","drop_params":true}"#).unwrap();
+    let resolved = rows.resolve(&live, &params).unwrap();
+    assert_eq!(resolved.provider, chat.deployments[0].provider);
+    assert_eq!(resolved.model_id, "new-id");
+    assert_eq!(resolved.drop_policy.drop_params, Some(true));
+    assert_eq!(chat.deployments[0].drop_policy.drop_params, None);
+}
+
+#[test]
+fn row_bedrock_keeps_the_declared_or_generated_router_id() {
+    let yaml = "model_list:
+  - {model_name: chat, litellm_params: {model: openai/gpt-4o}}
+  - {model_name: aws, litellm_params: {model: bedrock/m, aws_region_name: us-east-1}}
+  - {model_name: named, model_info: {id: fixed}, litellm_params: {model: bedrock/m, aws_region_name: us-west-2}}
+";
+    let state = state_from(yaml, &BTreeMap::new());
+    let [chat, aws, named] = state.executor.deployments.as_slice() else {
+        panic!("all three configured deployments must start");
+    };
+    let generated = generated_ids(&state.config);
+    let [Some(chat_id), Some(aws_id), None] = generated.as_ref() else {
+        panic!("only the first two deployments need generated IDs");
+    };
+    assert_eq!(&chat.model_id, chat_id);
+    assert_eq!(&aws.model_id, aws_id);
+    assert_eq!(named.model_id, "fixed");
+}
+
+fn tls_acceptor() -> TlsAcceptor {
+    let (certificate, private_key) = server_identity();
+    let origin = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], private_key)
+        .unwrap();
+    TlsAcceptor::from(Arc::new(origin))
+}
+
+#[tokio::test]
+async fn row_routed_tls_uses_the_generated_deployments_client() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (state, expected) = tls_state(listener.local_addr().unwrap());
+    let router = router_completion(&state).unwrap().completion;
+    let acceptor = tls_acceptor();
+    let handle = logging(0.0);
+    let call = router.acompletion(chat_request(), Some(&handle), None);
+    let (_served, answer) = tokio::join!(serve_tls(&listener, &acceptor), call);
+    answer.unwrap();
+    let logged = handle.state.lock().unwrap();
+    let id = model_info_id(&logged.litellm_params).unwrap();
+    assert_eq!(id, expected);
+    let startup = &state.executor.deployments[0].model_id;
+    assert_eq!(id, startup);
+    assert!(state.executor.client.deployments.contains_key(startup));
+}
 
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
 
@@ -63,14 +142,7 @@ async fn http_pool_tests_behavior(#[case] verify: &str, #[case] expected: &str) 
     .load(&yaml)
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let (certificate, private_key) = server_identity();
-    let origin = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate], private_key)
-        .unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(origin));
+    let acceptor = tls_acceptor();
     let request = ChatRequest::parse(br#"{"messages":[]}"#).unwrap();
     let deployment = chat.deployments.first().unwrap();
     let (_served, answered) = tokio::join!(
@@ -138,7 +210,7 @@ model_list:
 }
 
 #[test]
-fn a_deployments_reasoning_effort_stays_out_of_its_model_id() {
+fn row_request_parameters_distinguish_generated_ids() {
     let yaml = "\
 model_list:
   - model_name: effort
@@ -161,7 +233,7 @@ model_list:
         panic!("both deployments start");
     };
     // LiteLLM's generate_model_id hashes every litellm_params key and value, so its two ids differ
-    assert_eq!(plain.model_id, effort.model_id);
+    assert_ne!(plain.model_id, effort.model_id);
 }
 
 #[test]
@@ -572,8 +644,9 @@ fn a_text_completion_deployment_takes_the_text_endpoint_around_the_mock_timeout(
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let deployment = chat.deployments.first().unwrap();
     assert!(chat.mock.mock_timeouts.contains(&deployment.model_id));
+    let sets = chat.model_cost.model_sets(&chat.model_cost.load());
     assert_eq!(
-        chat_endpoint(deployment),
+        chat_endpoint(deployment, &sets.openai_text_completion),
         ChatEndpoint::Text { convert: true }
     );
 }

@@ -11,15 +11,17 @@ use betterlite_openai::files::stream::flatten_headers;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 
-use crate::api::llm_api_exception::convert::Raised;
+use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
 };
 use crate::app::inference::failure_logging::{FailureExit, call_exception};
+use crate::app::inference::router_calls::text_executors::EMBEDDING;
 use crate::failure_hook::ports::FailureLogging;
+use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::PreCallError;
-use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::call_hooks::failure::{exception, exception_response, failure_call_id};
+use crate::routes::chat::call_hooks::{Hooked, RouteCall};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::logging_start::SuccessInputsError;
 use crate::state::ServerState;
@@ -173,4 +175,35 @@ fn plain_failure(
     plain.param = route.failure.param;
     plain.headers = flatten_headers(&headers).into_iter().collect();
     plain
+}
+
+impl StepFailure {
+    pub(super) async fn routed(
+        &self,
+        error: MessagesCallError,
+        step: Hooked,
+        id: &str,
+        model_id: Option<&str>,
+    ) -> Response {
+        let server = &self.server;
+        let sections = &server.config.sections;
+        let call = FailureCall {
+            key: &step.hooks.key,
+            data: step.data,
+            call_id: Some(id),
+            model_id,
+            version: Some(env!("CARGO_PKG_VERSION")),
+            redactor: &server.executor.redactor,
+            notices: &server.proxy_diagnostics.notices,
+            timing: sections.detailed_timing,
+            logging: Some(self.exit.logging(&step.logging)),
+        };
+        let caught = LlmApiFailure::from(RouteCallError {
+            route_type: EMBEDDING,
+            error,
+        });
+        let handler = handle_llm_api_exception(caught, call, &self.exit.proxy_logging);
+        let reply = Box::pin(handler).await;
+        reply.response(sections.error_body_call_id.include_call_id_in_error_body)
+    }
 }

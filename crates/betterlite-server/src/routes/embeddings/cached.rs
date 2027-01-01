@@ -4,14 +4,16 @@ use std::time::Duration;
 use axum::http::HeaderMap;
 use betterlite_cache::embedding_merge::response::CachedEmbeddingResponse;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
+use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::operation::embedding::EmbeddingResult;
+use betterlite_core::operation::embedding::{EmbeddingResult, WireResponse};
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingResponse};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::provider::Provider;
 use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
@@ -24,6 +26,7 @@ use crate::app::inference::success_logging::FullReply;
 use crate::state::ServerState;
 
 use super::EmbeddingState;
+use super::provider::SelectedRoute;
 
 // a complete hit answers without the provider; anything else calls it and keeps what the store and the merge need
 pub(super) enum Lookup {
@@ -56,8 +59,8 @@ impl Logged {
         let (logged, answered) = match self {
             Self::Answer => (serde_json::from_value::<Json>(served.clone())?, answered_at),
             Self::Provider(own) => {
-                let provider =
-                    serde_json::to_value(own).and_then(serde_json::from_value::<Json>)?;
+                let provider = serde_json::to_value(WireResponse::from(&own))
+                    .and_then(serde_json::from_value::<Json>)?;
                 (provider, answered_at)
             }
             Self::CacheHit => {
@@ -82,13 +85,46 @@ pub(super) struct Pending {
     cached: Option<CachedEmbeddingResponse>,
 }
 
+#[derive(serde::Deserialize)]
+struct HubDefaults {
+    input_type: Option<String>,
+}
+
+pub(super) fn selected_input_type(
+    deployment: &ChatDeployment,
+    defaults: &EmbeddingDefaults,
+) -> Option<String> {
+    if Provider::slug(deployment) != "huggingface" {
+        return None;
+    }
+    match serde_json::to_value(defaults).and_then(serde_json::from_value::<HubDefaults>) {
+        Ok(fields) => fields.input_type,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the selected Hugging Face task");
+            None
+        }
+    }
+}
+
 // the client decorator over aembedding, built from the request data the hooks left
 pub(super) async fn embedding_attempt(
     state: &EmbeddingState,
     server: &ServerState,
-    deployment: &ChatDeployment,
+    (deployment, input_type): &SelectedRoute,
     data: &JsonMap,
 ) -> Option<Box<CacheAttempt>> {
+    // A Hub task can be selected at dispatch, after a per-input hit would have removed the source or a comparison.
+    if Provider::slug(deployment) == "huggingface" {
+        let task = match data.get("input_type") {
+            None | Some(JsonValue::Null) => input_type.as_deref(),
+            Some(value) => value.as_str(),
+        };
+        if deployment.litellm_model.contains("sentence-transformers")
+            || !matches!(task, Some("embed" | "feature-extraction"))
+        {
+            return None;
+        }
+    }
     let step = cache_step(&state.cache, server).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::Aembedding,

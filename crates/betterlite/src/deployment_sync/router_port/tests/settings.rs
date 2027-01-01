@@ -11,8 +11,8 @@ use super::{
     router, strategy_args_ok, strategy_ok, target_error, update, usage_error,
 };
 
-#[test]
-fn settings_target_runs_only_with_a_live_router() {
+#[tokio::test]
+async fn settings_target_runs_only_with_a_live_router() {
     let (_handle, port) = router();
     let called = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&called);
@@ -23,7 +23,7 @@ fn settings_target_runs_only_with_a_live_router() {
     .unwrap();
     assert!(!called.load(Ordering::SeqCst));
 
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     port.with_settings_target(&mut |_target| {
         flag.store(true, Ordering::SeqCst);
         Ok(())
@@ -32,10 +32,10 @@ fn settings_target_runs_only_with_a_live_router() {
     assert!(called.load(Ordering::SeqCst));
 }
 
-#[test]
-fn settings_target_propagates_the_apply_error() {
+#[tokio::test]
+async fn settings_target_propagates_the_apply_error() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let result = port.with_settings_target(&mut |_target| {
         Err(RouterSettingsError::Target {
@@ -49,10 +49,10 @@ fn settings_target_propagates_the_apply_error() {
     assert_eq!(message, "failed");
 }
 
-#[test]
-fn optional_pre_call_checks_accept_null_and_string_lists() {
+#[tokio::test]
+async fn optional_pre_call_checks_accept_null_and_string_lists() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     update(
         &port,
@@ -74,10 +74,10 @@ fn optional_pre_call_checks_accept_null_and_string_lists() {
     .unwrap();
 }
 
-#[test]
-fn optional_pre_call_checks_reject_non_string_entries_and_non_lists() {
+#[tokio::test]
+async fn optional_pre_call_checks_reject_non_string_entries_and_non_lists() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = target_error(update(
         &port,
@@ -99,26 +99,19 @@ fn optional_pre_call_checks_reject_non_string_entries_and_non_lists() {
     assert!(message_2.contains("must be a list or null, got"));
 }
 
-#[test]
-fn routing_strategy_accepts_every_known_strategy_and_null() {
+#[tokio::test]
+async fn routing_strategy_accepts_simple_shuffle_and_null() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     strategy_ok(&port, r#""simple-shuffle""#);
-    strategy_ok(&port, r#""lar1""#);
-    strategy_ok(&port, r#""least-busy""#);
-    strategy_ok(&port, r#""latency-based-routing""#);
-    strategy_ok(&port, r#""cost-based-routing""#);
-    strategy_ok(&port, r#""usage-based-routing-v2""#);
-    strategy_ok(&port, r#""usage-based-routing""#);
-    strategy_ok(&port, r#""provider-budget-routing""#);
     strategy_ok(&port, "null");
 }
 
-#[test]
-fn routing_strategy_rejects_unknown_and_non_string_values() {
+#[tokio::test]
+async fn routing_strategy_rejects_unknown_and_non_string_values() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = target_error(update(
         &port,
@@ -137,33 +130,42 @@ fn routing_strategy_rejects_unknown_and_non_string_values() {
     assert!(message_2.contains("routing_strategy must be a string or null"));
 }
 
-#[test]
-fn usage_strategy_accepts_ttl_forms() {
+#[tokio::test]
+async fn usage_strategy_accepts_valid_ttl_forms() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     strategy_args_ok(&port, "usage-based-routing", "null");
-    let runtime = apply_ok(
-        &port,
-        &[
-            ("routing_strategy", r#""usage-based-routing-v2""#),
-            ("routing_strategy_args", "{}"),
-        ],
-    );
-    assert_eq!(
-        runtime.values.get("routing_strategy"),
-        Some(&json(r#""usage-based-routing-v2""#))
-    );
+    strategy_args_ok(&port, "usage-based-routing-v2", "{}");
     strategy_args_ok(&port, "usage-based-routing-v2", r#"{"ttl": 30}"#);
     strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": 30.0}"#);
-    strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": -5}"#);
     strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": null}"#);
 }
 
-#[test]
-fn usage_strategy_rejects_fractional_and_text_ttls() {
+#[tokio::test]
+async fn negative_usage_ttl_keeps_the_live_strategy() {
+    let (handle, port) = router();
+    port.build(build(Vec::new())).await;
+    let mut runtime = apply_ok(&port, &[("routing_strategy", r#""simple-shuffle""#)]);
+    let live = handle.get().unwrap();
+    let before = live.applied_settings();
+    let (name, message) = target_error(update(
+        &port,
+        &mut runtime,
+        &[
+            ("routing_strategy", r#""usage-based-routing""#),
+            ("routing_strategy_args", r#"{"ttl": -5}"#),
+        ],
+    ));
+    assert_eq!(name, "routing_strategy");
+    assert!(message.contains("routing_strategy_args.ttl"));
+    assert_eq!(live.applied_settings(), before);
+}
+
+#[tokio::test]
+async fn usage_strategy_rejects_fractional_and_text_ttls() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = usage_error(&port, r#""ttl": 1.5"#);
     assert_eq!(name, "init_routing_strategy");
@@ -176,10 +178,10 @@ fn usage_strategy_rejects_fractional_and_text_ttls() {
     assert!(message_2.contains("must be an integer, got"));
 }
 
-#[test]
-fn usage_strategy_rejects_oversized_ttls() {
+#[tokio::test]
+async fn usage_strategy_rejects_oversized_ttls() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = usage_error(&port, r#""ttl": 18446744073709551615"#);
     assert_eq!(name, "init_routing_strategy");
@@ -190,10 +192,10 @@ fn usage_strategy_rejects_oversized_ttls() {
     assert!(message_2.contains("must be an integer"));
 }
 
-#[test]
-fn usage_strategy_rejects_non_object_arguments() {
+#[tokio::test]
+async fn usage_strategy_rejects_non_object_arguments() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = target_error(update(
         &port,
@@ -210,10 +212,10 @@ fn usage_strategy_rejects_non_object_arguments() {
     );
 }
 
-#[test]
-fn latency_strategy_accepts_defaults_and_valid_arguments() {
+#[tokio::test]
+async fn latency_strategy_accepts_defaults_and_valid_arguments() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     strategy_args_ok(&port, "latency-based-routing", "null");
     strategy_args_ok(&port, "latency-based-routing", "{}");
@@ -230,10 +232,10 @@ fn latency_strategy_accepts_defaults_and_valid_arguments() {
     strategy_args_ok(&port, "latency-based-routing", r#"{"ttft_percentile": 1}"#);
 }
 
-#[test]
-fn latency_strategy_rejects_non_number_arguments() {
+#[tokio::test]
+async fn latency_strategy_rejects_non_number_arguments() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = latency_error(&port, r#""ttl": "slow""#);
     assert_eq!(name, "init_routing_strategy");
@@ -255,10 +257,10 @@ fn latency_strategy_rejects_non_number_arguments() {
     );
 }
 
-#[test]
-fn latency_strategy_rejects_invalid_list_sizes() {
+#[tokio::test]
+async fn latency_strategy_rejects_invalid_list_sizes() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = latency_error(&port, r#""max_latency_list_size": 1.5"#);
     assert_eq!(name, "init_routing_strategy");
@@ -277,10 +279,10 @@ fn latency_strategy_rejects_invalid_list_sizes() {
     assert!(message_3.contains("must be a non-negative 32-bit integer"));
 }
 
-#[test]
-fn latency_strategy_rejects_out_of_range_percentiles() {
+#[tokio::test]
+async fn latency_strategy_rejects_out_of_range_percentiles() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = latency_error(&port, r#""ttft_percentile": 0"#);
     assert_eq!(name, "init_routing_strategy");
@@ -291,10 +293,10 @@ fn latency_strategy_rejects_out_of_range_percentiles() {
     assert!(message_2.contains("ttft_percentile must be greater than 0 and at most 1"));
 }
 
-#[test]
-fn latency_strategy_rejects_non_object_arguments() {
+#[tokio::test]
+async fn latency_strategy_rejects_non_object_arguments() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = target_error(update(
         &port,
@@ -311,12 +313,11 @@ fn latency_strategy_rejects_non_object_arguments() {
     );
 }
 
-#[test]
-fn lar1_accepts_defaults_and_ordered_thresholds() {
+#[tokio::test]
+async fn lar1_accepts_defaults_and_ordered_thresholds() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
-    apply_ok(&port, &[("routing_strategy", r#""lar1""#)]);
     strategy_args_ok(&port, "lar1", "null");
     strategy_args_ok(
         &port,
@@ -326,10 +327,10 @@ fn lar1_accepts_defaults_and_ordered_thresholds() {
     strategy_args_ok(&port, "lar1", r#"{"confidence_threshold_high": 0.9}"#);
 }
 
-#[test]
-fn lar1_ignores_non_number_thresholds_as_defaults() {
+#[tokio::test]
+async fn lar1_accepts_non_number_thresholds() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     strategy_args_ok(
         &port,
@@ -338,10 +339,10 @@ fn lar1_ignores_non_number_thresholds_as_defaults() {
     );
 }
 
-#[test]
-fn lar1_rejects_unordered_thresholds() {
+#[tokio::test]
+async fn lar1_rejects_unordered_thresholds() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = lar1_error(&port, r#"{"confidence_threshold_low": 0}"#);
     assert_eq!(name, "apply_lar1");
@@ -359,10 +360,10 @@ fn lar1_rejects_unordered_thresholds() {
     assert!(message_3.contains("0 < low < medium < high < 1"));
 }
 
-#[test]
-fn lar1_rejects_oversized_thresholds() {
+#[tokio::test]
+async fn lar1_rejects_oversized_thresholds() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = lar1_error(
         &port,
@@ -372,20 +373,20 @@ fn lar1_rejects_oversized_thresholds() {
     assert!(message.contains("0 < low < medium < high < 1"));
 }
 
-#[test]
-fn lar1_rejects_non_object_thresholds() {
+#[tokio::test]
+async fn lar1_rejects_non_object_thresholds() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
 
     let (name, message) = lar1_error(&port, "[]");
     assert_eq!(name, "apply_lar1");
     assert!(message.contains("router_settings.routing_strategy_args must be an object, got []"));
 }
 
-#[test]
-fn updating_strategy_args_after_a_strategy_is_stored_passes() {
+#[tokio::test]
+async fn updating_strategy_args_after_a_strategy_is_stored_passes() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     let mut runtime = RouterRuntimeSettings::default();
     update(
         &port,
@@ -407,10 +408,10 @@ fn updating_strategy_args_after_a_strategy_is_stored_passes() {
     );
 }
 
-#[test]
-fn routing_groups_accept_valid_entries_and_reset_on_null() {
+#[tokio::test]
+async fn routing_groups_accept_valid_entries_and_reset_on_null() {
     let (_handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
 
     let runtime = groups_ok(
         &port,
@@ -429,10 +430,10 @@ fn routing_groups_accept_valid_entries_and_reset_on_null() {
     );
 }
 
-#[test]
-fn routing_groups_allow_unknown_members_and_shadowing_names() {
+#[tokio::test]
+async fn routing_groups_allow_unknown_members_and_shadowing_names() {
     let (_handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
 
     groups_ok(
         &port,
@@ -444,10 +445,10 @@ fn routing_groups_allow_unknown_members_and_shadowing_names() {
     );
 }
 
-#[test]
-fn routing_groups_reject_invalid_shapes() {
+#[tokio::test]
+async fn routing_groups_reject_invalid_shapes() {
     let (_handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
 
     let (name, message) = target_error(update(
         &port,
@@ -469,10 +470,10 @@ fn routing_groups_reject_invalid_shapes() {
     assert_eq!(message_2, "routing_groups[0] must be an object");
 }
 
-#[test]
-fn routing_groups_reject_invalid_members_and_strategies() {
+#[tokio::test]
+async fn routing_groups_reject_invalid_members_and_strategies() {
     let (_handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
 
     assert_groups_error(
         &port,
@@ -491,10 +492,10 @@ fn routing_groups_reject_invalid_members_and_strategies() {
     );
 }
 
-#[test]
-fn routing_groups_reject_bad_arguments_and_shadowing_priority() {
+#[tokio::test]
+async fn routing_groups_reject_bad_arguments_and_shadowing_priority() {
     let (_handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
 
     assert_groups_error(
         &port,

@@ -22,6 +22,7 @@ use betterlite_router_ports::call_ports::messages_attempt::MessagesConfig;
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::completion_ports::routing::RoutingConfig;
+use betterlite_router_ports::router_source::CallSource;
 use betterlite_sdk::router_completion::RouterSettings;
 
 use super::super::BuildError;
@@ -85,10 +86,12 @@ pub(super) fn fallbacks_config(
     retry_policy: Option<RetryPolicy>,
     services: &Arc<dyn RouteServices>,
     timeouts: RouterTimeouts,
+    calls: CallSource,
 ) -> FallbacksConfig {
     let sections = &config.sections;
     let retry = &sections.retry_policy;
     FallbacksConfig {
+        calls,
         policies: RetryPolicies {
             global: retry_policy,
             model_group: BTreeMap::new(),
@@ -105,13 +108,16 @@ pub(super) fn fallbacks_config(
         access: None,
         budget: None,
         services: Arc::clone(services),
+        observers: Vec::new(),
     }
 }
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn routing_config(wiring: &Wiring) -> RoutingConfig {
     let plans = &wiring.plans;
+    let clock = Arc::clone(&wiring.clock);
     RoutingConfig {
+        clock: Box::new(move || clock.now().to_utc()),
         services: Arc::clone(&wiring.backing.services),
         limits: Arc::clone(&wiring.state.limits),
         params: Arc::clone(&wiring.state.params),

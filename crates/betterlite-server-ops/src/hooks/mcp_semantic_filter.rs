@@ -1,8 +1,9 @@
 mod header;
+pub mod index;
 mod metadata;
 mod pre_call;
 mod tests;
-mod tools;
+pub mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

@@ -1,6 +1,7 @@
+use betterlite_logging::registry::CallbackRegistry;
 use std::collections::BTreeMap;
 use std::env::current_dir;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -231,7 +232,14 @@ fn general_settings_store_omits_secret_values_from_the_live_projection() {
 async fn adaptive_router_flusher_and_tracing_are_no_ops() {
     let startup = detached_startup();
     startup.adaptive_router_flusher().await.unwrap();
-    assert!(startup.start_tracing().await.unwrap().is_none());
+    let registry = Arc::new(RwLock::new(CallbackRegistry::new(12)));
+    assert!(
+        startup
+            .start_tracing(&load_config("", &[]), &registry)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -437,27 +445,6 @@ async fn configure_timezones_loads_the_configured_directory() {
     let config = load_config("", &[("TZDIR", directory)]);
     startup.configure_timezones(&config).await.unwrap();
     drop(startup.zone_database().get("Test/Olympus").unwrap());
-}
-
-#[tokio::test]
-async fn background_jobs_registers_supplied_inputs_once() {
-    let startup = detached_startup();
-    let mut resources = empty_resources();
-    resources.background_jobs = Some(job_inputs(Arc::new(OkTuning)));
-    startup.install_resources(resources);
-    let mut jobs = startup
-        .background_jobs()
-        .await
-        .unwrap()
-        .expect("the supplied inputs are registered");
-    assert_eq!(jobs.scheduler.state(), SchedulerState::Running);
-    assert!(
-        jobs.scheduler
-            .get_job(PROXY_WORKER_HEARTBEAT_JOB_ID)
-            .is_some()
-    );
-    jobs.scheduler.shutdown();
-    assert!(startup.background_jobs().await.unwrap().is_none());
 }
 
 #[tokio::test]

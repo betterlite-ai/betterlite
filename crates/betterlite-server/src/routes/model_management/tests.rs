@@ -10,7 +10,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -22,6 +22,8 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_deprecation::types::ModelDeprecationResponse;
+use betterlite_server_management::model_listing::access::{AccessLookups as _, TeamListing};
+use betterlite_server_management::model_management::ports::GroupInfoPorts as _;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
@@ -29,11 +31,14 @@ use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::access::RouteAccess;
+use super::ports::RoutePorts;
 use super::routes;
+use super::state::RouteState;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::auth_context::testing::caller_through_key_stage;
-use crate::routes::tests::{empty_config, snapshot_over, state_for};
+use crate::routes::tests::{ReplicaPair, empty_config, snapshot_over, state_for, state_over};
 use crate::state::ServerState;
 
 const CONFIG: &str = "
@@ -239,6 +244,78 @@ fn stored_dates(bytes: &Bytes) -> Vec<String> {
         .filter(|info| info.model_name == "stored")
         .map(|info| info.deprecation_date.to_string())
         .collect()
+}
+
+#[tokio::test]
+async fn group_reads_release_the_session_and_recheck_health_between_grants() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_AccessGroupTable"
+               (access_group_id, access_group_name, access_model_names)
+           VALUES ('one', 'First', ARRAY['SIDE-first']), ('two', 'Second', ARRAY['SIDE-second'])"#,
+    )
+    .await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state = RouteState::from_state(&server);
+    let access = RouteAccess { state: &state };
+    let ids = ["missing".to_owned(), "one".to_owned(), "two".to_owned()];
+    let models = access
+        .models_for_groups(&ids, |group| {
+            if group.access_group_id == "one" {
+                let reader = pair.stores.reader.pool.as_ref().unwrap().status();
+                assert_eq!(reader.available, reader.size);
+                pair.degrade();
+            }
+            true
+        })
+        .await;
+    assert_eq!(models, ["replica-first", "writer-second"]);
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn model_grants_and_agent_ceiling_follow_replica_availability() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_AccessGroupTable"
+               (access_group_id, access_group_name, access_model_names, assigned_team_ids)
+           VALUES ('group', 'Readers', ARRAY['SIDE-model'], ARRAY['team']);
+           INSERT INTO "LiteLLM_AgentsTable"
+               (agent_id, agent_name, agent_card_params, created_by, updated_by, access_group_ids)
+           VALUES ('SIDE-bot', 'bot', '{}', 'seed', 'seed', ARRAY['group'])"#,
+    )
+    .await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state = RouteState::from_state(&server);
+    let access = RouteAccess { state: &state };
+    let fields = serde_json::from_str(r#"{"access_group_ids":["group"]}"#).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let team = TeamListing {
+        team_id: "team".to_owned(),
+        models: Vec::new(),
+        access_group_ids: vec!["group".to_owned()],
+    };
+    assert_grants(&access, &key, &team, "replica").await;
+    pair.degrade();
+    assert_grants(&access, &key, &team, "writer").await;
+    pair.close().await;
+}
+
+async fn assert_grants(
+    access: &RouteAccess<'_>,
+    key: &UserAPIKeyAuth,
+    team: &TeamListing,
+    side: &str,
+) {
+    let expected = [format!("{side}-model")];
+    assert_eq!(access.team_access_group_models(Some(team)).await, expected);
+    assert_eq!(
+        access.key_access_group_models(key, Some(team)).await,
+        expected
+    );
+    assert!(access.key_access_group_models(key, None).await.is_empty());
+    let ceiling = access.agent_ceiling(&format!("{side}-bot")).await;
+    assert_eq!(ceiling, Some(BTreeSet::from(expected)));
 }
 
 #[tokio::test]
@@ -487,4 +564,38 @@ async fn wildcard_groups_expand_a_key_grant() {
     assert_eq!(status, StatusCode::OK);
     let listed = group_names(&bytes);
     assert_eq!(listed_once(&listed), cerebras_models(&state));
+}
+
+#[rstest]
+#[case::public(true, Some("public"))]
+#[case::legacy(false, None)]
+fn team_translation_respects_setting(#[case] enabled: bool, #[case] expected: Option<&str>) {
+    let source = format!("{CONFIG}general_settings: {{use_team_public_model_name: {enabled}}}\n");
+    let state = loaded_state(&source);
+    let reads = RouteState::from_state(&state);
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    let first = &mut parts.entries[0];
+    first.model_name = "model_name_red_private".to_owned();
+    first
+        .model_info
+        .insert("team_id".to_owned(), Json::Text("red".to_owned()));
+    first.model_info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text("public".to_owned()),
+    );
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let ports = RoutePorts {
+        state: &reads,
+        router: state.shared.router.get(),
+    };
+    let names = ports.internal_to_public();
+    assert_eq!(
+        names.get("model_name_red_private").map(String::as_str),
+        expected
+    );
 }

@@ -1,18 +1,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Arguments;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::catalog_updates::error::CatalogError;
+use betterlite_router::deployment_identity::error::InvalidDeployment;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
+use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::routing::strategy_registration::{LiveStrategies, catalog as strategies};
+use betterlite_server::state::shared::StrategiesSlot;
 use jiff::tz::TimeZoneDatabase;
+use thiserror::Error;
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::block_in_place;
 
 use super::ports::{DeploymentRouter, RouterBuild};
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
@@ -22,8 +33,67 @@ mod catalog;
 mod settings;
 mod tests;
 
+#[derive(Debug, Error)]
+enum UpsertError {
+    #[error("strategy admission failed: {0}")]
+    Rejected(#[source] strategies::CatalogError),
+    #[error(transparent)]
+    Invalid(#[from] InvalidDeployment),
+    #[error(transparent)]
+    Catalog(#[from] CatalogError<NoFetchError>),
+}
+
+#[derive(Default)]
+struct Admission {
+    strategies: strategies::Admission,
+    rejection: Mutex<Option<UpsertError>>,
+}
+
+impl Admission {
+    fn admit(
+        &self,
+        live: &LiveStrategies,
+        published: &DeploymentCatalog,
+        spec: &DeploymentSpec,
+    ) -> Result<(), InvalidDeployment> {
+        if let Err(source) = self.strategies.admit(live, published, spec) {
+            // The updater consumes InvalidDeployment during rollback. Keep the original cause until that finishes.
+            self.rejection
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert(UpsertError::Rejected(source));
+            return Err(InvalidDeployment::Rejected {
+                message: "strategy admission failed".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+// The synchronous port has to finish a write in order. Let the proxy runtime hand off its worker while it runs.
+fn reconcile<T, F>(write: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    if Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
+    {
+        block_in_place(write)
+    } else {
+        write()
+    }
+}
+
+// Boot installs the catalog before the server can build strategies over it.
+#[derive(Clone, Copy)]
+pub struct RouterSlots<'slots> {
+    pub handle: &'slots Arc<RouterHandle>,
+    pub strategies: &'slots StrategiesSlot,
+}
+
 pub struct HandleRouter {
     handle: Arc<RouterHandle>,
+    strategies: StrategiesSlot,
     // Database overrides can change between syncs, so each operation needs a fresh snapshot.
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
@@ -33,15 +103,16 @@ pub struct HandleRouter {
 
 impl HandleRouter {
     #[must_use]
-    pub const fn new(
-        handle: Arc<RouterHandle>,
+    pub fn new(
+        slots: RouterSlots<'_>,
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
         secrets: SecretLookup,
         timezones: TimeZoneDatabase,
         lookups: SelfHostedLookups,
     ) -> Self {
         Self {
-            handle,
+            handle: Arc::clone(slots.handle),
+            strategies: Arc::clone(slots.strategies),
             environment,
             secrets,
             timezones,
@@ -61,6 +132,7 @@ impl HandleRouter {
 }
 
 #[rustfmt::skip]
+#[async_trait]
 impl DeploymentRouter for HandleRouter {
     fn exists(&self) -> bool {
         self.handle.get().is_some()
@@ -80,9 +152,9 @@ impl DeploymentRouter for HandleRouter {
         Some(matches!(deployment.model_info.get("db_model"), Some(Json::Bool(true))))
     }
 
-    fn build(&self, build: RouterBuild) {
+    async fn build(&self, build: RouterBuild) {
         let Some(environment) = self.environment_snapshot(format_args!("build router")) else { return };
-        build::build_router(&self.handle, build, &environment, &self.secrets, &self.lookups);
+        build::build_router(&self.handle, build, &environment, &self.secrets, &self.lookups).await;
     }
 
     fn set_search_tools(&self, tools: Vec<ConfigSearchTool>) {
@@ -90,11 +162,14 @@ impl DeploymentRouter for HandleRouter {
     }
 
     fn upsert_deployment(&self, deployment: JsonObject) -> bool {
-        catalog::upsert_live(self, deployment)
+        reconcile(|| catalog::upsert_live(self, deployment)).unwrap_or_else(|error| {
+            tracing::warn!(%error, "the deployment could not be upserted");
+            false
+        })
     }
 
     fn delete_deployment(&self, id: &str) {
-        catalog::delete_live(self, id);
+        reconcile(|| catalog::delete_live(self, id));
     }
 
     fn with_settings_target(

@@ -1,0 +1,6 @@
+task: B9823
+deviations:
+  - what: The team search tool check reads the team object_permission that key validation already copied onto the request's key as team_object_permission, instead of a second get_team_object read inside the search hook. A key whose team row was not found therefore reads as unrestricted for the team check, where LiteLLM's get_team_object would raise and the search would fail.
+    why: The SDK callback is built from Config and Shared, and no team lookup is reachable from there. The key auth already reads that same team row for this request, so the allowlist is the one LiteLLM would check whenever the row exists.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/websearch_interception/handler.py#L1650-L1668
+kept_bugs: []

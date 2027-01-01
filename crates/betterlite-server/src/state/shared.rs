@@ -12,10 +12,12 @@ mod tests;
 use super::ServerState;
 use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
+use betterlite_logging::otel::plumbing::exporters::ExporterFactories;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::search_settings_routes::reload::SearchReload;
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -28,6 +30,7 @@ use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
+use betterlite_db::database_failures::gate::DbLookupStallTracker;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -44,6 +47,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::{reload::CatalogService, source::CatalogStore};
 use betterlite_policy::{attachment::AttachmentRegistry, registry::PolicyRegistry};
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
@@ -75,6 +79,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::admin::roi::{RoiSlot, gateway::GatewayApp};
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
@@ -97,6 +102,7 @@ use crate::shared_ports::settings::ProxySettingsStore;
 use crate::spend::{runtime::SpendRuntimeSlot, startup::SpendProducerHandle};
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use crate::state::auth_request_policy::RunningSettings;
 
 pub struct SharedRedis {
     pub factory: Arc<LiveClientFactory>,
@@ -127,6 +133,8 @@ pub struct SharedModelSync {
 // the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
 #[derive(Clone)]
 pub struct SharedConfigSync {
+    pub policy: Arc<RunningSettings>,
+    pub search_reload: Option<Arc<dyn SearchReload>>,
     pub pass_through: Arc<PassThroughState>,
     pub config_overlay: Arc<dyn ConfigOverlayPort>,
     pub runtime_overrides: Arc<RuntimeOverrides>,
@@ -161,6 +169,7 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
+    pub anthropic_catalogs: Arc<CapabilityCatalogs>,
     // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
     pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,
@@ -178,6 +187,7 @@ pub struct Shared {
     // the reconnect the startup database opened with, so every server retry shares its cooldown; None exactly when db is
     pub db_reconnect: Option<Arc<ServingReconnect>>,
     pub routed_db: Option<RoutedStores>,
+    pub(crate) lookup_stalls: Arc<DbLookupStallTracker>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub config_sync: SharedConfigSync,
@@ -231,6 +241,7 @@ pub struct Shared {
     pub audit: Arc<audit_sink::Parts>,
     // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
+    pub trace_exporters: Option<Arc<ExporterFactories>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
@@ -244,9 +255,12 @@ pub struct Shared {
     pub sso: OnceLock<SharedSso>,
 }
 
-// ChatCalls stays crate-private, so its cell sits behind this pub field
+// ChatCalls and the cache step every rerank router shares, a per-request user_config one too, stay crate-private, so their cells sit behind this pub field
 #[derive(Default)]
-pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
+pub struct ChatCallsSlot(
+    pub(crate) OnceLock<Arc<ChatCalls>>,
+    pub(crate) CacheStepSlot,
+);
 
 pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 

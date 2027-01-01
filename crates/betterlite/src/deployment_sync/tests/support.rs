@@ -37,6 +37,7 @@ use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -371,6 +372,7 @@ impl RecordingRouter {
     }
 }
 
+#[async_trait]
 impl DeploymentRouter for RecordingRouter {
     fn exists(&self) -> bool {
         self.exists.load(Ordering::SeqCst)
@@ -399,7 +401,7 @@ impl DeploymentRouter for RecordingRouter {
         lock(&self.db_models).get(id).copied()
     }
 
-    fn build(&self, build: RouterBuild) {
+    async fn build(&self, build: RouterBuild) {
         self.journal.push("build");
         let ids: BTreeSet<String> = build.deployments.iter().filter_map(deployment_id).collect();
         let tools = build.search_tools.as_ref().map_or(0, Vec::len);
@@ -699,6 +701,7 @@ fn overlay_state() -> OverlayState {
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoopRuntime);
     let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), false);
     OverlayState {
+        policy: Arc::new(RunningSettings::from(&config)),
         config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,

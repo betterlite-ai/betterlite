@@ -5,27 +5,43 @@ use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::app::callbacks::telemetry::spend_loggers;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
 use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRoutingSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
+use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
 use betterlite_logging::dynamic_callbacks::resolve::resolve_callback_string;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_logging::logging_privacy::callbacks::TrustedCallbacks;
+use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
+use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
+    InjectedProviders, LegacyOtelEnvironment, LegacyOtelInit, MetadataKeyOverrides,
+    init_legacy_otel,
+};
+use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
+use betterlite_logging::payload::redaction::redact_standard_payload;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::catalog::CatalogInputs;
+use betterlite_logging::registry::catalog::otel::{legacy, shared::SharedOtel};
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use opentelemetry_sdk::trace::InMemorySpanExporter;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::task::yield_now;
 use tokio::time::{advance, timeout};
+
+use tokio_util::sync::CancellationToken;
 
 use super::Slot;
 use crate::proxy_logging::adapters::builtin::{BuiltinHookInputs, builtin_hooks};
@@ -39,6 +55,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::routes::tests::state_for;
 use crate::routing::routing_baselines::AutoRouterBaselineCache;
 use crate::server::chat_setup::chat_executor;
+use crate::server::logging_start::live_privacy;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
@@ -89,6 +106,102 @@ fn unavailable_name(answer: Result<Option<Arc<dyn CallbackLogger>>, RegistryErro
             logger.is_some()
         ),
     }
+}
+
+#[tokio::test]
+async fn trace_factory_reads_live_privacy() {
+    let (loaded, values) = shared_with(
+        "litellm_settings:\n  turn_off_message_logging: true\n",
+        &[("CLICKHOUSE_URL", "http://localhost:8123")],
+    );
+    let loggers = spend_loggers(&loaded, &values, LensAnalysis::default()).unwrap();
+    assert!(loggers.privacy.current().turn_off_message_logging);
+    let overrides = &values.config_sync.runtime_overrides;
+    overrides.set("turn_off_message_logging", JsonValue::Bool(false));
+    assert!(!loggers.privacy.current().turn_off_message_logging);
+    overrides.set("turn_off_message_logging", JsonValue::Bool(true));
+    assert!(loggers.privacy.current().turn_off_message_logging);
+}
+
+fn payload_driven_logger(
+    loaded: &Config,
+    values: &Shared,
+    exporter: &InMemorySpanExporter,
+) -> Arc<dyn CallbackLogger> {
+    let inputs = CatalogInputs {
+        config: Arc::new(loaded.clone()),
+        http: values.http.clone(),
+        env: Arc::new(values.environment.clone()),
+        callback_settings: loaded.sections.callback_settings.callback_settings.clone(),
+        tracker: values.http.tracker.clone(),
+        shutdown: CancellationToken::new(),
+        aws: Arc::new(values.aws_credentials.clone()),
+    };
+    let otel = SharedOtel::new(&inputs);
+    let environment = LegacyOtelEnvironment {
+        env: &values.environment,
+        clients: otel.clients(&inputs).unwrap(),
+        shared_exporter: exporter.clone(),
+        globals: &GlobalProviders::default(),
+        proxy: None,
+    };
+    let init = LegacyOtelInit {
+        config: None,
+        callback_name: Some("langfuse_otel".to_owned()),
+        overrides: MetadataKeyOverrides::default(),
+        injected: InjectedProviders::default(),
+        max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
+    };
+    let initialized = init_legacy_otel(init, &environment).unwrap();
+    legacy::complete(&inputs, &otel, initialized).unwrap()
+}
+
+fn projected_event(id: &str, privacy: &dyn PrivacySource) -> LoggerEvent {
+    let mut payload: StandardLoggingPayload = serde_json::from_str(PAYLOAD).unwrap();
+    id.clone_into(&mut payload.id);
+    payload.messages =
+        Some(serde_json::from_str(r#"[{"role":"user","content":"original prompt"}]"#).unwrap());
+    if privacy.current().turn_off_message_logging {
+        payload = redact_standard_payload(&payload);
+    }
+    LoggerEvent {
+        payload: Arc::new(payload),
+        dynamic_params: Arc::new(Json::Null),
+        litellm_metadata: Arc::new(IndexMap::new()),
+        stream: false,
+        guardrail_snapshot: None,
+    }
+}
+
+#[tokio::test]
+async fn stored_false_restores_payload_content() {
+    let (loaded, values) = shared_with(
+        "litellm_settings:\n  turn_off_message_logging: true\n",
+        &[("OTEL_EXPORTER", "in_memory")],
+    );
+    let privacy = live_privacy(&loaded, &values);
+    let exporter = InMemorySpanExporter::default();
+    let logger = payload_driven_logger(&loaded, &values, &exporter);
+    logger
+        .log_success_event(&projected_event("initial", privacy.as_ref()))
+        .unwrap();
+    values
+        .config_sync
+        .runtime_overrides
+        .set("turn_off_message_logging", JsonValue::Bool(false));
+    logger
+        .log_success_event(&projected_event("updated", privacy.as_ref()))
+        .unwrap();
+    let spans = exporter.get_finished_spans().unwrap();
+    let primary: Vec<_> = spans
+        .iter()
+        .filter(|span| span.name == "litellm_request")
+        .collect();
+    assert_eq!(primary.len(), 2);
+    let initial = format!("{:?}", primary[0].attributes);
+    assert!(!initial.contains("original prompt"));
+    assert!(initial.contains("redacted-by-litellm"));
+    assert!(format!("{:?}", primary[1].attributes).contains("original prompt"));
 }
 
 #[tokio::test]
@@ -266,9 +379,17 @@ async fn newrelic_without_a_team_key_reaches_the_catalog() {
 }
 
 #[tokio::test]
-async fn newrelic_with_otel_v2_and_no_runtime_names_newrelic() {
+async fn newrelic_shares_v2_runtime() {
     let slot = slot_with("", &[("LITELLM_OTEL_V2", "true")]);
-    assert_eq!(unavailable_name(resolve(&slot, "newrelic")), "newrelic");
+    let callback = resolve(&slot, "newrelic").unwrap().unwrap();
+    let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
+    assert!(runtime.v2_enabled);
+    let built = runtime.loggers.lock().unwrap();
+    assert!(
+        built
+            .iter()
+            .any(|logger| Arc::ptr_eq(&logger.callback, &callback))
+    );
 }
 
 #[rstest]
@@ -415,4 +536,16 @@ async fn hook_names_resolve_to_none() {
         unavailable_name(slot.catalog.resolve_logger("presidio")),
         "presidio"
     );
+}
+
+#[test]
+fn errors_before_resolution() {
+    let environment = [
+        ("LITELLM_OTEL_V2", "true"),
+        ("OTEL_ATTRIBUTE_COUNT_LIMIT", "-1"),
+    ];
+    let slot = slot_with("", &environment);
+    let error = slot.runtime.as_ref().err().unwrap();
+    assert!(error.to_string().contains("OTEL_ATTRIBUTE_COUNT_LIMIT"));
+    assert!(slot.catalog.in_memory_loggers().is_empty());
 }

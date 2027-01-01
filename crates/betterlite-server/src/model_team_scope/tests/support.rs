@@ -22,6 +22,7 @@ use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::{AccessGroupMap, AccessGroups};
 use betterlite_router::model_group_lookups::error::AccessGroupError;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -31,6 +32,7 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use secrecy::SecretString;
 use tokio::sync::oneshot;
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt;
@@ -377,9 +379,11 @@ impl HealthRouter for FixtureRouter {
 struct NoOidcHttp;
 
 impl OidcHttp for NoOidcHttp {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "a team scope test has no OIDC provider".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "a team scope test has no OIDC provider".to_owned(),
+            })
         })
     }
 }
@@ -408,24 +412,36 @@ impl BlockedOidc {
 }
 
 impl OidcHttp for BlockedOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        let announced = self
-            .started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(sender) = announced {
-            let _signalled = sender.send(());
-        }
-        let released = {
-            let release = self.release.lock().unwrap_or_else(PoisonError::into_inner);
-            let received = release.recv_timeout(OIDC_WAIT).is_ok();
-            drop(release);
-            received
-        };
-        self.released.store(released, Ordering::SeqCst);
-        Err(OidcHttpError::Request {
-            message: "the test released the OIDC read".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            let announced = self
+                .started
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(sender) = announced {
+                let _signalled = sender.send(());
+            }
+            // the read waits without holding the worker, so the test's own task runs and releases it
+            let waiting = timeout(OIDC_WAIT, async {
+                loop {
+                    let received = self
+                        .release
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .try_recv()
+                        .is_ok();
+                    if received {
+                        break;
+                    }
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+            self.released.store(waiting.is_ok(), Ordering::SeqCst);
+            Err(OidcHttpError::Request {
+                message: "the test released the OIDC read".to_owned(),
+            })
         })
     }
 }
@@ -433,8 +449,11 @@ impl OidcHttp for BlockedOidc {
 struct NoAzureTokens;
 
 impl AzureOidcTokens for NoAzureTokens {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 

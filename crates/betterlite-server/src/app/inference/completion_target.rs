@@ -1,6 +1,7 @@
 pub mod targets;
 mod tests;
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -32,9 +33,11 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError, SysRng};
 use thiserror::Error;
 
+use crate::app::mcp::llm_tools::{McpLlmTools, chat::AttemptRunner};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+use betterlite_models::decisions::Json;
 
 #[derive(Debug, Error)]
 pub(crate) enum SetupError {
@@ -91,7 +94,13 @@ impl From<CompletionError> for CallError {
     }
 }
 
+type AttemptPorts<'call> = (
+    ModelBridgeFacts<'call, NoFoundryRules>,
+    OnceCell<AttemptRunner<'call>>,
+);
+
 pub(crate) struct Client {
+    mcp: McpLlmTools<Json>,
     pub(crate) calls: Arc<ChatCalls>,
     pub(crate) metadata: SdkSuggestModel,
     tables: CatalogTables,
@@ -122,9 +131,11 @@ impl Client {
         let metadata = SdkSuggestModel::new(
             state.shared.client.clone(),
             state.shared.environment.clone(),
+            &state.shared.model_cost,
         );
         Self {
             calls,
+            mcp: McpLlmTools::from_state(state),
             metadata,
             tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             credentials,
@@ -184,13 +195,14 @@ impl Client {
         )?)
     }
 
-    pub(crate) fn bridge(&self) -> ModelBridgeFacts<'_, NoFoundryRules> {
-        ModelBridgeFacts {
+    pub(crate) fn bridge(&self) -> AttemptPorts<'_> {
+        let bridge = ModelBridgeFacts {
             facts: &self.metadata,
             foundry: &NoFoundryRules,
             openai: self.credentials.clone(),
             litellm_api_base: None,
-        }
+        };
+        (bridge, OnceCell::new())
     }
 
     pub(crate) async fn invoke(
@@ -230,19 +242,21 @@ impl Client {
     pub(crate) fn target<'call>(
         &'call self,
         deployment: ChatDeployment,
-        bridge: &'call ModelBridgeFacts<'call, NoFoundryRules>,
+        (bridge, mcp): &'call AttemptPorts<'call>,
         deadline: &'call Deadline,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CompletionTarget<'call>, CompletionError> {
-        build(TargetSpec {
+        let runner = mcp.get_or_init(|| AttemptRunner(&self.mcp, deployment.timeout));
+        let mut target = build(TargetSpec {
             metadata: &self.metadata,
             deployment,
             bridge,
             calls,
             deadline,
             stream_bytes: self.calls.executor.client.limits.body_bytes,
-        })
-        .map_err(CompletionError::from)
+        })?;
+        target.mcp = runner;
+        Ok(target)
     }
 }
 

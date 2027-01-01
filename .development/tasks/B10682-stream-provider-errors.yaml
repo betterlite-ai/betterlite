@@ -1,0 +1,158 @@
+id: B10682
+title: "Preserve provider errors in chat and text completion streams"
+description: |-
+  B140 exposed a gap when the gateway has already streamed a chat delta
+  and the follow-up model call fails after an MCP tool runs. ChatStreamAnswer
+  (operation/chat.rs:78) and ChatStreamInput (app/inference/chat_stream.rs:94)
+  accept only HttpError. The chat reader sends every failed read through
+  relay_failure (items.rs:136,242) with status 500. For text completions
+  ChatChunks::fill_with turns a failed read into an internal error and
+  first_answer gives a stream abort status 500. Both readers also use
+  Event::decode (chunks.rs:145) for in-band errors. In server/error.rs:121-134
+  stream_error_envelope classifies the message alone, losing the provider's
+  status, type and param.
+
+  LiteLLM raises a mapped 400 directly. A 429 can enter the fallback path,
+  where MidStreamFallbackError retains the original status and the router
+  re-raises the original exception after content has been sent. In both
+  cases async_data_generator keeps HTTP 200 and text/event-stream. It sends
+  one final frame and closes without [DONE]. A rate limit on model looks
+  like this with betterlite's own message.
+
+  data: {"error":{"message":"the provider failed while streaming","type":"throttling_error","param":"model","code":"429"}}\n\n
+
+  The generator reads the exception's message, type, param and status_code.
+  ProxyException writes the status as the string error.code ("500" when
+  absent), with no separate status field. A missing type or param becomes
+  the string "None", an explicit null stays null and a supplied string
+  keeps its value. LiteLLM's RateLimitError sets type to throttling_error.
+
+  Carry one shared typed stream error through the HTTP and core stream
+  boundary and both readers. Distinguish a provider failure with its status
+  and fields from a transport failure with its source. Use the same mapping
+  for a failed follow-up read and a structured error received in an SSE
+  event. Prefer the actual status over a provider's symbolic code. Accept
+  numeric and decimal-string status codes in error envelopes. Pass the
+  status and structured fields to the existing error mapper. Preserve
+  STREAM_FAILURE_MESSAGE, redaction and the existing classification of
+  message-only errors. Never forward raw provider text or extra fields.
+  Feed the existing failure and SSE writers so earlier deltas survive and
+  neither route emits another chunk or a success marker after the error.
+
+  Add one rstest per stream below, each with named rate_limit (429) and
+  bad_request (400) cases. In each case exercise both a typed failed read
+  and an in-band error event. Send a content delta first and queue another
+  delta after the failure. Parse the response frames. Assert HTTP 200,
+  text/event-stream, the first delta, then exactly one error with the four
+  fields above, the expected type and param and string code "429" or "400".
+  Assert EOF with no later delta, [DONE] or private provider text.
+scope:
+  paths:
+    - "crates/betterlite-openai/src/text_completion_transport/stream.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/error.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/tests.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/tests/**"
+    - "crates/betterlite-provider/src/vertex_dispatch/gemini.rs"
+    - "crates/betterlite-server/src/routes/completions/success_log.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming/frames.rs"
+    - "crates/betterlite-server/src/routes/completions/cached.rs"
+    - "crates/betterlite-server/src/app/mcp/llm_tools/chat/tests.rs"
+    - "crates/betterlite-server/src/app/mcp/llm_tools/chat.rs"
+    - "crates/betterlite-core/src/xai_mistral.rs"
+    - "crates/betterlite-core/src/message_utilities/response_streams/text_completion.rs"
+    - "crates/betterlite-core/src/dispatch/text_stream/tests.rs"
+    - "crates/betterlite-core/src/dispatch/text_stream.rs"
+    - "crates/betterlite-core/src/operation/text_stream.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming.rs"
+    - "crates/betterlite-server/src/app/management/invitations/stream.rs"
+    - "crates/betterlite-server/src/app/management/invitations/stream/tests.rs"
+    - "crates/betterlite-sdk/src/completion_call/error.rs"
+    - "crates/betterlite-core/src/dispatch/tests/support.rs"
+    - "crates/betterlite-core/src/dispatch/chat/tests.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/parking/tests.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/chat.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/chunk_source.rs"
+    - "crates/betterlite-core/src/dispatch/chat.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/render.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/relay.rs"
+    - "crates/betterlite-server/src/routes/chat/cached.rs"
+    - "crates/betterlite-python/src/completion/calls.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/assembly.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/tests/relay_fixture.rs"
+    - "crates/betterlite-server/src/routes/completions/bridge.rs"
+    - "crates/betterlite-server/src/routes/completions/tests.rs"
+    - crates/betterlite-core/src/operation/chat.rs
+    - crates/betterlite-core/src/operation/chat/tests.rs
+    - crates/betterlite-http/src/error.rs
+    - crates/betterlite-http/src/error/tests.rs
+    - crates/betterlite-server/src/app/inference/chat_stream.rs
+    - crates/betterlite-server/src/app/inference/chat_stream/tests.rs
+    - crates/betterlite-server/src/app/inference/chat_stream/tests/provider.rs
+    - crates/betterlite-server/src/routes/chat/streaming/items.rs
+    - crates/betterlite-server/src/routes/chat/streaming/items/tests.rs
+    - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+    - crates/betterlite-server/src/routes/completions/streaming/chunks.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests/provider.rs
+    - crates/betterlite-server/src/server/error.rs
+    - crates/betterlite-server/src/server/error/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2307-L2325
+    why: The stream wrapper raises a 400 directly and wraps a 429 with its original exception.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1180-L1185
+    why: The wrapper restores the original status after its parent sets 503.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L511-L515
+    why: RateLimitError keeps the body's param and sets its type to throttling_error.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2952-L2961
+    why: After generated content the router raises the underlying provider exception.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10061-L10070
+    why: The chat and text exception path yields one SSE error and goes straight to cleanup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4346-L4371
+    why: ProxyException converts the status to a string and to_dict supplies the error fields.
+dod:
+  - text: >-
+      chat_provider_failure drives the /v1/chat/completions stream from
+      ChatStreamAnswer through the real generator. Fail the follow-up read
+      after the first delta. Check throttling_error and model for 429,
+      invalid_request_error and messages for 400, and the terminal frame
+      and EOF for both sources.
+    proof: [chat-tests, stream-tests]
+  - text: >-
+      completion_provider_failure drives /v1/completions through ChatChunks.
+      Fail after the first text chunk. Check throttling_error and model
+      for 429, invalid_request_error and prompt for 400, and the same
+      terminal frame and EOF for both sources.
+    proof: [completion-tests, stream-tests]
+checks:
+  optional: []
+  commands:
+    - id: chat-tests
+      why: A failed follow-up read still loses its status or fields in the chat generator.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::chat_stream::tests::provider::chat_provider_failure::case_[0-9]+_rate_limit$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::chat_stream::tests::provider::chat_provider_failure::case_[0-9]+_bad_request$/)'
+    - id: completion-tests
+      why: The text stream aborts or reclassifies a provider error by its message.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::streaming::tests::provider::completion_provider_failure::case_[0-9]+_rate_limit$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::streaming::tests::provider::completion_provider_failure::case_[0-9]+_bad_request$/)'
+    - id: stream-tests
+      why: Changing the shared error path can break ordinary transport failures, redaction or successful streams.
+      run: >-
+        test -n "$(git diff --name-only "$GATE_BASE" -- crates/betterlite-core/src/operation/chat.rs crates/betterlite-http/src/error.rs)"
+        && cargo nextest run --locked -p betterlite-server -p betterlite-core -p betterlite-http --no-tests=fail -E 'test(/^operation::chat::/) | test(/^error::/) | test(/^server::error::/) | test(/^app::inference::chat_stream::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^app::mcp::llm_tools::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B140 owns the MCP loop and follow-up calls. Leave Responses events, retries and fallback selection unchanged.
+  - Keep pre-stream HTTP errors, buffered replies and successful streams unchanged.
+pitfalls:
+  - B140's app/mcp/llm_tools/chat.rs stream_error at 687804fd269 returns HttpError::Timeout for every cause. B140 must retain the provider failure at that boundary. The reader cannot recover fields from a bare timeout.
+  - HttpError has exhaustive matches outside this scope. Keep the stream-specific distinction separate from unrelated HTTP callers.
+  - A first-frame error can become a plain HTTP response. Send actual content before the failure to exercise the SSE path.
+review_level: standard
+budget:
+  max_changed_lines: 1200
+  max_new_expects: 0

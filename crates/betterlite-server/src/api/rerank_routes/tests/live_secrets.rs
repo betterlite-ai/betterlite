@@ -5,10 +5,12 @@ use std::time::Duration;
 use axum::body::to_bytes;
 use axum::extract::Extension;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
+use rstest::rstest;
 use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
@@ -119,6 +121,33 @@ pub(in crate::api::rerank_routes) fn authorization(serving: Serving) -> Option<S
     })
 }
 
+#[rstest]
+#[case::huggingface(
+    "huggingface/BAAI/bge-reranker-base",
+    r#"[{"index":0,"score":0.9}]"#,
+    "return_text"
+)]
+#[case::azure_ai("azure_ai/cohere-rerank-v3-english", UPSTREAM, "return_documents")]
+#[case::fireworks("fireworks_ai/qwen3-reranker-8b", VOYAGE_REPLY, "return_documents")]
+#[tokio::test]
+async fn hosted_requests_leave_document_return_unset_when_omitted(
+    #[case] model: &str,
+    #[case] reply_body: &str,
+    #[case] field: &str,
+) {
+    let serving = provider("200 OK", reply_body);
+    let extra = format!(
+        r#","api_key":"call-key","api_base":"http://{}""#,
+        serving.address
+    );
+    let live = Live::new("model_list: []\n", &[], &[]);
+    let (status, bytes) = live.rerank(model, &extra).await;
+    assert_eq!(status, 200, "{}", String::from_utf8(bytes).unwrap());
+    let sent = serving.finish().unwrap();
+    let data: RequestData = serde_json::from_str(&sent.body).unwrap();
+    assert!(!data.contains_key(field), "{}", sent.body);
+}
+
 #[tokio::test]
 async fn a_cohere_key_held_in_the_manager_reaches_the_upstream() {
     let live = Live::new(
@@ -199,4 +228,19 @@ async fn a_voyage_key_is_read_once_and_passed_to_the_leaf() {
         Some("Bearer vault-voyage")
     );
     assert_eq!(live.reads(), ["VOYAGE_API_KEY"]);
+}
+
+#[tokio::test]
+async fn user_base_prevents_key_lookup() {
+    let name = "HOSTED_VLLM_API_KEY";
+    let live = Live::new("model_list: []", &[(name, "proxy-key")], &[name]);
+    let target = provider("200 OK", UPSTREAM);
+    let extra = format!(
+        r#","user_config":{{"model_list":[{{"model_name":"rank","litellm_params":{{"model":"hosted_vllm/rank","api_base":"http://{}"}}}}]}}"#,
+        target.address
+    );
+    let (status, bytes) = live.rerank("rank", &extra).await;
+    assert_eq!(status, 400, "{bytes:?}");
+    assert!(live.reads().is_empty());
+    assert!(matches!(target.finish(), Err(FixtureError::NoRequest)));
 }

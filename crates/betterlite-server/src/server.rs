@@ -1,19 +1,19 @@
 pub mod chat_setup;
 
+use self::{inputs::ServerInputs, shared_state::shared_from_startup};
+use crate::app::callbacks::telemetry;
 use crate::app::{self, inference::router_calls::router_calls, management::memory_sso};
-use crate::middleware::request_stack;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{
     install_translations, translation_registry, translations,
 };
-use crate::routes::chat::headers::failure_headers;
-use crate::routes::chat::{CallContext, chat_routes_with_call_id};
+use crate::routes::chat::{CallContext, chat_routes_with_call_id, headers::failure_headers};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{Background, Bound, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::server::listener::{ListenerOptions, Listening};
-use crate::shutdown::build_shutdown_signal;
-use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
+use crate::state::{ServerState, auth_key_lookup::Slot, shared::Shared};
+use crate::{middleware::request_stack, shutdown::build_shutdown_signal};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router, http::StatusCode};
@@ -27,10 +27,7 @@ use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_provider::provider::Provider;
 use betterlite_server_guardrails::guardrail_dispatch::held_loggers::ClassLoggers;
-use inputs::ServerInputs;
-use shared_state::shared_from_startup;
-use std::sync::{Arc, atomic::AtomicBool};
-use std::time::Duration;
+use std::{sync::Arc, sync::atomic::AtomicBool, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
 
@@ -113,6 +110,7 @@ async fn launch(
             listening,
         };
         app::start(&state).await?;
+        telemetry::published::start(&state);
         // The ROI gateway holds a weak reference, so keep the router alive while serving.
         let gateway = Arc::new(match routes {
             Some(component) => app.layer(Extension(component)),
@@ -126,7 +124,8 @@ async fn launch(
         Box::pin(serve(Router::clone(&gateway), shared, background, bound)).await
     }
     .await;
-    logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
+    steps::stop_logging(&state).await?;
+    telemetry::published::stop(&state).await;
     served
 }
 
@@ -179,7 +178,8 @@ pub(crate) async fn application(
     shared: Arc<Shared>,
     tasks: &TaskTracker,
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
-    let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
+    let (state, executor, vertex) =
+        Box::pin(steps::build_state(config, chat, &shared, tasks)).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
     let calls = state.chat_calls()?;
     parallel_limiter::install(&state, &calls.counter, tasks)?;

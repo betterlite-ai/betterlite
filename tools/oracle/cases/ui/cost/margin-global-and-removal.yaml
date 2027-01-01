@@ -1,0 +1,64 @@
+# The Cost Tracking margin table with the Global row: the add-margin form in fixed mode adds a global fixed amount, the calculator quote for an OpenAI deployment takes it, an OpenAI percentage row then wins over the global one, and the remove buttons send the map without the removed row until it is empty. Each step re-reads the map as the page does. Prices are binary fractions, so the float and Decimal totals agree.
+name: ui-cost-margin-global-and-removal
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: margin-gpt
+      litellm_params: {model: openai/gpt-4o-mini, api_key: oracle-key, input_cost_per_token: 0.125, output_cost_per_token: 0.5}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: ui-margin-admin}]
+    keys: [{token: sk-ui-margin-admin, user_id: ui-margin-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &margin /config/cost_margin_config, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-margin-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # fixed mode sends only fixed_amount under the "global" key
+  - request: {method: PATCH, path: *margin, headers: *admin, body: {global: {fixed_amount: 0.25}}}
+    compare: *json
+  - request: {method: GET, path: *margin, headers: *admin, body: null}
+    compare: *json
+  - request:
+      method: POST
+      path: &estimate /cost/estimate
+      headers: *admin
+      body: {model: margin-gpt, input_tokens: 1000, output_tokens: 200, num_requests_per_day: 8, num_requests_per_month: null}
+    compare: *json
+  # percentage mode for OpenAI keeps the global row, and the provider row is the one the quote uses
+  - request: {method: PATCH, path: *margin, headers: *admin, body: {global: {fixed_amount: 0.25}, openai: 0.5}}
+    compare: *json
+  - request: {method: GET, path: *margin, headers: *admin, body: null}
+    compare: *json
+  - request:
+      method: POST
+      path: *estimate
+      headers: *admin
+      body: {model: margin-gpt, input_tokens: 1000, output_tokens: 200, num_requests_per_day: null, num_requests_per_month: 30}
+    compare: *json
+  # removing OpenAI falls back to the global row
+  - request: {method: PATCH, path: *margin, headers: *admin, body: {global: {fixed_amount: 0.25}}}
+    compare: *json
+  # the save re-reads the map, so the table shows only the global row
+  - request: {method: GET, path: *margin, headers: *admin, body: null}
+    compare: *json
+  - request:
+      method: POST
+      path: *estimate
+      headers: *admin
+      body: {model: margin-gpt, input_tokens: 1000, output_tokens: 200, num_requests_per_day: null, num_requests_per_month: null}
+    compare: *json
+  # removing the last row sends an empty map, and the quote has no margin left
+  - request: {method: PATCH, path: *margin, headers: *admin, body: {}}
+    compare: *json
+  - request: {method: GET, path: *margin, headers: *admin, body: null}
+    compare: *json
+  - request:
+      method: POST
+      path: *estimate
+      headers: *admin
+      body: {model: margin-gpt, input_tokens: 1000, output_tokens: 200, num_requests_per_day: null, num_requests_per_month: null}
+    compare: *json

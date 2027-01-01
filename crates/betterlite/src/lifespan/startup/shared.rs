@@ -2,17 +2,16 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::reload::CatalogService;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
@@ -20,6 +19,7 @@ use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::proxy_router::registrations::RouterRegistrations;
 use betterlite_server::routing::routing_value_store::wall_clock;
 use betterlite_server::server::chat_setup::chat_executor_over;
 use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
@@ -72,6 +72,12 @@ pub(super) struct Shared {
     pub(super) roi: Arc<RoiSlot>,
 }
 
+#[derive(Default)]
+pub(super) struct RouterProviders {
+    legacy: Arc<LegacyProviders>,
+    router: Arc<RouterHandle>,
+}
+
 pub(super) struct Resolved {
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
@@ -80,8 +86,8 @@ pub(super) struct Resolved {
     // get_config resolves the file's os.environ/ references before environment_variables applies
     pub(super) references: Env,
     pub(super) chat: ChatExecutor,
-    // the custom_provider_map handlers, imported once over the overlaid environment
-    pub(super) legacy_providers: Arc<LegacyProviders>,
+    // The handlers and the router they serve are installed together when startup publishes Shared.
+    pub(super) legacy_providers: Arc<RouterProviders>,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) aws: AwsCredentialChain,
     // the one cost map service the executor, Shared and the periodic check share, and the fetch it was seeded through
@@ -101,24 +107,30 @@ pub(super) async fn resolve(
         config_path.map(Path::new),
         &inputs.environment,
         &inputs.python_hooks,
-    )?;
+    )
+    .await?;
     let environment =
-        resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
+        resolve_environment(&mut inputs.config, &inputs.environment, secrets.as_ref()).await?;
     let references = inputs.environment.clone();
     inputs.environment = environment.lock().await.clone();
-    let executor = seeded_executor(inputs, &secrets).await?;
+    let router = Arc::new(RouterHandle::from(Arc::<CatalogStore>::default()));
+    let executor = seeded_executor(inputs, &secrets, &router).await?;
     let live_secrets = LiveSecrets {
         lookup: Arc::clone(&secrets),
         environment: Arc::clone(&environment),
     };
     let redis_factory = cloud_redis_factory(inputs, &live_secrets, &executor.chat).await?;
+    inputs.startup.configure_timezones(&inputs.config).await?;
     Ok(Resolved {
         secrets,
         environment,
         live_secrets,
         references,
         chat: executor.chat,
-        legacy_providers: executor.legacy_providers,
+        legacy_providers: Arc::new(RouterProviders {
+            legacy: executor.legacy_providers,
+            router,
+        }),
         redis_factory,
         aws: executor.aws,
         cost_map: executor.cost_map,
@@ -139,8 +151,14 @@ struct SeededExecutor {
 async fn seeded_executor(
     inputs: &LifespanInputs,
     secrets: &Arc<SecretLookup>,
+    router: &Arc<RouterHandle>,
 ) -> Result<SeededExecutor, LifespanError> {
-    let cost_map = catalog_service(&inputs.config.sections.catalog_source, Arc::default());
+    let cost_map = catalog_service(
+        &inputs.config.sections.catalog_source,
+        RouterRegistrations {
+            router: Arc::clone(router),
+        },
+    );
     let trust = inputs.config.litellm_settings.proxy_trust;
     let fetch = HttpFetch::new(trust, &inputs.environment)
         .map(Arc::new)
@@ -179,20 +197,6 @@ async fn cloud_redis_factory(
     Ok(Arc::new(LiveClientFactory::new(redis_auth)))
 }
 
-pub(super) async fn settle_config(runner: &mut Runner<'_>) -> Result<(), LifespanError> {
-    let inputs = &mut *runner.inputs;
-    let general = &inputs.config.document.general_settings;
-    if let Some(ConfigValue::Text(raw)) = general.get(HEALTH_DETAILS_SETTING)
-        && let Some(name) = raw.strip_prefix("os.environ/")
-    {
-        let text = inputs.environment.get(name).map_or("", String::as_str);
-        let details = betterlite_env::flag(name, text)?;
-        inputs.config.sections.health_readiness.allow_public_details = details.unwrap_or(false);
-    }
-    inputs.startup.configure_timezones(&inputs.config).await?;
-    Ok(())
-}
-
 pub(super) fn shared(
     runner: &Runner<'_>,
     first: &First,
@@ -217,18 +221,18 @@ pub(super) fn shared(
         redis_factory: Arc::clone(&resolved.redis_factory),
         auth_cache,
         proxy_logging: Arc::new(proxy_logging),
-        router: Arc::new(RouterHandle::new(None)),
+        router: Arc::clone(&resolved.legacy_providers.router),
         callbacks: Arc::new(RwLock::new(CallbackRegistry::new(max_callbacks))),
         plugins: Arc::new(PluginRegistry::default()),
         credentials: Arc::new(CredentialRegistry::default()),
         jwt_signer: Arc::new(JwtSignerSlot::new()),
         python_hooks: Arc::clone(&runner.inputs.python_hooks),
-        legacy_providers: Arc::clone(&resolved.legacy_providers),
+        legacy_providers: Arc::clone(&resolved.legacy_providers.legacy),
         prometheus_registry,
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
         in_flight,
         gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
-        model_reconcile_lock: ModelReconcileLock::default(),
+        model_reconcile_lock: resolved.legacy_providers.router.reconcile_lock.clone(),
         vantage_loggers: Arc::new(VantageLoggers::default()),
         tool_calls: tool_call_store()?,
         roi: Arc::new(RoiSlot::new()),

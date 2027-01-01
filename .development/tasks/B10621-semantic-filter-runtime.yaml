@@ -296,6 +296,8 @@ oracle_cases:
   - tools/oracle/cases/helpers/semantic-filter/build-empty-registry.yaml
   - tools/oracle/cases/helpers/mcp-semantic-hook/plain-filter-keeps-selected.yaml
   - tools/oracle/cases/helpers/mcp-semantic-hook/expand-narrows-kept-names.yaml
+  - tools/oracle/cases/ui/tool-search-settings/test-panel-filter-headers.yaml
+  - tools/oracle/cases/ui/tool-search-settings/test-panel-disabled-filter.yaml
 deviations: []
 out_of_scope:
   - "SemanticMCPToolFilter's ranking, catalog fetch and error rules: B4685. The hook, initialize_from_config and the pre-call branches: B8201. The slot, the startup step, the proxy callback and the database reload port: B138."

@@ -1,0 +1,42 @@
+# The admin stores an MCP server, the publish form reads GET /v1/mcp/server and sends its id to POST /v1/mcp/make_public; an internal user and a proxy_admin_viewer get refused first, and the unauthenticated GET /public/mcp_hub then marks the server explicit.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/public_model_hub.tsx#L100-L145
+name: ui-model-hub-mcp-publish-then-mcp-hub
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-model-hub-mcp-publish-then-mcp-hub}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-member}, {user_id: ui-viewer}]
+    keys: [{token: sk-ui-member, user_id: ui-member, role: internal_user}, {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}]
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: {server_id: docs, server_name: docs_search, transport: http, url: "http://127.0.0.1:9/mcp"}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  - request: {method: GET, path: /v1/mcp/server, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}]
+  - request: {method: POST, path: /v1/mcp/make_public, headers: {authorization: Bearer sk-ui-member, content-type: application/json}, body: &publish {mcp_server_ids: [docs]}}
+    compare: &refusal {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  - request: {method: POST, path: /v1/mcp/make_public, headers: {authorization: Bearer sk-ui-viewer, content-type: application/json}, body: *publish}
+    compare: *refusal
+  - request: {method: POST, path: /v1/mcp/make_public, headers: *admin, body: *publish}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /public/mcp_hub, headers: {content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}]

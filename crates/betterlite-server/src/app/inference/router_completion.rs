@@ -1,6 +1,8 @@
 pub(crate) mod assemble;
-mod chat_target;
+pub(super) mod chat_target;
 mod check_loggers;
+mod deadlines;
+mod identity;
 mod inputs;
 mod settings;
 mod source;
@@ -9,6 +11,7 @@ mod tool_calls;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -18,22 +21,27 @@ use betterlite_router_ports::completion_ports::compaction::summary::RouterSummar
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_tokenizer::count::error::CountError;
+use chrono::Utc;
 use thiserror::Error;
 
 use self::assemble::parts;
-use self::chat_target::{ChatTarget, Leg};
+use self::chat_target::{ChatTarget, Leg, LoggedTarget};
 use self::check_loggers::register_check_loggers;
 use self::settings::router_settings;
 use crate::app::inference::completion_target::{Client, SetupError};
-use crate::app::inference::router_calls::slot::chat_calls;
+use crate::app::inference::failure_logging::FailureExit;
+use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routes::chat::streaming::ChatCalls;
+use crate::routing::cooldown_policy::listener::RouterFailures;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::startup::StartupServicesError;
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::routing::routing_timeouts::RoutingTimeoutError;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::error::ChatCallsError;
+use crate::server::logging_start::SuccessInputsError;
 use crate::state::ServerState;
 
 #[derive(Debug, Error)]
@@ -49,11 +57,13 @@ pub enum RouterPortError {
     #[error("the token counter cannot be built: {0}")]
     Counter(#[source] Box<CountError>),
     #[error("the chat calls cannot be built: {0}")]
-    Calls(#[source] Box<ChatCallsError>),
+    Calls(#[source] Arc<ChatCallsError>),
     #[error("the compaction arming table cannot be built: {0}")]
     Armings(#[source] Box<ArmingsError>),
     #[error("the completion target cannot be built: {0}")]
     Target(#[source] Box<TargetSetupError>),
+    #[error("the attempt failure logger cannot be built: {0}")]
+    Logging(#[source] Box<SuccessInputsError>),
     #[error("a config value that does not convert: {0}")]
     Timeouts(#[source] Box<RoutingTimeoutError>),
     #[error("a config value that does not convert: {0}")]
@@ -92,7 +102,7 @@ pub(crate) fn proxy_seam(state: &ServerState) -> Result<RouterSeam<'_>, RouterPo
         router: Arc::clone(&state.shared.router),
         config: &state.config,
         runtime: state.token_limits.as_ref(),
-        calls: chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?,
+        calls: state.chat_calls().map_err(RouterPortError::Calls)?,
         cache: Arc::clone(&state.shared.cache),
         budgets: true,
     })
@@ -112,29 +122,59 @@ pub fn router_completion(state: &Arc<ServerState>) -> Result<AssembledCompletion
     Ok(kept.clone())
 }
 
+fn attempt_exit(
+    state: &ServerState,
+    seam: &RouterSeam<'_>,
+) -> Result<FailureExit, RouterPortError> {
+    let mut runtime =
+        failure_runtime(state).map_err(|source| RouterPortError::Logging(Box::new(source)))?;
+    // A user router can reuse a proxy deployment id. Only the router that picked it may cool it.
+    if !Arc::ptr_eq(&seam.router, &state.shared.router) {
+        let routing = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
+        runtime.listeners = vec![Arc::new(RouterFailures {
+            router: Arc::clone(&seam.router),
+            cooldowns: Arc::clone(&routing.cooldowns),
+            counters: Arc::clone(&routing.counters),
+            clock: Utc::now,
+        })];
+    }
+    Ok(FailureExit {
+        runtime: Arc::new(runtime),
+        proxy_logging: Arc::clone(&state.shared.proxy_logging),
+        // Only a stream failure with partial usage needs pricing. The route owns that exit.
+        costs: None,
+    })
+}
+
 // one ChatTarget type serves both legs, over the seam's ChatCalls and the config a later row resolves with
 pub(crate) fn assemble_completion(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
 ) -> Result<Assembled, RouterPortError> {
     let client = Arc::new(Client::over_calls(state, Arc::clone(&seam.calls)));
+    let failure = Arc::new(attempt_exit(state, seam)?);
     let rows = Arc::new(RowInputs::new(
         seam.config,
         state.shared.environment.clone(),
         Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
     ));
-    let async_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {
-        client: Arc::clone(&client),
-        rows: Arc::clone(&rows),
-        leg: Leg::Async,
-    });
-    let sync_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {
-        client,
-        rows,
-        leg: Leg::Blocking,
-    });
-    assemble_with_targets(state, seam, async_target, sync_target)
+    let input = Arc::new(InputHooks::of_server(state));
+    let target = |leg| -> Arc<dyn CallTarget> {
+        Arc::new(LoggedTarget {
+            callbacks: state.sdk_callbacks.clone(),
+            picker: ChatTarget {
+                client: Arc::clone(&client),
+                rows: Arc::clone(&rows),
+                leg,
+            },
+            failure: Arc::clone(&failure),
+            input: Arc::clone(&input),
+            server: Arc::downgrade(state),
+            now: SystemTime::now,
+        })
+    };
+    assemble_with_targets(state, seam, target(Leg::Async), target(Leg::Blocking))
 }
 
 fn assemble_with_targets(

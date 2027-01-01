@@ -1,7 +1,9 @@
 from typing import Final
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import ConfigDict, JsonValue, TypeAdapter, with_config
 from typing_extensions import NotRequired, TypedDict
+
+from betterlite.types.utils import ServerToolUse
 
 
 class WireMessage(TypedDict):
@@ -27,14 +29,25 @@ class WireChoice(TypedDict):
 
 
 class WireUsage(TypedDict):
+    cache_creation_input_tokens: NotRequired[int | None]
+    cache_read_input_tokens: NotRequired[int | None]
+    inference_geo: NotRequired[str | None]
+    speed: NotRequired[str | None]
     prompt_tokens: NotRequired[int]
     completion_tokens: NotRequired[int]
     total_tokens: NotRequired[int]
+    cost: NotRequired[float | None]
+    server_tool_use: NotRequired[ServerToolUse | None]
     prompt_tokens_details: NotRequired[dict[str, JsonValue] | None]
     completion_tokens_details: NotRequired[dict[str, JsonValue] | None]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireResponse(TypedDict):
+    object: NotRequired[str | None]
+
+
+class WireChat(TypedDict):
     id: str
     created: int
     model: str
@@ -46,6 +59,7 @@ class WireResponse(TypedDict):
     moderation: NotRequired[JsonValue]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireDelta(TypedDict):
     content: NotRequired[JsonValue]
     role: NotRequired[str | None]
@@ -59,6 +73,7 @@ class WireDelta(TypedDict):
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireStreamChoice(TypedDict):
     index: int
     delta: WireDelta
@@ -66,11 +81,14 @@ class WireStreamChoice(TypedDict):
     logprobs: NotRequired[JsonValue]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireChunk(TypedDict):
     id: str
     created: int
     model: str
     object: str
+    hidden_params: NotRequired[dict[str, JsonValue]]
+    service_tier: NotRequired[str | None]
     choices: NotRequired[list[WireStreamChoice]]
     usage: NotRequired[WireUsage]
     system_fingerprint: NotRequired[str | None]
@@ -78,4 +96,5 @@ class WireChunk(TypedDict):
 
 
 RESPONSE: Final[TypeAdapter[WireResponse]] = TypeAdapter(WireResponse)
+CHAT: Final[TypeAdapter[WireChat]] = TypeAdapter(WireChat)
 CHUNK: Final[TypeAdapter[WireChunk]] = TypeAdapter(WireChunk)

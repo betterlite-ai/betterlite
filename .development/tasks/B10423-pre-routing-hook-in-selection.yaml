@@ -72,7 +72,10 @@ description: >-
   then the tier call whose messages carry B336's summary message, and, with num_retries 1 and the first tier call
   answering 500, that the retry sends the same compacted messages with no second compactor call. router_core::tests::pre_routing also checks that the arm handed to select reaches the hook.
   No HTTP oracle case: B021's own cases cover the auto-router's answers, and they run through this seam once both
-  land.
+  land. B021 proves the decision, tier and attribution at its probe seam only, so the pre_routing_ tests here
+  also check, through the mock upstream, the upstream provider request of the selected tier, the response headers
+  that carry the original and the selected model, the rejection envelope when the hook rejects a request, and one
+  attribution per attempt across a retry.
 scope:
   paths:
   - crates/betterlite-router/src/router_core/pipeline.rs
@@ -94,12 +97,17 @@ scope:
   - crates/betterlite-sdk/src/router_completion/tests/**
   - crates/betterlite-sdk/src/router_generic/attempt.rs
   - crates/betterlite-sdk/src/router_generic/blocking.rs
+  - crates/betterlite-sdk/src/router_generic/ports.rs
+  - crates/betterlite-sdk/src/router_generic/calls.rs
   - crates/betterlite-sdk/src/router_generic/tests/**
   - crates/betterlite-sdk/src/router_single_calls/attempts.rs
   - crates/betterlite-sdk/src/router_single_calls/blocking.rs
   - crates/betterlite-sdk/src/router_single_calls/tests/**
   - crates/betterlite-server/src/routing/router_core.rs
   - crates/betterlite-server/src/routing/router_core/**
+  - crates/betterlite-server/src/api/responses_routes/attempt/policy.rs
+  - crates/betterlite-server/src/api/responses_routes/attempt/tests.rs
+  - crates/betterlite-server/src/api/responses_routes/tests/**
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
   lint_tables: false

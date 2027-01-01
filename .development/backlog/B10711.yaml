@@ -1,0 +1,13 @@
+id: B10711
+milestone: R2 bug fixes
+title: Match local routing cache eviction and preserve cooldowns across replica clock skew
+status: done
+depends_on: [B10700]
+file: tasks/B10711-local-routing-cache-eviction.yaml
+covers: []
+parent: null
+split_from: B10700
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4957

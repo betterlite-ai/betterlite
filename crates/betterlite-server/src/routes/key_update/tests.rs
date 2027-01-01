@@ -4,7 +4,7 @@ use super::hooks::load_hooks;
 use super::http::update as update_handler;
 use super::wiring::UpdateState;
 use super::wrapper::UpdateCache;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{auth_state, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::{ServerInputs, StartupOutputs};
 use crate::server::listener::ListenerOptions;
@@ -143,8 +143,7 @@ async fn provision() -> (PostgresFixture, Arc<ServerState>) {
         fixture.options.url.expose_secret()
     ))
     .unwrap();
-    let state = state_for(&config);
-    (fixture, state)
+    (fixture, auth_state(&config))
 }
 
 async fn assert_wrapper_eviction(composed: &Composed, hash: &str, auth: &mut UserAPIKeyAuth) {

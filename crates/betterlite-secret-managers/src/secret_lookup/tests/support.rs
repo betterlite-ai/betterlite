@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::future::ready;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -10,10 +11,12 @@ use tracing::subscriber::DefaultGuard;
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
+use crate::aws_kms::AwsKmsError;
 use crate::custom_interface::{
     CustomOperationFailure, CustomParams, CustomSecretError, CustomSecretFuture,
     CustomSecretManager, CustomSecretOperation,
 };
+use crate::secret_contracts::SecretFuture;
 use crate::secret_lookup::SecretLookup;
 use crate::secret_lookup::SecretValue;
 use crate::secret_lookup::manager::ManagerState;
@@ -22,7 +25,9 @@ use crate::secret_lookup::ports::{
     OidcTokenCache,
 };
 use crate::secret_read_dispatch::SecretManagerClient;
-use crate::secret_read_dispatch::protocols::{AwsSecretsManagerClient, AwsSecretsManagerError};
+use crate::secret_read_dispatch::protocols::{
+    AwsKmsClient, AwsSecretsManagerClient, AwsSecretsManagerError,
+};
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
 
@@ -53,7 +58,7 @@ impl FakeHttp {
 }
 
 impl OidcHttp for FakeHttp {
-    fn get(&self, request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
+    fn get(&self, request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
         let reply = self
             .replies
             .lock()
@@ -64,12 +69,12 @@ impl OidcHttp for FakeHttp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request);
-        match reply {
+        Box::pin(ready(match reply {
             Reply::Answer { status, body } => Ok(OidcResponse { status, body }),
             Reply::Failure => Err(OidcHttpError::Request {
                 message: "scripted failure".to_owned(),
             }),
-        }
+        }))
     }
 }
 
@@ -144,18 +149,21 @@ impl FakeAzureTokens {
 }
 
 impl AzureOidcTokens for FakeAzureTokens {
-    fn token(&self, scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
+    fn token<'borrowed>(
+        &'borrowed self,
+        scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
         self.scopes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(scope.to_owned());
-        match self.reply {
+        Box::pin(ready(match self.reply {
             AzureReply::Token(text) => Ok(Some(SecretString::from(text))),
             AzureReply::None => Ok(None),
             AzureReply::Failure(message) => Err(AzureOidcError::Provider {
                 message: message.to_owned(),
             }),
-        }
+        }))
     }
 }
 
@@ -196,8 +204,7 @@ impl CustomSecretManager for FakeManager {
         secret_name: &'borrowed str,
         optional_params: Option<&'borrowed CustomParams>,
     ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
-        let result = self.sync_read_secret(secret_name, optional_params);
-        Box::pin(async move { result })
+        Box::pin(ready(self.sync_read_secret(secret_name, optional_params)))
     }
 
     fn sync_read_secret(
@@ -212,7 +219,7 @@ impl CustomSecretManager for FakeManager {
         match self.reply {
             ManagerReply::Text(text) => Ok(Some(SecretString::from(text))),
             ManagerReply::Failure => Err(CustomSecretError::Operation(CustomOperationFailure {
-                operation: CustomSecretOperation::SyncRead,
+                operation: CustomSecretOperation::ReadSynchronously,
                 exception_type: "RuntimeError".to_owned(),
                 message: "scripted failure".to_owned(),
             })),
@@ -222,21 +229,80 @@ impl CustomSecretManager for FakeManager {
 
 pub(super) struct FakeAwsSecrets {
     reply: Option<&'static str>,
+    fails: bool,
+    reads: Mutex<Vec<String>>,
 }
 
 impl FakeAwsSecrets {
     pub(super) const fn returning(reply: Option<&'static str>) -> Self {
-        Self { reply }
+        Self {
+            reply,
+            fails: false,
+            reads: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) const fn failing() -> Self {
+        Self {
+            reply: None,
+            fails: true,
+            reads: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) fn reads(&self) -> Vec<String> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
 impl AwsSecretsManagerClient for FakeAwsSecrets {
-    fn sync_read_secret(
-        &self,
-        _secret_name: &str,
-        _primary_secret_name: Option<&str>,
-    ) -> Result<Option<SecretString>, AwsSecretsManagerError> {
-        Ok(self.reply.map(SecretString::from))
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        _primary_secret_name: Option<&'borrowed str>,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AwsSecretsManagerError> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        let answer = if self.fails {
+            Err(AwsSecretsManagerError::Transport(io::Error::other(
+                "scripted failure",
+            )))
+        } else {
+            Ok(self.reply.map(SecretString::from))
+        };
+        Box::pin(ready(answer))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FakeAwsKms {
+    ciphertexts: Mutex<Vec<Vec<u8>>>,
+}
+
+impl FakeAwsKms {
+    pub(super) fn ciphertexts(&self) -> Vec<Vec<u8>> {
+        self.ciphertexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl AwsKmsClient for FakeAwsKms {
+    fn decrypt<'borrowed>(
+        &'borrowed self,
+        ciphertext_blob: &'borrowed [u8],
+    ) -> SecretFuture<'borrowed, Vec<u8>, AwsKmsError> {
+        self.ciphertexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ciphertext_blob.to_vec());
+        Box::pin(ready(Ok(b" kms-plaintext\n".to_vec())))
     }
 }
 
@@ -253,9 +319,19 @@ pub(super) fn custom_client_with(manager: &Arc<FakeManager>) -> SecretManagerCli
 }
 
 pub(super) fn aws_secrets_client(reply: Option<&'static str>) -> SecretManagerClient {
-    let concrete = Arc::new(FakeAwsSecrets::returning(reply));
+    aws_secrets_client_with(&Arc::new(FakeAwsSecrets::returning(reply)))
+}
+
+pub(super) fn aws_secrets_client_with(manager: &Arc<FakeAwsSecrets>) -> SecretManagerClient {
+    let concrete = Arc::clone(manager);
     let handle: Arc<dyn AwsSecretsManagerClient> = concrete;
     SecretManagerClient::AwsSecretManager(handle)
+}
+
+pub(super) fn aws_kms_client_with(kms: &Arc<FakeAwsKms>) -> SecretManagerClient {
+    let concrete = Arc::clone(kms);
+    let handle: Arc<dyn AwsKmsClient> = concrete;
+    SecretManagerClient::AwsKms(handle)
 }
 
 pub(super) fn scripted_lookup(

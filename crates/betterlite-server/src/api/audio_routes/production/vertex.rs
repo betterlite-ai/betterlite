@@ -2,11 +2,11 @@ use betterlite_core::api::vertex_media_bindings::SpeechInput;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
 use betterlite_vertex::token_cache::CredentialCache;
 
+use super::ProviderCall;
 use super::support::{call_logging, pre_post_env};
 use super::transcription::served;
 use crate::api::audio_routes::calls::{
@@ -14,14 +14,19 @@ use crate::api::audio_routes::calls::{
     generic_failure,
 };
 use crate::state::ServerState;
+use betterlite_provider::api::speech_http::error::SpeechError;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
-pub(super) async fn speech(
+pub(super) async fn speech<Context>(
     server: &ServerState,
     deployment: &ChatDeployment,
     model: &str,
     call: SpeechCallInput<'_>,
-    mint: &CredentialCache,
-) -> Result<ServedSpeech, AudioFailure> {
+    provider: &ProviderCall<'_, Context>,
+) -> Result<ServedSpeech, AudioFailure>
+where
+    Context: Sync,
+{
     let mut logging = call_logging(server, "speech", model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;
@@ -30,23 +35,30 @@ pub(super) async fn speech(
         state: &mut logging,
         env: &env,
     };
-    let voice = SpeechVoice::Name(call.voice.to_owned());
     let input = SpeechInput {
         model,
         input: call.input,
-        voice: Some(&voice),
-        options: call.options,
+        voice: call.voice.as_ref(),
+        options: &call.options,
         api_key: deployment.api_key.as_ref(),
         client: None,
         aspeech: true,
         timeout: deployment.timeout,
     };
     let snapshot = server.executor.model_cost.load();
-    let response = bind(server, &snapshot.catalog, deployment, mint)
+    let response = bind(server, &snapshot.catalog, deployment, provider.vertex_mint)
         .speech(input, &mut log)
         .await
-        .map_err(|error| AudioFailure::Other(AudioError::exception(error)))?;
+        .map_err(|error| {
+            if let AudioError::Handler(SpeechError::Provider(failure)) = &error {
+                let _previous = provider
+                    .headers
+                    .set(ResponseHeaders(failure.headers.clone()));
+            }
+            AudioFailure::Other(error.exception())
+        })?;
     Ok(ServedSpeech {
+        response_cost: None,
         content_type: response.content_type,
         body: response.body,
         model_id: deployment.model_id.clone(),

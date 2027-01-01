@@ -1,0 +1,83 @@
+name: ui-playground-chat-compare
+config: |
+  model_list:
+    - model_name: concise
+      litellm_params: {model: openai/brief, api_base: "{{upstream}}", api_key: oracle-brief}
+    - model_name: detailed
+      litellm_params: {model: openai/long, api_base: "{{upstream}}", api_key: oracle-long}
+  router_settings:
+    num_retries: 0
+env: {}
+database: {seed: {}}
+upstream:
+  - status: 200
+    headers: &sse {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - >-
+        {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"Mars","provider_specific_fields":{"search_results":[]}},"finish_reason":null}]}
+      - >-
+        {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}]}
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14}}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-right","object":"chat.completion.chunk","created":1700000010,"model":"long","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-right","object":"chat.completion.chunk","created":1700000010,"model":"long","choices":[{"index":0,"delta":{"content":"The fourth planet is Mars."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-right","object":"chat.completion.chunk","created":1700000010,"model":"long","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-right","object":"chat.completion.chunk","created":1700000010,"model":"long","choices":[],"usage":{"prompt_tokens":18,"completion_tokens":6,"total_tokens":24}}'
+      - '[DONE]'
+steps:
+  # Each panel keeps its own history and trace when the user sends a shared follow-up.
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-tags: "compare,left"}
+      body:
+        model: concise
+        litellm_trace_id: 0d8c0639-a173-4e31-b66f-44a3df21f35c
+        messages:
+          - &first {role: user, content: "Which planet is third from the Sun?"}
+          - {role: assistant, content: Earth.}
+          - &follow_up {role: user, content: "And fourth?"}
+        temperature: 0
+        max_tokens: 16
+        stream: true
+        stream_options: {include_usage: true}
+    compare:
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/created, why: &timestamp LiteLLM timestamps the stream on receipt}
+        - {pointer: /1/created, why: *timestamp}
+        - {pointer: /2/created, why: *timestamp}
+        - {pointer: /3/created, why: *timestamp}
+        - {pointer: /4/created, why: *timestamp}
+  # Disabling advanced settings omits both sampling fields even when the other panel sets them.
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: detailed
+        litellm_trace_id: 331be827-eacb-4dcf-aa15-6d3dd3423420
+        messages:
+          - *first
+          - {role: assistant, content: The third planet is Earth.}
+          - *follow_up
+        stream: true
+        stream_options: {include_usage: true}
+    compare:
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/created, why: *timestamp}
+        - {pointer: /1/created, why: *timestamp}
+        - {pointer: /2/created, why: *timestamp}
+        - {pointer: /3/created, why: *timestamp}

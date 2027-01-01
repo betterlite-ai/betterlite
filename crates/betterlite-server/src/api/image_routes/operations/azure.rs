@@ -23,6 +23,7 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::image_contracts::records::ImageResponse;
 use betterlite_prompts::arguments::json::Object;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use secrecy::SecretString;
 use tokio::time::Instant;
 
@@ -131,12 +132,15 @@ async fn generated(
     }
     .map_err(|error| raised(&error, model.as_deref(), provider))?;
     let sent = send(&begun, client, &clock, setup.polling_timeout).await;
+    if let Ok(response) = &sent {
+        let record = &operations.client.record;
+        let mut recorded = record.lock().unwrap_or_else(PoisonError::into_inner);
+        recorded.headers = Some(ResponseHeaders::from(&response.headers));
+    }
     let image = finish(&begun, sent, &mut log)
         .map_err(|error| raised(&error, model.as_deref(), provider))?;
-    *operations
-        .kept
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Kept::Reply(image.reply));
+    let kept = &operations.kept;
+    *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept::Reply(image.reply));
     Ok(BranchAnswer {
         response: ImageResponse::default(),
         hidden_model: image.hidden_model,

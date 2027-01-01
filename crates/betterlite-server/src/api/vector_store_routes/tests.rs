@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod read_router;
+mod update_router;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,6 +12,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_error::envelope::WireField;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -63,10 +67,17 @@ vector_store_registry:
     (app, server)
 }
 
-async fn finish(server: Serving) -> Result<Captured, FixtureError> {
+pub(crate) async fn finish(server: Serving) -> Result<Captured, FixtureError> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     tasks.join_next().await.unwrap().unwrap()
+}
+
+// ConfigLoader::load joins its own thread, so it runs off the Tokio worker
+async fn loaded(source: String, lookup: BTreeMap<String, String>) -> Config {
+    let mut loading = JoinSet::new();
+    loading.spawn_blocking(move || ConfigLoader { lookup }.load(&source));
+    loading.join_next().await.unwrap().unwrap().unwrap()
 }
 
 fn request(method: Method, path: &str, payload: &str) -> Request<Body> {
@@ -551,7 +562,7 @@ async fn processor_receives_route_data(
         .data(&stores, &key, &parts, RENAME.as_bytes())
         .await
         .unwrap();
-    assert_eq!(route, expected);
+    assert_eq!(RouteType::from(route), expected);
     assert_eq!(
         JsonValue::Object(data),
         serde_json::from_str::<JsonValue>(fields).unwrap()
@@ -657,4 +668,42 @@ async fn unsupported_store_is_a_local_failure(#[case] method: Method) {
     assert_eq!(headers.get("x-litellm-call-id").unwrap(), "stores-call");
     assert!(!headers.contains_key("retry-after"));
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::ordinary("", StatusCode::BAD_REQUEST)]
+#[case::credentials("api_key: sk-stored", StatusCode::OK)]
+#[case::config("user_config: {}", StatusCode::OK)]
+#[tokio::test]
+async fn read_override_precedence(#[case] field: &str, #[case] status: StatusCode) {
+    let mock = serve(
+        reply("200 OK", &[("content-type", "application/json")], STORE),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "litellm_settings: {{api_base: 'http://{}/v1'}}
+vector_store_registry:
+  - vector_store_name: managed
+    litellm_params:
+      vector_store_id: vs_path
+      custom_llm_provider: openai
+      router_settings_override: {{timeout: invalid}}
+      {field}",
+        mock.address
+    );
+    let config = loaded(source, BTreeMap::new()).await;
+    let app = routes(&state_for(&config), ProcessorSettings::default());
+    let mut call = request(Method::GET, PATH, "");
+    call.extensions_mut().insert(master_caller());
+    let (_, body) = send(app, call, status).await;
+    if status == StatusCode::OK {
+        assert_eq!(
+            finish(mock).await.unwrap().line,
+            "GET /v1/vector_stores/vs_path HTTP/1.1"
+        );
+    } else {
+        assert!(body.to_string().contains("timeout"));
+        assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
+    }
 }

@@ -60,7 +60,7 @@ mod managed_file;
 mod management_v1;
 mod master_key_rotation;
 pub(crate) mod mcp_byok_consent;
-mod mcp_byok_oauth;
+pub(crate) mod mcp_byok_oauth;
 mod messages_token;
 mod model_block;
 mod model_create;
@@ -85,7 +85,7 @@ mod organization_read;
 mod organization_update;
 pub(crate) mod prompt_tools;
 mod prompts;
-mod realtime;
+pub(crate) mod realtime;
 mod realtime_secret;
 mod realtime_websocket;
 pub(crate) mod rerank;
@@ -93,7 +93,7 @@ pub(crate) mod responses;
 mod responses_input_tokens;
 mod responses_read;
 mod responses_ws_auth;
-mod router_preview_validation;
+pub(crate) mod router_preview_validation;
 mod router_settings;
 mod shadow_eval_lifecycle;
 mod shadow_eval_results;
@@ -134,6 +134,7 @@ mod video_edit;
 
 use crate::app;
 use crate::app::inference::router_calls::RouterCalls;
+use crate::app::pass_through::unreserved_path;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::compliance_checks::router as compliance_router;
 use crate::cost_estimate_route::router as cost_estimate_router;
@@ -154,103 +155,10 @@ use std::time::Duration;
 use tower::ServiceBuilder;
 use tower::timeout::TimeoutLayer;
 
-// the stub routers merge in one list; splitting them into near-identical halves trips the similarity check
-macro_rules! stub_router {
-    ($state:expr) => {
+macro_rules! merge_stubs {
+    ($state:expr; $($module:ident),+ $(,)?) => {
         Router::new()
-            .merge(access_group_read::routes($state))
-            .merge(assistant_runs::routes($state))
-            .merge(auto_router_read_api::routes($state))
-            .merge(batch_read::routes($state))
-            .merge(claude_plugin_write::routes($state))
-            .merge(credentials::routes($state))
-            .merge(customer_update::routes($state))
-            .merge(file_upload::routes($state))
-            .merge(key_bulk_update::routes($state))
-            .merge(key_management::routes($state))
-            .merge(managed_file::routes($state))
-            .merge(messages_token::routes($state))
-            .merge(model_group_read::routes($state))
-            .merge(model_management::routes($state))
-            .merge(model_write::routes($state))
-            .merge(organization_create::routes($state))
-            .merge(prompt_tools::routes($state))
-            .merge(organization_update::routes($state))
-            .merge(rerank::routes($state))
-            .merge(responses_ws_auth::routes($state))
-            .merge(shadow_eval_results::routes($state))
-            .merge(team_callbacks::routes($state))
-            .merge(team_lists::routes($state))
-            .merge(team_member_resets::routes($state))
-            .merge(team_state::routes($state))
-            .merge(ui_sessions::routes($state))
-            .merge(user_fields::routes($state))
-            .merge(user_search_scope::routes($state))
-            .merge(video_create::routes($state))
-            .merge(access_group_write::routes($state))
-            .merge(assistant_thread::routes($state))
-            .merge(batch::routes($state))
-            .merge(budget_api::routes($state))
-            .merge(claude_gateway_settings::routes($state))
-            .merge(claude_skill_read::routes($state))
-            .merge(cursor_responses_compat::routes($state))
-            .merge(debug_report::routes($state))
-            .merge(image::routes($state))
-            .merge(key_delete::routes($state))
-            .merge(key_regenerate::routes($state))
-            .merge(management_v1::routes($state))
-            .merge(model_block::routes($state))
-            .merge(model_group_write::routes($state))
-            .merge(model_patch::routes($state))
-            .merge(moderations::routes($state))
-            .merge(organization_members::routes($state))
-            .merge(realtime::routes($state))
-            .merge(responses::routes($state))
-            .merge(router_preview_validation::routes($state))
-            .merge(tag_reads::routes($state))
-            .merge(team_create::routes($state))
-            .merge(team_logging_controls::routes($state))
-            .merge(team_member_writes::routes($state))
-            .merge(team_update::routes($state))
-            .merge(user_activity::routes($state))
-            .merge(user_info::routes($state))
-            .merge(user_update::routes($state))
-            .merge(video_edit::routes($state))
-            .merge(anthropic_messages::routes($state))
-            .merge(audio::routes($state))
-            .merge(batch_create::routes($state))
-            .merge(bulk_user::routes($state))
-            .merge(claude_plugin_access::routes($state))
-            .merge(claude_skill_write::routes($state))
-            .merge(customer_create::routes($state))
-            .merge(jwt_mapping_api::routes($state))
-            .merge(key_info::routes($state))
-            .merge(key_update::routes($state))
-            .merge(master_key_rotation::routes($state))
-            .merge(model_create::routes($state))
-            .merge(model_info_v1::routes($state))
-            .merge(model_prompt_preview::routes($state))
-            .merge(ocr::routes($state))
-            .merge(organization_patch_v2::routes($state))
-            .merge(realtime_secret::routes($state))
-            .merge(responses_input_tokens::routes($state))
-            .merge(router_settings::routes($state))
-            .merge(tag_writes::routes($state))
-            .merge(team_delete::routes($state))
-            .merge(team_member_bulk::routes($state))
-            .merge(team_merge_patch::routes($state))
-            .merge(tool_policy::routes($state))
-            .merge(user_bulk_update::routes($state))
-            .merge(user_list::routes($state))
-            .merge(video_character::routes($state))
-            .merge(assistant_object::routes($state))
-            .merge(auto_router_preview::routes($state))
-            .merge(batch_list::routes($state))
-            .merge(callback_replay::routes($state))
-            .merge(claude_plugin_read::routes($state))
-            .merge(completions::routes($state))
-            .merge(customer_read::routes($state))
-            .merge(file_read::routes($state))
+            $(.merge($module::routes($state)))+
             .merge(key_block::handlers::mount(key_block::deps::build($state)))
             .merge(key_list::routes($state))
             .merge(model_group_budget::routes($state))
@@ -271,6 +179,29 @@ macro_rules! stub_router {
             .merge(user_management::routes($state))
             .merge(video_content_remix::routes($state))
     };
+}
+
+fn stub_router(state: &Arc<ServerState>) -> Router {
+    merge_stubs! {
+        state;
+        access_group_read, assistant_runs, auto_router_read_api, batch_read, claude_plugin_write,
+        credentials, customer_update, file_upload, key_bulk_update, key_management, managed_file,
+        messages_token, model_group_read, model_management, model_write, organization_create,
+        prompt_tools, organization_update, rerank, responses_ws_auth, shadow_eval_results,
+        team_callbacks, team_lists, team_member_resets, team_state, ui_sessions, user_fields,
+        user_search_scope, video_create, access_group_write, assistant_thread, batch, budget_api,
+        claude_gateway_settings, claude_skill_read, cursor_responses_compat, debug_report, image,
+        key_delete, key_regenerate, management_v1, model_block, model_group_write, model_patch,
+        moderations, organization_members, realtime, responses, router_preview_validation,
+        tag_reads, team_create, team_logging_controls, team_member_writes, team_update,
+        user_activity, user_info, user_update, video_edit, anthropic_messages, audio, batch_create,
+        bulk_user, claude_plugin_access, claude_skill_write, customer_create, jwt_mapping_api,
+        key_info, key_update, master_key_rotation, model_create, model_info_v1,
+        model_prompt_preview, ocr, organization_patch_v2, realtime_secret, responses_input_tokens,
+        router_settings, tag_writes, team_delete, team_member_bulk, team_merge_patch, tool_policy,
+        user_bulk_update, user_list, video_character, assistant_object, auto_router_preview,
+        batch_list, callback_replay, claude_plugin_read, completions, customer_read, file_read,
+    }
 }
 
 pub(crate) fn router(
@@ -295,9 +226,10 @@ pub(crate) fn router(
         .layer(Extension(state));
     let application = base_application()
         .merge(model_routes(&router_state.config.model_list))
+        .merge(agent_discovery::routes(&router_state))
         .merge(chat)
         .merge(embeddings)
-        .merge(stub_router!(&router_state))
+        .merge(stub_router(&router_state))
         .merge(scim_router(&router_state));
     let mut router =
         key_auth::with_key_auth(app::mount(application, &router_state, calls), &router_state)
@@ -347,5 +279,9 @@ pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Rout
         None => admitted,
     };
     let scalar_root = config.sections.request_root_paths.server_root_path.clone();
-    native_compaction::install(root_wrapped, scalar_root)
+    let compacted = native_compaction::install(root_wrapped, scalar_root);
+    // the outer router holds only a fallback, so its layer rewrites the path before the inner router matches it
+    Router::new()
+        .fallback_service(compacted)
+        .layer(middleware::map_request(unreserved_path))
 }

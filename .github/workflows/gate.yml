@@ -129,7 +129,8 @@ jobs:
             fi
           fi
           # betterlite-server's lib test build took 103 minutes after 63 minutes of the other task checks in run 52076641394, so the checks that build it run in a task-server part beside them
-          if [[ $parts == '["lint","task"]' ]] && grep -q -E -- '-p betterlite-server([^-]|$)' .development/tasks/"$task"-*.yaml; then
+          # a pull request runs no task-server part, so its checks take minutes; the queue and main's runs still build and test betterlite-server (Max, 12-31: CI in minutes, force merge)
+          if [[ $EVENT != pull_request ]] && [[ $parts == '["lint","task"]' ]] && grep -q -E -- '-p betterlite-server([^-]|$)' .development/tasks/"$task"-*.yaml; then
             parts='["lint","task","task-server"]'
           fi
           # a tests part builds only its own packages, so one part builds every test target for the cargo cache; rust-cache keys on the manifests, and on 11-15 run 43776330827 built for 17 minutes and saved nothing
@@ -352,7 +353,10 @@ jobs:
         if: steps.affected.outputs.run == 'true'
         env:
           DASHBOARD_BUILDKIT_CACHE: ${{ github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
-        run: bash tools/dashboard/browser-check.sh
+        run: |
+          # as in gate-part.yml, rust-cache's CARGO_INCREMENTAL=0 would override the profile that builds betterlite-server incrementally
+          unset CARGO_INCREMENTAL
+          bash tools/dashboard/browser-check.sh
 
       - name: Save the Playwright browsers
         if: steps.affected.outputs.run == 'true' && github.ref == 'refs/heads/main'

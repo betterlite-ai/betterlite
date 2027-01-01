@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, Request};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -70,12 +70,7 @@ async fn guarded(
 
 fn counter(server: &ServerState) -> Arc<Counter> {
     let client = Arc::new(server.shared.client.clone());
-    let built = runtime_counter(
-        &server.config,
-        &client,
-        &server.shared.model_cost.load().catalog,
-    )
-    .unwrap();
+    let built = runtime_counter(&server.config, &client, &server.shared.model_cost).unwrap();
     Arc::new(built)
 }
 
@@ -102,7 +97,8 @@ async fn parking_arms_one_parking_that_the_logged_request_holds() {
     let (server, _hooked) = guarded(Some(post_call()), true, Ok(None)).await;
     let state = request_state();
     let caller = caller_over(&server, &state);
-    let parking = chat_parking(&caller, &counter(&server), &api_key())
+    let tokens = Arc::clone(&server.chat_calls().unwrap().counter);
+    let parking = chat_parking(&caller, &tokens, &api_key())
         .await
         .unwrap()
         .expect("a post_call guardrail arms the stream");
@@ -112,15 +108,13 @@ async fn parking_arms_one_parking_that_the_logged_request_holds() {
         lock(&parking.request_data.0).get("model"),
         Some(&GuardrailValue::Text("chat".to_owned()))
     );
-    let logged = logged_request(&server, caller.logging.as_ref(), Some(&parking))
+    let chat = (Arc::clone(&tokens), Some(Arc::clone(&parking)));
+    let logged = logged_request(&server, caller.logging.as_ref(), Some(chat))
         .unwrap()
         .unwrap();
-    assert!(
-        logged
-            .parking
-            .as_ref()
-            .is_some_and(|held| Arc::ptr_eq(held, &parking))
-    );
+    let (counting, held) = logged.parking.unwrap();
+    assert!(Arc::ptr_eq(&counting, &tokens));
+    assert!(Arc::ptr_eq(&held.unwrap(), &parking));
 }
 
 #[rstest]
@@ -168,7 +162,7 @@ async fn parking_bills_the_failure_row_through_the_servers_cost_slot() {
     );
 }
 
-fn upstream_frames() -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+fn upstream_frames() -> BoxStream<'static, Result<Vec<u8>, StreamReadError>> {
     let frames = [FIRST, LAST, DONE].map(|frame| Ok(frame.as_bytes().to_vec()));
     stream::iter(frames).boxed()
 }

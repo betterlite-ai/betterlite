@@ -64,6 +64,8 @@ settings:
     - crates/betterlite-server/src/auth/route_match.rs
     - crates/betterlite-server/src/auth/route_match/*.rs
   overlap_allowed:
+    - "crates/**"
+    - "docs/deviations/**"
     - deny.toml
     - "**/fuzz/.gitignore"
     - "**/fuzz/.gitattributes"
@@ -137,12 +139,33 @@ base:
       run: cargo fmt --all --check
       turn: now
     - id: clippy
-      why: the lint table is the code standard and warnings are errors, on this machine and on a pull request in the packages the change edits, in the merge queue and on a main push in every package it can affect, and the nightly run lints the whole workspace; for an openai task the edited 4 packages took 162 s against 490 s for the 87 affected ones on 4 cores (Max, 11-15); --keep-going reports every failing target in one run, not only the first
+      why: the lint table is the code standard and warnings are errors, in the packages the change edits on this machine, on a pull request, in the merge queue and on a main push (Max, 12-30, since the affected set ran betterlite-server clippy for 2.5 h on low crate edits), and the nightly run lints the whole workspace; for an openai task the edited 4 packages took 162 s against 490 s for the 87 affected ones on 4 cores (Max, 11-15); --keep-going reports every failing target in one run, not only the first
       run: |-
-        if [[ ${GITHUB_ACTIONS} == true && ${GITHUB_EVENT_NAME:-} != pull_request ]]; then packages=$(cargo gate affected) || exit 1; else packages=$(cargo gate affected --edited) || exit 1; fi
+        packages=$(cargo gate affected --edited) || exit 1
         if [[ -z ${packages} ]]; then echo "the change affects no package"; exit 0; fi
         read -r -a flags <<< "${packages}"
+        if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+          oracle=$(git diff --name-only "${GATE_BASE:?}" -- tools/oracle) || exit 1
+          moved=$(git diff --name-only --diff-filter=DR "${GATE_BASE}" -- tools/oracle) || exit 1
+          # added or edited case YAML changes no Rust the oracle crate lints, and the queue and main push still lint it (Max 12-27, server PR lint 78 against 59 minutes with cases)
+          if [[ -n ${oracle} && -z ${moved} ]] && ! grep -v -q -E '^tools/oracle/cases/.+\.yaml$' <<< "${oracle}"; then
+            kept=()
+            for ((i = 0; i < ${#flags[@]}; i += 2)); do [[ ${flags[i + 1]} == betterlite-oracle ]] || kept+=("${flags[i]}" "${flags[i + 1]}"); done
+            flags=("${kept[@]}")
+            if ((${#flags[@]} == 0)); then echo "the change edits only oracle cases"; exit 0; fi
+          fi
+        fi
+        # a pull request skips betterlite-server and every package that builds it (the binary, gateway, backend, oracle, fuzz), whose build takes over an hour there; the queue and main push lint them (Max, 12-31: CI in minutes, force merge; 01-01: PR lint ran 75 to 135 minutes on server builds through the oracle and the binary)
+        if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+          builders=$(bash .github/scripts/server-builders.sh) || exit 1
+          builders=" ${builders//$'\n'/ } "
+          kept=()
+          for ((i = 0; i < ${#flags[@]}; i += 2)); do [[ ${builders} == *" ${flags[i + 1]} "* ]] || kept+=("${flags[i]}" "${flags[i + 1]}"); done
+          flags=("${kept[@]}")
+          if ((${#flags[@]} == 0)); then echo "the change edits only betterlite-server or packages that build it, which the queue and main push lint"; exit 0; fi
+        fi
         if [[ -n ${GATE_LINT_ROOT:-} ]]; then exec bash .development/flow/lint-lane.sh "${flags[@]}"; fi
+        if [[ -d target/lint-cache && ${GITHUB_ACTIONS} == true ]]; then bash .github/scripts/lint-cache.sh restore "${flags[@]}" || exit 1; fi
         cargo clippy --keep-going --all-targets --locked "${flags[@]}" -- -D warnings
     - id: deny
       why: licenses, advisories, bans, crate layering and sources follow deny.toml
@@ -164,19 +187,22 @@ base:
         if [[ -n ${dirs} ]]; then
           mapfile -t corpora <<< "${dirs}"
           root=$(pwd -P) || exit 1
-          packages=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -r --arg root "${root}/" '.packages[] | select(.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml") | IN($ARGS.positional[])) | "-p", .name' --args "${corpora[@]}") || exit 1
+          packages=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -r --arg root "${root}/" '.packages[] | select(.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml") | IN($ARGS.positional[])) | .name' --args "${corpora[@]}") || exit 1
           if [[ -z ${packages} ]]; then echo "no package owns the corpus in ${dirs}"; exit 1; fi
-          mapfile -t flags <<< "${packages}"
+          # a pull request skips the replays whose package builds betterlite-server, over an hour there; the queue and main runs replay them (Max, 01-01)
+          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then packages=$(bash .github/scripts/server-builders.sh --drop <<< "${packages}") || exit 1; fi
+          while read -r name; do [[ -z ${name} ]] || flags+=(-p "${name}"); done <<< "${packages}"
         fi
         cases=$(git diff --name-only --diff-filter=d "${GATE_BASE}" -- "${helpers}") || exit 1
         if [[ -n ${cases} ]]; then
           mapfile -t files <<< "${cases}"
           plan=$(cargo gate oracle-groups "${files[@]}") || exit 1
+          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then plan=$(bash .github/scripts/server-builders.sh --drop <<< "${plan}") || exit 1; fi
           if grep -q -E '^(gateway|betterlite-oracle) ' <<< "${plan}"; then flags+=(-p betterlite-oracle); fi
           features=$(awk '$1 != "gateway" && $1 != "betterlite-oracle" && !seen[$1]++ { printf "%sbetterlite-oracle-groups/%s", separator, $1; separator = "," }' <<< "${plan}")
           if [[ -n ${features} ]]; then flags+=(-p betterlite-oracle-groups --features "${features}"); fi
         fi
-        if (( ${#flags[@]} == 0 )); then echo "the change only deletes helper case corpus files"; exit 0; fi
+        if (( ${#flags[@]} == 0 )); then echo "the change leaves no corpus replay to run"; exit 0; fi
         cargo nextest run --locked --no-tests=warn "${flags[@]}" -E 'test(/replays_the_/)'
     - id: hooks
       why: the prek pre-commit hooks (hygiene, test placement, ast-grep rules, typos, rustfmt, ruff, mypy and the Python rules) pass on the files the change touches, and on every file when it touches hook config or tool versions; on this machine basedpyright checks only the helper files the change touches, and CI runs it over the whole helpers folder; a change to hook config runs it over the whole folder here too, since prek's batches of all 740 files fail on files the change never touched (B9951, 11-13)
@@ -270,6 +296,11 @@ optional:
       read -r -a cases <<< "${GATE_ORACLE_CASES}"
       plan=$(cargo gate oracle-groups "${cases[@]}") || exit 1
       if [[ -z ${plan} ]]; then echo "no YAML cases found in ${GATE_ORACLE_CASES}"; exit 1; fi
+      # a pull request skips the cases whose runner builds betterlite-server, over an hour there; the queue and main runs check them (Max, 01-01)
+      if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+        plan=$(bash .github/scripts/server-builders.sh --drop <<< "${plan}") || exit 1
+        if [[ -z ${plan} ]]; then echo "every case builds betterlite-server, which a pull request skips"; exit 0; fi
+      fi
       if grep -q '^gateway ' <<< "${plan}"; then cargo build --locked --quiet -p betterlite || exit 1; fi
       whole=$(awk '($1 == "gateway" || $1 == "betterlite-oracle") && !seen[$2]++ { print $2 }' <<< "${plan}")
       if [[ -n ${whole} ]]; then mapfile -t files <<< "${whole}"; cargo run --locked --quiet -p betterlite-oracle -- "${files[@]}" || exit 1; fi

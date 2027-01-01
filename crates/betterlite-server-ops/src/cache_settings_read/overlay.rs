@@ -27,7 +27,8 @@ pub async fn overlay_environment(
     let mut effective = Map::new();
     for kwarg in ENVIRONMENT_KWARGS {
         let name = format!("REDIS_{}", kwarg.to_uppercase());
-        let answer = secrets.secret(&name).await?;
+        let snapshot = secrets.environment.lock().await.clone();
+        let answer = secrets.lookup.get_secret(&snapshot, &name, None).await?;
         if !fields.iter().any(|field| field.field_name == kwarg) {
             continue;
         }

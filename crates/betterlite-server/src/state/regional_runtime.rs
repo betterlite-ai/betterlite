@@ -17,8 +17,8 @@ impl Slot {
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let runtime = RegionalRuntime::new(
             config,
-            &shared.client,
-            Arc::clone(&shared.model_cost.load().catalog),
+            shared,
+            Arc::clone(&shared.model_cost),
             shared.live_secrets.clone(),
         )
         .map(Arc::new)

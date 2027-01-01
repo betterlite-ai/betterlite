@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use betterlite_config::types::Config;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::{
+    AnthropicRuntime, RuntimeCatalogs, RuntimeError,
+};
 
 use crate::state::shared::Shared;
 
@@ -15,8 +17,11 @@ impl Slot {
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let runtime = AnthropicRuntime::new(
             config,
-            &shared.client,
-            Arc::clone(&shared.model_cost.load().catalog),
+            shared,
+            RuntimeCatalogs {
+                model_cost: Arc::clone(&shared.model_cost),
+                capabilities: Arc::clone(&shared.anthropic_catalogs),
+            },
             Arc::clone(&shared.model_sync.beta_headers),
             shared.live_secrets.clone(),
         )

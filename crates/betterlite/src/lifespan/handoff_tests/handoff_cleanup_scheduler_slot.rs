@@ -11,7 +11,7 @@ use crate::lifespan::tests::handoff_support::{
 #[tokio::test]
 async fn slot_holds_the_kept_scheduler() {
     let with_jobs = HandoffSetup {
-        extras: &[Extra::Database, Extra::Jobs],
+        extras: &[Extra::Database],
         ..PLAIN
     };
     let handoff = start_handoff(with_jobs).await;
@@ -37,11 +37,7 @@ async fn slot_holds_the_kept_scheduler() {
 
 #[tokio::test]
 async fn no_jobs_leave_the_slot_empty() {
-    let handoff = start_handoff(HandoffSetup {
-        extras: &[Extra::Database],
-        ..PLAIN
-    })
-    .await;
+    let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
     assert!(started.stop.scheduler.is_none());
     assert!(started.cleanup_scheduler.get().is_none());

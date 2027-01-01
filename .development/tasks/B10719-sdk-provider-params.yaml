@@ -1,0 +1,238 @@
+id: B10719
+title: SDK chat calls send the caller's provider-specific kwargs and extra_body
+description: |-
+  B10702's worker found that SDK chat calls drop every provider-specific
+  kwarg. chat_body in completion_call/request.rs builds the body from
+  call.options.params alone. map_options in
+  completion_request/steps/assemble.rs fills those params from
+  pre_process_non_default_params with add_provider_specific_params false,
+  and that keeps only DEFAULT_CHAT_COMPLETION_PARAMS names. So top_k,
+  guided_choice and the caller's own extra_body never reach the ChatRequest
+  the ChatCall port receives. Direct SDK calls lose them as much as router
+  attempts, plain rows included.
+
+  LiteLLM keeps them in the last mapping step of get_optional_params
+  (utils.py L5019-L5026). After the provider's map_openai_params it calls
+  add_provider_specific_params_to_optional_params on the mapped
+  optional_params. Its openai_params is the DEFAULT_CHAT_COMPLETION_PARAM_VALUES
+  key list, not the provider's supported params. Its passed_params is the
+  named arguments without base_model (L4481-L4487) plus the special params
+  that base_pre_process_non_default_params merged into that same dict
+  (L4223-L4237). For openai, azure, text-completion-openai and the
+  openai-compatible providers every other non-null passed param goes into
+  extra_body over the caller's own extra_body, so a top-level top_k=10 beats
+  extra_body.top_k=5. extra_body is set to {} even when nothing was passed.
+  For every other provider those params land at the top level, and a passed
+  extra_body stays a plain param. betterlite ports that function as
+  add_provider_specific_params in betterlite-context
+  non_default_params/extra_body.rs, and its size and depth checks already
+  surface as NonDefaultParamsError.
+
+  Port the step in assemble.rs. After map_options, run
+  add_provider_specific_params over state.call.options.params with
+  DEFAULT_CHAT_COMPLETION_PARAMS as openai_params, the call's provider and
+  additional_drop_params. Take passed_params from base_pre_process_params
+  for the same PreProcessRequest map_options uses, and remove base_model
+  from it first. That function already skips aws_ keys outside bedrock and
+  sagemaker, vertex_ keys outside vertex_ai, vertex_ai_beta and gdc,
+  hf_model_name outside sagemaker and aws_bedrock_project_id everywhere.
+  steps::params::non_default already removed LiteLLM's own kwargs and the
+  OPENAI_CHAT_COMPLETION_PARAMS names (api_key, api_base, timeout and the
+  rest) as get_non_default_completion_params does. Those two filters are
+  the whole guard that keeps a key or credential owned by one provider out
+  of another's body, so add no filter of your own.
+
+  Then run the two steps get_optional_params runs after it, in its order,
+  on the call's own lists. First _apply_openai_param_overrides
+  (L5029-L5033, L5090-L5110): each name in inputs.allowed (the caller's
+  allowed_openai_params plus the bridge's reasoning_effort) that the result
+  lacks moves over from the pre-processed map map_options hands to the
+  parameter mapping, when the caller sent it. Then the nested
+  additional_drop_params deletes (L5035-L5041): every drop entry holding .
+  or [ (is_nested_path) removes that path from the result, so
+  extra_body.guided_choice deletes guided_choice inside extra_body and
+  response_format.json_schema.strict deletes it inside a top-level param.
+  Reuse apply_openai_param_overrides in betterlite-context
+  non_default_params/filters.rs and apply_nested_drop_params in
+  betterlite-core api/responses_parameters/nested.rs; betterlite-sdk
+  already depends on both crates. Its ResponsesParametersError gets a
+  transparent variant in completion_request/error.rs. Today the SDK runs
+  neither step, and the provider pipeline only applies the deployment's own
+  lists, because the caller's lists never reach the ChatRequest.
+
+  pre_process_non_default_params builds the same DEFAULT list and
+  ProviderSpecificRequest at pre_process.rs L97-L107. Move that into one pub
+  function in pre_process.rs and call it from both places, so the code is
+  not copied.
+
+  call.non_default_params, set at assemble.rs:231, is LiteLLM's logging copy
+  (main.py L5643-L5652). It runs with remove_sensitive_keys and leaves the
+  mapped params out, so it is not the wire body. Leave it as it is, and
+  leave chat_body reading options.params. chat_body already writes every
+  options.params entry, and the provider chat pipeline flattens extra_body
+  into the top level as the OpenAI client does (chat_fields and
+  provider_extra_body in betterlite-provider prepared/body.rs, flatten_extra
+  in regional_host_dispatch/compatible_gateway.rs). So request.rs changes
+  only if a test shows the body needs it.
+
+  A router attempt reaches the SDK with the picked row's litellm_params
+  already under the caller's kwargs: finish_arguments in
+  router_completion/support.rs, as router.py L3750-L3756 does. So a row's
+  configured extra_body and provider kwargs reach the step through
+  passed_params like the caller's own.
+
+  Put the new tests in two new files and add their mod lines:
+  completion_request/tests/provider_params.rs (mod provider_params in
+  completion_request/tests.rs) and completion_call/tests/router_rows.rs (mod
+  router_rows in completion_call/tests.rs).
+scope:
+  paths:
+    - "crates/betterlite-sdk/src/completion_request/call.rs"
+    - crates/betterlite-sdk/src/completion_request/steps/assemble.rs
+    - crates/betterlite-sdk/src/completion_request/error.rs
+    - crates/betterlite-sdk/src/completion_request/tests.rs
+    - crates/betterlite-sdk/src/completion_request/tests/provider_params.rs
+    - crates/betterlite-sdk/src/completion_call/request.rs
+    - crates/betterlite-sdk/src/completion_call/tests.rs
+    - crates/betterlite-sdk/src/completion_call/tests/router_rows.rs
+    - crates/betterlite-context/src/non_default_params/pre_process.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5019-L5026
+    why: get_optional_params passes the provider-specific kwargs along last, over the mapped optional_params, with the default key list as openai_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5049-L5087
+    why: The openai family gets one extra_body with top-level kwargs over the caller's entries, model and drop names removed; other providers get the kwargs flat.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5029-L5043
+    why: The allowed-param overrides and then the nested additional_drop_params deletes run on the result last.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5090-L5110
+    why: An allowed name missing from optional_params moves over from non_default_params only when the caller sent it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/dot_notation_indexing.py#L236-L242
+    why: A drop entry is a nested path when it holds . or [.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L4223-L4237
+    why: Special params join passed_params in place, except aws_, vertex_ and hf_model_name keys on other providers and aws_bedrock_project_id always.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L4202-L4210
+    why: vertex_ai, vertex_ai_beta and configs with supports_vertex_params (gdc) keep vertex_ keys.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L4481-L4487
+    why: passed_params is the named arguments with base_model popped as a routing hint.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L868-L914
+    why: DEFAULT_CHAT_COMPLETION_PARAM_VALUES, the names that never move into extra_body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L10239-L10240
+    why: completion drops OPENAI_CHAT_COMPLETION_PARAMS and LiteLLM's own kwargs before any of this, so api_key, api_base and metadata never become special params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5642-L5652
+    why: The provider gets get_optional_params' result; processed_non_default_params is the logging copy with sensitive keys removed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3750-L3756
+    why: The router lays the picked row's litellm_params under the caller's kwargs, so a caller's extra_body replaces the row's whole.
+dod:
+  - text: >-
+      In completion_request::tests::provider_params::top_level_kwarg_beats_extra_body
+      prepare a call with top_k=10 and extra_body {"top_k": 5,
+      "guided_choice": ["a", "b"]}, with rstest cases for the openai, groq
+      and anthropic providers. For openai and groq, options.params has no
+      top-level top_k and its extra_body is {"top_k": 10, "guided_choice":
+      ["a", "b"]}. For anthropic, options.params holds top_k 10 at the top
+      level and keeps extra_body {"top_k": 5, "guided_choice": ["a", "b"]}
+      as a plain param.
+    proof: [extra-body-precedence, regressions]
+  - text: >-
+      In completion_request::tests::provider_params::caller_extra_body_is_kept
+      prepare an openai call with extra_body {"guided_choice": ["a", "b"],
+      "model": "other", "skip": 1} and additional_drop_params ["skip"].
+      options.params["extra_body"] is {"guided_choice": ["a", "b"]}. The
+      same call with additional_drop_params ["extra_body"] has no extra_body
+      in options.params, and an openai call with no provider kwargs has
+      extra_body {}.
+    proof: [caller-extra-body, regressions]
+  - text: >-
+      In completion_request::tests::provider_params::provider_owned_keys_stay_out
+      send top_k=10 with vertex_project "p", vertex_credentials "{}",
+      aws_region_name "r", aws_secret_access_key "s", aws_bedrock_project_id
+      "b" and model_info {"base_model": "gpt-4o"}, with rstest cases for
+      openai, azure, vertex_ai and bedrock. For openai and azure,
+      options.params["extra_body"] is exactly {"top_k": 10} and no other key
+      of options.params carries the sent values. For vertex_ai,
+      options.params holds top_k and vertex_project and none of the aws_
+      keys. For bedrock it holds top_k and aws_region_name and none of the
+      vertex_ keys. No case holds aws_bedrock_project_id or base_model
+      anywhere in options.params.
+    proof: [owned-keys, regressions]
+  - text: >-
+      In completion_call::tests::router_rows::plain_row_body_carries_provider_params
+      send through Harness::target a router attempt for a plain row as
+      finish_arguments builds it: model gpt-4o-mini, metadata
+      {"model_group": "gpt"}, model_info {"id": "gpt-4o-mini"}, the row's
+      api_base https://row.test/v1, api_key sk-row and extra_body
+      {"guided_choice": ["a", "b"]}, and the caller's top_k=10. The fake chat
+      port sees one call on deployment gpt-4o-mini. Its body's extra_body is
+      {"guided_choice": ["a", "b"], "top_k": 10}, and the body has no top_k,
+      api_key, api_base, metadata or model_info key at the top level or
+      inside extra_body.
+    proof: [router-row, regressions]
+  - text: >-
+      In completion_request::tests::provider_params::caller_nested_drops_apply
+      prepare an openai call with top_k=10, with rstest cases for an
+      extra_body path and a top-level path. Case extra_body_entry sends
+      extra_body {"guided_choice": ["a", "b"], "keep": 1} and
+      additional_drop_params ["extra_body.guided_choice"], and
+      options.params["extra_body"] is {"keep": 1, "top_k": 10}. Case
+      top_level_entry has the fake mapping return the standard param
+      response_format {"type": "json_schema", "json_schema": {"name": "n",
+      "strict": true}} and sends additional_drop_params
+      ["response_format.json_schema.strict"], and
+      options.params["response_format"] is {"type": "json_schema",
+      "json_schema": {"name": "n"}} with extra_body {"top_k": 10}.
+    proof: [nested-drops, regressions]
+  - text: >-
+      In completion_request::tests::provider_params::caller_allowed_params_return
+      prepare an openai call with seed 7 whose fake mapping leaves seed out,
+      with rstest cases allowed and not_allowed. With allowed_openai_params
+      ["seed"], options.params holds seed 7 at the top level and not inside
+      extra_body. Without it, options.params has no seed anywhere.
+    proof: [allowed-overrides, regressions]
+checks:
+  optional: []
+  commands:
+    - id: extra-body-precedence
+      why: Without the step a top-level provider kwarg never reaches options.params, and a wrong merge order lets extra_body.top_k win.
+      run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_request::tests::provider_params::top_level_kwarg_beats_extra_body::/)'
+    - id: caller-extra-body
+      why: The caller's extra_body is lost today, and the routing key and drop names must still leave it.
+      run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_request::tests::provider_params::caller_extra_body_is_kept$/)'
+    - id: owned-keys
+      why: Unfiltered passed params would send a Vertex or AWS credential, or Azure's base_model hint, to another provider's body.
+      run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_request::tests::provider_params::provider_owned_keys_stay_out::/)'
+    - id: router-row
+      why: The fix only counts once the dispatched ChatRequest of a plain router row carries the merged extra_body.
+      run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::tests::router_rows::plain_row_body_carries_provider_params$/)'
+    - id: nested-drops
+      why: The caller's nested additional_drop_params never reach a body today, so a path inside extra_body or a top-level param would still be sent.
+      run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_request::tests::provider_params::caller_nested_drops_apply::/)'
+    - id: allowed-overrides
+      why: Without the override step an allowed name the mapping leaves out is lost, and a wrong source would add a name the caller never sent.
+      run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_request::tests::provider_params::caller_allowed_params_return::/)'
+    - id: regressions
+      why: Every SDK chat call now carries extra_body or top-level provider kwargs, so the SDK steps, the shared pre-processing and the crates that dispatch through the SDK keep their results.
+      run: >-
+        cargo nextest run --locked -p betterlite-sdk -p betterlite-context -p betterlite-server -p betterlite-server-ops -p betterlite-python -p betterlite --no-tests=fail -E 'test(/^completion_request::/) | test(/^completion_call::/) | test(/^router_completion::/) | test(/^non_default_params::/) | test(/^app::inference::(completion_target|router_completion|shadow_eval|rag)::/) | test(/^app::(admin::usage_chat|agents::a2a_ports|mcp::upstream|guardrails::policy_tools)::/) | test(/^routes::anthropic_messages::gateway::/) | test(/^policy_catalog_routes::sdk::/) | test(/^completion::/) | test(/^router_call::/) | test(/^setup_wizard::runtime::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - call.non_default_params, the logging copy built at assemble.rs:231, stays as it is.
+  - The provider dispatches' own extra_body handling (chat_fields, flatten_extra, the CometAPI transform, merged_request in betterlite-openai chat/deployment/request_params.rs) stays as it is; this task stops at the ChatRequest the ChatCall port receives.
+  - The embedding, image, transcription and other get_optional_params_* paths (utils.py L3589, L3733, L4090) are not chat and stay as they are.
+pitfalls:
+  - map_options already runs from L154 to L194, close to clippy's too-many-lines threshold of 40 in clippy.toml, so the new step is its own function called from assemble.
+  - assemble.rs has 233 lines of the 300-line source limit, and PreProcessRequest is already written out twice there (map_options and processed_non_default); build it once in assemble and pass it down instead of a third literal for the similarity check to flag.
+  - base_model is in NAMED_ARGUMENT_KEYS but not in DEFAULT_CHAT_COMPLETION_PARAMS, so without the removal an Azure row's model_info.base_model lands in its extra_body.
+  - ChatRequest::parse refuses any passthrough key in LITELLM_REQUEST_KEYS (api_base, api_key, api_version, base_url, caching, max_retries, num_retries, timeout and the rest), so the step reads only the filtered special params and the named arguments, never state.kwargs.
+  - LiteLLM has no guard for an unknown key such as reasoning, so it reaches an OpenAI extra_body there too; don't filter it.
+  - merged_request in betterlite-openai chat/deployment/request_params.rs counts a non-null request extra_body as set (L189) and then skips the deployment's configured extra_body. Only router rows carry one, and finish_arguments has already merged it into the kwargs; the direct targets (Client::deployment in server completion_target.rs, deployment_of in betterlite-python completion/deployments.rs) build deployments with no request params. So a test of a row's extra_body sends it in the kwargs.
+  - A bedrock or vertex row's own aws_ and vertex_ credentials now ride in the ChatRequest passthrough as they ride in LiteLLM's optional_params; the bedrock pipeline strips AUTHENTICATION_PARAMS from the model body, and no new log line may print the SDK body.
+  - Keys betterlite's routers add to the kwargs pass both filters when LiteLLM does not own them. STARTUP_INDEX leaves the request in chat_target/sdk.rs before the SDK, and TEXT_PRICING only rides the text path. If a test shows another one in extra_body, strip it where it is added, not in the step.
+  - The override step reads the pre-processed map after the parameter mapping, as LiteLLM's non_default_params, so map_options keeps that map for it rather than state.kwargs or the named arguments; a name the caller never sent must not appear.
+  - The nested deletes run last, on the result after the provider-specific merge and the overrides, so an extra_body path sees the merged extra_body. A path that matches nothing is a no-op in both LiteLLM and betterlite_paths remove; a path over DROP_PATH_LIMITS surfaces as the new error variant.
+  - The tests stop at options.params, so grep every openai-compatible chat dispatch in betterlite-provider and the crates it calls for how it sends extra_body before you finish. A spot check found these flatten it into the top level as the OpenAI client does. chat_fields and provider_extra_body in prepared/body.rs (openai, aiohttp_openai), flatten_extra in compatible_providers/chat.rs, compatible_providers_m_z/chat.rs and regional_host_dispatch/compatible_gateway.rs, self_hosted_dispatch/gateway.rs, hosted_platform_dispatch/gateway/params.rs, hoist_extra_body in xai_mistral/body.rs, take_extra_body in azure_dispatch/resolve.rs and betterlite-foundry chat/request.rs. Check the rest of the family too. If one sends extra_body as a literal body key, add an rstest case for that provider to provider_owned_keys_stay_out and name the dispatch in your report, since its fix is outside this task's paths.
+  - completion_request/tests.rs has 929 lines, completion_call/tests/support.rs 993 and target_calls.rs 999 (B10713's file), against the 1000-line test limit, so the new tests go in the two new files and reuse the existing Fixture and Harness.
+review_level: security
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

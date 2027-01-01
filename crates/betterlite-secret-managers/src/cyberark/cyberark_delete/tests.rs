@@ -8,6 +8,7 @@ use crate::cyberark::operation::OperationStatus;
 use crate::cyberark::tests::{POLICY_ROUTE, Reply, capture_logs, keyed};
 use crate::secret_contracts::options::{DeleteOptions, SecretOptions, SecretRotation, SecretWrite};
 use crate::secret_contracts::{BaseSecretManager as _, RotationError};
+use tokio::runtime::Builder;
 
 const OLD_READ: &str = "GET http://127.0.0.1:8080/secrets/default/variable/old";
 const NEW_READ: &str = "GET http://127.0.0.1:8080/secrets/default/variable/new";
@@ -165,32 +166,34 @@ async fn the_trait_methods_read_and_write() {
     assert_eq!(written.status, OperationStatus::Success);
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_trait_methods_delete_sync_read_and_rotate() {
+#[test]
+fn the_trait_methods_delete_sync_read_and_rotate() {
     let (manager, transport) = keyed(&[
         (OLD_READ, vec![Reply::Status(200, "v")]),
         (POLICY_ROUTE, vec![Reply::Status(201, "")]),
         (OLD_WRITE, vec![Reply::Status(201, "")]),
     ]);
-    let deleted = manager
-        .async_delete_secret("old", DeleteOptions::default())
-        .await
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let deleted = runtime
+        .block_on(manager.async_delete_secret("old", DeleteOptions::default()))
         .unwrap();
     assert_eq!(deleted.status, OperationStatus::NotSupported);
     let synced = manager
         .sync_read_secret("old", SecretOptions::default())
         .unwrap();
     assert_eq!(synced.unwrap().expose_secret(), "v");
-    assert!(transport.recorded().last().unwrap().blocking);
+    assert_eq!(
+        transport.routes_hit().last().map(String::as_str),
+        Some(OLD_READ)
+    );
     let value = SecretString::from("w");
-    let rotated = manager
-        .async_rotate_secret(SecretRotation {
+    let rotated = runtime
+        .block_on(manager.async_rotate_secret(SecretRotation {
             current_secret_name: "old",
             new_secret_name: "old",
             new_secret_value: &value,
             options: SecretOptions::default(),
-        })
-        .await
+        }))
         .unwrap();
     assert_eq!(rotated.status, OperationStatus::Success);
 }

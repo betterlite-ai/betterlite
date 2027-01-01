@@ -13,7 +13,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-use crate::azure_client_secret::SecretResolver;
+use crate::azure_client_secret::SecretValues;
 use token::decode_azure_oidc_token;
 use transport::{Clock, Transport};
 
@@ -141,7 +141,7 @@ impl AzureOidcExchange {
     pub fn token(
         &self,
         input: &OidcExchangeInput,
-        resolver: &dyn SecretResolver,
+        resolver: &dyn SecretValues,
     ) -> Result<SecretString, OidcExchangeError> {
         let request = self.request(input, resolver)?;
         if let Some(token) = self.cached(&request.cache_key)? {
@@ -153,7 +153,7 @@ impl AzureOidcExchange {
     fn request(
         &self,
         input: &OidcExchangeInput,
-        resolver: &dyn SecretResolver,
+        resolver: &dyn SecretValues,
     ) -> Result<ExchangeRequest, OidcExchangeError> {
         let client_id = self
             .identity(input.azure_client_id.as_deref(), CLIENT_ID_ENV)

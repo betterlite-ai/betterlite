@@ -2,6 +2,7 @@ use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::request_body_safety::request_object;
 use crate::request_body::read_request_body;
+use crate::routes::chat::call_hooks::failure::exception;
 use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -10,6 +11,7 @@ use betterlite_auth::auth_errors::request_state::{
     BodyReadError, BodySource, PathParamsError, RequestState, StateRejected,
 };
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
+use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
 use betterlite_core::api::request_destination::parameters::populate_request_parameters;
@@ -60,6 +62,7 @@ impl BodySource for Source<'_> {
                 Json::Text(socket.model.clone()),
             )]));
         }
+        text_collections(self.parts.uri.path(), self.bytes)?;
         let input = RequestBodyInput {
             method: self.parts.method.to_string(),
             route_path: self.parts.uri.path().to_owned(),
@@ -119,6 +122,20 @@ fn decode_query(raw: &str) -> IndexMap<String, SecretString> {
     form_urlencoded::parse(raw.as_bytes())
         .map(|(name, value)| (name.into_owned(), SecretString::from(value.into_owned())))
         .collect()
+}
+
+// the four text completion routes count their collections on the raw bytes, before the reader decodes them
+fn text_collections(path: &str, bytes: &Bytes) -> Result<(), BodyReadError> {
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "completions"]
+        | ["", "v1", "completions"]
+        | ["", "engines", _, "completions"]
+        | ["", "openai", "deployments", _, "completions"] => Layout::BODY
+            .check(bytes)
+            .map_err(|error| BodyReadError::Proxy(Box::new(exception(error.to_string(), 400)))),
+        _ => Ok(()),
+    }
 }
 
 fn parse_exception(error: &RequestBodyError) -> ProxyException {

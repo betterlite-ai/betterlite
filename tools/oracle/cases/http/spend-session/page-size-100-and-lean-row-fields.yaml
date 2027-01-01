@@ -1,0 +1,70 @@
+name: b8663-session-page-size-100-and-lean-row-fields
+config: |
+  general_settings:
+    master_key: oracle-b8663-expansion
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: author}]
+    keys: [{token: sk-session-author, user_id: author, role: internal_user}]
+    dashboard:
+      logs:
+        - request_id: rich
+          call_type: acompletion
+          start_time: "2026-07-14 08:00:00"
+          completion_start_time: "2026-07-14 08:00:01.125"
+          end_time: "2026-07-14 08:00:03"
+          key_index: 0
+          user: author
+          session_id: trace
+          model: test-model
+          model_id: deployment
+          model_group: public-model
+          custom_llm_provider: openai
+          prompt_tokens: 9
+          completion_tokens: 3
+          total_tokens: 12
+          spend: 0.125
+          status: success
+          cache_hit: "true"
+          end_user: customer
+          request_tags: [tag]
+          metadata: {user_api_key_alias: notebook}
+          messages: [{role: user, content: heavy}]
+          response: {id: heavy-answer}
+          proxy_server_request: {body: {model: test-model}}
+          request_duration_ms: 2900
+          litellm_call_id: client-id
+        - {request_id: later, call_type: call_mcp_tool, start_time: "2026-07-14 09:00:00", end_time: "2026-07-14 09:00:01", key_index: 0, user: author, session_id: trace, metadata: '{"status":"success"}', request_tags: '["tag"]'}
+steps:
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=trace&page_size=100
+      headers: &owner {authorization: Bearer sk-session-author}
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=trace&page_size=101
+      headers: *owner
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=trace&page_size=1&page=3
+      headers: *owner
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=trace&page=0&page_size=0
+      headers: *owner
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/session/ui
+      headers: *owner
+      body: null
+    compare: *exact

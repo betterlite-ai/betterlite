@@ -96,13 +96,13 @@ jobs:
       TOOLS_KEY: tools-layout2-nextest-0.9.140-deny-0.20.2-llvm-cov-0.8.7-mutants-27.1.0-typos-1.48.0-prek-0.4.9-zizmor-1.26.1-shellcheck-0.11.0-shfmt-3.14.1-actionlint-1.7.12-uv-0.11.14-shear-1.13.1-ast-grep-0.45.3-similarity-rs-0.5.0-similarity-py-0.5.0
       POSTGRES_TEST_URL: postgresql://betterlite:betterlite@postgres:5432/betterlite
     steps:
-      # a test build filled the disk on runner image 20261018.96; emptying the 14 GiB Android SDK takes 30 to 270 s, so it waits for a runner with less than 60 GiB free
+      # a test build filled the disk on runner image 20261018.96; emptying the 14 GiB Android SDK takes 30 to 270 s, so it waits for a runner with less than 76 GiB free (60 for the build and 16 for the larger swap file below)
       - name: Free the runner's disk
         if: matrix.part != 'lint'
         run: |
           df -h /
           free=$(df --output=avail -B 1G / | tail -n 1 | tr -d ' G')
-          if (( free >= 60 )); then echo "$free GiB free, the Android SDK stays"; exit 0; fi
+          if (( free >= 76 )); then echo "$free GiB free, the Android SDK stays"; exit 0; fi
           rm -rf /runner-android/*
           df -h /
 
@@ -110,11 +110,11 @@ jobs:
       - name: Install system packages
         run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq mount procps zstd g++ python3 python3-dev unzip redis-server postgresql-client
 
-      # betterlite-server's lib test build took 14.6 GB of RAM and all 3.2 GB of swap on the 16 GB runner before the kernel killed it (run 51174681584, 12-22); with the extra swap on the OS disk three runners lost contact while paging (runs 51197020868, 51241837299), so it goes on the local temporary disk at /mnt
+      # betterlite-server's lib test build took 14.6 GB of RAM and all 3.2 GB of swap on the 16 GB runner before the kernel killed it (run 51174681584, 12-22); with the extra swap on the OS disk three runners lost contact while paging (runs 51197020868, 51241837299), so it goes on the local temporary disk at /mnt; 12 GB ran out on 12-27 (peak 15.7 GB RAM and 12.5 GB swap in run 52127197307) and five server jobs lost their runner at 128 to 140 minutes, so it is 28 GB
       - name: Add swap
         run: |
           df -h /runner-mnt
-          fallocate -l 12G /runner-mnt/gate-swapfile
+          fallocate -l 28G /runner-mnt/gate-swapfile
           chmod 600 /runner-mnt/gate-swapfile
           mkswap /runner-mnt/gate-swapfile
           swapon /runner-mnt/gate-swapfile
@@ -148,9 +148,22 @@ jobs:
 
       - name: Check whitespace in the change
         if: matrix.part == 'lint'
+        id: change
         env:
           BASE: ${{ inputs.base }}
-        run: git diff --check "$BASE" HEAD
+        run: |
+          git diff --check "$BASE" HEAD
+          if ! git diff --quiet "$BASE" HEAD -- crates/betterlite-server; then echo "server=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Only main fills this cache. The gate restores dependencies after it selects the packages to lint.
+      - name: Find the server lint dependencies
+        if: matrix.part == 'lint' && (github.ref == 'refs/heads/main' || steps.change.outputs.server == 'true')
+        id: lint-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/lint-cache
+          key: server-lint-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'clippy.toml') }}
+          lookup-only: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Validate the specs
         if: matrix.part == 'lint'
@@ -310,6 +323,8 @@ jobs:
           TASK: ${{ inputs.task }}
           BRANCH: ${{ inputs.branch }}
         run: |
+          # rust-cache exports CARGO_INCREMENTAL=0, and any value set there overrides the profile that builds betterlite-server incrementally
+          unset CARGO_INCREMENTAL
           lint=(fmt clippy deny shear hooks similarity file-size module-tree case-ignores shared-names workflows)
           if [[ -n $TASK ]]; then
             local_checks=$(cargo gate list "$TASK" --local) || exit 1
@@ -382,7 +397,13 @@ jobs:
             checks=$(cargo gate list "$TASK")
             # find gave the task a task-server part, so the checks that build betterlite-server's lib tests run there and the task part runs the rest beside them
             server=()
+            # a pull request has no task-server part and skips those checks, which the queue runs (Max, 12-31)
             if [[ $PARTS == *task-server* ]]; then mapfile -t server < <(awk '/^[^ ]/ {id = $1} /-p betterlite-server([^-]|$)/ {print id}' <<<"$checks" | sort -u); fi
+            # it also skips every check that names a package building betterlite-server (the binary, the oracle), 70 to 180 minutes there; oracle and corpus-replays drop those cases themselves, and the groups crate builds it only for a few features (Max, 01-01)
+            if [[ $EVENT == pull_request ]]; then
+              builders=$(bash .github/scripts/server-builders.sh | grep -v -x betterlite-oracle-groups | paste -s -d '|')
+              mapfile -t server < <(awk -v pattern="-p (${builders})([^-]|\$)" '/^[^ ]/ {id = $1} id != "oracle" && id != "corpus-replays" && $0 ~ pattern {print id}' <<<"$checks" | sort -u)
+            fi
             if [[ $PART == task-server ]]; then
               if [[ ${#server[@]} -eq 0 ]]; then echo "no task check builds betterlite-server's tests"; exit 0; fi
               selection=()
@@ -396,6 +417,22 @@ jobs:
             fi
           fi
           cargo gate run "${TASK:-B000}" "${selection[@]}"
+
+      - name: Collect the server lint dependencies
+        id: collect
+        if: matrix.part == 'lint' && github.ref == 'refs/heads/main' && steps.lint-cache.outputs.cache-hit != 'true'
+        run: |
+          if compgen -G 'target/debug/deps/libbetterlite_server-*.rmeta' > /dev/null; then
+            bash .github/scripts/lint-cache.sh save
+            if [[ -d target/lint-cache/betterlite-server ]]; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+          fi
+
+      - name: Save the server lint dependencies
+        if: github.ref == 'refs/heads/main' && steps.collect.outputs.ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/lint-cache
+          key: ${{ steps.lint-cache.outputs.cache-primary-key }}
 
       # betterlite-server's test build dies with exit status 137 when the job runs out of memory, and these lines show how close each part came
       - name: Show the job's peak memory

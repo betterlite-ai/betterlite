@@ -1,4 +1,13 @@
+pub mod agents;
+pub(crate) mod audio;
+pub mod batch;
+pub mod completion;
 pub mod failure;
+pub(crate) mod images;
+pub(crate) mod realtime;
+pub(crate) mod responses;
+pub(crate) mod single;
+mod target;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -7,10 +16,12 @@ use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
@@ -18,8 +29,12 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure, stream_failure};
+use self::failure::{class_failure, stream_failure};
+use self::target::RouterTarget;
+use self::{agents::AgentRoute, completion::CompletionCall};
+use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -33,10 +48,46 @@ const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
+// the route types route_request hands the router's call type table, each under the call type router.py registers for it
+const TABLE_CALL_TYPES: [(&str, &str); 15] = [
+    ("aresponses", "aresponses"),
+    ("aget_responses", "aget_responses"),
+    ("adelete_responses", "adelete_responses"),
+    ("acancel_responses", "acancel_responses"),
+    ("alist_input_items", "alist_input_items"),
+    ("amoderation", "moderation"),
+    ("arealtime_calls", "arealtime_calls"),
+    (
+        "acreate_realtime_client_secret",
+        "acreate_realtime_client_secret",
+    ),
+    (
+        "acreate_realtime_transcription_session",
+        "acreate_realtime_transcription_session",
+    ),
+    ("avector_store_file_create", "avector_store_file_create"),
+    ("avector_store_file_list", "avector_store_file_list"),
+    ("avector_store_file_retrieve", "avector_store_file_retrieve"),
+    ("avector_store_file_content", "avector_store_file_content"),
+    ("avector_store_file_update", "avector_store_file_update"),
+    ("avector_store_file_delete", "avector_store_file_delete"),
+];
+
+#[must_use]
+pub fn table_call_type(route_type: &str) -> Option<&'static str> {
+    TABLE_CALL_TYPES
+        .into_iter()
+        .find(|(route, _call_type)| *route == route_type)
+        .map(|(_route, call_type)| call_type)
+}
+
 struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
-    generic: Arc<RouterGeneric>,
+    target: RouterTarget,
+    completion: Option<CompletionCall>,
+    agents: Option<AgentRoute>,
+    single: Option<Arc<single::Single>>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -49,7 +100,36 @@ pub fn router_routing(
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        generic,
+        target: RouterTarget::Generic(generic),
+        completion: None,
+        agents: None,
+        single: None,
+    })
+}
+
+// router_routing over all of a router's calls: a route type the call type table owns goes there, any other to the generic call
+#[must_use]
+pub fn calls_routing(
+    route_type: &'static str,
+    router: Arc<RouterHandle>,
+    calls: &RouterCalls,
+) -> Arc<dyn MessagesRouting> {
+    let Some(call_type) = table_call_type(route_type) else {
+        return router_routing(route_type, router, Arc::clone(&calls.generic));
+    };
+    let call_types = Arc::clone(&calls.call_types);
+    let views = RouterViews { handle: router };
+    let target = RouterTarget::Table {
+        call_type,
+        call_types,
+    };
+    Arc::new(RouterRouting {
+        route_type,
+        views,
+        target,
+        completion: None,
+        agents: None,
+        single: None,
     })
 }
 
@@ -71,7 +151,7 @@ impl MessagesRouting for RouterRouting {
         let router = self.views.handle.get()?;
         let snapshot = router.catalog_snapshot();
         router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
             .map_team_model(model, team_id)
             .inspect_err(|error| tracing::warn!(%error, "the team model lookup failed"))
             .ok()
@@ -79,10 +159,9 @@ impl MessagesRouting for RouterRouting {
     }
 
     fn is_recognized_model(&self, model: &str) -> bool {
-        self.views.handle.get().is_some_and(|router| {
-            let snapshot = router.catalog_snapshot();
-            router.catalog_queries(&snapshot).is_recognized_model(model)
-        })
+        self.views
+            .current()
+            .is_some_and(|view| view.is_recognized_model(model))
     }
 
     fn model_names_has(&self, model: &str) -> bool {
@@ -127,38 +206,43 @@ impl MessagesRouting for RouterRouting {
         })
     }
 
-    // the generic router call carries only the JSON request, so the route's state does not reach its provider call
     async fn route_call(
         &self,
         data: JsonMap,
         specific_deployment: bool,
-        _logging: Option<Arc<Mutex<LoggingState>>>,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
+        if let Some(single) = &self.single {
+            return single.call(data, specific_deployment).await;
+        }
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
+        if let ("acompletion", Some(call)) = (self.route_type, &self.completion) {
+            return call.route(request, specific_deployment, logging).await;
+        }
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
-        let outcome = self
-            .generic
-            .dispatch_generic_call_type(self.route_type, request, &AttemptScope::default())
-            .await
-            .map_err(generic_failure)?;
-        routed(outcome)
+        let scope = AttemptScope {
+            logging: logging.map(|state| LoggingHandle {
+                state,
+                correlation: Arc::default(),
+                deferred: Arc::default(),
+            }),
+            caller: match (&self.agents, self.route_type) {
+                (Some(agents), GENERATE | EDIT) => agents.key.clone().map(Arc::new),
+                _ => None,
+            },
+        };
+        self.dispatch(request, &scope).await
     }
 
-    // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
-        let model = data.get("model").and_then(JsonValue::as_str)?;
-        model.starts_with(A2A_PREFIX).then(|| {
-            Err(class_failure(&plain_error(&format!(
-                "A2A agent routing is not built yet, so the model {model} has no agent to answer it"
-            ))))
-        })
+        Box::pin(self.agent_call(data)).await
     }
 }
 
 // What the router's callable returned, in the shape the messages steps answer
-fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
+pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
             let hidden = take_hidden_params(&mut fields);
@@ -202,7 +286,7 @@ pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
 }
 
 // The router stream's chunks as raw bytes; a failed read ends the stream with its text
-fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
+pub(crate) fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
     stream::unfold(Some(reader), |state| async move {
         let mut current = state?;
         match current.next_chunk().await {

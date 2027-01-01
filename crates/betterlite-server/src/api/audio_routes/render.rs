@@ -1,6 +1,4 @@
-use super::calls::{
-    AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, generic_failure, with_call_id,
-};
+use super::calls::{AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, generic_failure};
 use axum::Json;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -9,11 +7,18 @@ use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_redact::structured::Payload;
 use serde::Serialize;
 use std::collections::BTreeMap;
 pub(super) fn exception_response(exception: &ProxyException, include_call_id: bool) -> Response {
     let body = ErrorBody {
-        body: exception.to_body(),
+        body: NullableError {
+            message: &exception.message,
+            error_type: Some(exception.error_type.as_str()).filter(|value| !value.is_empty()),
+            param: exception.param.as_deref(),
+            code: &exception.code,
+            provider_specific_fields: &exception.provider_specific_fields,
+        },
         litellm_call_id: error_body_call_id(
             include_call_id,
             exception.headers.get(CALL_ID_HEADER).map(String::as_str),
@@ -38,7 +43,7 @@ pub(super) fn failure(
 ) -> Response {
     match failure {
         AudioFailure::Http(http) => match call_type {
-            AudioCallType::Speech => detail_response(&http, call_id),
+            AudioCallType::Speech => detail_response(&http, call_id, &http.detail),
             AudioCallType::Transcription => exception_response(
                 &with_call_id(
                     *generic_failure(http.detail.clone(), None, None, Some(http.status), None),
@@ -71,12 +76,13 @@ fn rewrapped(original: ProxyException, call_id: &str) -> ProxyException {
         provider_specific_fields: original.provider_specific_fields,
     })
 }
-fn detail_response(http: &HttpFailure, call_id: &str) -> Response {
+pub(super) fn detail_response<Detail>(http: &HttpFailure, call_id: &str, detail: Detail) -> Response
+where
+    Detail: Serialize,
+{
     let mut response = (
         StatusCode::from_u16(http.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        Json(DetailBody {
-            detail: http.detail.clone(),
-        }),
+        Json(DetailBody { detail }),
     )
         .into_response();
     insert_call_id(&mut response, call_id);
@@ -125,13 +131,31 @@ fn copy_headers(target: &mut HeaderMap, headers: &BTreeMap<String, String>) {
     }
 }
 #[derive(Serialize)]
-struct ErrorBody {
+struct NullableError<'error> {
+    message: &'error str,
+    #[serde(rename = "type")]
+    error_type: Option<&'error str>,
+    param: Option<&'error str>,
+    code: &'error str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    provider_specific_fields: &'error BTreeMap<String, Payload>,
+}
+#[derive(Serialize)]
+struct ErrorBody<B> {
     #[serde(flatten)]
-    body: ProxyErrorBody,
+    body: B,
     #[serde(skip_serializing_if = "Option::is_none")]
     litellm_call_id: Option<String>,
 }
 #[derive(Serialize)]
-struct ErrorEnvelope {
-    error: ErrorBody,
+struct ErrorEnvelope<B> {
+    error: ErrorBody<B>,
+}
+
+fn with_call_id(mut exception: ProxyException, call_id: &str) -> ProxyException {
+    exception
+        .headers
+        .entry(String::from(CALL_ID_HEADER))
+        .or_insert_with(|| call_id.to_owned());
+    exception
 }

@@ -39,6 +39,7 @@ use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
 
@@ -55,7 +56,7 @@ use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use crate::state::shared::{
-    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis, StrategiesSlot,
 };
 
 impl Clone for SharedRedis {
@@ -92,9 +93,11 @@ pub struct StartupOutputs {
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
+    pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub guardrails: SharedGuardrails,
     pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,
+    pub strategies: StrategiesSlot,
     pub credentials: Arc<CredentialRegistry>,
     pub periodic_reloads: Arc<PeriodicReloads>,
     pub model_reconcile_lock: ModelReconcileLock,

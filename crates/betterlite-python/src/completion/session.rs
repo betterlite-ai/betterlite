@@ -16,7 +16,6 @@ use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::environment_validation::probe::{check_valid_key, valid_model};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -24,21 +23,23 @@ use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
-use betterlite_sdk::completion_call::error::into_call_error;
+use betterlite_sdk::completion_call::error::{CompletionCallError, into_call_error};
 use betterlite_sdk::completion_call::probe::CompletionProbe;
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
 use betterlite_sdk::completion_call::tokens::{
     TokenCountRequest, TokenCountResponse, count_tokens,
 };
-use betterlite_sdk::completion_request::args::CompletionSettings;
-use betterlite_sdk::completion_request::ports::ProviderLookup;
+use betterlite_sdk::completion_request::args::{CompletionArgs, CompletionSettings};
+use betterlite_sdk::completion_request::ports::{ProviderLookup, RetainedPricing};
+use betterlite_sdk::completion_request::prepare_completion;
 use betterlite_sdk::mcp_loop::runner::ChatMcpRunner;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -80,6 +81,7 @@ pub(crate) struct SessionCore {
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn WrapperClock>,
     sleeper: TokioSleeper,
+    pub(crate) pricing: Arc<RetainedPricing>,
     medium_thinking_budget: u32,
     pub(crate) mcp: ChatMcpRunner,
 }
@@ -89,11 +91,12 @@ impl SessionCore {
         let environment = wire.environment.unwrap_or_else(process_environment);
         let client = outbound_client(&environment)?;
         let transports = mcp_transports(&environment)?;
-        let catalog = BundledCatalog::default().get();
+        let model_cost = Arc::new(CatalogStore::bundled());
+        let catalog = Arc::clone(&model_cost.load().catalog);
         let completion = CompletionCatalog::new(&catalog);
         let mut model_sets = ProviderModelSets::default();
         model_sets.add_known_models(&catalog);
-        let counter = runtime_counter(&runtime_config(), &Arc::new(client.clone()), &catalog)
+        let counter = runtime_counter(&runtime_config(), &Arc::new(client.clone()), &model_cost)
             .map_err(|source| SessionError::Tokenizer { source })?;
         Ok(Self {
             defaults: openai_defaults(&environment),
@@ -119,6 +122,7 @@ impl SessionCore {
             ids: Arc::new(SystemIds),
             clock: Arc::new(SystemClock::new()),
             sleeper: TokioSleeper,
+            pricing: Arc::default(),
             medium_thinking_budget: wire
                 .medium_thinking_budget
                 .unwrap_or(DEFAULT_MEDIUM_THINKING_BUDGET),
@@ -161,6 +165,7 @@ impl SessionCore {
             bridge: targets::bridge(&self.facts),
             mcp: &self.mcp,
             sleeper: &self.sleeper,
+            pricing: self.pricing.as_ref(),
         }
     }
     fn target<'scope>(
@@ -203,6 +208,23 @@ impl SessionCore {
             target.call(wire.arguments, None).await
         };
         outcome_parts(outcome?).map_err(|error| CallError::from(plain_error(&error.to_string())))
+    }
+    // completion() registers a call's prices before mock_completion raises, so a mock raised in Python prepares first
+    pub(crate) async fn register_prices(&self, wire: CallWire) -> Result<(), CallError> {
+        let settings = wire.settings.into_settings(self.medium_thinking_budget);
+        let scope = self.scope(global_credentials(&settings));
+        let target = self.target(&scope, settings, Vec::new())?;
+        let mapped = |error: CompletionCallError, model: &str| {
+            into_call_error(&error, model, "", &target.redactor)
+        };
+        let encoded = serde_json::to_value(&wire.arguments);
+        let args: CompletionArgs = encoded
+            .and_then(serde_json::from_value)
+            .map_err(|error| mapped(CompletionCallError::from(error), ""))?;
+        let model = args.model.clone().unwrap_or_default();
+        let prepared = prepare_completion(&args, &target.settings, &target.ports).await;
+        prepared.map_err(|error| mapped(CompletionCallError::from(error), &model))?;
+        Ok(())
     }
     pub(crate) async fn count(&self, call: TokenCall) -> Result<TokenCountResponse, CallError> {
         let metadata = SessionMetadata {

@@ -217,7 +217,7 @@ async fn openai_responses_keep_the_openai_key_and_base() {
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -312,9 +312,7 @@ impl OcrTranslations for Translation {
 fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
     let settings = Settings {
         global_base: Some("https://codestral.test/fim".to_owned()),
-        chat_base: String::new(),
-        chat_key: None,
-        fim_key: None,
+        api_key: None,
     };
     let request =
         CompletionRequest::parse(br#"{"prompt":"p","base_url":"https://other.test"}"#).unwrap();

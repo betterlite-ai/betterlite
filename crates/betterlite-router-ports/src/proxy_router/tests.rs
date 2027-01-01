@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 mod construction;
+mod follow;
+mod indexes;
 mod model_info;
 
 use std::collections::BTreeMap;
@@ -374,22 +376,22 @@ fn build_keeps_a_declared_model_info_id() {
     );
 }
 
-#[test]
-fn the_config_router_reads_the_ptu_flag_through_the_lookup() {
+#[tokio::test]
+async fn the_config_router_reads_the_ptu_flag_through_the_lookup() {
     let config = load_config();
     let environment = BTreeMap::new();
     let secrets = lookup_answering_flag("true");
-    let construction = RouterConstruction::read(&secrets, &environment);
+    let construction = RouterConstruction::read(&secrets, &environment).await;
     let parts = RouterParts::from_config(&config, false, construction);
     assert!(parts.construction.ptu_cost_attribution);
     *secrets.manager.write().unwrap() = None;
-    let reloaded = RouterConstruction::read(&secrets, &environment);
+    let reloaded = RouterConstruction::read(&secrets, &environment).await;
     let emptied = RouterParts::from_config(&config, false, reloaded);
     assert!(!emptied.construction.ptu_cost_attribution);
     let environment_only = RouterParts::from_config(
         &config,
         false,
-        RouterConstruction::read(&SecretLookup::environment_only(), &environment),
+        RouterConstruction::read(&SecretLookup::environment_only(), &environment).await,
     );
     assert!(!environment_only.construction.ptu_cost_attribution);
 }
@@ -549,7 +551,8 @@ fn build_indexes_wildcards_aliases_and_routing_groups() {
         Some(1)
     );
     assert!(snapshot.pattern_router.route("plain-gpt", None).is_none());
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     assert!(queries.is_recognized_model("chat"));
     assert!(queries.is_recognized_model("chat-alias"));
     assert!(queries.is_recognized_model("cheap"));
@@ -563,7 +566,7 @@ fn build_indexes_wildcards_aliases_and_routing_groups() {
         2
     );
     assert_eq!(router.model_group_aliases().len(), 2);
-    assert!(router.routing_groups.callable_group("cheap").is_some());
+    assert!(indexes.routing_groups.callable_group("cheap").is_some());
 }
 
 // routing_groups: an empty group_name refuses startup, as parse_routing_groups does.
@@ -751,6 +754,7 @@ fn build_warns_about_a_group_member_missing_from_model_list() {
     ));
     assert!(
         router
+            .indexes_snapshot()
             .routing_groups
             .callable_group("ghost-group")
             .is_some()
@@ -760,13 +764,24 @@ fn build_warns_about_a_group_member_missing_from_model_list() {
 #[test]
 fn build_lets_a_group_named_after_a_skipped_entry_be_callable() {
     let router = router_of(SKIPPED_NAME_GROUP_CONFIG);
-    assert!(router.routing_groups.callable_group("broken").is_some());
+    assert!(
+        router
+            .indexes_snapshot()
+            .routing_groups
+            .callable_group("broken")
+            .is_some()
+    );
 }
 
 #[test]
 fn build_starts_a_priority_group_named_after_a_skipped_entry() {
     let router = router_of(SKIPPED_PRIORITY_GROUP_CONFIG);
-    assert!(router.routing_groups.is_priority_group("broken"));
+    assert!(
+        router
+            .indexes_snapshot()
+            .routing_groups
+            .is_priority_group("broken")
+    );
 }
 
 #[test]
@@ -777,7 +792,13 @@ fn build_warns_when_a_group_name_is_shadowed_by_a_deployment() {
     assert!(contents.contains(
         "routing_groups: group_name 'chat' is shadowed by an existing model_name or model_group_alias; the group's strategy still applies to its members, but the name is not callable until renamed."
     ));
-    assert!(router.routing_groups.callable_group("chat").is_none());
+    assert!(
+        router
+            .indexes_snapshot()
+            .routing_groups
+            .callable_group("chat")
+            .is_none()
+    );
 }
 
 #[test]

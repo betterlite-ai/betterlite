@@ -1,5 +1,7 @@
+use super::attempt::{Attempts, events::combine};
 use super::blocked::hook_answer;
 use super::chat::BridgedReply;
+use super::handler::{protect_hidden, redact_messages};
 use super::stream::cache::StreamWrite;
 use super::{handler::CreateState, stream};
 use crate::api::anthropic_messages_routes::restamp;
@@ -12,6 +14,7 @@ use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::auth::auth_identity::AuthContext;
 use crate::first_byte_sse::ProducedResponse;
 use crate::routes::chat::call_hooks::Hooked;
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem, serialize::serialize_chunk};
 use axum::http::HeaderMap;
 use axum::{
     Json,
@@ -19,13 +22,17 @@ use axum::{
 };
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::responses_id_security::ResponsesIdSecurity;
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_logging::logging_failure::FailureClock as _;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json as LogValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router::chat_stream_fallback::usage::UsageError;
+use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
 use serde_json::value::RawValue;
@@ -41,6 +48,7 @@ pub(super) struct AnswerRequest<'request> {
 // the request's logging state after the call, B10346's and B10353's exits that log on it, what a bridged call answered, and the cache write a stream miss ends with
 #[derive(Clone)]
 pub(super) struct RequestLog {
+    pub(super) attempts: Arc<Attempts>,
     pub(super) state: Arc<Mutex<LoggingState>>,
     pub(super) exit: SuccessExit,
     pub(super) failure: Arc<FailureExit>,
@@ -96,11 +104,22 @@ impl RequestLog {
         let Some(chat) = self.take_bridged() else {
             return false;
         };
-        self.exit.log_full_reply(&self.state, chat);
+        self.log_stream_reply(chat, Some(false));
         true
     }
 
-    // the wrapper's exit logs the call's own reply, or a bridged call's chat answer, before the route restamps or encrypts it
+    fn log_stream_reply(&self, reply: FullReply, cache_hit: Option<bool>) {
+        let parked = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .park_assembled(reply.result.response().clone(), cache_hit);
+        if !parked {
+            self.exit.log_full_reply(&self.state, reply);
+        }
+    }
+
+    // the wrapper's exit logs the call's own ResponsesAPIResponse, or a bridged call's chat answer, before the route restamps or encrypts it
     fn full_reply(
         &self,
         response: &ResponsesApiResponse,
@@ -111,15 +130,65 @@ impl RequestLog {
             return Ok(chat);
         }
         let mut logged: JsonObject = transcode(response)?;
-        // SuccessExit reads cache_hit from the logged copy only. The client body stays unchanged.
-        if let Some(JsonValue::Bool(hit)) = hidden.get("cache_hit") {
-            let verdict = JsonObject::from([("cache_hit".to_owned(), LogValue::Bool(*hit))]);
-            logged.insert("_hidden_params".to_owned(), LogValue::Object(verdict));
-        }
+        let mut params: JsonObject = transcode(hidden)?;
+        let redact = params.contains_key("original_response")
+            && redact_messages(
+                &self.state.lock().unwrap_or_else(PoisonError::into_inner),
+                &self.exit,
+            );
+        protect_hidden(&mut params, redact);
+        // only the logged copy carries the hidden params; the client body stays unchanged
+        logged.insert("_hidden_params".to_owned(), LogValue::Object(params));
         Ok(FullReply {
-            result: SuccessResult::Other(LogValue::Object(logged)),
+            result: SuccessResult::Typed(LogValue::Object(logged)),
             answered_at,
         })
+    }
+
+    pub(super) async fn combine_usage(&self, body: &mut JsonObject) -> Result<(), UsageError> {
+        if let Some(LogValue::Object(response)) = body.get_mut("response")
+            && let Some(LogValue::Object(usage)) = response.get_mut("usage")
+        {
+            combine(usage, &self.attempts.state.lock().await.usage)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn complete_backup<N, D>(
+        &self,
+        bytes: &[u8],
+        hidden: JsonObject,
+        policy: &ResponsesIdSecurity<'_, N, D>,
+        context: Option<&AuthContext>,
+    ) -> Result<StreamItem, stream::EventError>
+    where
+        N: NonceSource,
+        D: SecretDiagnostics,
+    {
+        #[derive(serde::Deserialize)]
+        struct Completed {
+            response: JsonObject,
+        }
+        let mut response = serde_json::from_slice(bytes)?;
+        let answered = self.failure.runtime.clock.now();
+        let params: Object = transcode(&hidden)?;
+        let reply = self.full_reply(&response, &params, answered)?;
+        self.log_stream_reply(reply, params.get("cache_hit").and_then(JsonValue::as_bool));
+        if let Some(auth) = context {
+            policy.encrypt_response(&mut response, &auth.principal)?;
+        }
+        // Select the serializer's nested Responses model rules, then emit the model on its own.
+        let event = LogValue::Text("response.completed".to_owned());
+        let mut chunk = StreamChunk {
+            body: JsonObject::from([
+                ("type".to_owned(), event),
+                ("response".to_owned(), transcode(&response)?),
+            ]),
+            kind: ChunkKind::Event,
+            hidden,
+        };
+        chunk.body = serde_json::from_str::<Completed>(&serialize_chunk(&chunk))?.response;
+        Ok(StreamItem::Chunk(chunk))
     }
 
     fn take_bridged(&self) -> Option<FullReply> {

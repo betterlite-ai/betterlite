@@ -17,6 +17,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexFrameFailure,
@@ -296,19 +297,20 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     }
     .load("{}")
     .expect("an empty config loads");
+    let snapshot = Arc::new(CatalogSnapshot::from(catalog));
+    let model_cost = Arc::new(CatalogStore::from(snapshot));
     let counter =
-        runtime_counter(&config, &transport_client, &catalog).expect("the token counter builds");
+        runtime_counter(&config, &transport_client, &model_cost).expect("the token counter builds");
     let llm = VertexLlm {
         cache: Arc::clone(&cache),
         refresh: Arc::new(CredentialRefresh::new(cache, TaskTracker::new())),
     };
-    let partner = ProductionHandlers {
-        credentials: CredentialCache::new(Arc::new(SystemClock), Arc::new(CountingExecutor::new())),
-    };
+    let credentials =
+        CredentialCache::new(Arc::new(SystemClock), Arc::new(CountingExecutor::new()));
+    let partner = ProductionHandlers::new(credentials, Arc::default()).unwrap();
     VertexChatRuntime {
-        catalog: Arc::clone(&catalog),
         capabilities: CatalogLookup {
-            catalog: Arc::clone(&catalog),
+            catalog: model_cost,
         },
         llm,
         clients: Clients {
@@ -320,7 +322,7 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
         counter: Arc::new(counter),
         hooks: silent_hooks().expect("the silent hooks build"),
         partner,
-        legacy: LegacyState::new(&catalog).expect("the cl100k engine builds"),
+        legacy: LegacyState::new().expect("the cl100k engine builds"),
         secrets: unread_secrets(),
     }
 }
@@ -520,9 +522,8 @@ async fn a_legacy_buffered_call_answers_a_model_response() {
     assert_eq!(completed.usage.total, 12);
 }
 
-// LiteLLM maps a publisher model's options with VertexGeminiConfig before the non-Gemini handler builds its predict call
-#[tokio::test]
-async fn a_publisher_model_maps_max_tokens_and_drops_stream_options() {
+// The options a legacy stream of the model sends once the store held the source and then an empty map
+async fn legacy_stream_options(source: &str, model: &str) -> Extra {
     let predictions = FakePredictions::new("hello");
     let mut optional_params = Extra::new();
     optional_params.insert(
@@ -531,9 +532,15 @@ async fn a_publisher_model_maps_max_tokens_and_drops_stream_options() {
     );
     optional_params.insert(String::from("stream"), Json::Bool(true));
     optional_params.insert(String::from("stream_options"), Json::Object(Extra::new()));
+    let runtime = composed();
+    runtime
+        .capabilities
+        .catalog
+        .store(Arc::new(CatalogSnapshot::from(model_catalog(source))));
+    runtime.capabilities.catalog.store(Arc::default());
     let answer = legacy_with(
-        &composed(),
-        &request("chat-bison", true),
+        &runtime,
+        &request(model, true),
         &resolution_with_options(Route::Legacy, optional_params),
         &predictions,
         &dispatch_settings(),
@@ -544,16 +551,37 @@ async fn a_publisher_model_maps_max_tokens_and_drops_stream_options() {
         panic!("a chat stream answers with frames");
     };
     let _published = all_frames(&mut frames).await;
-    let seen = predictions.seen();
+    predictions.seen().swap_remove(0).options
+}
+
+// LiteLLM maps a publisher model's options with VertexGeminiConfig before the non-Gemini handler builds its predict call
+#[tokio::test]
+async fn legacy_publisher_dispatch_follows_a_swapped_cost_map() {
+    let options = legacy_stream_options(
+        r#"{"chat-live":{"litellm_provider":"vertex_ai-chat-models","mode":"chat"}}"#,
+        "chat-live",
+    )
+    .await;
     assert!(matches!(
-        seen[0].options.get("max_output_tokens"),
+        options.get("max_output_tokens"),
         Some(Json::Number(number)) if number.as_i64() == Some(5)
     ));
-    assert_eq!(seen[0].options.get("max_tokens"), None);
-    assert_eq!(seen[0].options.get("stream_options"), None);
-    assert_eq!(seen[0].options.get("stream"), None);
-    chat_streaming_body("hi", &seen[0].options)
-        .expect("the mapped options fit the prediction binder");
+    assert_eq!(options.get("max_tokens"), None);
+    assert_eq!(options.get("stream_options"), None);
+    assert_eq!(options.get("stream"), None);
+    chat_streaming_body("hi", &options).expect("the mapped options fit the prediction binder");
+}
+
+// LiteLLM's add_known_models walks the expanded map, so an alias joins its entry's publisher set
+#[tokio::test]
+async fn a_publisher_alias_maps_its_options() {
+    let options = legacy_stream_options(
+        r#"{"chat-canonical":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","aliases":["chat-alias"]}}"#,
+        "chat-alias",
+    )
+    .await;
+    assert_eq!(options.get("max_tokens"), None);
+    assert!(options.contains_key("max_output_tokens"));
 }
 
 // a model outside the publisher sets copies the caller's OpenAI names into its custom endpoint instance
@@ -905,4 +933,23 @@ async fn an_agent_body_over_the_limit_is_a_transport_failure() {
         panic!("an oversized agent body is a body-too-large transport failure");
     };
     assert_eq!(limit, MAX_RESPONSE_BYTES);
+}
+
+pub(super) async fn text_agent() {
+    use crate::prepared::tests::text_headers as fixture;
+    let reply = br#"{"content":{"parts":[{"text":"hello"}]}}"#.to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
+    let runtime = composed();
+    let mut call = request("agent_engine/1234567890", false);
+    fixture::attach_chat(&mut call.request);
+    let resolved = resolution(Route::AgentEngine, false);
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    agent_with(&runtime, &call, &resolved, shared)
+        .await
+        .unwrap();
+    let sent = transport.seen();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].headers["x-trace"], "visible");
+    assert_eq!(sent[0].headers["cookie"], "credential-sentinel");
+    assert!(sent[0].headers["cookie"].is_sensitive());
 }

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::ConfigRepository;
-use betterlite_db::resource_repository::credential::CredentialsRepository;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -12,7 +11,6 @@ use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::access_group_models::postgres::PostgresModelGrants;
 use betterlite_server_management::model_allowlist_rename::postgres::PostgresAllowlists;
-use betterlite_server_management::model_block::reload::PodReload;
 use betterlite_server_management::model_create::checks::NoPatchRouter;
 use betterlite_server_management::model_patch::error::PatchFailure;
 use betterlite_server_management::model_patch::request::PatchRequest;
@@ -29,6 +27,7 @@ use super::audit::SinkAudit;
 use super::policy::RoutePolicy;
 use super::stores::{CostServiceCatalog, NoRenameCache, PostgresCredentials, PostgresRename};
 use crate::config_fields::records::GENERAL_SETTINGS;
+use crate::routes::model_create::reload::SyncReload;
 use crate::routes::model_create::{UnwiredModelCache, codec};
 
 // The stores and policies one PATCH reads; every borrow outlives the request's own locals.
@@ -55,7 +54,7 @@ impl<'db> Ports<'db> {
     ) -> Self {
         let client = database.client();
         let (store, repository) = row_stores(client, &state.cipher);
-        let (credentials, rename) = credential_stores(client);
+        let cost_service = state.server.cost_service.service.as_ref().ok();
         Self {
             store,
             settings: ConfigRepository::new(Some(client), false),
@@ -67,16 +66,18 @@ impl<'db> Ports<'db> {
                 stores: database.clone(),
             },
             cache: UnwiredModelCache,
-            credentials,
-            rename,
+            credentials: PostgresCredentials { client },
+            rename: PostgresRename {
+                grants: PostgresModelGrants {
+                    client: Some(client),
+                },
+                allowlists: PostgresAllowlists {
+                    client: Some(client),
+                },
+                cache: NoRenameCache,
+            },
             catalog: CostServiceCatalog {
-                lookup: state
-                    .server
-                    .cost_service
-                    .service
-                    .as_ref()
-                    .ok()
-                    .map(|service| &service.lookup),
+                lookup: cost_service.map(|service| &service.lookup),
             },
             audit: SinkAudit {
                 sink: state.audit.clone(),
@@ -100,7 +101,8 @@ impl<'db> Ports<'db> {
             .get_param(GENERAL_SETTINGS)
             .await
             .map(|row| row.map(|param| param.param_value));
-        let mut reload = PodReload::new(&self.repository);
+        let (mut reload, before) =
+            SyncReload::prepare(&state.server.shared, Some(&self.repository));
         let write_access = self.write_access(state);
         let policy = self.policy(state);
         let sources = self.sources(state);
@@ -122,7 +124,7 @@ impl<'db> Ports<'db> {
             member_router: None::<&NoPatchRouter>,
             rename: &self.rename,
             audit: &self.audit,
-            catalog: None,
+            catalog: before.as_ref(),
             environment: state.environment.as_deref(),
             now: Utc::now(),
         };
@@ -174,26 +176,5 @@ fn row_stores<'db>(
             None,
             codec(settings),
         ),
-    )
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn credential_stores(client: PrismaClient<'_>) -> (PostgresCredentials<'_>, PostgresRename<'_>) {
-    (
-        PostgresCredentials {
-            repository: CredentialsRepository::new(
-                Some(client),
-                redis_config_change_publisher::<TableError>(None),
-            ),
-        },
-        PostgresRename {
-            grants: PostgresModelGrants {
-                client: Some(client),
-            },
-            allowlists: PostgresAllowlists {
-                client: Some(client),
-            },
-            cache: NoRenameCache,
-        },
     )
 }

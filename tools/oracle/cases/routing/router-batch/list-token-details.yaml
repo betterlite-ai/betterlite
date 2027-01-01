@@ -1,0 +1,40 @@
+name: router-batch-list-token-details
+config: |
+  model_list:
+    - model_name: alpha
+      litellm_params: {model: openai/oracle-model, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: beta
+      litellm_params: {model: openai/oracle-model, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body:
+    model: alpha,beta
+    messages: [{role: user, content: Say hello.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: &answer
+      id: chatcmpl-oracle
+      object: chat.completion
+      created: 1700000000
+      model: oracle-model
+      choices: [{index: 0, message: {role: assistant, content: Hello!}, finish_reason: stop}]
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 1}
+        completion_tokens_details: {reasoning_tokens: 1}
+  - status: 200
+    headers: {content-type: application/json}
+    body: *answer
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

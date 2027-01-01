@@ -1,0 +1,13 @@
+id: B10695
+milestone: R2 bug fixes
+title: Count database success callbacks against each list's limit
+status: done
+depends_on: [B10664]
+file: tasks/B10695-database-success-callback-limits.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4947

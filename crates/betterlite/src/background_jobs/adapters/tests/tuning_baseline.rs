@@ -16,6 +16,7 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -39,7 +40,6 @@ use tokio_postgres::NoTls;
 use super::super::tuning_baseline::{
     PostgresTuningBaselineStore, TuningBaseline, TuningBaselineParts,
 };
-use super::super::worker::OffRuntimeError;
 use super::support::{cipher, database_handle, json_value, overlay_with_general, workers};
 use crate::background_jobs::adapters::tests::deployment_support::SyncHarness;
 use crate::background_jobs::error::BackgroundJobError;
@@ -542,19 +542,21 @@ struct OidcProbe {
 }
 
 impl OidcHttp for OidcProbe {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        self.inside_runtime
-            .store(Handle::try_current().is_ok(), Ordering::SeqCst);
-        let _previous = self.requests.fetch_add(1, Ordering::SeqCst);
-        Ok(OidcResponse {
-            status: 200,
-            body: b"google-token".to_vec(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            self.inside_runtime
+                .store(Handle::try_current().is_ok(), Ordering::SeqCst);
+            let _previous = self.requests.fetch_add(1, Ordering::SeqCst);
+            Ok(OidcResponse {
+                status: 200,
+                body: b"google-token".to_vec(),
+            })
         })
     }
 }
 
 #[tokio::test]
-async fn model_rows_decrypt_outside_the_runtime_and_keep_the_oidc_cache() {
+async fn model_rows_decrypt_through_the_async_lookup_and_keep_the_oidc_cache() {
     let database = Database::new().await;
     database
         .seed_row(
@@ -566,14 +568,14 @@ async fn model_rows_decrypt_outside_the_runtime_and_keep_the_oidc_cache() {
         .await;
     let probe = Arc::new(OidcProbe {
         requests: AtomicUsize::new(0),
-        inside_runtime: AtomicBool::new(true),
+        inside_runtime: AtomicBool::new(false),
     });
     let mut lookup = secret_lookup(None);
     lookup.oidc_http = Arc::<OidcProbe>::clone(&probe);
     let tuning = gate_with(&database, Vec::new(), None, lookup);
     TuningGate::enforce(&tuning).await.unwrap();
     TuningGate::enforce(&tuning).await.unwrap();
-    assert!(!probe.inside_runtime.load(Ordering::SeqCst));
+    assert!(probe.inside_runtime.load(Ordering::SeqCst));
     assert_eq!(probe.requests.load(Ordering::SeqCst), 1);
     database.close().await;
 }
@@ -758,34 +760,5 @@ async fn a_replacement_during_the_model_read_counts_once() {
     drop(first);
     drop(second);
     enforcing.await.unwrap();
-    database.close().await;
-}
-
-#[tokio::test]
-async fn a_closed_worker_pool_surfaces_a_typed_tuning_error() {
-    let database = Database::new().await;
-    let pool = workers();
-    pool.slots.close();
-    let tuning = TuningBaseline::new(TuningBaselineParts {
-        database: DatabaseHandle {
-            store: Arc::clone(&database.store),
-            reader: Arc::clone(&database.store),
-            availability: Arc::new(Availability::default()),
-            reconnect: None,
-        },
-        deployment_sync: SyncHarness::with_rows(Arc::new(DatabaseModelRows)).sync,
-        overlay: Arc::new(AsyncMutex::new(overlay_with_general(&json_value("{}")))),
-        router: router_handle(Vec::new()),
-        workers: pool,
-        cipher: Arc::new(cipher()),
-        warnings: Arc::new(Warnings::default()),
-        secrets: secret_lookup(None),
-        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-    });
-    let error = tuning.enforce().await.unwrap_err();
-    assert!(matches!(
-        error,
-        StartupCheckError::TuningBaselineWorker(OffRuntimeError::Unavailable)
-    ));
     database.close().await;
 }

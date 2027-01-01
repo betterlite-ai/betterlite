@@ -117,6 +117,7 @@ impl<'case> Route<'case> {
     ) -> Outcome {
         let names: Vec<String> = self.targets.iter().map(|name| (*name).to_owned()).collect();
         let identity = super::support::principal();
+        let provider = String::from("openai");
         let request = RouteRequest {
             upload: upload(CreatePurpose::Batch),
             principal: &identity,
@@ -124,7 +125,7 @@ impl<'case> Route<'case> {
             target_model_names: &names,
             is_router_model: self.router_model.is_some(),
             router_model: self.router_model,
-            custom_llm_provider: "openai",
+            custom_llm_provider: &provider,
             model: self.model,
             target_storage: self.storage,
         };

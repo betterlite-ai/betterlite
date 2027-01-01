@@ -8,14 +8,17 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
-use betterlite_core::api::request_body::{JsonObject, RequestBodyError, RequestBodyInput};
+use betterlite_core::api::request_body::{
+    DecodedJson, JsonObject, MediaTypeKind, ParsedBody, RequestBodyError, RequestBodyInput,
+    classify_media_type,
+};
 
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::error_body::json_error;
 use crate::mcp::oauth_routes::body_failure;
 use crate::mcp::oauth_routes::wire::query_parameters;
 use crate::passthrough_route_helpers::request_facts::create_request_copy;
-use crate::request_body::read_request_body;
+use crate::request_body::{decode_request_body, read_request_body};
 use crate::state::ServerState;
 
 const NOT_AN_OBJECT: &str = "Request body must be a JSON object";
@@ -30,16 +33,15 @@ pub(super) enum BodyReadError {
 
 // B1100's body read over the bytes the auth stage already parsed, or over one read that puts the body back
 pub(super) async fn request_json_body(request: &mut Request) -> Result<JsonObject, BodyReadError> {
-    let cached = request
+    if let Some(input) = request
         .extensions()
         .get::<RequestBodyInput>()
-        .cloned()
-        .filter(|input| input.cached_body.is_some());
-    let Some(input) = cached else {
-        let bytes = restored_body(request).await?;
-        let input = body_input(request, &bytes);
-        return json_body_from(request, &input);
-    };
+        .filter(|input| input.cached_body.is_some())
+    {
+        return json_body_from(request, input);
+    }
+    let bytes = restored_body(request).await?;
+    let input = body_input(request, &bytes);
     json_body_from(request, &input)
 }
 
@@ -47,13 +49,22 @@ fn json_body_from(
     request: &Request,
     input: &RequestBodyInput,
 ) -> Result<JsonObject, BodyReadError> {
+    let limits = ApiLimits::default();
+    let content_type = input.headers.get("content-type").map_or("", String::as_str);
+    // Binary auth caches {} for arrays and invalid bytes, but AWS signs only a decoded JSON object.
+    if classify_media_type(content_type) == MediaTypeKind::Binary {
+        let DecodedJson::Parsed { body, .. } = decode_request_body(&input.body, &limits)? else {
+            return Err(BodyReadError::Json(RequestBodyError::InvalidJson));
+        };
+        return Ok(input.cached_body.as_ref().map_or(body, ParsedBody::visible));
+    }
     let settings = request
         .extensions()
         .get::<Arc<ServerState>>()
         .map_or_else(RequestBodySettings::default, |state| {
             state.config.sections.request_body
         });
-    let result = read_request_body(input, &settings, &ApiLimits::default())?;
+    let result = read_request_body(input, &settings, &limits)?;
     Ok(result.body)
 }
 

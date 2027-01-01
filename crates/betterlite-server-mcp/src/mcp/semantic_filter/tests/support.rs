@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use crate::mcp::tool_listing::OwnerStore;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::mcp_env_values::PayloadRules;
@@ -18,7 +19,6 @@ use betterlite_mcp::discovery_slots::error::DiscoveryUnavailable;
 use betterlite_mcp::outbound_credentials::collaborators::BoxFuture;
 use betterlite_mcp::outbound_credentials::resolver::{Collaborators, UpstreamCredentialProvider};
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
-use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_record::MCPServer;
@@ -28,6 +28,7 @@ use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_mcp::wire_compat::result_conversion::GatewayTool;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_redact::secret::Redactor;
+use betterlite_router::semantic_math::DIMENSION_PROBE_TEXT;
 use betterlite_semantic::{EmbedError, Embedder, Vector};
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
@@ -39,10 +40,9 @@ use crate::mcp::outbound_credentials::client_credentials::token_post::{
     M2mTokenEndpointPost, TokenEndpointOutcome,
 };
 use crate::mcp::search_handlers::ports::RouterEmbedders;
-use crate::mcp::semantic_filter::SemanticFilterSettings;
-use crate::mcp::semantic_filter::SemanticMCPToolFilter;
 use crate::mcp::semantic_filter::catalog::ToolCatalog;
 use crate::mcp::semantic_filter::tool::SemanticTool;
+use crate::mcp::semantic_filter::{FilterEncoders, SemanticFilterSettings, SemanticMCPToolFilter};
 use crate::mcp::tool_listing::ToolListing;
 use crate::mcp::tool_listing::error::Failure;
 use crate::mcp::tool_listing::fetch::{FetchedTools, ToolFetcher};
@@ -112,7 +112,11 @@ impl FixedEmbedder {
 
 #[async_trait]
 impl Embedder for FixedEmbedder {
+    // the width probe is answered and left out of the batches; tests/encoders.rs records it
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vector>, EmbedError> {
+        if texts == [DIMENSION_PROBE_TEXT] {
+            return Ok(vec![vec![1.0_f64]]);
+        }
         self.batches.lock().unwrap().push(texts.to_vec());
         if let Some((trigger, failure)) = &self.failure
             && texts.iter().any(|text| text == trigger)
@@ -200,7 +204,13 @@ pub(crate) fn filter_with(
     embedder: FixedEmbedder,
     settings: SemanticFilterSettings,
 ) -> SemanticMCPToolFilter {
-    SemanticMCPToolFilter::new(settings, Arc::new(FakeEmbedders { embedder }))
+    let encoders = FilterEncoders {
+        embedding: Arc::new(FakeEmbedders {
+            embedder: embedder.clone(),
+        }),
+        aembedding: Arc::new(FakeEmbedders { embedder }),
+    };
+    SemanticMCPToolFilter::new(settings, encoders)
 }
 
 pub(crate) fn gateway_tool(name: &str, description: &str) -> GatewayTool {
@@ -421,12 +431,12 @@ pub(crate) fn listing_with_one_server() -> ToolListing<SingleToolFetcher, Cachel
         Vec::new(),
     );
     ToolListing {
-        clients: demo_clients(),
+        clients: Arc::new(demo_clients()),
         fetcher: SingleToolFetcher,
         instructions: CachelessInstructions,
         registry: Arc::new(RwLock::new(registry)),
-        local_tools: ToolRegistry::default(),
-        owners: Mutex::new(ToolOwners::default()),
+        local_tools: Arc::new(ToolRegistry::default()),
+        owners: OwnerStore::default(),
         prefix_policy: PrefixPolicy::default(),
         timeout: Duration::from_secs(30),
         clock: Arc::new(DemoClock),

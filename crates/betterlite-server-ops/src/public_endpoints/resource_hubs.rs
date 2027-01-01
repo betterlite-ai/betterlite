@@ -30,7 +30,6 @@ pub struct ResourceHubsState {
     pub agents: Arc<AgentRegistry>,
     pub public_agent_groups: Arc<dyn PublicGroupStore>,
     pub mcp: SharedRegistry,
-    pub public_mcp_servers: Option<Vec<String>>,
     pub plugins: Option<Arc<dyn PluginTable>>,
     pub custom_urls: CustomUrls,
 }

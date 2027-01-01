@@ -991,3 +991,5 @@ async fn copilot_chat_reports_an_unusable_organization_header() {
     let message = err.to_string().to_ascii_lowercase();
     assert!(message.contains("openai-organization"), "{err:?}");
 }
+
+mod text_headers;

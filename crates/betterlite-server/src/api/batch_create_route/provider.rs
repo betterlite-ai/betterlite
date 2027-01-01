@@ -26,8 +26,13 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
+use secrecy::SecretString;
+
 use super::answer::{hidden_params, split_answer};
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
+use betterlite_provider::bedrock_dispatch::runtime::user_urls;
+use betterlite_provider::vertex_service_dispatch::gateway::Gateway;
 
 const MODEL: &str = "model";
 const PROVIDER: &str = "custom_llm_provider";
@@ -35,7 +40,7 @@ const PROVIDER: &str = "custom_llm_provider";
 // litellm.acreate_batch: the direct branches and the router's acreate_batch executor share this one create
 pub(super) struct ProviderCreate {
     pub(super) settings: Settings,
-    pub(super) transport: BatchTransport,
+    pub(super) transport: Gateway,
     pub(super) tables: CatalogTables,
     pub(super) secrets: LiveSecrets,
     pub(super) limits: ApiLimits,
@@ -78,9 +83,13 @@ impl ProviderCreate {
         data: &JsonObject,
         provider: &str,
         resolution: &ResolutionContext<'_>,
+        team_key: Option<SecretString>,
     ) -> Result<BatchObject, CreateError> {
-        let input =
+        let mut input =
             create_input(data, provider).map_err(|error| CreateError::Input(Box::new(error)))?;
+        if let Some(key) = team_key {
+            input.optional_params.api_key = Some(key);
+        }
         let service = BatchProviderCreate {
             settings: self.settings.clone(),
             resolution,
@@ -96,8 +105,8 @@ impl ProviderCreate {
 }
 
 // the pooled client and decode bounds every batch provider call shares
-pub(in crate::api) fn batch_transport(server: &ServerState, limits: ApiLimits) -> BatchTransport {
-    BatchTransport {
+pub(in crate::api) fn batch_transport(server: &ServerState, limits: ApiLimits) -> Gateway {
+    let fallback = BatchTransport {
         client: server.shared.client.clone(),
         xai: server.config.sections.xai_identity.clone(),
         limits: WireDecodeLimits {
@@ -105,6 +114,11 @@ pub(in crate::api) fn batch_transport(server: &ServerState, limits: ApiLimits) -
             max_event_bytes: limits.max_event_bytes,
             max_items: limits.max_items,
         },
+    };
+    Gateway {
+        fallback,
+        urls: user_urls(&server.config),
+        credentials: Arc::new(vertex_credential_cache(server)),
     }
 }
 
@@ -119,7 +133,7 @@ impl ProviderBatchCall for ProviderCreate {
     ) -> Result<BatchObject, CreateError> {
         let snapshot = self.tables.model_cost.load();
         let resolution = self.tables.context(&snapshot);
-        Box::pin(self.create(data, provider, &resolution)).await
+        Box::pin(self.create(data, provider, &resolution, None)).await
     }
 
     fn failure_status(error: &CreateError) -> u16 {

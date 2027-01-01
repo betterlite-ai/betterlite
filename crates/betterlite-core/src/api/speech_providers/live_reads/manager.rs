@@ -4,19 +4,25 @@ use betterlite_secret_managers::secret_contracts::options::SecretOptions;
 use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyWriter;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::{
+    ManagerSecretReader, ReaderFuture,
+};
 use secrecy::SecretString;
-use tokio::runtime::Handle;
 
 struct HttpReader(Arc<dyn StoredKeyWriter>);
 
-impl SyncSecretReader for HttpReader {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        // LiveSecrets calls this on Tokio's blocking pool, where the blocking HTTP exchange refuses to run.
+impl ManagerSecretReader for HttpReader {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
+        Box::pin(self.read(secret_name))
+    }
+}
+
+impl HttpReader {
+    async fn read(&self, secret_name: &str) -> Option<SecretString> {
         let read = self
             .0
             .async_read_secret(secret_name, SecretOptions::default());
-        match Handle::current().block_on(read) {
+        match read.await {
             Ok(answer) => answer,
             Err(error) => {
                 tracing::error!("Failed to read {secret_name} from the secret manager: {error}");
@@ -26,7 +32,6 @@ impl SyncSecretReader for HttpReader {
     }
 }
 
-// Vault and CyberArk expose the same manager's async read on their writer until B10205 makes the lookup async.
 pub(super) fn http_reader(secrets: &LiveSecrets) -> Option<LiveSecrets> {
     let mut manager = secrets
         .lookup

@@ -11,11 +11,12 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::shared_ports::secrets::production_secret_lookup;
 use betterlite_server::state::shared::SharedCli;
 
+use self::shared::Shared;
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::config_source::{self, ConfigSource};
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize;
-use crate::lifespan::ports::TracingSession;
+use crate::lifespan::ports::TraceStart;
 use crate::lifespan::started::Started;
 use crate::verbose_levels::plan_verbose_levels;
 
@@ -25,6 +26,7 @@ pub mod filter;
 mod first;
 mod guardrails;
 mod handoff;
+mod jobs;
 mod limiter;
 mod loading;
 pub mod migrations;
@@ -68,11 +70,19 @@ pub(super) async fn start_with_secrets(
     let mut booting = runner::Booting {
         runner: &mut runner,
         opened: None,
+        registration: scheduler::Registration::default(),
     };
     // boot's state is about 16 KB, so it lives on the heap instead of in every caller's future
     match Box::pin(booting.boot(&first)).await {
         Ok(startup) => Ok(startup),
         Err(error) => {
+            booting
+                .registration
+                .rollback(
+                    booting.runner.inputs.shutdown.as_ref(),
+                    &first.spend_runtime,
+                )
+                .await;
             database::stop_tracked(&tasks, &health_cancel).await;
             if let Some(opened) = booting.opened.take() {
                 database::close_opened(opened).await;
@@ -219,11 +229,14 @@ impl Runner<'_> {
     }
 
     // manage_tracing: only when general_settings.tracing.store is clickhouse
-    async fn tracing(&self) -> Result<Option<Box<dyn TracingSession>>, LifespanError> {
+    async fn tracing(&self, shared: &Shared) -> Result<Option<TraceStart>, LifespanError> {
         if !self.inputs.config.sections.agent_tracing.enabled {
             return Ok(None);
         }
-        Ok(self.inputs.startup.start_tracing().await?)
+        let startup = &self.inputs.startup;
+        Ok(startup
+            .start_tracing(&self.inputs.config, &shared.callbacks)
+            .await?)
     }
 }
 

@@ -1,32 +1,22 @@
-use std::future::ready;
 use std::sync::Arc;
 
-use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_config::types::Config;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
-use betterlite_router::cooldown_state::filter::HealthInputs;
 use betterlite_router::cooldown_state::health::DeploymentHealthCache;
-use betterlite_router::deployment_affinity::DeploymentAffinity;
-use betterlite_router::model_rate_limits::service::ModelRateLimits;
-use betterlite_router::prompt_affinity::service::PromptAffinity;
+use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::request_scheduler::service::RequestScheduler;
-use betterlite_router::responses_affinity::config::AffinitySettings;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::{self, Resolved};
 use betterlite_router::router_core::route::{
     ClientAccess, RouteContext, RoutePolicy, RouteRequest,
 };
-use betterlite_router::router_core::services::{
-    CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, HealthInputsFuture, RouteServices,
-};
+use betterlite_router::router_core::services::{RouteServices, StrategySwitch};
 use betterlite_router::router_observations::counter::CounterSink;
 use betterlite_router::router_predicates::params::ParamSupport;
-use betterlite_router::routing_budgets::BudgetStage;
 use betterlite_router::routing_state_store::RoutingStateStore;
-use betterlite_router::static_eligibility::rpm::RpmUsage;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::usage_routing::window::UsageWindows;
@@ -37,21 +27,26 @@ use self::budgets::RouterBudgets;
 use self::health::HealthReads;
 use self::optional_checks::OptionalChecks;
 use self::rpm::RpmReads;
+use self::strategy_state::StrategyState;
 use crate::credentials::registry::CredentialRegistry;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::deployment_affinity;
 use crate::routing::model_rate_limits::ModelRateLimitInputs;
 use crate::routing::prompt_affinity::{self, PromptAffinityError, PromptAffinityInputs};
 use crate::routing::request_scheduler;
-use crate::state::{ServerState, request_setup};
+use crate::routing::tag_routing;
+use crate::state::ServerState;
+use betterlite_router::tag_routing::service::TagPolicy;
 
 mod budgets;
 mod health;
 pub mod model_rate_limit_check;
 pub mod optional_checks;
 mod prompt_successes;
+mod route_services;
 pub mod rpm;
 pub mod startup;
+pub mod strategy_state;
 mod tests;
 
 // the shared cooldown reads and the router handle whose deployments the synchronous reads cover
@@ -62,6 +57,8 @@ struct HandleCooldowns {
 
 // The dynamic state a server route reads, and the callback its successes are logged to.
 pub struct RouterServices {
+    tags: TagPolicy,
+    weighted_failover: bool,
     // the routing port reconciles these against the router's applied list before each selection
     pub(crate) optional: OptionalChecks,
     request_scheduler: Option<Arc<RequestScheduler>>,
@@ -72,6 +69,12 @@ pub struct RouterServices {
     pub(crate) budgets: Option<RouterBudgets>,
     // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
     credentials: Option<Arc<CredentialRegistry>>,
+    // the selectors' state routing_strategy_init and _init_routing_groups built once over the router cache
+    strategies: Option<Arc<StrategyState>>,
+    // A completion assembled before a switch to least-busy must read the same store as the new logger.
+    in_flight: Option<Arc<LeastBusy>>,
+    // the selection's kept dispatch, whose strategy switch builds a missing service into the strategy state
+    switch: Option<StrategySwitch>,
 }
 
 impl RouterServices {
@@ -85,6 +88,8 @@ impl RouterServices {
     {
         let dependencies = prompt_affinity::dependencies(&config.sections.prompt_affinity, inputs)?;
         Ok(Self {
+            tags: tag_routing::resolve(&config.sections.tag_routing),
+            weighted_failover: config.sections.weighted_failover.enabled,
             optional: OptionalChecks::from_config(config, dependencies),
             request_scheduler: request_scheduler::build(config),
             cooldowns: None,
@@ -92,6 +97,9 @@ impl RouterServices {
             rpm: RpmReads::new(config.sections.router_core.routing_strategy),
             budgets: None,
             credentials: None,
+            strategies: None,
+            in_flight: None,
+            switch: None,
         })
     }
 
@@ -157,83 +165,27 @@ impl RouterServices {
         self
     }
 
+    // Router.__init__ builds each strategy's selector over Router.cache once, and every route reads that same state
+    #[must_use]
+    pub fn with_strategy_state(
+        mut self,
+        state: Arc<StrategyState>,
+        in_flight: Option<Arc<LeastBusy>>,
+    ) -> Self {
+        self.in_flight = in_flight;
+        self.switch = Some(StrategySwitch {
+            kept: Arc::clone(&state.kept),
+            changes: Arc::<StrategyState>::clone(&state),
+        });
+        self.strategies = Some(state);
+        self
+    }
+
     // the gateway's live credential list, which credential writes and the database reload keep current
     #[must_use]
     pub fn with_credentials(mut self, registry: Arc<CredentialRegistry>) -> Self {
         self.credentials = Some(registry);
         self
-    }
-}
-
-impl RouteServices for RouterServices {
-    fn deployment_affinity(&self) -> Option<&DeploymentAffinity> {
-        self.optional.deployment_affinity()
-    }
-
-    fn prompt_affinity(&self) -> Option<&PromptAffinity> {
-        self.optional.prompt_affinity()
-    }
-
-    fn responses_affinity(&self) -> Option<&AffinitySettings> {
-        self.optional.responses_affinity()
-    }
-
-    fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
-        self.optional.model_rate_limit_check()
-    }
-
-    fn routing_budgets(&self) -> Option<BudgetStage<'_>> {
-        self.budgets.as_ref().and_then(RouterBudgets::stage)
-    }
-
-    fn request_scheduler(&self) -> Option<&RequestScheduler> {
-        self.request_scheduler.as_deref()
-    }
-
-    fn rpm_counts(&self, model_id: &str, group: &str) -> RpmUsage {
-        self.rpm.counts(model_id, group)
-    }
-
-    fn min_cooldown(&self, model_ids: &[String]) -> f64 {
-        let Some(cooldowns) = &self.cooldowns else {
-            return DEFAULT_MIN_COOLDOWN;
-        };
-        cooldowns.reads.min_cooldown(model_ids)
-    }
-
-    fn cooldown_list(&self) -> Vec<String> {
-        let Some(cooldowns) = &self.cooldowns else {
-            return Vec::new();
-        };
-        let Some(router) = cooldowns.router.get() else {
-            return Vec::new();
-        };
-        cooldowns.reads.cooldown_list(&router)
-    }
-
-    fn credential_list(&self) -> CredentialSnapshot {
-        self.credentials
-            .as_ref()
-            .map_or_else(CredentialSnapshot::default, |registry| {
-                request_setup::snapshot(&registry.credential_list())
-            })
-    }
-
-    fn cooling_deployments<'read>(
-        &'read self,
-        model_ids: &'read [String],
-    ) -> CoolingDeploymentsFuture<'read> {
-        let Some(cooldowns) = &self.cooldowns else {
-            return Box::pin(ready(Vec::<String>::new()));
-        };
-        cooldowns.reads.cooling(model_ids)
-    }
-
-    fn health_inputs(&self) -> HealthInputsFuture<'_> {
-        let Some(health) = &self.health else {
-            return Box::pin(ready(HealthInputs::NONE));
-        };
-        health.inputs()
     }
 }
 

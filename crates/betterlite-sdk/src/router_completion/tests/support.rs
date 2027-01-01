@@ -27,8 +27,8 @@ use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 use crate::router_completion::ports::{
-    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns, PromptManagement,
-    ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, CompletionTimeouts, DeploymentClients, ErrorStamps, FallbackRuns,
+    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, CallCounts, Deployment, DeploymentSlot, FallbackRun,
@@ -496,11 +496,13 @@ impl PromptManagement for FakePrompts {
 pub(super) struct FakeFallbacks {
     pub updated: Mutex<Vec<String>>,
     pub runs: Mutex<Vec<FallbackRun>>,
+    pub handles: Mutex<Vec<Option<LoggingHandle>>>,
     pub sync_runs: Mutex<Vec<FallbackRun>>,
     pub async_reply: Mutex<Option<Json>>,
     pub sync_answer: Mutex<Option<Result<SyncAnswer, RouterError>>>,
     pub run_gate: Mutex<Option<oneshot::Receiver<()>>>,
     pub chains: Mutex<RouterChains>,
+    pub timeouts: Mutex<CompletionTimeouts>,
 }
 
 #[async_trait]
@@ -519,6 +521,7 @@ impl FallbackRuns for FakeFallbacks {
         if let Some(receiver) = gate {
             receiver.await.expect("the test opens the mirror gate");
         }
+        lock(&self.handles).push(attempt.logging().cloned());
         let recorded = (*run).clone();
         lock(&self.runs).push(recorded);
         let canned = lock(&self.async_reply).clone();
@@ -533,6 +536,7 @@ impl FallbackRuns for FakeFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
+        lock(&self.handles).push(attempt.logging().cloned());
         lock(&self.sync_runs).push((*run).clone());
         let canned = lock(&self.sync_answer).take();
         if let Some(answer) = canned {
@@ -543,6 +547,10 @@ impl FallbackRuns for FakeFallbacks {
 
     fn router_chains(&self) -> RouterChains {
         lock(&self.chains).clone()
+    }
+
+    fn router_timeouts(&self) -> CompletionTimeouts {
+        *lock(&self.timeouts)
     }
 }
 
@@ -856,10 +864,12 @@ fn fake_fallbacks() -> Arc<FakeFallbacks> {
         updated: Mutex::new(Vec::new()),
         runs: Mutex::new(Vec::new()),
         sync_runs: Mutex::new(Vec::new()),
+        handles: Mutex::new(Vec::new()),
         async_reply: Mutex::new(None),
         sync_answer: Mutex::new(None),
         run_gate: Mutex::new(None),
         chains: Mutex::new(RouterChains::default()),
+        timeouts: Mutex::new(CompletionTimeouts::PACKAGE_DEFAULT),
     })
 }
 
