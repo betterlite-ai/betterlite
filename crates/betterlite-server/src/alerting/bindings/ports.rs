@@ -6,6 +6,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::alert_batching::alert_delivery::WebhookAlertError;
 use betterlite_logging::alert_dispatch::Alert;
 use betterlite_logging::budget_email::event::WebhookEvent;
 use betterlite_logging::latency_alerts::wrapper::response_taking_too_long;
@@ -14,6 +15,7 @@ use betterlite_logging::logging_service_events::types::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server_management::model_alerts::ModelAlertSender;
 use chrono::{DateTime, FixedOffset, Local};
 use indexmap::IndexMap;
 
@@ -36,8 +38,10 @@ const LANGFUSE_TRACE_KEY: &str = "\u{1faa2} Langfuse Trace";
 pub enum BudgetSendError {
     #[error(transparent)]
     Runtime(#[from] AlertRuntimeError<TransportError>),
-    #[error("the db failure alerts send no customer spend webhook")]
+    #[error("the customer spend webhook needs WEBHOOK_URL, which is not set")]
     CustomerSpendWebhook,
+    #[error("the customer spend webhook was not delivered")]
+    Webhook(#[source] WebhookAlertError<TransportError>),
 }
 
 // failure_handler times its alert with datetime.now(), the server's local clock
@@ -89,9 +93,36 @@ impl BudgetAlertSender for SpendSender {
             .map_err(BudgetSendError::from)
     }
 
-    // only customer_spend_alert sends this webhook, and its caller is B069's spend path
-    async fn send_webhook_alert(&self, _event: &WebhookEvent) -> Result<(), Self::Error> {
-        Err(BudgetSendError::CustomerSpendWebhook)
+    // customer_spend_alert's send_webhook_alert raises without WEBHOOK_URL and only prints a non-200 answer
+    async fn send_webhook_alert(&self, event: &WebhookEvent) -> Result<(), Self::Error> {
+        match self.runtime.send_webhook_event(event).await {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                tracing::debug!("the customer spend webhook answered without sending");
+                Ok(())
+            }
+            Err(WebhookAlertError::MissingUrl) => Err(BudgetSendError::CustomerSpendWebhook),
+            Err(
+                error @ (WebhookAlertError::Url(_)
+                | WebhookAlertError::Encode(_)
+                | WebhookAlertError::Transport(_)
+                | WebhookAlertError::Status { .. }),
+            ) => Err(BudgetSendError::Webhook(error)),
+        }
+    }
+}
+
+// SlackAlerting.send_alert on the server's runtime, the sender B4030's management alerts post through
+pub struct RuntimeAlertSender {
+    pub runtime: Arc<AlertRuntime>,
+}
+
+#[async_trait]
+impl ModelAlertSender for RuntimeAlertSender {
+    type Error = AlertRuntimeError<TransportError>;
+
+    async fn send_alert(&self, alert: Alert<'_>) -> Result<(), Self::Error> {
+        self.runtime.send_alert(alert).await
     }
 }
 
