@@ -6,7 +6,7 @@ use crate::proxy_logging::testing::TestProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::completions;
-use crate::routes::tests::{executor_and_shared, state_for};
+use crate::routes::tests::{executor_and_shared, state_for, state_in};
 use async_trait::async_trait;
 use axum::http::{HeaderValue, StatusCode};
 use axum::{Extension, Router, body::to_bytes};
@@ -31,7 +31,10 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use tower::ServiceExt as _;
 
-use super::{EMBEDDING_ANSWER, adapters::AWS};
+use super::{
+    EMBEDDING_ANSWER,
+    adapters::{AWS, FOUNDRY},
+};
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
 use crate::state::ServerState;
@@ -450,6 +453,67 @@ fn colliding_startup(mock: &str, mock_client: bool) -> Arc<ServerState> {
         Arc::new(executor),
         Arc::new(shared),
     ))
+}
+
+async fn direct_embedding(environment: BTreeMap<String, String>, body: &str) {
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list: []")
+    .unwrap();
+    let state = state_in(&config, environment.clone());
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .extend(environment);
+    assert!(state.shared.router.get().is_none());
+    let chat = Arc::clone(&state.executor);
+    let app = embedding_routes(chat, None, None, state.embedding_runtimes())
+        .layer(Extension(Arc::clone(&state)));
+    let response = app.oneshot(posted(EMBEDDING.path, body)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_direct_bedrock_base() {
+    let answer = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#;
+    let upstream = serve(reply("200 OK", &JSON, answer), Duration::ZERO).unwrap();
+    let environment = BTreeMap::from([(
+        "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
+        "http://127.0.0.1:1".to_owned(),
+    )]);
+    let body = format!(
+        r#"{{"model":"bedrock/amazon.titan-embed-text-v2:0","input":"hello","api_base":"http://{}",
+        "aws_region_name":"eu-west-1","aws_access_key_id":"direct-access","aws_secret_access_key":"direct-secret"}}"#,
+        upstream.address
+    );
+    direct_embedding(environment, &body).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(
+        sent.line,
+        "POST /model/amazon.titan-embed-text-v2%3A0/invoke HTTP/1.1"
+    );
+    assert!(sent.head.contains("Credential=direct-access/"));
+    assert!(sent.head.contains("/eu-west-1/bedrock/aws4_request"));
+    assert!(!sent.body.contains("direct-secret"));
+}
+
+#[tokio::test]
+async fn router_direct_foundry_key() {
+    let upstream = serve(reply("200 OK", &JSON, FOUNDRY), Duration::ZERO).unwrap();
+    let environment = BTreeMap::from([("AZURE_AI_API_KEY".to_owned(), "environment".to_owned())]);
+    let body = format!(
+        r#"{{"model":"azure_ai/embed","input":["hello"],"api_base":"http://{}/v1"}}"#,
+        upstream.address
+    );
+    direct_embedding(environment, &body).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/embeddings HTTP/1.1");
+    assert!(sent.head.contains("authorization: Bearer environment"));
 }
 
 #[rstest]
