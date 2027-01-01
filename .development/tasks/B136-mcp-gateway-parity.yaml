@@ -114,6 +114,8 @@ description: >-
   implementation claim.
 scope:
   paths:
+    - "crates/betterlite-logging/src/otel/plumbing/routing/cache.rs"
+    - "crates/betterlite-logging/src/otel/logger/v2.rs"
     - "crates/betterlite-server/src/server/steps.rs"
     - "crates/betterlite-server/src/server.rs"
     - "crates/betterlite-server/src/app/edge.rs"
