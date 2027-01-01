@@ -19,7 +19,6 @@ use rand::rngs::StdRng;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::health_access_and_connections::visibility::HealthRouter as _;
 use crate::proxy_router::handle::RouterHandle;
 
 pub struct SystemClock;
@@ -66,14 +65,20 @@ impl ModelNames for RouterModels {
         let Some(router) = self.router.get() else {
             return Vec::new();
         };
-        router.get_model_names(team_id).unwrap_or_else(|error| {
-            tracing::error!(%error, "the Lens model names could not be read from the router");
-            Vec::new()
-        })
+        let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
+        queries
+            .lookup
+            .get_model_names(team_id)
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "the Lens model names could not be read from the router");
+                Vec::new()
+            })
     }
 }
 
-fn deployment(spec: &DeploymentSpec) -> Option<Deployment> {
+pub(super) fn deployment(spec: &DeploymentSpec) -> Option<Deployment> {
     let params = serde_json::to_string(&spec.litellm_params)
         .and_then(|text| serde_json::from_str::<DeploymentParams>(&text));
     match params {
@@ -94,7 +99,10 @@ impl ModelCatalog for RouterModels {
         let Some(router) = self.router.get() else {
             return Vec::new();
         };
-        match router.get_model_list(Some(model), team_id) {
+        let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
+        match queries.lookup.get_model_list(Some(model), team_id) {
             Ok(specs) => specs.iter().filter_map(deployment).collect(),
             Err(error) => {
                 tracing::error!(%error, model, "the Lens analysis deployments could not be read from the router");

@@ -19,7 +19,10 @@ use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::lens_repository::database::{Database as _, DatabaseError};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use betterlite_server_mcp::lens_access::state::{
     Clock as RoutesClock, IdSource as _, ModelNames as _,
@@ -49,15 +52,18 @@ use super::billing::{Identities, JobAuthorizer, TrustedClientIp, header_map};
 use super::chat::{COST_HEADER, LoopbackChat, outbound};
 use super::database::{PoolDatabase, checkout_error};
 use super::keys::{StoreKeys, store_error};
-use super::ports::{RandomIds, RouterModels, RouterPrices, SystemClock};
-use crate::health_access_and_connections::visibility::HealthRouter as _;
-use crate::proxy_router::tests::{load_config, router_from_config};
+use super::ports::{RandomIds, RouterModels, RouterPrices, SystemClock, deployment};
+use crate::proxy_router::tests::{
+    TEAM_PUBLIC, install_team_deployments, load_config, router_from_config,
+};
 use crate::routes::tests::{empty_config, router, state_for};
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::Authorized;
 
 const MASTER_AUTHORIZATION: &str = "Bearer sk-lens-master";
 const WORKER_AUTHORIZATION: &str = "Bearer lw-not-a-stored-token";
+// the team install_team_deployments gives its team rows
+const TEAM_ID: &str = "team-a";
 const HASHED: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const NO_DATABASE: &str = r#"{"detail":"Lens needs a connected Postgres database"}"#;
 const COMPLETION: &str = r#"{"id":"chatcmpl-lens","object":"chat.completion","created":1,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}"#;
@@ -186,16 +192,14 @@ fn lens_router_models_answer_empty_until_a_router_is_installed() {
     assert!(models.get_model_names(None).is_empty());
     assert!(!models.configured());
     assert!(models.deployments("chat", None).is_empty());
-    assert!(
-        state
-            .shared
-            .router
-            .install(router_from_config(&load_config(), false))
-    );
-    let installed = state.shared.router.get().unwrap();
+    let router = router_from_config(&load_config(), false);
+    install_team_deployments(&router);
+    assert!(state.shared.router.install(router));
     let names = models.get_model_names(None);
     assert!(names.iter().any(|name| name == "chat"));
-    assert_eq!(names, installed.get_model_names(None).unwrap());
+    assert!(!names.iter().any(|name| name == TEAM_PUBLIC));
+    let team_names = models.get_model_names(Some(TEAM_ID));
+    assert!(team_names.iter().any(|name| name == TEAM_PUBLIC));
     assert!(models.configured());
     let expected = ["openai/gpt-4o", "azure/gpt-4o"].map(|model| Deployment {
         litellm_params: DeploymentParams {
@@ -205,15 +209,36 @@ fn lens_router_models_answer_empty_until_a_router_is_installed() {
         },
     });
     assert_eq!(models.deployments("chat", None), expected.to_vec());
-    // the broken deployment names no model, so it cannot quote and is left out
-    assert_eq!(
-        installed
-            .get_model_list(Some("broken"), None)
-            .unwrap()
-            .len(),
-        1
+    assert!(!models.deployments(TEAM_PUBLIC, Some(TEAM_ID)).is_empty());
+}
+
+#[test]
+fn lens_deployment_params_leave_out_a_deployment_without_a_model() {
+    let mut litellm_params = JsonObject::new();
+    litellm_params.insert(
+        "api_base".to_owned(),
+        Json::Text("https://broken.example".to_owned()),
     );
-    assert!(models.deployments("broken", None).is_empty());
+    let mut spec = DeploymentSpec {
+        model_name: "broken".to_owned(),
+        litellm_params,
+        model_info: JsonObject::new(),
+        extra: JsonObject::new(),
+    };
+    assert_eq!(deployment(&spec), None);
+    spec.litellm_params
+        .insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    let params = DeploymentParams {
+        model: "openai/gpt-4o".to_owned(),
+        input_cost_per_token: None,
+        output_cost_per_token: None,
+    };
+    assert_eq!(
+        deployment(&spec),
+        Some(Deployment {
+            litellm_params: params
+        })
+    );
 }
 
 #[test]
