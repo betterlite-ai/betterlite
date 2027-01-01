@@ -141,6 +141,8 @@ pub(crate) struct RecordingClient {
     pub(crate) record: Arc<Mutex<Recorded>>,
     // the router and a direct call both hand litellm.aimage_edit the request's own object; a call with no request object leaves it None
     pub(crate) logging: Option<LoggingHandle>,
+    // the litellm_call_id and model_info the router's kwargs hand image_edit, which provider defaults may filter from the options
+    pub(crate) logged_kwargs: ImageParams,
 }
 
 impl From<&ImageCalls> for RecordingClient {
@@ -150,6 +152,7 @@ impl From<&ImageCalls> for RecordingClient {
             extra: HeaderMap::new(),
             record: Arc::default(),
             logging: None,
+            logged_kwargs: ImageParams::new(),
         }
     }
 }
@@ -274,6 +277,7 @@ impl ClientFactory for RecordingClient {
             record: Arc::clone(&self.record),
             extra: self.extra.clone(),
             logging: self.logging.clone(),
+            logged_kwargs: self.logged_kwargs.clone(),
         }
     }
 }

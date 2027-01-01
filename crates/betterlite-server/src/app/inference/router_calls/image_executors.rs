@@ -152,6 +152,26 @@ impl ImageExecutor {
         let provider = direct.unwrap_or(&self.provider);
         let mut client = RecordingClient::from(provider.calls.as_ref());
         client.logging.clone_from(&request.logging);
+        // image_edit logs the litellm_call_id and model_info of the router's kwargs, which provider defaults may filter out
+        let logged = ["litellm_call_id", "model_info"]
+            .into_iter()
+            .filter_map(|name| {
+                let value = request
+                    .args
+                    .get(name)
+                    .filter(|found| !matches!(found, Json::Null))?;
+                Some((name.to_owned(), value.clone()))
+            });
+        client.logged_kwargs.extend(logged);
+        if let Some(handle) = &request.logging
+            && !client.logged_kwargs.contains_key("litellm_call_id")
+        {
+            let held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let id = Json::Text(held.litellm_call_id.clone());
+            client
+                .logged_kwargs
+                .insert("litellm_call_id".to_owned(), id);
+        }
         let record = Arc::clone(&client.record);
         let start = self.clock.now();
         let call = provider.send(&deployment, &request.args, files.as_deref(), client);
