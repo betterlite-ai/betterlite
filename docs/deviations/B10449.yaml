@@ -1,0 +1,6 @@
+task: B10449
+deviations:
+  - what: A generic call whose original_generic_function is aresponses walks its fallbacks through the Responses create route's own engine, which does not cool a failed fallback target. Every other generic call type cools it.
+    why: The route's walk lives in api/responses_routes/attempt/policy.rs, outside this task's scope, and it calls the plain fallback engine directly.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L700-L719
+kept_bugs: []

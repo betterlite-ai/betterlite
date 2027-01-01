@@ -1,7 +1,5 @@
-use std::sync::Arc;
-
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 
 use crate::finops::pointfive::logger::client::UploadClientSource as _;
@@ -9,14 +7,11 @@ use crate::finops::pointfive::types::DEFAULT_API_URL;
 
 use super::support::{FakeHttp, MutableEnvironment, default_params, service};
 
-fn environment(pairs: &[(&str, &str)]) -> Arc<dyn EnvironmentLookup + Send + Sync> {
-    Arc::new(MutableEnvironment::with(pairs))
+fn environment(pairs: &[(&str, &str)]) -> LiveSecrets {
+    MutableEnvironment::with(pairs).secrets()
 }
 
-async fn resolved_url(
-    params: &PointFiveInitParams,
-    environment: Arc<dyn EnvironmentLookup + Send + Sync>,
-) -> String {
+async fn resolved_url(params: &PointFiveInitParams, environment: LiveSecrets) -> String {
     let http = FakeHttp::default();
     service(&http, environment)
         .upload_client(params)

@@ -1,0 +1,39 @@
+kind: http_scenario
+name: attached-file-short-paths
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}/v1"
+    OPENAI_API_KEY: sk-env
+env: {}
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /vector_stores/vs_a/files
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: short-create}
+      body: {file_id: file_a}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: vector_store.file, vector_store_id: vs_a, status: completed, usage_bytes: 5, created_at: 1700000000}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: list
+    request:
+      method: GET
+      path: /vector_stores/vs_a/files
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: short-list}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: list, data: [{id: file_a, object: vector_store.file, vector_store_id: vs_a, status: completed, usage_bytes: 5, created_at: 1700000000}], has_more: false}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]

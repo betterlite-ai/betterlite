@@ -318,6 +318,21 @@ async def text_parts(router: RouterEndpoints) -> list[str]:
     return [part for part in parts if part]
 
 
+@pytest.mark.parametrize(("failure", "parts", "message"), [
+    ("Rate limit reached", ("hi",), "Rate limit reached"),
+    ("unexpected tail", ("Rate limit reached",) * 110, "repeating the same chunk"),
+])
+def test_text_rate_limit(failure: str, parts: tuple[str, ...], message: str) -> None:
+    with closing(text.TextServer(failure, *parts)) as server:
+        router = text_router(server, {})
+        with pytest.raises(RateLimitError, match=message) as raised:
+            asyncio.run(text_parts(router))
+    error = raised.value
+    assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert error.body is None
+    assert (error.type, error.code) == ("throttling_error", "429")
+
+
 class LateUsageServer(text.TextServer):
     def __init__(self) -> None:
         self.release = Event()

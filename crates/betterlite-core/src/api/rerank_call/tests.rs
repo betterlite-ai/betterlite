@@ -37,7 +37,9 @@ use crate::api::rerank_provider_plan::call::{RerankCall, ReturnDocuments};
 use crate::api::rerank_provider_plan::dispatch::{
     OptionsRequest, Params, RerankOperations, SendRequest, provider_failure,
 };
-use crate::api::rerank_provider_plan::plan::{RerankException, RerankIdentity, RerankPlan};
+use crate::api::rerank_provider_plan::plan::{
+    IdentityError, RerankException, RerankIdentity, RerankPlan,
+};
 
 const MODEL: &str = "cohere/rerank-english-v3.0";
 
@@ -50,6 +52,7 @@ struct ResolutionSeen {
 
 struct FakeIdentity {
     resolved: Option<ResolvedModel>,
+    unstarted: bool,
     requests: Mutex<Vec<ResolutionSeen>>,
 }
 
@@ -62,6 +65,7 @@ impl FakeIdentity {
                 api_base: base.map(str::to_owned),
                 api_key: key.map(|value| SecretString::from(value.to_owned())),
             }),
+            unstarted: false,
             requests: Mutex::new(Vec::new()),
         }
     }
@@ -78,7 +82,15 @@ impl FakeIdentity {
     fn missing() -> Self {
         Self {
             resolved: None,
+            unstarted: false,
             requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn unstarted() -> Self {
+        Self {
+            unstarted: true,
+            ..Self::missing()
         }
     }
 
@@ -91,7 +103,10 @@ impl FakeIdentity {
 }
 
 impl RerankIdentity for FakeIdentity {
-    fn resolve(&self, request: &ResolutionRequest<'_>) -> Result<ResolvedModel, ResolutionError> {
+    fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -100,11 +115,14 @@ impl RerankIdentity for FakeIdentity {
                 custom_llm_provider: request.custom_llm_provider.map(str::to_owned),
                 api_base: request.api_base.map(str::to_owned),
             });
-        self.resolved
-            .clone()
-            .ok_or_else(|| ResolutionError::MissingProvider {
+        if self.unstarted {
+            return ready(Err(IdentityError::Unstarted));
+        }
+        ready(self.resolved.clone().ok_or_else(|| {
+            IdentityError::Rejected(ResolutionError::MissingProvider {
                 model: request.model.to_owned(),
             })
+        }))
     }
 }
 
@@ -536,6 +554,52 @@ fn async_rerank_attributes_errors() {
         requests[0].api_base.as_deref(),
         Some("https://caller.test/v1")
     );
+    assert_eq!(entry.begins(), 0);
+}
+
+// exception_type's timeout phrases never see a BadRequestError that get_llm_provider already raised
+#[test]
+fn a_refused_lookup_stays_a_bad_request_for_a_timeout_phrase() {
+    let identity = FakeIdentity::missing();
+    let entry = FakeEntry::new(Mode::Immediate);
+    let redactor = redactor();
+    let mut logging = logging_state("rerank-context");
+    let mut args = call_args();
+    args.model = String::from("unknown-provider/Request timed out");
+    let error =
+        run(&identity, &entry, &redactor, args, &mut logging).expect_err("a refused lookup raises");
+    let ErrorClass::BadRequest(details) = error.class else {
+        panic!("a refused lookup is a bad request");
+    };
+    assert_eq!(details.status.0, 400);
+    assert_eq!(details.provider.as_deref(), Some(""));
+    assert_eq!(
+        details.model.as_deref(),
+        Some("unknown-provider/Request timed out")
+    );
+    assert!(error.message.starts_with("LLM Provider NOT provided"));
+    assert_eq!(entry.begins(), 0);
+}
+
+#[test]
+fn a_lookup_that_never_ran_is_a_server_fault_not_a_bad_request() {
+    let identity = FakeIdentity::unstarted();
+    let entry = FakeEntry::new(Mode::Immediate);
+    let redactor = redactor();
+    let mut logging = logging_state("rerank-context");
+    let mut args = call_args();
+    args.model = String::from("rerank-english-v3.0");
+    let error = run(&identity, &entry, &redactor, args, &mut logging)
+        .expect_err("a lookup that never ran raises");
+    let ErrorClass::InternalServer(context) = error.class else {
+        panic!("a lookup that never ran is an internal server error");
+    };
+    assert!(
+        context
+            .message
+            .contains("the provider lookup never started")
+    );
+    assert_eq!(identity.requests().len(), 1);
     assert_eq!(entry.begins(), 0);
 }
 

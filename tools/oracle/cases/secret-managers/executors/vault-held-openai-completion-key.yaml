@@ -1,0 +1,50 @@
+# The openai text row names no api_key and only Vault holds OPENAI_API_KEY, so the router's atext_completion attempt reads it through the manager and the upstream sees it as the bearer key.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-openai-completion-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-master
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - OPENAI_API_KEY
+    model_list:
+      - model_name: text-model
+        litellm_params:
+          model: openai/gpt-3.5-turbo-instruct
+          api_base: "{{upstream}}"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-completion-secret
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cmpl-1, object: text_completion, created: 1700000000, model: gpt-3.5-turbo-instruct, choices: [{text: ' hello', index: 0, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}
+request:
+  method: POST
+  path: /v1/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: text-model
+    prompt: Once upon a time
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

@@ -1,6 +1,5 @@
 use self::eligibility::passthrough_router;
 use self::route_inputs::{RouteInputs, RouteShape, prepared_route, route_context};
-use super::affinity_parts::AffinityParts;
 use super::chains::{parse_chain, resolve};
 use super::error_classes::selection_error;
 use super::errors::sdk_deployment;
@@ -35,7 +34,7 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use betterlite_sdk::router_completion::ports::Routing;
+use betterlite_sdk::router_completion::ports::{Routing, SelectionFailure};
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
@@ -44,6 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 pub mod eligibility;
 mod pre_call;
+mod pre_routing;
 pub(crate) mod route_inputs;
 const SYNC_PLUGIN_REFUSAL: &str = "Router(plugins=[...]) is configured, but this call resolved to the synchronous deployment-selection path, which never runs the routing-plugin pipeline. This happens for sync Router methods (e.g. Router.completion()) and for async calls with a routing_strategy that has no async-native selector (e.g. legacy 'usage-based-routing', v1). Silently skipping configured plugins would let a policy plugin (e.g. a deny-all rule) be bypassed. Use an async Router method with a supported routing_strategy (simple-shuffle, usage-based-routing-v2, cost-based-routing, latency-based-routing, least-busy), or remove `plugins` from the Router config.";
 pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
@@ -174,11 +174,6 @@ impl RoutingAdapter {
         if shape.synchronous && !router.routing_plugins.is_empty() {
             return Err(RouterError::from(String::from(SYNC_PLUGIN_REFUSAL)));
         }
-        if let Some(handle) = selection.5 {
-            handle
-                .arm(selection.0, selection.3, selection.1, selection.4)
-                .await?;
-        }
         let (inputs, dispatch, resolved) = prepared_route(self, router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
@@ -186,52 +181,35 @@ impl RoutingAdapter {
 }
 #[async_trait]
 impl Routing for RoutingAdapter {
+    fn has_pre_routing(&self) -> bool {
+        self.config.services.pre_routing().is_some()
+    }
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         Ok(self.select_editing(selection).await?.deployment)
     }
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
         let shape = RouteShape {
+            input: selection.3.get("input"),
             specific_deployment: selection.2.is_some(),
             affinity: None,
             kind: RouteKind::Blocking,
             synchronous: true,
             settled: settle(&self.config, &router)?,
         };
+        // LiteLLM's sync get_available_deployment runs no pre-routing hook, so the arming table arms the call
+        pre_routing::table_arm(selection).await?;
         self.pick(&router, selection, shape).await
     }
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
-        let router = self.source.current()?;
-        let settled = settle(&self.config, &router)?;
-        let strategy = settled.routing.strategy;
-        let (kind, parts) = match strategy {
-            RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
-                (RouteKind::Blocking, None)
-            }
-            // Async lar1 filters tags but still has no native plugin selector.
-            RoutingStrategy::Lar1 => (RouteKind::Selection, None),
-            RoutingStrategy::SimpleShuffle
-            | RoutingStrategy::UsageBasedRoutingV2
-            | RoutingStrategy::CostBasedRouting
-            | RoutingStrategy::LatencyBasedRouting
-            | RoutingStrategy::LeastBusy => {
-                let services = self.config.services.as_ref();
-                let lent = AffinityParts::lend(services, selection.3, selection.1);
-                (RouteKind::Selection, lent)
-            }
-        };
-        let shape = RouteShape {
-            specific_deployment: selection.2.is_some(),
-            affinity: parts.as_ref().map(|held| &held.lent),
-            kind,
-            synchronous: kind == RouteKind::Blocking || strategy == RoutingStrategy::Lar1,
-            settled,
-        };
-        let deployment = self.pick(&router, selection, shape).await?;
-        Ok(Picked {
-            deployment,
-            edits: parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?,
-        })
+        Ok(self.select_for_retry(selection).await?)
+    }
+    async fn select_with_input(
+        &self,
+        selection: &Selection<'_>,
+        input: Option<&Json>,
+    ) -> Result<Picked, SelectionFailure> {
+        pre_routing::selected(self, selection, input).await
     }
     fn model_names_contains(&self, model: &str) -> bool {
         self.source

@@ -3,9 +3,10 @@ mod dispatch;
 mod managed;
 pub(super) mod request;
 mod response;
-mod transport;
+pub(crate) mod transport;
 
 mod tests;
+use crate::api::batch_create_route::provider::batch_transport;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_model_patterns::{ModelPatternRule, max_recurse_depth_for_request};
@@ -17,8 +18,12 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
+use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::batch_list_route::{
     BatchListHeaders, BatchListPlan, BatchListQuery, BatchListRouteError, BatchListRouteInput, plan,
+};
+use betterlite_core::api::batch_provider_list::{
+    BatchListProvider, BatchProviderList, BatchProviderListInput,
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -186,6 +191,27 @@ async fn dispatch_plan(
             max_recurse_depth,
             kind,
         },
+    )
+    .await
+}
+
+pub(crate) async fn list_provider(
+    server: &ServerState,
+    request: BatchProviderListInput,
+) -> Result<BatchListRouteResult, transport::ProviderError> {
+    let sections = &server.config.sections;
+    let resolved = BatchProviderList {
+        settings: ResourceSdkSettings::from(sections.batch_provider_list.clone()),
+        secrets: server.shared.live_secrets.clone(),
+    };
+    let vertex = matches!(request.provider, BatchListProvider::VertexAi)
+        .then(|| batch_transport(server, ApiLimits::default()));
+    transport::dispatch(
+        &server.shared.client,
+        &sections.xai_identity,
+        &resolved,
+        &request,
+        vertex,
     )
     .await
 }

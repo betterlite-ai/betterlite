@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::prompt_dispatch::ports::{
-    CompilePromptCall, CompiledPrompt, PromptPorts as _,
+    CompilePromptCall, CompiledPrompt, PromptPorts as _, PromptSelection,
 };
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
@@ -20,9 +21,10 @@ use serde_json::Number;
 
 use super::{AdapterPorts, PromptCompiler, PromptsAdapter, UnmanagedPrompts};
 use crate::completion_ports::routing::RoutingAdapter;
+use crate::completion_ports::tests::routed;
 use crate::completion_ports::tests::support::{
-    Cooldowns, Target, Walks, chat_request, clients_over, completion, entry, lock, parts,
-    routing_config, text, two_deployments,
+    Cooldowns, PinsTier, Target, Walks, chat_request, clients_over, completion, entry, lock,
+    named_like_a_model, parts, routing_config, text, two_deployments,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -119,8 +121,7 @@ async fn factory_reaches_prompt_calls(
     assert_eq!(*body, text(answer));
 }
 
-#[tokio::test]
-async fn prompt_call_keeps_deployment() {
+fn direct_prompt() -> (RouterCompletion, Arc<Target>, JsonObject) {
     let target = Arc::new(Target::default());
     let router = completion(
         named_like_a_model(),
@@ -130,6 +131,12 @@ async fn prompt_call_keeps_deployment() {
     );
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), text("greeting"));
+    (router, target, request)
+}
+
+#[tokio::test]
+async fn prompt_call_keeps_deployment() {
+    let (router, target, request) = direct_prompt();
     let scope = AttemptScope::default();
     let calls = PromptCalls(&router, &scope);
     router.parts.prompts.factory(calls, request).await.unwrap();
@@ -147,6 +154,51 @@ async fn prompt_call_keeps_deployment() {
     assert_eq!(metadata.get("deployment"), Some(&text("openai/gpt-4o")));
     assert_eq!(metadata.get("deployment_model_name"), Some(&text("chat")));
     assert_eq!(call.get("model"), Some(&text("openai/direct")));
+}
+
+// _prompt_management_factory lends kwargs to async_get_available_deployment, so the hook's pins reach the sent call
+#[tokio::test]
+async fn the_hooks_pins_reach_the_prompt_call() {
+    let (router, target, mut request) = direct_prompt();
+    let mut prompts = prompts_over(named_like_a_model());
+    prompts.routing = Arc::new(routed(named_like_a_model(), PinsTier(Some("team-a"))));
+    prompts.compiler = Arc::new(Renamed("openai/direct"));
+    // record_pre_routing_selection stamps only a metadata bucket the caller sent
+    request.insert(String::from("metadata"), Json::Object(JsonObject::new()));
+    request.insert(
+        String::from("max_completion_tokens"),
+        Json::Number(Number::from(900_u16)),
+    );
+    let fields = serde_json::from_str(r#"{"team_id":"team-a"}"#).unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let scope = AttemptScope {
+        caller: Some(Arc::new(caller)),
+        logging: None,
+    };
+    prompts
+        .factory(PromptCalls(&router, &scope), request)
+        .await
+        .unwrap();
+    let sent = lock(&target.seen).clone();
+    let [call] = sent.as_slice() else {
+        panic!("the compiled prompt should reach the direct target once");
+    };
+    assert_eq!(
+        call.get("max_tokens"),
+        Some(&Json::Number(Number::from(64_u8)))
+    );
+    assert_eq!(call.get("max_completion_tokens"), None);
+    let Some(Json::Object(info)) = call.get("model_info") else {
+        panic!("the compiled request must carry the selected deployment's model info");
+    };
+    assert_eq!(info.get("id"), Some(&text("dep-z")));
+    let Some(Json::Object(metadata)) = call.get("metadata") else {
+        panic!("the selection must stamp the request's metadata");
+    };
+    assert_eq!(
+        metadata.get("pre_routing_selected_model"),
+        Some(&text("openai/gpt-4o"))
+    );
 }
 
 #[tokio::test]
@@ -179,15 +231,6 @@ fn prompts_over(router: Arc<ProxyRouter>) -> PromptsAdapter {
     }
 }
 
-// a group named like a provider model, next to the chat deployment whose litellm model it is
-fn named_like_a_model() -> Arc<ProxyRouter> {
-    let entries = vec![
-        entry("openai/gpt-4o", "dep-z", "openai/gpt-4.1-mini"),
-        entry("chat", "dep-a", "openai/gpt-4o"),
-    ];
-    Arc::new(ProxyRouter::build(parts(entries)).unwrap())
-}
-
 // _prompt_management_factory: specific_deployment is bool | None, and True picks the deployment by its litellm model
 #[rstest]
 #[case::absent(None, Some("dep-z"))]
@@ -199,6 +242,7 @@ fn named_like_a_model() -> Arc<ProxyRouter> {
 async fn specific_deployment_is_a_boolean(
     #[case] specific: Option<Json>,
     #[case] expected: Option<&str>,
+    #[values(false, true)] editing: bool,
 ) {
     let router = named_like_a_model();
     let adapter = prompts_over(Arc::clone(&router));
@@ -209,15 +253,21 @@ async fn specific_deployment_is_a_boolean(
         router,
         calls: PromptCalls(&gateway, &scope),
     };
-    let messages = vec![text("hi")];
-    let picked = ports
-        .select_deployment(
-            "openai/gpt-4o",
-            &messages,
-            specific.as_ref(),
-            &JsonObject::new(),
-        )
-        .await;
+    let messages = [text("hi")];
+    let model = "openai/gpt-4o";
+    let mut request = JsonObject::new();
+    let picked = if editing {
+        let call = PromptSelection {
+            model,
+            messages: &messages,
+            specific_deployment: specific.as_ref(),
+        };
+        ports.select_editing(call, &mut request).await
+    } else {
+        ports
+            .select_deployment(model, &messages, specific.as_ref(), &request)
+            .await
+    };
     match (picked, expected) {
         (Ok(deployment), Some(id)) => assert_eq!(deployment.id(), Some(id)),
         (Err(error), None) => {

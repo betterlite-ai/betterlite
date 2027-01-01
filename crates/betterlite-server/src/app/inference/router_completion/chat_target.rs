@@ -1,5 +1,5 @@
 mod attempt;
-mod default_keys;
+pub(in crate::app::inference) mod attempt_row;
 pub(super) mod handoff;
 mod own_attempt;
 mod picked_row;
@@ -25,9 +25,8 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::types::Deployment;
 use serde_json::Number;
-use tokio::task::JoinSet;
 
-use self::default_keys::ManagedContext;
+use self::attempt_row::{resolve_row, startup_attempt};
 use self::picked_row::row_of;
 use super::identity::catalog::{installed_rows, selection};
 use super::identity::r#override;
@@ -38,6 +37,7 @@ use crate::app::inference::attempt_logging::AttemptLogging;
 pub(in crate::app::inference) use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
+use crate::app::inference::default_keys::{AttemptCall, AttemptContext, attempt_deployment};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
@@ -166,7 +166,7 @@ impl ChatTarget {
         log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let (ready, arguments) = self.clone().prepare(request).await?;
+        let (ready, arguments) = attempt_deployment(self, request, AttemptCall::Completion).await?;
         if model_info_id(&arguments).is_some() {
             let deployment = ready.pick(&arguments)?;
             sdk::dispatch(&ready, arguments, log, attempt, deployment).await
@@ -176,20 +176,10 @@ impl ChatTarget {
         }
     }
 
-    async fn prepare(self, request: RequestMap) -> Result<(Self, RequestMap), CallError> {
-        let mut jobs = JoinSet::new();
-        jobs.spawn_blocking(move || default_keys::prepare(self, request));
-        let Some(Ok(ready)) = jobs.join_next().await else {
-            let error = plain_error("could not resolve chat deployment");
-            return Err(CallError::from(error));
-        };
-        ready
-    }
-
-    fn pick_with(
+    pub(in crate::app::inference) fn pick_with(
         &self,
         request: &RequestMap,
-        context: Option<&ManagedContext<'_>>,
+        context: Option<&AttemptContext<'_>>,
     ) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
@@ -199,7 +189,7 @@ impl ChatTarget {
         let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
         let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
-            default_keys::startup_attempt(self, found, request, original, context)?
+            startup_attempt(self, found, request, original, context)?
         } else {
             let (model, arguments) = change.unzip();
             let params = arguments.as_ref().unwrap_or(request);
@@ -209,10 +199,9 @@ impl ChatTarget {
                 row.model_info.id =
                     Some(sdk::direct_key(&self.client, params, &row.litellm_params)?);
             }
-            let mut rebuilt =
-                default_keys::resolve_row(self, &row, params, context).map_err(|error| {
-                    row_error(&self.client, &row.model_name, error, wanted.is_some())
-                })?;
+            let mut rebuilt = resolve_row(self, &row, params, context).map_err(|error| {
+                row_error(&self.client, &row.model_name, error, wanted.is_some())
+            })?;
             if let Some(found) = matching {
                 r#override::apply_parameters(&mut rebuilt, found, request)?;
                 let mut pins = VertexPins::default();

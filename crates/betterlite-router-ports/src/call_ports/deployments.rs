@@ -13,7 +13,6 @@ use betterlite_sdk::router_generic::ports::GenericDeployments;
 use secrecy::SecretString;
 use std::sync::Arc;
 const GENERIC_FUNCTION: &str = "_ageneric_api_call_with_fallbacks";
-const ALIAS_MARKER_KEY: &str = "_alias_marker_forwarded_params";
 #[derive(Default)]
 pub struct DeploymentsConfig {
     pub default_litellm_params: JsonObject,
@@ -64,7 +63,6 @@ impl GenericDeployments for GenericDeploymentsAdapter {
         function_name: &str,
     ) -> Result<(), RouterError> {
         let _router = self.source.current()?;
-        request.shift_remove(ALIAS_MARKER_KEY);
         let metadata_key = router_metadata_key(Some(function_name));
         let adjusted = Self::credential_deployment(deployment, request, metadata_key)?;
         let active = adjusted.as_ref().unwrap_or(deployment);

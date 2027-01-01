@@ -9,13 +9,12 @@ use betterlite_auth::auth_org_lookup::ports::{GatewayOrgCache, OrgCache, OrgStor
 use betterlite_auth::auth_org_lookup::store::DatabaseOrgStore;
 use betterlite_auth::auth_prefetch::permission::store::{BoundedPermissionStore, PermissionTable};
 use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
-use betterlite_auth::auth_read::table::ReadContext;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_db::database_replica::stores::RoutedStores;
 use tokio_util::task::TaskTracker;
 
-use super::{CACHE_MAX_SIZE_PER_ITEM_KIB, GatewayCache, tracker};
+use super::{CACHE_MAX_SIZE_PER_ITEM_KIB, GatewayCache};
 use crate::state::ServerState;
 use crate::state::end_user_identity::{ResolverSettings, wall_clock};
 
@@ -64,17 +63,13 @@ pub(crate) fn permission_store(
             availability: Arc::clone(&stores.availability),
             use_writer,
         }),
-        context: ReadContext {
-            default_deadline_seconds: settings.deadline_seconds,
-            tracker: Arc::new(tracker()),
-            tasks: tasks.clone(),
-        },
+        context: settings.reads(tasks),
     }
 }
 
 // The org port's lookup over the same optional database and gateway cache as the team lookup.
 pub(super) fn org_lookup(
-    state: &Arc<ServerState>,
+    state: &ServerState,
     store: Option<&RoutedStores>,
     cache: &Arc<GatewayCache>,
     deadline_seconds: f64,
@@ -90,7 +85,7 @@ pub(super) fn org_lookup(
                 writer: stores.writer.as_ref().clone(),
                 availability: Arc::clone(&stores.availability),
                 default_deadline_seconds: deadline_seconds,
-                tracker: Arc::new(tracker()),
+                tracker: Arc::clone(&state.lookup_stalls),
                 tasks: tasks.clone(),
             })
         }),
