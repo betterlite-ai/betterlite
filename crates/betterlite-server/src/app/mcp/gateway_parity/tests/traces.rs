@@ -27,7 +27,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::support::{
-    Booted, INITIALIZE, INITIALIZED, Reply, Upstream, alpha, boot, mcp_post, send, serve_upstream,
+    Booted, INITIALIZE, INITIALIZED, Upstream, alpha, boot, mcp_post, send, serve_upstream,
 };
 
 const TENANT: &str = "x-test-destination";
@@ -118,7 +118,8 @@ pub(super) struct Rig {
     tasks: JoinSet<()>,
     collector: Arc<Collector>,
     pub(super) upstream: Arc<Upstream>,
-    pub(super) client: Client,
+    session: String,
+    endpoint: String,
 }
 
 impl Rig {
@@ -144,28 +145,41 @@ impl Rig {
         let gate = [("LITELLM_OTEL_V2", Some("true"))];
         let booted = temp_env::async_with_vars(gate, boot(&servers, lookup, SETTINGS)).await;
         booted.warmed().await;
-        let client = Client {
-            app: booted.app.clone(),
-            session: open_session(&booted.app).await,
-            endpoint,
-        };
+        let session = open_session(&booted.app).await;
         Self {
             booted,
             tasks,
             collector,
             upstream,
-            client,
+            session,
+            endpoint,
         }
     }
 
-    pub(super) async fn suspend(&self, id: u8, tenant: &'static str) -> JoinSet<Reply> {
-        let client = self.client.clone();
-        let mut calls = JoinSet::new();
-        calls.spawn(async move { client.call(id, "wait-for-response", Some(tenant)).await });
-        timeout(WAIT, self.upstream.entered.notified())
-            .await
+    pub(super) async fn post(&self, id: u8, message: Message<'_>, tenant: Option<&str>) -> String {
+        let (body, expected) = message.encode(id, tenant.is_some());
+        let request = mcp_post("/mcp/")
+            .header("mcp-session-id", &self.session)
+            .header("traceparent", format!("00-{id:032x}-{id:016x}-01"))
+            .body(Body::from(body))
             .unwrap();
-        calls
+        // Seed the same typed slot as auth admission, before the HTTP layer joins it.
+        let (_, reply) = request_slot_scope(async {
+            if let Some(name) = tenant {
+                set_destinations(vec![OtelDestination::from(DestinationFields {
+                    endpoint: self.endpoint.clone(),
+                    headers: BTreeMap::from([(TENANT.to_owned(), name.to_owned())]),
+                    resource_attributes: BTreeMap::new(),
+                    callback_name: None,
+                    protocol: Some("http/json".to_owned()),
+                    span_scope: SpanScope::Full,
+                })]);
+            }
+            send(&self.booted.app, request).await
+        })
+        .await;
+        assert_eq!(reply.status, expected, "{}", reply.body);
+        reply.body
     }
 
     pub(super) async fn stop(mut self) {
@@ -254,47 +268,39 @@ fn one_span<'batch>(batch: &'batch [Span], id: u8, name: &'static str) -> &'batc
     found
 }
 
-#[derive(Clone)]
-pub(super) struct Client {
-    app: Router,
-    session: String,
-    endpoint: String,
+pub(super) enum Message<'text> {
+    Echo(&'text str),
+    Denied,
+    Response,
+    Cancel(u8),
 }
 
-impl Client {
-    pub(super) async fn post(&self, id: u8, body: String, tenant: Option<&str>) -> Reply {
-        let request = mcp_post("/mcp/")
-            .header("mcp-session-id", &self.session)
-            .header("traceparent", format!("00-{id:032x}-{id:016x}-01"))
-            .body(Body::from(body))
-            .unwrap();
-        // Seed the same typed slot as auth admission, before the HTTP layer joins it.
-        let (_, reply) = request_slot_scope(async {
-            if let Some(name) = tenant {
-                set_destinations(vec![OtelDestination::from(DestinationFields {
-                    endpoint: self.endpoint.clone(),
-                    headers: BTreeMap::from([(TENANT.to_owned(), name.to_owned())]),
-                    resource_attributes: BTreeMap::new(),
-                    callback_name: None,
-                    protocol: Some("http/json".to_owned()),
-                    span_scope: SpanScope::Full,
-                })]);
+impl Message<'_> {
+    fn encode(self, id: u8, linked: bool) -> (String, StatusCode) {
+        let arguments = match self {
+            Self::Echo(text) => format!(r#"{{"text":"{text}"}}"#),
+            Self::Denied => r#"{"text":"orchid","times":2}"#.to_owned(),
+            Self::Response => {
+                let response = r#"{"jsonrpc":"2.0","id":"response","result":{}}"#;
+                return (response.to_owned(), StatusCode::ACCEPTED);
             }
-            send(&self.app, request).await
-        })
-        .await;
-        reply
-    }
-
-    pub(super) async fn call(&self, id: u8, text: &str, tenant: Option<&str>) -> Reply {
-        let meta = tenant.map_or_else(String::new, |_| {
-            format!(r#","_meta":{{"traceparent":"00-a{id:031x}-b{id:015x}-01","baggage":"litellm.team.id=untrusted"}}"#)
-        });
+            Self::Cancel(target) => {
+                let cancel = format!(
+                    r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{target}}}}}"#
+                );
+                return (cancel, StatusCode::ACCEPTED);
+            }
+        };
+        let meta = if linked {
+            format!(
+                r#","_meta":{{"traceparent":"00-a{id:031x}-b{id:015x}-01","baggage":"litellm.team.id=untrusted"}}"#
+            )
+        } else {
+            String::new()
+        };
         let body = format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"alpha-echo","arguments":{{"text":"{text}"}}{meta}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"alpha-echo","arguments":{arguments}{meta}}}}}"#
         );
-        let answer = self.post(id, body, tenant).await;
-        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
-        answer
+        (body, StatusCode::OK)
     }
 }

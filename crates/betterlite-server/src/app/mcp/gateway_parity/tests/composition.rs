@@ -8,6 +8,7 @@ use axum::Router;
 use axum::body::{Body, BodyDataStream};
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
+use futures_util::future::join;
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -21,7 +22,7 @@ use super::support::{
     INITIALIZE, INITIALIZED, MASTER_KEY, Reply, Upstream, alpha, boot, mcp_post, read_until, send,
     serve_upstream,
 };
-use super::traces::Rig;
+use super::traces::{Message, Rig};
 use crate::app::mcp::state::McpState;
 use crate::app::mcp::{mount_public, start as start_area};
 
@@ -199,19 +200,14 @@ async fn startup_warning_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trace_current_request() {
     let rig = Rig::start().await;
-    let first = rig.client.call(2, "orchid", Some("first")).await;
-    assert!(first.body.contains(FINISHED), "{}", first.body);
-    let second = rig.client.call(3, "iris", Some("second")).await;
-    assert!(second.body.contains(r#""text":"iris""#), "{}", second.body);
-    let denied = DENIED.replace(
-        r#""name":"alpha-echo""#,
-        r#""name":"alpha-echo","_meta":{"traceparent":"00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"}"#,
-    );
-    let failed = rig.client.post(4, denied, Some("denied")).await;
-    assert_eq!(failed.status, StatusCode::OK, "{}", failed.body);
-    assert!(failed.body.contains(FAILED), "{}", failed.body);
-    let clean = rig.client.call(5, "orchid", None).await;
-    assert!(clean.body.contains(FINISHED), "{}", clean.body);
+    let first = rig.post(2, Message::Echo("orchid"), Some("first")).await;
+    assert!(first.contains(FINISHED), "{first}");
+    let second = rig.post(3, Message::Echo("iris"), Some("second")).await;
+    assert!(second.contains(r#""text":"iris""#), "{second}");
+    let failed = rig.post(4, Message::Denied, Some("denied")).await;
+    assert!(failed.contains(FAILED), "{failed}");
+    let clean = rig.post(5, Message::Echo("orchid"), None).await;
+    assert!(clean.contains(FINISHED), "{clean}");
     rig.check_call(2, Some("first")).await;
     rig.check_call(3, Some("second")).await;
     rig.check_call(5, None).await;
@@ -221,33 +217,31 @@ async fn trace_current_request() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trace_response_interleave() {
     let rig = Rig::start().await;
-    let mut calls = rig.suspend(2, "awaiting").await;
-    let response = r#"{"jsonrpc":"2.0","id":"response","result":{}}"#;
-    let accepted = rig
-        .client
-        .post(3, response.to_owned(), Some("response"))
-        .await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+    let awaiting = rig.post(2, Message::Echo("wait-for-response"), Some("awaiting"));
+    let respond = async {
+        timeout(WAIT, rig.upstream.entered.notified())
+            .await
+            .unwrap();
+        let accepted = rig.post(3, Message::Response, Some("response")).await;
+        assert!(accepted.is_empty(), "{accepted}");
+        rig.upstream.release.notify_one();
+    };
+    let (answer, ()) = join(awaiting, respond).await;
+    assert!(answer.contains(r#""text":"wait-for-response""#), "{answer}");
+
+    let pending = rig.post(4, Message::Echo("wait-for-response"), Some("cancelled"));
+    let cancel = async {
+        timeout(WAIT, rig.upstream.entered.notified())
+            .await
+            .unwrap();
+        rig.post(5, Message::Cancel(4), None).await
+    };
+    let (abandoned, acknowledgement) = join(pending, cancel).await;
+    assert!(acknowledgement.is_empty(), "{acknowledgement}");
+    assert!(abandoned.contains("Request cancelled"), "{abandoned}");
     rig.upstream.release.notify_one();
-    let answer = calls.join_next().await.unwrap().unwrap();
-    assert!(
-        answer.body.contains(r#""text":"wait-for-response""#),
-        "{}",
-        answer.body
-    );
-    let mut pending = rig.suspend(4, "cancelled").await;
-    let cancel = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}}"#;
-    let cancelled = rig.client.post(5, cancel.to_owned(), None).await;
-    assert_eq!(cancelled.status, StatusCode::ACCEPTED, "{}", cancelled.body);
-    let abandoned = pending.join_next().await.unwrap().unwrap();
-    assert!(
-        abandoned.body.contains("Request cancelled"),
-        "{}",
-        abandoned.body
-    );
-    rig.upstream.release.notify_one();
-    let clean = rig.client.call(6, "orchid", None).await;
-    assert!(clean.body.contains(FINISHED), "{}", clean.body);
+    let clean = rig.post(6, Message::Echo("orchid"), None).await;
+    assert!(clean.contains(FINISHED), "{clean}");
     rig.check_call(2, Some("awaiting")).await;
     rig.check_call(6, None).await;
     rig.stop().await;
