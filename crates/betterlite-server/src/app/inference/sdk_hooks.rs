@@ -4,7 +4,6 @@ mod entry;
 pub mod messages;
 pub mod responses;
 pub mod routed;
-pub(crate) mod selected;
 pub mod skills;
 mod tests;
 

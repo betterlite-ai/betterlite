@@ -14,24 +14,28 @@ use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
+use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
+use crate::api::request_intake::{IntakeCaller, replay};
+use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::sdk_hooks::selected::select;
 use crate::app::inference::success_logging::SuccessExit;
+use crate::auth::request_body_safety::scan_object;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::state::ServerState;
 
+use super::batch::{BatchStep, Batched, batch_chat};
 use super::cached::{Cached, cached_chat};
 use super::call_hooks::error::HookSetupError;
 use super::call_hooks::failure::{exception, exception_response};
 use super::call_hooks::{Hooked, RouteHooks};
 use super::failed_call::pre_call_failed;
-use super::failure::{internal_failure, not_found_failure};
-use super::intake::{intake_failure, routed_deployment};
+use super::failure::internal_failure;
+use super::intake::intake_failure;
 use super::provider_fields::{REFUSED_KEYS, provider_body};
-use super::{CallContext, ChatRouteState, PreparedChat, Stepped, execute_chat, parsed_request};
+use super::routed::router_chat;
+use super::{CallContext, ChatRouteState, PreparedChat, Stepped, parsed_request};
 
 pub(super) struct StepRequest {
     pub(super) server: Arc<ServerState>,
@@ -49,12 +53,47 @@ pub(super) async fn stepped_chat(
 ) -> Response {
     let include = state.include_call_id;
     let server = &request.server;
+    if let Err(refused) = scan_object(&server.request_body_safety, &decision_object(&request.data))
+    {
+        return exception_response(&refused, None, include);
+    }
     let (hooks, failure) = match route_parts(state, server, caller).await {
         Ok(parts) => parts,
-        Err(error) => {
-            return exception_response(&exception(error.to_string(), 500), None, include);
-        }
+        Err(error) => return exception_response(&exception(error.to_string(), 500), None, include),
     };
+    let output = match Box::pin(stepped_pre_call(state, &request, &hooks)).await {
+        Ok(output) => output,
+        Err(response) => return *response,
+    };
+    let (call_id, attached) = hooks.attach(output);
+    let mut stepped_call = CallContext {
+        id: &call_id,
+        include_in_body: include,
+        started,
+        errors: &state.errors,
+    };
+    let batch = BatchStep {
+        request: &request,
+        failure: &failure,
+        call: &stepped_call,
+    };
+    let hooked = match Box::pin(batch_chat(batch, attached)).await {
+        Batched::Answered(response) => return *response,
+        Batched::Passed(kept) => *kept,
+    };
+    match stepped_prepared(request, hooked, failure, &mut stepped_call) {
+        Ok(prepared) => Box::pin(routed_chat(state, prepared, &stepped_call)).await,
+        Err(response) => *response,
+    }
+}
+
+// B8801's pre-call step over the request's data; a rejection is the answer
+async fn stepped_pre_call(
+    state: &ChatRouteState,
+    request: &StepRequest,
+    hooks: &RouteHooks,
+) -> Result<PreCallOutput, Box<Response>> {
+    let server = &request.server;
     let step = state
         .step
         .get_or_init(|| async { pre_call_step(server) })
@@ -68,22 +107,11 @@ pub(super) async fn stepped_chat(
         model: request.path_model.as_deref(),
         skip_guardrails: false,
     };
-    let output = match step.pre_call(input).await {
-        Ok(output) => output,
-        Err(error) => return Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
-    };
-    let (call_id, hooked) = hooks.attach(output);
-    let mut stepped_call = CallContext {
-        id: &call_id,
-        include_in_body: include,
-        started,
-        errors: &state.errors,
-    };
-    match stepped_prepared(request, hooked, failure, &mut stepped_call) {
-        Ok((prepared, view)) => {
-            Box::pin(routed_chat(state, prepared, &view, caller, &stepped_call)).await
-        }
-        Err(response) => *response,
+    match step.pre_call(input).await {
+        Ok(output) => Ok(output),
+        Err(error) => Err(Box::new(
+            Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
+        )),
     }
 }
 
@@ -93,7 +121,7 @@ fn stepped_prepared(
     hooked: Hooked,
     failure: Arc<FailureExit>,
     call: &mut CallContext<'_>,
-) -> Result<(PreparedChat, RequestIntakeResult), Box<Response>> {
+) -> Result<PreparedChat, Box<Response>> {
     let StepRequest {
         server,
         parts,
@@ -118,15 +146,14 @@ fn stepped_prepared(
     let view = intake_view(&hooked.data).map_err(|error| internal(&error, call))?;
     let mut replayed =
         replay(&view, &parsed).map_err(|rejected| Box::new(intake_failure(&rejected, call)))?;
-    // The same cache entry can serve clients requesting the alias or the raw provider model.
-    replayed.model = None;
+    // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
+    replayed.model.clone_from(&client_model);
     let exit = SuccessExit::for_server(&server).map_err(|error| internal(&error, call))?;
-    let prepared = PreparedChat {
+    Ok(PreparedChat {
         request: replayed,
         has_content: first_message_has_content(&encoded),
         stream: None,
         stepped: Some(Stepped {
-            sdk: None,
             hooked,
             exit,
             failure,
@@ -134,9 +161,9 @@ fn stepped_prepared(
             parts,
             client_model,
             cache: None,
+            routed: None,
         }),
-    };
-    Ok((prepared, view))
+    })
 }
 
 // replay and the edge overrides read an intake result; the step's data carries what they read
@@ -172,29 +199,25 @@ pub(super) fn intake_view(data: &JsonMap) -> Result<RequestIntakeResult, serde_j
     })
 }
 
+// the client decorator reads the cache before route_request and answers a hit without it; the key is built on the group's first startup row
 async fn routed_chat(
     state: &ChatRouteState,
     prepared: PreparedChat,
-    view: &RequestIntakeResult,
-    caller: &IntakeCaller,
     call: &CallContext<'_>,
 ) -> Response {
-    let stepped = prepared.stepped.as_ref();
-    let model = stepped
+    let model = prepared
+        .stepped
+        .as_ref()
         .and_then(|step| step.hooked.data.get("model"))
         .and_then(JsonValue::as_str);
-    let (mut deployment, slot) = match routed_deployment(state, model, caller).await {
-        Ok((picked, slot)) => (apply_edge_overrides(picked, view), slot),
-        Err(error) => return not_found_failure(call, &error),
+    let mut rows = state.executor.deployments.iter().enumerate();
+    let Some((index, row)) = rows.find(|(_, row)| Some(row.model_group.as_str()) == model) else {
+        return Box::pin(router_chat(state, prepared, call)).await;
     };
-    // the client decorator reads the cache before the routed call and answers a hit without it
-    let mut routed = prepared.routed(slot, call.started);
-    if let Err(error) = select(&mut routed, &mut deployment, slot).await {
-        return internal_failure(&error.to_string(), call, Some(&deployment));
-    }
-    match Box::pin(cached_chat(state, routed, &deployment, call)).await {
+    let keyed = prepared.routed(DeploymentSlot(index), call.started);
+    match Box::pin(cached_chat(state, keyed, row, call)).await {
         Cached::Answered(response) => response,
-        Cached::Call(pending) => Box::pin(execute_chat(state, *pending, &deployment, call)).await,
+        Cached::Call(pending) => Box::pin(router_chat(state, *pending, call)).await,
     }
 }
 

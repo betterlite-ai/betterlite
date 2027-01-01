@@ -1,4 +1,3 @@
-use crate::app::inference::chat_stream::DeploymentSlot;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{Request, StatusCode as Status, Uri, header::CONTENT_TYPE};
+use axum::http::{StatusCode as Status, Uri, header::CONTENT_TYPE};
 use axum::{Router, body::to_bytes, routing::post};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::agentic_callback::error::AgenticHookError;
@@ -22,10 +21,8 @@ use betterlite_http_fixture::{reply::reply as fixture_reply, server::serve};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::hooks::{DeploymentHook, Guardrail, HookError};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use futures_util::StreamExt as _;
@@ -41,17 +38,13 @@ use super::{
     SdkHooks, answer_text, install, install_entry, json, messages_dispatch, upstream,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::sdk_hooks::continuation::Direct;
-use crate::app::inference::sdk_hooks::{selected::select, skills::SkillsDeployment};
-use crate::app::inference::success_logging::SuccessExit;
+use crate::app::inference::sdk_hooks::skills::SkillsDeployment;
 use crate::cache_settings_update::manager::CacheParams;
 use crate::failure_hook::ports::RequestStatus;
 use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
-use crate::routes::chat::{PreparedChat, Stepped};
-use crate::routes::tests::xai_failure::{hooked, step_state};
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::{Slot, list::SdkCallbackEntry};
 
@@ -673,73 +666,6 @@ async fn chat_removes_configured_tool() {
     assert!(!sent.body.contains("tools"), "{}", sent.body);
     assert!(sent.body.contains(r#""model":"gpt-4o""#), "{}", sent.body);
     drain_tasks(&state).await;
-}
-
-fn prepared(server: &Arc<ServerState>) -> PreparedChat {
-    let (parts, ()) = Request::new(()).into_parts();
-    let step = Stepped {
-        sdk: None,
-        hooked: hooked(server, CallType::Acompletion, &step_state()),
-        exit: SuccessExit::for_server(server).unwrap(),
-        failure: Arc::new(FailureExit::for_server(server).unwrap()),
-        server: Arc::clone(server),
-        parts,
-        client_model: Some("routed".to_owned()),
-        cache: None,
-    };
-    PreparedChat {
-        request: ChatRequest::parse(ASK.as_bytes()).unwrap(),
-        has_content: true,
-        stream: None,
-        stepped: Some(step),
-    }
-}
-
-#[tokio::test]
-async fn chat_trusted_skill_state() {
-    let test = fixture(Status::OK, false).await;
-    let mut row = test.state.executor.deployments[0].clone();
-    let mut attempt = prepared(&test.state);
-    select(&mut attempt, &mut row, DeploymentSlot(0))
-        .await
-        .unwrap();
-    let step = attempt.stepped.as_mut().unwrap();
-    assert!(step.sdk.is_none());
-    let state: JsonValue = serde_json::from_str(SKILL_STATE).unwrap();
-    step.hooked.data.insert(SKILLS_STATE_KEY.to_owned(), state);
-    select(&mut attempt, &mut row, DeploymentSlot(0))
-        .await
-        .unwrap();
-    let active = attempt.stepped.as_ref().unwrap().sdk.as_ref().unwrap();
-    assert_eq!(active.request[SKILLS_STATE_KEY], json(SKILL_STATE));
-    assert!(!attempt.request.passthrough.contains_key(SKILLS_STATE_KEY));
-    drain_tasks(&test.state).await;
-}
-
-#[tokio::test]
-async fn stream_logging_follows_hooks() {
-    let test = fixture(Status::OK, false).await;
-    let callback = probe(&test.state, Mode::Stream);
-    let mut attempt = prepared(&test.state);
-    attempt.request.stream = true;
-    let mut row = test.state.executor.deployments[0].clone();
-    select(&mut attempt, &mut row, DeploymentSlot(0))
-        .await
-        .unwrap();
-    let step = attempt.stepped.as_ref().unwrap();
-    let sdk = step.sdk.as_ref().unwrap();
-    callback
-        .logging
-        .get_or_init(|| Arc::clone(&step.hooked.logging));
-    assert_eq!(step.hooked.logging.lock().unwrap().stream, Some(false));
-    let answer = sdk
-        .gateway
-        .settle(&sdk.request, Ok(CallOutcome::Response(json(FIRST))))
-        .await
-        .unwrap();
-    assert!(answer.is_converted_stream());
-    assert_eq!(step.hooked.logging.lock().unwrap().stream, Some(true));
-    drain_tasks(&test.state).await;
 }
 
 #[rstest]

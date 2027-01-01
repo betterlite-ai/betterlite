@@ -48,7 +48,6 @@ async fn chat_failure_posts_on_the_pre_call_state() {
         has_content: true,
         stream: None,
         stepped: Some(Stepped {
-            sdk: None,
             hooked: hooked(&server, CallType::Acompletion, &logging),
             exit: SuccessExit::for_server(&server).unwrap(),
             failure: Arc::new(FailureExit::for_server(&server).unwrap()),
@@ -56,6 +55,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
             parts,
             client_model: None,
             cache: None,
+            routed: None,
         }),
     };
     let call = CallContext {

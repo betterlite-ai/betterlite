@@ -1,8 +1,9 @@
 use super::{
     CallError, CallOutcome, ChatDeployment, ChatRequest, ChatTarget, Json, LoggingHandle, Provider,
-    RequestMap, SdkHooks, converted, selected::replay,
+    RequestMap, SdkHooks, converted,
 };
 use crate::app::inference::completion_target::targets::Attempt;
+use crate::app::inference::router_completion::chat_target::sdk;
 use async_trait::async_trait;
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_context::agentic_callback::AgenticLogging;
@@ -10,6 +11,9 @@ use betterlite_context::agentic_loop_plan::{FollowupMessage, JsonMap};
 use betterlite_core::api::chat_agentic_loop::{
     ChatContinuation, ChatLoopCall, ChatLoopResult, LoggingHandle as LoopLog, LoopPorts,
     entry::maybe_run_chat_agentic_loop, fake_stream::FakeStreamPort,
+};
+use betterlite_core::api::response_chat_dispatch::{
+    error::BridgeStreamError, input::StreamStamps, port::TypedChunkStream as _, stream::MockStream,
 };
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::chat::deployment::Provider as Adapter;
@@ -57,7 +61,7 @@ impl GatewayContinuation {
         let info = dispatch.entry("model_info".to_owned());
         info.or_insert_with(|| model_info(&deployment));
         let log = self.logging.as_ref();
-        let sending = self.target.dispatch(dispatch, log, attempt, deployment);
+        let sending = sdk::dispatch(&self.target, dispatch, log, attempt, deployment);
         let context = Context::current_with_value(ProviderModel);
         let sent = sending.with_context(context).await;
         self.settle(&request, sent).await
@@ -139,12 +143,22 @@ fn chunks(model_response: Json, converted_from_mock: bool) -> CallOutcome {
         additional_headers: AdditionalHeaders::new(),
     })
 }
-pub(super) fn model_info(row: &ChatDeployment) -> Json {
+fn model_info(row: &ChatDeployment) -> Json {
     let id = Json::Text(row.model_id.clone());
     let info = RequestMap::from([("id".to_owned(), id)]);
     Json::Object(info)
 }
-pub(super) fn apply_model(deployment: &mut ChatDeployment, request: &RequestMap) {
+async fn replay(body: &Json, row: &ChatDeployment) -> Result<Json, BridgeStreamError> {
+    let chat = serde_json::from_slice(&serde_json::to_vec(body)?)?;
+    let stamps = StreamStamps::default();
+    let mut source = MockStream::new(chat, Provider::slug(row), &row.litellm_model, stamps);
+    let mut events = Vec::new();
+    while let Some(chunk) = source.next_chunk().await? {
+        events.push(chunk);
+    }
+    Ok(Json::List(events))
+}
+fn apply_model(deployment: &mut ChatDeployment, request: &RequestMap) {
     deployment.request_params = DeploymentRequestParams::default();
     if let Some(model) = text(request, "model").filter(|name| *name != deployment.litellm_model) {
         model.clone_into(&mut deployment.litellm_model);

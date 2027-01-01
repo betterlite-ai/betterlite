@@ -1,3 +1,4 @@
+pub(super) mod aws;
 pub(super) mod catalog;
 pub(super) mod r#override;
 
@@ -5,6 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
@@ -35,6 +37,7 @@ use super::chat_target::ChatTarget;
 use crate::proxy_router::handle::chat_params;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
+use crate::server::chat_setup::provider_call::CallAttempt;
 
 #[derive(Clone, Copy)]
 pub(super) struct StartupRow {
@@ -135,6 +138,8 @@ pub(super) enum TlsOverride {
     Client(#[from] PoolError),
     #[error("TLS client initialization failed: {0}")]
     Task(#[from] JoinError),
+    #[error(transparent)]
+    Aws(#[from] aws::AwsParameterError),
 }
 
 pub(super) async fn attempt_calls(
@@ -156,7 +161,7 @@ pub(super) async fn attempt_calls(
     } else {
         None
     };
-    let (legacy, key) = provider_settings(shared, deployment, request, index);
+    let (legacy, key) = provider_settings(shared, deployment, request, index)?;
     let variant = index.and_then(|row| configured?.deployments.get(&row.to_string()));
     let unique = index.is_some() && variant.is_none() && !root.network_mock;
     let overrides = changed.is_some() || legacy.is_some() || key.is_some();
@@ -164,7 +169,10 @@ pub(super) async fn attempt_calls(
         return Ok(Arc::clone(shared));
     }
     let client = attempt_client(target, variant.or(configured), changed).await?;
-    let mock = selected_mock(target, key.as_ref().unwrap_or(id), index);
+    let mock_id = key
+        .as_ref()
+        .map_or(id.as_str(), |(runtime_key, _)| runtime_key.as_str());
+    let mock = selected_mock(target, mock_id, index);
     Ok(Arc::new(isolated(shared, client, mock, legacy, key)))
 }
 
@@ -219,16 +227,17 @@ fn provider_settings(
     row: &ChatDeployment,
     request: &JsonObject,
     index: Option<usize>,
-) -> (Option<LegacyProviders>, Option<String>) {
+) -> Result<(Option<LegacyProviders>, Option<(String, AttemptKeys)>), aws::AwsParameterError> {
     let provider = Provider::from_deployment(row, &shared.azure);
     if matches!(provider, Ok(Provider::BedrockChat(_))) {
         let position = index.filter(|_| shared.owns_bedrock);
         let aws = shared.anthropic.bedrock.as_ref();
         let key = position.map_or_else(|| aws?.ids.last(), |slot| aws?.ids.get(slot));
-        return (None, key.cloned());
+        let keys = aws::attempt_keys(request, row)?;
+        return Ok((None, key.cloned().map(|found| (found, keys))));
     }
     let Ok(Provider::Legacy(_)) = provider else {
-        return (None, None);
+        return Ok((None, None));
     };
     let present = |name| text(request, name).is_some_and(|value| !value.is_empty());
     let flags = Configured {
@@ -240,7 +249,7 @@ fn provider_settings(
         settings: Arc::clone(&shared.legacy.settings),
         configured: BTreeMap::from([(row.model_id.clone(), flags)]),
     };
-    (Some(legacy), None)
+    Ok((Some(legacy), None))
 }
 
 fn isolated(
@@ -248,8 +257,9 @@ fn isolated(
     client: ProxiedClient,
     mock: MockSettings,
     legacy: Option<LegacyProviders>,
-    bedrock_key: Option<String>,
+    bedrock: Option<(String, AttemptKeys)>,
 ) -> ChatCalls {
+    let handoff = shared.attempt.handoff.clone();
     let source = &shared.executor;
     let rng = &source.random;
     let random = rng.lock().unwrap_or_else(PoisonError::into_inner).fork();
@@ -274,7 +284,7 @@ fn isolated(
         counter: Arc::clone(&shared.counter),
         anthropic: Arc::clone(&shared.anthropic),
         owns_bedrock: shared.owns_bedrock,
-        bedrock_key,
+        attempt: CallAttempt { bedrock, handoff },
         regional: Arc::clone(&shared.regional),
         self_hosted: Arc::clone(&shared.self_hosted),
         subscription: Arc::clone(&shared.subscription),
