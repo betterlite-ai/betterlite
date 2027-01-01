@@ -9,6 +9,7 @@ use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
 use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
+use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
 use betterlite_config::sections::callback_settings::names::CallbackName;
@@ -19,7 +20,7 @@ use betterlite_logging::generic_api_logger::compat_callbacks::{
     CompatibleCallbacks, is_callback_compatible,
 };
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
-use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
+use betterlite_logging::registry::catalog::{CatalogInputs, CatalogSources, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
 use tokio::runtime::Handle;
@@ -109,8 +110,9 @@ impl Slot {
             None
         });
         let shutdown = CancellationToken::new();
-        let catalog = Arc::new(
-            LoggerCatalog::new(CatalogInputs {
+        let sources = CatalogSources {
+            privacy: live_privacy(config, shared),
+            inputs: CatalogInputs {
                 config: Arc::new(config.clone()),
                 http: shared.http.clone(),
                 env: Arc::new(shared.environment.clone()),
@@ -118,9 +120,10 @@ impl Slot {
                 tracker: shared.http.tracker.clone(),
                 shutdown: shutdown.clone(),
                 aws: Arc::new(shared.aws_credentials.clone()),
-            })
-            .with_zerobus(shared.live_secrets.clone()),
-        );
+            },
+        };
+        let catalog =
+            Arc::new(LoggerCatalog::new(sources).with_zerobus(shared.live_secrets.clone()));
         Self {
             management,
             otel_v2_enabled,

@@ -19,7 +19,6 @@ use crate::app::inference::router_completion::identity::{startup_ids, startup_ro
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
@@ -50,7 +49,7 @@ use betterlite_router::router_observations::logged::request_facts;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::{CallError, class_name};
+use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -60,7 +59,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::{ChatTarget, Leg, LoggedTarget, exception_facts};
+use super::{ChatTarget, Leg, LoggedTarget};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -443,7 +442,7 @@ async fn blocking_failure_leaves_the_route_nothing_to_log() {
     assert_eq!(updated.get("litellm_session_id"), Some(&Json::Null));
     assert_eq!(delivered.sync.lock().unwrap().len(), 1);
     assert_eq!(
-        delivered.asynchronous.lock().unwrap()[0].trace_id,
+        delivered.asynchronous.lock().unwrap()[0].payload.trace_id,
         "caller-trace"
     );
     assert_eq!(seen.call_ids(), vec![Some("state-call".to_owned())]);
@@ -549,10 +548,17 @@ async fn no_log_also_applies_before_provider_resolution() {
     assert!(seen.asynchronous.lock().unwrap().is_empty());
     let current = handle.state.lock().unwrap();
     let params = &current.litellm_params;
-    let recorded = serde_json::to_string(params).unwrap();
-    assert!(recorded.contains("invalid?key=*****1234"));
-    assert!(recorded.contains("invalid?key=*****5678"));
-    assert!(!recorded.contains("key=hidden"));
+    let masked = Json::Text("invalid?key=*****".to_owned());
+    assert_eq!(params.get("api_base"), Some(&masked));
+    let Some(Json::Object(routed)) = params.get("litellm_metadata") else {
+        panic!("missing litellm_metadata");
+    };
+    assert_eq!(routed.get("api_base"), Some(&masked));
+    assert!(
+        !serde_json::to_string(params)
+            .unwrap()
+            .contains("key=hidden")
+    );
     assert_eq!(params.get("no-log"), Some(&Json::Bool(true)));
     assert_eq!(params.get("acompletion"), Some(&Json::Bool(true)));
     assert!(!should_run_logging(&current, LoggingEvent::AsyncFailure));
@@ -642,9 +648,9 @@ async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
 }
 
 #[derive(Default)]
-struct Delivery {
-    sync: Mutex<Vec<String>>,
-    asynchronous: Mutex<Vec<Arc<StandardLoggingPayload>>>,
+pub(crate) struct Delivery {
+    pub(crate) sync: Mutex<Vec<String>>,
+    pub(crate) asynchronous: Mutex<Vec<Arc<LoggerEvent>>>,
 }
 
 #[async_trait]
@@ -665,12 +671,12 @@ impl CallbackLogger for Delivery {
         self.asynchronous
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(Arc::clone(&event.payload));
+            .push(event);
         Ok(())
     }
 }
 
-fn delivery(state: &ServerState) -> Arc<Delivery> {
+pub(crate) fn delivery(state: &ServerState) -> Arc<Delivery> {
     let capture = Arc::new(Delivery::default());
     let sink: Arc<dyn CallbackLogger> = Arc::<Delivery>::clone(&capture);
     let registration = state.shared.callbacks.write().unwrap().register(
@@ -715,9 +721,10 @@ async fn async_failure_delivers_only_prepared_async_event() {
     assert_eq!(body.get("temperature"), Some(&temp));
     assert!(seen.sync.lock().unwrap().is_empty());
     let events = seen.asynchronous.lock().unwrap();
-    let [failed] = events.as_slice() else {
+    let [event] = events.as_slice() else {
         panic!("one asynchronous event is expected");
     };
+    let failed = &event.payload;
     assert_eq!(failed.custom_llm_provider.as_deref(), Some("openai"));
     assert_eq!(failed.trace_id, "caller-session");
     assert_eq!(failed.model_parameters.get("temperature"), Some(&temp));
@@ -779,22 +786,6 @@ async fn provider_headers_rate_limit_preserves_the_classified_error(#[case] asyn
         info.error_rate_limit_category.flatten().as_deref(),
         Some("vendor_rate_limit")
     );
-}
-
-#[rstest]
-#[case::requests("vendor_rate_limit", "requests")]
-#[case::tokens("vendor_batch_rate_limit", "tokens")]
-#[case::concurrent_requests("litellm_rate_limit", "concurrent_requests")]
-#[case::budget("litellm_batch_rate_limit", "budget")]
-#[case::max_iterations("litellm_rate_limit", "max_iterations")]
-fn failure_facts_keep_the_rate_limit_dimension(#[case] category: &str, #[case] dimension: &str) {
-    let class: ErrorClass = serde_json::from_str(&format!(
-        r#"{{"family":"rate_limit","context":{{"message":"limited","provider":"openai"}},"category":"{category}","dimension":"{dimension}"}}"#
-    )).unwrap();
-    let facts = exception_facts(&CallError::from(class));
-    assert_eq!(facts.code.as_deref(), Some("429"));
-    assert_eq!(facts.category.as_deref(), Some(category));
-    assert_eq!(facts.rate_limit_type.as_deref(), Some(dimension));
 }
 
 #[test]
@@ -967,8 +958,8 @@ async fn failure_callback_masks_the_provider_resolved_base() {
     let chat = target(&state);
     chat.call(request, Some(&handle)).await.unwrap_err();
     let events = seen.asynchronous.lock().unwrap();
-    let failed = &events[0];
-    assert_eq!(failed.api_base, format!("{base}*****1234"));
+    let failed = &events[0].payload;
+    assert_eq!(failed.api_base, format!("{base}*****"));
     let payload = serde_json::to_string(failed.as_ref()).unwrap();
     assert!(!payload.contains("hidden1234"));
 }

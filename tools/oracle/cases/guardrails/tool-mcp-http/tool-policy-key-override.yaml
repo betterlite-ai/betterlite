@@ -1,0 +1,72 @@
+# a key_hash override blocks Read only for the key whose object permission it lands on, so the master key still reaches the provider
+name: guardrails-tool-mcp-http-tool-policy-key-override
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: tool-policy
+      litellm_params: {guardrail: tool_policy, mode: pre_call, default_on: true}
+env: {ORACLE_CASE_GROUP: tool-policy-key-override}
+database:
+  seed: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-tool-policy-key-override}
+    body:
+      id: chatcmpl-tool-policy-key-override
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle
+      system_fingerprint: fp_oracle
+      choices: [{index: 0, message: {role: assistant, content: Reading now., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}]
+      usage: {prompt_tokens: 25, completion_tokens: 3, total_tokens: 28}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {}
+    captures:
+      - {name: key, source: {body: {pointer: /key}}, secret: true}
+      - {name: token, source: {body: {pointer: /token}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {tool_name: Read, input_policy: blocked, key_hash: "{{capture:token:raw}}"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /key_hash, why: the answer echoes the key hash and each proxy minted its own key}]
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:key:raw}}"}
+      body: &chat
+        model: chat
+        messages: [{role: user, content: Show the notes.}]
+        tools:
+          - {type: function, function: {name: Read, description: Read a file., parameters: {type: object, properties: {path: {type: string}}, required: [path]}}}
+    compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: *chat
+    compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

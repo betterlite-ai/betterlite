@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::azure_credentials::{DEFAULT_SCOPE, DeploymentSettings};
 use secrecy::{ExposeSecret as _, SecretString};
+use tracing::field::{Field, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, Layer};
 
 use crate::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use crate::credentials::selection::AzureCredentialRequest;
@@ -225,4 +229,35 @@ pub(super) fn map(values: &[(&str, &str)]) -> BTreeMap<String, String> {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect()
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Logs(Arc<Mutex<Vec<String>>>);
+
+impl Logs {
+    pub(super) fn lines(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+struct LogFields(Vec<String>);
+
+impl Visit for LogFields {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+}
+
+impl<Inner: Subscriber> Layer<Inner> for Logs {
+    fn on_event(&self, event: &Event<'_>, _context: Context<'_, Inner>) {
+        let mut fields = LogFields(vec![event.metadata().level().to_string()]);
+        event.record(&mut fields);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(fields.0.join(" "));
+    }
 }

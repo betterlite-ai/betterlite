@@ -139,31 +139,30 @@ async fn bridge_shares_the_tool_calls_cache() {
     upstream.finish().unwrap();
 }
 
-#[rstest]
-#[case::emulated(r#""tools":[{"type":"file_search","vector_store_ids":["vs_a"]}],"use_chat_completions_api":true"#, "responses_emulated_file_search")]
 #[tokio::test]
-async fn interceptions_refuse_before_http(#[case] fields: &str, #[case] entry: &str) {
-    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n"
-    ).unwrap();
-    let app = router(state_for(&config), Router::new(), Router::new());
-    let response = app
-        .oneshot(
-            Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(format!(
-                    r#"{{"model":"gpt-4o","input":"hello",{fields}}}"#
-                )))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-    assert!(text.contains(entry), "{text}");
-    assert!(!text.contains("connect"));
+async fn unregistered_app_skips_listing() {
+    use crate::app::mcp::transport::responses::{Caller, discover};
+    use uuid::Uuid;
+
+    let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
+    let _app = router(Arc::clone(&provider.server), Router::new(), Router::new());
+    let caller = Caller {
+        auth: Arc::new(provider.auth),
+        address: None,
+    };
+    let call = serde_json::from_str(
+        r#"{"model":"gpt-4o","input":"hello","stream":true,"tools":[{"type":"mcp","server_label":"external","server_url":"https://external.example/mcp/unknown"}]}"#,
+    )
+    .unwrap();
+    let listing = Box::pin(discover(
+        &provider.server,
+        &call,
+        Some(&caller),
+        Uuid::new_v4,
+    ))
+    .await
+    .unwrap();
+    assert!(listing.is_none());
 }
 
 #[tokio::test]
@@ -380,6 +379,7 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         .map_err(Arc::new);
     Continuation {
         provider: Provider {
+            caller: None,
             auth: default_management_auth(None).unwrap(),
             server,
             deployment,

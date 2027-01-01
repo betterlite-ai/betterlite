@@ -7,6 +7,7 @@ use super::{chat::BridgedReply, failed::CreateExit, stream::StreamCall};
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot, route_exit};
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
 use crate::app::inference::{sdk_hooks::SdkHooks, success_logging::SuccessExit};
+use crate::app::mcp::transport::responses::Caller;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::sse_data_generator::types::StreamSource;
 use crate::{data_generator_select::AsyncDataGenerator, first_byte_sse::ProducedResponse};
@@ -56,12 +57,22 @@ pub(crate) struct CreateState {
 // what the route read from the request beside the pre-call step's output; the headers are what the headers hook receives
 #[derive(Clone)]
 pub(super) struct CreateCaller {
+    pub(super) address: Option<String>,
     pub(super) context: Option<AuthContext>,
     pub(super) client_model: Option<String>,
     pub(super) counter: Option<Arc<Counter>>,
     pub(super) headers: HeaderMap,
     // the polling worker runs this create, so a failed call runs no failure hook
     pub(super) polled: bool,
+}
+
+impl CreateCaller {
+    fn mcp_caller(&self, source_key: Option<&UserAPIKeyAuth>) -> Option<Caller> {
+        source_key.map(|auth| Caller {
+            auth: Arc::new(auth.clone()),
+            address: self.address.clone(),
+        })
+    }
 }
 
 pub(super) struct Planned {
@@ -160,16 +171,15 @@ fn plan<'state>(
     let (create, deployment) = prepare_call(state, data, context)?;
     let server = &state.server;
     let source_key = context.and_then(|value| value.principal.source_key.0.as_ref());
-    // built before the call, so a logging wiring that fails to start costs no provider call
     let exit =
         SuccessExit::for_server(server).map_err(|error| Box::new(internal(&error.to_string())))?;
     let key = default_management_auth(source_key)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let hooks = RouteHooks::for_key(server, key, &caller.headers, CallType::Aresponses);
-    // one read of the SDK callback list per request, shared by the attempt and its agentic follow-ups
     let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let provider = Provider {
+        caller: caller.mcp_caller(source_key),
         auth: hooks.key.clone(),
         server: Arc::clone(server),
         deployment: deployment.clone(),

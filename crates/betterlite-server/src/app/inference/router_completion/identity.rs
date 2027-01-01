@@ -293,6 +293,7 @@ fn isolated(
         subscription: Arc::clone(&shared.subscription),
         azure: Arc::clone(&shared.azure),
         legacy: legacy.map_or_else(|| Arc::clone(&shared.legacy), Arc::new),
-        system_messages_first: shared.system_messages_first,
+        system_first: shared.system_first,
+        overrides: Arc::clone(&shared.overrides),
     }
 }

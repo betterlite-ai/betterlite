@@ -1,0 +1,18 @@
+name: mcp-wiring-sessions-empty
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-sessions-master
+env: {}
+request:
+  method: GET
+  path: /v1/mcp/sessions
+  headers: {authorization: Bearer sk-sessions-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /worker_pid, why: each proxy reports its own process ID}

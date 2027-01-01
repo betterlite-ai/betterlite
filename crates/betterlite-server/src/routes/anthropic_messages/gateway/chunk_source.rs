@@ -2,15 +2,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use super::bridge::logging::ChatLog;
-use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequest};
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
-use crate::sse_data_generator::types::CollectedStream;
+use crate::sse_data_generator::types::{
+    CollectedStream, FailureKind, FailureParam, FailureType, StreamFailure as LoggedFailure,
+};
 use async_trait::async_trait;
 use betterlite_core::api::chat_response_stream::chunk::fold_hidden_params;
 use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_models::decisions::Json as Decision;
 use betterlite_models::model_registration::JsonObject as Fields;
 use betterlite_openai::chat::ChatRequest;
@@ -39,7 +41,7 @@ impl GatewayChunkSource {
     pub(super) fn new(
         fields: &Object,
         request: &ChatRequest,
-        body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+        body: BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
         logging: Option<&ChatLog>,
     ) -> Self {
         let provider = text_field(fields, "custom_llm_provider").unwrap_or(DEFAULT_PROVIDER);
@@ -107,7 +109,7 @@ fn stream_end(log: &ChatLog, fields: &Object, request: &ChatRequest) -> Option<S
         request_data: Fields::new(),
         tracker,
         cache: None,
-        failure: None,
+        failure: log.failure.clone(),
     })
 }
 
@@ -146,6 +148,27 @@ fn chunk_failure(error: PumpError) -> StreamFailure {
         },
     }
 }
+
+// the exception CustomStreamWrapper raised, as the failure handlers read it
+fn logged_failure(error: &StreamFailure) -> LoggedFailure {
+    let (message, status_code) = match error {
+        StreamFailure::Reported {
+            status_code,
+            message,
+        } => (message.clone(), Some(*status_code)),
+        StreamFailure::Unclassified { text } => (text.clone(), None),
+    };
+    LoggedFailure {
+        message,
+        error_type: FailureType::Missing,
+        param: FailureParam::Missing,
+        status_code,
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    }
+}
+
 #[async_trait]
 impl AsyncChunkSource for GatewayChunkSource {
     async fn next_chunk(&mut self) -> Result<Option<StreamChunk>, StreamFailure> {
@@ -161,6 +184,9 @@ impl AsyncChunkSource for GatewayChunkSource {
             }
             Some(Err(error)) => {
                 self.ended = true;
+                if let Some(end) = &self.end {
+                    Box::pin(fail_stream(end, &logged_failure(&error))).await;
+                }
                 Err(error)
             }
             None => {

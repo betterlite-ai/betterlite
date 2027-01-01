@@ -16,19 +16,24 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_path_to_error::Segment;
 
+use super::Call;
+use super::executor::Action;
 use super::provider::Provider;
 use super::reply::Failure;
-use super::{Call, Operation};
 use crate::api::vector_file_routes::failure::detail_response;
+use crate::credentials::registry::CredentialRegistry;
 use crate::messages_call::merge_overrides;
 use crate::messages_call::steps::mock_params_disallowed;
 
+mod credentials;
+
 #[derive(Deserialize)]
 pub(super) struct Arguments {
+    litellm_credential_name: Option<String>,
     vector_store_id: Option<String>,
     after: Option<String>,
     before: Option<String>,
@@ -38,7 +43,7 @@ pub(super) struct Arguments {
     api_base: Option<String>,
     api_key: Option<SecretString>,
     ssl_verify: Option<bool>,
-    extra_headers: Option<BTreeMap<String, String>>,
+    extra_headers: Option<BTreeMap<String, SecretString>>,
     extra_body: Option<JsonObject>,
     timeout: Option<f64>,
     request_timeout: Option<f64>,
@@ -46,29 +51,39 @@ pub(super) struct Arguments {
     kwargs: JsonObject,
 }
 
-impl Arguments {
-    pub(super) fn parse(call: &Call<'_>, prepared: &Object) -> Result<Self, Box<Response>> {
-        let settings = &call.state.server.config.sections;
-        let allowed = settings.mock_testing_params.allowed;
-        if let Err(error) = mock_params_disallowed(prepared, allowed) {
-            return Err(Box::new(detail_response(400, &error.to_string())));
-        }
-        let mut fields = prepared.clone();
-        let direct = fields
-            .keys()
-            .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
-        if !direct {
-            merge_overrides(&mut fields);
-        }
-        if let Some(name) = call
+pub(super) fn prepare(
+    call: &Call<'_>,
+    action: Action,
+    prepared: &Object,
+) -> Result<Object, Box<Response>> {
+    let settings = &call.state.server.config.sections;
+    let allowed = settings.mock_testing_params.allowed;
+    if let Err(error) = mock_params_disallowed(prepared, allowed) {
+        return Err(Box::new(detail_response(400, &error.to_string())));
+    }
+    let mut fields = prepared.clone();
+    let direct = fields
+        .keys()
+        .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
+    if !direct {
+        merge_overrides(&mut fields);
+    }
+    // Update accepts a caller body and retains its configured credential field restrictions.
+    if matches!(action, Action::Update)
+        && let Some(name) = call
             .stores
             .credentials
             .fill_missing(&mut fields)
             .map_err(|error| Box::new(detail_response(400, &error.to_string())))?
-        {
-            tracing::debug!(credential = %name, "unknown vector store credential");
-        }
-        serde_path_to_error::deserialize(JsonValue::Object(fields)).map_err(|error| {
+    {
+        tracing::debug!(credential = %name, "unknown vector store credential");
+    }
+    Ok(fields)
+}
+
+impl Arguments {
+    pub(super) fn parse(arguments: JsonValue) -> Result<Self, Failure> {
+        serde_path_to_error::deserialize(arguments).map_err(|error| {
             let field = error
                 .path()
                 .iter()
@@ -77,52 +92,73 @@ impl Arguments {
                     Segment::Seq { .. } | Segment::Enum { .. } | Segment::Unknown => None,
                 })
                 .unwrap_or("request");
-            Box::new(detail_response(
-                400,
-                &format!("invalid vector store field: {field}"),
-            ))
+            Failure::InvalidField {
+                field: field.to_owned(),
+                source: error.into_inner(),
+            }
+        })
+    }
+
+    fn transport_headers(headers: BTreeMap<String, SecretString>) -> BTreeMap<String, String> {
+        headers
+            .into_iter()
+            .map(|(name, value)| (name, value.expose_secret().to_owned()))
+            .collect()
+    }
+
+    // the parameters the SDK call sends, read after the named credential filled what the call left out
+    fn write_params(
+        &mut self,
+        registry: &CredentialRegistry,
+        operation: Action,
+    ) -> Result<WriteParams, Failure> {
+        self.fill_credentials(registry, operation)?;
+        Ok(WriteParams {
+            api_key: self.api_key.take(),
+            api_base: self.api_base.take(),
+            ssl_verify: self.ssl_verify,
         })
     }
 
     pub(super) async fn invoke<Source>(
-        self,
+        mut self,
         provider: &Provider<'_, Source>,
-        operation: Operation<'_>,
+        operation: Action,
         logging: &Mutex<LoggingState>,
     ) -> Result<Json, Failure>
     where
         Source: ClientSource<Client: WriteTransport>,
     {
-        let params = WriteParams {
-            api_key: self.api_key,
-            api_base: self.api_base,
-            ssl_verify: self.ssl_verify,
-        };
+        let params = self.write_params(&provider.server.shared.credentials, operation)?;
+        let headers = self.extra_headers.map(Self::transport_headers);
         let transport = read::TransportRequest {
             extra_query: None,
-            extra_headers: self.extra_headers.as_ref(),
+            extra_headers: headers.as_ref(),
             extra_body: self.extra_body.as_ref(),
             timeout: self.timeout.or(self.request_timeout),
             custom_llm_provider: self.custom_llm_provider.as_deref(),
             params: &params,
             kwargs: &self.kwargs,
         };
+        let id = self
+            .vector_store_id
+            .as_deref()
+            .ok_or(Failure::Expected("vector_store_id", "a string"));
         let target = match operation {
-            Operation::List => Read::List(VectorStoreListRequest {
+            Action::List => Read::List(VectorStoreListRequest {
                 transport,
                 after: self.after.as_deref(),
                 before: self.before.as_deref(),
                 limit: self.limit.map(Some),
                 order: self.order.as_deref().map(Some),
             }),
-            Operation::Retrieve(_) => Read::Retrieve(VectorStoreReadRequest {
+            Action::Retrieve => Read::Retrieve(VectorStoreReadRequest {
                 transport,
-                vector_store_id: self.vector_store_id.as_deref().ok_or(Failure::MissingId)?,
+                vector_store_id: id?,
             }),
-            Operation::Update(_) | Operation::Delete(_) => {
-                let id = self.vector_store_id.as_deref().ok_or(Failure::MissingId)?;
+            Action::Update | Action::Delete => {
                 return provider
-                    .write_store(operation, logging, id, transport)
+                    .write_store(operation, logging, id?, transport)
                     .await;
             }
         };
@@ -161,7 +197,7 @@ impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
 
     async fn write_store(
         &self,
-        operation: Operation<'_>,
+        action: Action,
         logging: &Mutex<LoggingState>,
         vector_store_id: &str,
         common: read::TransportRequest<'_>,
@@ -198,7 +234,7 @@ impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
             metadata: None,
             expires_after: None,
         };
-        let result = if matches!(operation, Operation::Update(_)) {
+        let result = if matches!(action, Action::Update) {
             writes.aupdate(&request).await
         } else {
             writes.adelete(&request).await
