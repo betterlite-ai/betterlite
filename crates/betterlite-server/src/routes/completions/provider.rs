@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use crate::app::inference::router_routing::single::unrouted;
 use axum::http::HeaderMap;
+use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::CallResult;
+use betterlite_core::operation::text_completion::TextCompletionResult;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
-use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
@@ -18,12 +19,13 @@ use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
 
+use super::answer::{OwnReply, Source};
 use super::cached;
-use super::error::{FailureAnswer, failure_answer};
+use super::error::{FailureAnswer, failure_answer, render, request_failure};
 use super::options::parse_input;
 use super::routed::TextStep;
 use super::stepped::with_text_defaults;
-use super::{completion_state, dispatch_operation};
+use super::{CompletionState, completion_state, dispatch_operation, execute};
 
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::response_cache::Found;
@@ -33,7 +35,7 @@ use crate::app::inference::router_calls::text_executors::{
     Answer, COMPLETION, Output, ProviderCall, failed,
 };
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::routes::chat::call_hooks::{CallFailure, dispatch_call};
+use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call};
 use crate::state::ServerState;
 
 impl ProviderCall<'_> {
@@ -52,10 +54,10 @@ impl ProviderCall<'_> {
         Ok(parsed)
     }
 
-    pub(crate) async fn complete(&mut self) -> Result<Answer, GenericError> {
+    pub(crate) async fn complete(mut self) -> Result<Answer, GenericError> {
         let request = self.prompt()?;
         let context = Context::current();
-        let route = self.intake.and_then(|_| context.get::<TextStep>());
+        let route = self.intake.and_then(|_| context.get::<Arc<TextStep>>());
         let mut state =
             route.map_or_else(|| completion_state(&self.server), |step| step.state.clone());
         state.dispatch = self.attempt_dispatch();
@@ -73,11 +75,11 @@ impl ProviderCall<'_> {
         let inputs = (id.as_str(), logging.cloned());
         let operation = dispatch_operation(&state, request, &self.row, inputs, exits);
         let outcome = dispatch_call(&state.dispatch, operation, &id, None).await;
-        answered(self, outcome, endpoint, attempt)
+        answered(self, outcome, endpoint, attempt, route.map(Arc::as_ref))
     }
 
     fn replay(
-        &self,
+        self,
         step: &TextStep,
         answer: CachedAnswer,
         key: Option<String>,
@@ -87,12 +89,11 @@ impl ProviderCall<'_> {
         if let Some(value) = key {
             hidden.insert("cache_key".to_owned(), Json::Text(value));
         }
+        let mut params = self.hidden(&HeaderMap::new(), Duration::ZERO);
         let output = match answer.shape {
             AnswerShape::Body(body) => {
-                if let (Some(exit), Some(state)) = (&step.success, &logging) {
-                    cached::log_hit(exit, state, hidden.clone(), SuccessResult::Other);
-                }
-                Output::Message(Json::Object(body))
+                let source = Source::Cache(hidden.clone());
+                full_reply(Some(step), self.row, source, Json::Object(body))
             }
             AnswerShape::Chunks(chunks) => Output::Stream(cached::replay_stream(
                 chunks,
@@ -102,32 +103,34 @@ impl ProviderCall<'_> {
             )),
             AnswerShape::Events(_) => return Err(failed(500, "unexpected cached Messages events")),
         };
-        let mut params = self.hidden(&HeaderMap::new(), Duration::ZERO);
         params.extend(hidden);
         Ok((output, params))
     }
 }
 
+fn full_reply(
+    route: Option<&TextStep>,
+    deployment: ChatDeployment,
+    source: Source,
+    body: Json,
+) -> Output {
+    if let Some(step) = route {
+        let reply = OwnReply { deployment, source };
+        *step.reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(reply));
+    }
+    Output::Message(body)
+}
+
 fn answered(
-    call: &ProviderCall<'_>,
+    call: ProviderCall<'_>,
     outcome: Result<CallResult, CallFailure<DispatchError>>,
     endpoint: CompletionEndpoint,
     attempt: Option<Box<CacheAttempt>>,
+    route: Option<&TextStep>,
 ) -> Result<Answer, GenericError> {
     match outcome {
         Ok(CallResult::TextCompletion(result)) => {
-            cached::store_completion(attempt.as_deref(), &result);
-            let body = match endpoint {
-                CompletionEndpoint::Text => converted(&result.response)?,
-                CompletionEndpoint::Chat => {
-                    let bytes = text_answer_body(&result.response)
-                        .map_err(|error| failed(error.status, &error.message))?;
-                    serde_json::from_slice(&bytes)
-                        .map_err(|error| failed(500, &error.to_string()))?
-                }
-            };
-            let hidden = call.hidden(&result.upstream_headers, result.upstream_time);
-            Ok((Output::Message(body), hidden))
+            message(call, result, endpoint, attempt.as_deref(), route)
         }
         Ok(CallResult::TextStream(stream)) => {
             let hidden = call.hidden(&stream.upstream_headers, stream.upstream_time);
@@ -136,9 +139,7 @@ fn answered(
         Err(CallFailure::Call(error)) => {
             let raised = failure_answer(error);
             let failure = call.provider_error(raised.status, &raised.message);
-            if call.intake.is_some()
-                && let Some(step) = Context::current().get::<TextStep>()
-            {
+            if let Some(step) = route {
                 *step.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(raised);
             }
             Err(failure)
@@ -148,15 +149,50 @@ fn answered(
     }
 }
 
+fn message(
+    call: ProviderCall<'_>,
+    mut result: TextCompletionResult,
+    endpoint: CompletionEndpoint,
+    attempt: Option<&CacheAttempt>,
+    route: Option<&TextStep>,
+) -> Result<Answer, GenericError> {
+    result.response.extra.remove("_hidden_params");
+    cached::store_completion(attempt, &result);
+    let hidden = call.hidden(&result.upstream_headers, result.upstream_time);
+    let (body, source) = match endpoint {
+        CompletionEndpoint::Text => (converted(&result.response)?, Source::Text),
+        CompletionEndpoint::Chat => {
+            let bytes = text_answer_body(&result.response)
+                .map_err(|error| failed(error.status, &error.message))?;
+            let value =
+                serde_json::from_slice(&bytes).map_err(|error| failed(500, &error.to_string()))?;
+            (value, Source::Chat(result.upstream_headers))
+        }
+    };
+    Ok((full_reply(route, call.row, source, body), hidden))
+}
+
 pub(super) async fn direct(
-    state: &ServerState,
-    model: Option<&str>,
-) -> Result<ChatDeployment, FailureAnswer> {
-    let read = state.model_read_through.read_through.as_deref();
-    unrouted(&state.executor.deployments, model, read, COMPLETION)
-        .await
-        .cloned()
-        .map_err(|missing| not_found(state, missing))
+    state: &CompletionState,
+    body: &[u8],
+    path_model: Option<&str>,
+    call: RouteCall<'_>,
+) -> Response {
+    let request = match CompletionRequest::parse(body) {
+        Ok(request) => request,
+        Err(error) => return request_failure(&error, body, call.id, call.include_call_id),
+    };
+    let model = path_model.or(request.model.as_deref());
+    let server = &state.state;
+    let read = server.model_read_through.read_through.as_deref();
+    match unrouted(&server.executor.deployments, model, read, COMPLETION).await {
+        Ok(row) => Box::pin(execute(state, request, row, call)).await,
+        Err(missing) => render(
+            &not_found(server, missing),
+            Some(call.id),
+            call.include_call_id,
+        ),
+    }
 }
 
 pub(super) fn not_found(state: &ServerState, missing: ProxyModelNotFoundError) -> FailureAnswer {

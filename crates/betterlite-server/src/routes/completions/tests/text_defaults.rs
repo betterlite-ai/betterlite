@@ -28,7 +28,7 @@ use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 use crate::state::ServerState;
 
 // a local cache on the booted gateway, and the router built again over it
-fn with_local_cache(state: &ServerState) {
+pub(super) fn with_local_cache(state: &ServerState) {
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     state.shared.cache_reinit.init_cache(&params).unwrap();
     let construction = RouterConstruction::default();

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 
 use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_http::error::HttpError;
@@ -20,7 +20,7 @@ fn text(value: &str) -> Json {
 fn gemini_provider_failure_keeps_status_body_and_headers() {
     let mut received = HeaderMap::new();
     received.insert("x-request-id", HeaderValue::from_static("req-1"));
-    let headers = OnceLock::new();
+    let headers = OnceCell::new();
     let failure = VertexChatFailure::Provider {
         status: 429,
         headers: Box::new(received),
@@ -44,7 +44,7 @@ fn gemini_provider_body_must_be_utf8() {
         headers: Box::new(HeaderMap::new()),
         body: vec![0xff, 0xfe],
     };
-    let error = mapped(failure, &OnceLock::new());
+    let error = mapped(failure, &OnceCell::new());
     assert!(matches!(error, SpeechCallError::Internal { .. }));
 }
 
@@ -55,7 +55,7 @@ fn gemini_rejection_keeps_its_status() {
         kind: VertexRejection::Credentials,
         message: "no credentials".to_owned(),
     };
-    let error = mapped(failure, &OnceLock::new());
+    let error = mapped(failure, &OnceCell::new());
     let SpeechCallError::Provider {
         status, message, ..
     } = error
@@ -67,7 +67,7 @@ fn gemini_rejection_keeps_its_status() {
 
 #[test]
 fn gemini_timeout_answers_request_timeout() {
-    let error = mapped(VertexChatFailure::Timeout, &OnceLock::new());
+    let error = mapped(VertexChatFailure::Timeout, &OnceCell::new());
     assert!(matches!(
         error,
         SpeechCallError::Provider { status: 408, .. }
@@ -79,7 +79,7 @@ fn gemini_transport_failure_is_a_connection_error() {
     let source = TransportError::Rejected(HttpError::Required {
         field_name: "url".to_owned(),
     });
-    let error = mapped(VertexChatFailure::Transport { source }, &OnceLock::new());
+    let error = mapped(VertexChatFailure::Transport { source }, &OnceCell::new());
     assert!(matches!(
         error,
         SpeechCallError::Sdk {
@@ -92,10 +92,10 @@ fn gemini_transport_failure_is_a_connection_error() {
 #[test]
 fn gemini_encode_and_unsupported_stay_internal() {
     let source = serde_json::from_str::<u8>("x").unwrap_err();
-    let encode = mapped(VertexChatFailure::Encode { source }, &OnceLock::new());
+    let encode = mapped(VertexChatFailure::Encode { source }, &OnceCell::new());
     assert!(matches!(encode, SpeechCallError::Internal { .. }));
     let unsupported = VertexChatFailure::Unsupported { operation: "chat" };
-    let error = mapped(unsupported, &OnceLock::new());
+    let error = mapped(unsupported, &OnceCell::new());
     assert!(matches!(error, SpeechCallError::Internal { .. }));
 }
 

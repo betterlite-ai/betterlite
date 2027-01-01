@@ -31,7 +31,8 @@ use betterlite_foundry::model_router::is_model_router_call;
 pub(super) struct TextStep {
     pub(super) state: CompletionState,
     pub(super) exits: Option<Arc<StreamExits>>,
-    pub(super) failure: Arc<Mutex<Option<FailureAnswer>>>,
+    pub(super) failure: Mutex<Option<FailureAnswer>>,
+    pub(super) reply: Mutex<Option<Box<answer::OwnReply>>>,
     pub(super) success: Option<SuccessExit>,
 }
 
@@ -46,24 +47,27 @@ pub(super) async fn completion(
         Ok(failure) => failure,
         Err(error) => return internal_failure(&error.to_string(), id, include),
     };
-    let exits = stream_exits(&call, failure.as_ref(), streamed).map(Arc::new);
+    let route = Arc::new(TextStep {
+        state: state.clone(),
+        exits: stream_exits(&call, failure.as_ref(), streamed).map(Arc::new),
+        success: call.exit.clone(),
+        failure: Mutex::default(),
+        reply: Mutex::default(),
+    });
     let Some(hook) = call.stepped.as_mut() else {
         return internal_failure("missing completion hooks", id, include);
     };
-    let saved = Arc::default();
-    let context = Context::current_with_value(TextStep {
-        state: state.clone(),
-        exits: exits.clone(),
-        success: call.exit.clone(),
-        failure: Arc::clone(&saved),
-    });
+    let context = Context::current_with_value(Arc::clone(&route));
     let read = state.state.model_read_through.read_through.clone();
     let future = single::invoke(&state.state, COMPLETION, hook, (id, request.parts), read);
     let result = Box::pin(future.with_context(context)).await;
     match result {
-        Ok((outcome, headers)) => render(outcome, &request.data, call, headers, exits).await,
+        Ok((outcome, headers)) => {
+            Box::pin(render(outcome, &request.data, call, headers, &route)).await
+        }
         Err(CallFailure::Hook(error)) => Box::pin(hook_answer(error, streamed, None, call)).await,
         Err(CallFailure::Call(error)) => {
+            let saved = &route.failure;
             let provider = saved.lock().unwrap_or_else(PoisonError::into_inner).take();
             let raised = exception(state, error, provider);
             Box::pin(call_failed(raised, &call, failure.as_deref())).await
@@ -116,23 +120,24 @@ async fn render(
     client: &JsonMap,
     call: RouteCall<'_>,
     mut headers: HeaderMap,
-    exits: Option<Arc<StreamExits>>,
+    route: &TextStep,
 ) -> Response {
     match outcome {
-        MessagesOutcome::Message { body, hidden } => match serde_json::to_vec(&body) {
-            Ok(encoded) => {
-                let model = Some(ModelName(&hidden, client));
-                answer::finish(encoded, headers, None, call, model).await
-            }
-            Err(error) => internal_failure(&error.to_string(), call.id, call.include_call_id),
-        },
+        MessagesOutcome::Message { body, hidden } => {
+            let model = ModelName(&hidden, client);
+            let value = JsonValue::Object(body);
+            Box::pin(answer::finish(value, headers, call, model, route)).await
+        }
         MessagesOutcome::Stream { source, hidden } => {
             let Some(step) = call.stepped else {
                 return internal_failure("missing completion hooks", call.id, call.include_call_id);
             };
             step.hooks.stream_headers(&step.data, &mut headers).await;
             let stream = chunks(source.items, client, &step.data, &hidden);
-            let done = exits.filter(|_| !headers.contains_key("x-litellm-cache-key"));
+            let done = route
+                .exits
+                .clone()
+                .filter(|_| !headers.contains_key("x-litellm-cache-key"));
             streaming::frames(stream, headers, call.include_call_id, done).await
         }
     }
