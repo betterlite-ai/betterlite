@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, StatusCode as Status};
+use axum::http::{HeaderMap, StatusCode as Status, Uri};
 use axum::{Router, body::to_bytes, routing::post};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::agentic_callback::error::AgenticHookError;
@@ -217,6 +217,7 @@ fn header_patch(call: &AgenticLoopCall<'_>) -> AgenticLoopRequestPatch {
 
 struct Upstream {
     sent: Arc<Mutex<Vec<String>>>,
+    paths: Arc<Mutex<Vec<String>>>,
     headers: Arc<Mutex<Vec<HeaderMap>>>,
     address: SocketAddr,
     _tasks: JoinSet<()>,
@@ -229,20 +230,25 @@ async fn upstream(answers: &'static [&'static str]) -> Upstream {
     let recorded = Arc::clone(&sent);
     let headers = Arc::new(Mutex::new(Vec::new()));
     let received = Arc::clone(&headers);
-    let provider =
-        Router::new().fallback(post(move |fields: HeaderMap, body: String| async move {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let routes = Arc::clone(&paths);
+    let provider = Router::new().fallback(post(
+        move |uri: Uri, fields: HeaderMap, body: String| async move {
             let mut calls = recorded.lock().unwrap();
             let answer = answers.get(calls.len()).copied().unwrap_or(ANSWER);
             received.lock().unwrap().push(fields);
+            routes.lock().unwrap().push(uri.path().to_owned());
             calls.push(body);
             ([(CONTENT_TYPE, "application/json")], answer)
-        }));
+        },
+    ));
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         axum::serve(listener, provider).await.unwrap();
     });
     Upstream {
         sent,
+        paths,
         headers,
         address,
         _tasks: tasks,

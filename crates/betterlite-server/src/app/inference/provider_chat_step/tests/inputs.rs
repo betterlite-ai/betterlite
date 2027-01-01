@@ -11,6 +11,7 @@ use betterlite_context::agentic_loop_plan::JsonMap;
 use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::hooks::{DeploymentHook, HookError};
@@ -159,7 +160,7 @@ fn register_deployment_hook(state: &ServerState, hook: Arc<dyn DeploymentHook>) 
 }
 
 #[tokio::test]
-async fn invalid_stream_chunk_size_reports_one_deployment_failure_before_send() {
+async fn openai_invalid_stream_chunk_size_reports_one_deployment_failure_before_send() {
     let provider = upstream(&[]).await;
     let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, "").await;
     let failures = Arc::new(Failures::default());
@@ -206,7 +207,53 @@ async fn openai_invalid_options_fail_before_dispatch(
     }
 }
 
+// The router has already selected the local transport. Give the SDK the base it checks for bridging.
+struct SdkBase(&'static str);
+
+impl CallbackLogger for SdkBase {
+    fn callback_name(&self) -> &'static str {
+        "sdk-base"
+    }
+}
+
+#[async_trait]
+impl DeploymentHook for SdkBase {
+    async fn pre_call_deployment_hook(
+        &self,
+        request: &mut RequestMap,
+        _call_type: Option<CallType>,
+    ) -> Result<Option<RequestMap>, HookError> {
+        request.insert("api_base".to_owned(), Json::Text(self.0.to_owned()));
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn openai_dropped_none_effort_keeps_function_tools_on_chat_completions() {
+    let provider = upstream(&[SEARCH]).await;
+    let settings = "      additional_drop_params: [reasoning_effort]\n";
+    let (app, state, _logging) = hooked_app("openai/gpt-5.4", provider.address, settings).await;
+    register_deployment_hook(&state, Arc::new(SdkBase("https://api.openai.com/v1")));
+    let hook = install(&state, Run::Nothing);
+    let ask = ASK.replace(r#""routed""#, r#""routed","reasoning_effort":"none""#);
+    let answer = post_chat(app, &state, &ask).await;
+    assert!(answer.contains("litellm_web_search"));
+    assert_eq!(*provider.paths.lock().unwrap(), [PATH]);
+    assert!(!provider.sent.lock().unwrap()[0].contains("reasoning_effort"));
+    assert_eq!(*hook.gate_tools.lock().unwrap(), [1]);
+    let params = hook.params.lock().unwrap();
+    assert_eq!(params.len(), 1);
+    assert!(!params[0].contains_key("reasoning_effort"));
+}
+
 #[rstest]
+#[case::conflicting_extra(
+    "openai/gpt-5",
+    "      additional_drop_params: [max_completion_tokens]\n",
+    r#""max_tokens":64,"extra_body":{"max_completion_tokens":23,"keep":1}"#,
+    "max_completion_tokens",
+    Some("64")
+)]
 #[case::converted(
     "openai/gpt-5",
     "      additional_drop_params: [max_completion_tokens]\n",
@@ -262,4 +309,11 @@ async fn openai_reasoning_parameters_match_on_both_requests_and_in_the_callback(
     assert!(!first.contains_key("max_tokens"));
     assert!(!params[0].contains_key("max_tokens"));
     assert!(!followup.contains_key("max_tokens"));
+    if options.contains("extra_body") {
+        assert_eq!(params[0]["extra_body"].get(), r#"{"keep":1}"#);
+        assert_eq!(first["keep"].get(), "1");
+        assert_eq!(followup["keep"].get(), "1");
+        assert!(!first.contains_key("extra_body"));
+        assert!(!followup.contains_key("extra_body"));
+    }
 }

@@ -52,10 +52,14 @@ pub(super) async fn map_reasoning_params(
         flags: Capabilities::live(&snapshot, &calls.anthropic.catalog_keys),
         catalog,
     };
-    let mut fields = reasoning_request(request)?;
     let drops: Option<Vec<String>> =
         serde_json::from_slice(&serde_json::to_vec(&request.get("additional_drop_params"))?)?;
     let paths = drops.as_deref().unwrap_or_default();
+    // A regenerated top-level limit must not exempt a conflicting extra_body entry from the original drops.
+    if let Some(Json::Object(extra)) = request.get_mut("extra_body") {
+        extra.retain(|name, _| !paths.contains(name));
+    }
+    let mut fields = reasoning_request(request, paths)?;
     // The bridge validates the flat names first and excludes regenerated fields from the remaining drops.
     openai::prepare(&mut fields, deployment, &config, paths, |_| None).await?;
     let mut mapped: RequestMap = serde_json::from_slice(&serde_json::to_vec(&fields)?)?;
@@ -75,9 +79,16 @@ fn model_catalog(model: &str, sets: &CompletionCatalog) -> CatalogCapabilities {
     }
 }
 
-fn reasoning_request(request: &mut RequestMap) -> serde_json::Result<ChatRequest> {
+fn reasoning_request(
+    request: &mut RequestMap,
+    drops: &[String],
+) -> serde_json::Result<ChatRequest> {
     let mut fields = RequestMap::new();
     for name in REASONING_FIELDS {
+        // The SDK bridge reads the original argument even when its optional parameter is dropped.
+        if name == "reasoning_effort" && drops.iter().any(|drop| drop == name) {
+            continue;
+        }
         if let Some(value) = request.shift_remove(name) {
             fields.insert(name.to_owned(), value);
         }
