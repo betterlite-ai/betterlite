@@ -14,7 +14,6 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
-use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_dispatch::args::UsageArgs;
@@ -76,16 +75,11 @@ impl SelectorLoggers {
         };
         let strategies = &runtime.strategies;
         let tracker = state.shared.http.tracker.clone();
-        let in_flight = state.routing.services().least_busy();
         Self {
-            least_busy: in_flight
-                .filter(|_service| strategies.least_busy)
-                .map(|service| {
-                    Arc::new(LeastBusyLogger {
-                        service,
-                        tracker: tracker.clone(),
-                    })
-                }),
+            least_busy: strategies
+                .least_busy
+                .then(|| LeastBusyLogger::of_server(state))
+                .flatten(),
             latency: strategies.latency.as_ref().map(|observations| {
                 Arc::new(LatencyLogger {
                     observations: Arc::clone(observations),

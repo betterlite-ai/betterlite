@@ -6,8 +6,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::latency_observations::settings::Settings;
-use betterlite_router::least_busy::LeastBusy;
-use betterlite_router::router_core::services::{RouteServices as _, SelectorChanges};
+use betterlite_router::router_core::services::SelectorChanges;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_value_store::RoutingValueStore;
@@ -38,7 +37,7 @@ pub struct LiveSelectors {
     loggers: SelectorLoggers,
     // Startup knows the kinds in config order. The first dispatch notification supplies their identities.
     listed: Option<Vec<Selector>>,
-    in_flight: Option<Arc<LeastBusy>>,
+    in_flight: Option<Arc<LeastBusyLogger>>,
     windows: Arc<CacheWindows>,
     counters: Arc<RouterCounters<RoutingStateStore>>,
     local: Arc<RoutingValueStore>,
@@ -100,7 +99,7 @@ impl LiveSelectors {
             registry: Arc::downgrade(&state.shared.callbacks),
             loggers,
             listed: None,
-            in_flight: state.routing.services().least_busy(),
+            in_flight: LeastBusyLogger::of_server(state),
             windows: Arc::new(CacheWindows {
                 cache: Arc::clone(&state.shared.cache),
             }),
@@ -172,12 +171,7 @@ impl LiveSelectors {
     fn prepare(&mut self, selector: &Selector, latency: Option<&Arc<LatencyObservations>>) {
         match selector.strategy {
             RoutingStrategy::LeastBusy => {
-                self.loggers.least_busy = self.in_flight.as_ref().map(|service| {
-                    Arc::new(LeastBusyLogger {
-                        service: Arc::clone(service),
-                        tracker: self.tracker.clone(),
-                    })
-                });
+                self.loggers.least_busy.clone_from(&self.in_flight);
             }
             RoutingStrategy::LatencyBasedRouting => {
                 self.loggers.latency = latency.map(|observations| {

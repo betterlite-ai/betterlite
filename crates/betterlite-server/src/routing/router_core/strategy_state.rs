@@ -21,6 +21,7 @@ use betterlite_router::usage_v2_accounting::error::RpmLimitExceeded;
 use betterlite_router_ports::router_caches::RouterCaches;
 use tokio::sync::OnceCell;
 
+use self::loggers::least_busy::PendingWrites;
 use self::loggers::selectors::registration_order;
 use self::switch::LiveSelectors;
 use super::rpm::Clock;
@@ -36,6 +37,8 @@ mod tests;
 pub struct StrategyState {
     // the server's RoutingState holds the one in-flight store, which pass-through selection reads too
     pub least_busy: bool,
+    // Both callback lists and later selector registrations use the same per-counter write order.
+    in_flight_writes: Arc<PendingWrites>,
     pub latency: Option<Arc<LatencyObservations>>,
     pub switched_latency: OnceCell<Arc<LatencyObservations>>,
     // LowestTPMLoggingHandler keeps its windows in Router.cache's own map values, which the rpm check's window view already reads
@@ -69,6 +72,7 @@ impl StrategyState {
         });
         Self {
             least_busy: kinds.contains(&RoutingStrategy::LeastBusy),
+            in_flight_writes: Arc::default(),
             latency: kinds
                 .contains(&RoutingStrategy::LatencyBasedRouting)
                 .then(|| latency_observations(config))

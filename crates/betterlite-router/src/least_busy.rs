@@ -119,7 +119,7 @@ impl LeastBusy {
     }
 
     // _increment and _async_increment: this worker's count first, then the shared floor, and a failed write only warns
-    pub async fn increment(&self, key: &RouteKey, delta: i64) -> Option<LeastBusyWarning> {
+    async fn increment(&self, key: &RouteKey, delta: i64) -> Option<LeastBusyWarning> {
         let warning = self.add_local(key, delta);
         if warning.is_some() {
             return warning;

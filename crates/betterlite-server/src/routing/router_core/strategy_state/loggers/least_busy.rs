@@ -1,4 +1,5 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -17,54 +18,82 @@ use betterlite_router::router_observations::logged::{model_info_id, request_fact
 use betterlite_router::routing_value_store::RouteKey;
 use indexmap::IndexMap;
 use tokio::runtime::Handle;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use tokio_util::task::TaskTracker;
 
 use super::{LEAST_BUSY_NAME, model_group};
 use crate::state::ServerState;
+
+// Only the last unfinished write of each counter needs an entry. Each successor waits for its predecessor.
+pub type PendingWrites = Mutex<BTreeMap<RouteKey, Arc<Notify>>>;
 
 // LeastBusyLoggingHandler keeps no guard: pre-call adds one under the attempt's key, and success or failure takes it back
 pub struct LeastBusyLogger {
     pub service: Arc<LeastBusy>,
     // a synchronous hook cannot await the shared add, so it rides the server's tracker
     pub tracker: TaskTracker,
+    pub writes: Arc<PendingWrites>,
 }
 
 impl LeastBusyLogger {
-    // _increment from a synchronous hook: this worker's count at once, then the shared floor on the tracker
-    fn increment(&self, facts: &AttemptFacts<'_>, delta: i64) {
-        let Some(key) = counter_key(facts) else {
-            return;
-        };
+    #[must_use]
+    pub fn of_server(state: &ServerState) -> Option<Arc<Self>> {
+        let strategies = &state.token_limits.as_ref()?.strategies;
+        let service = state.routing.services().least_busy()?;
+        Some(Arc::new(Self {
+            service,
+            tracker: state.shared.http.tracker.clone(),
+            writes: Arc::clone(&strategies.in_flight_writes),
+        }))
+    }
+
+    // Reserve the Redis write before returning from pre-call. A fast outcome cannot overtake it.
+    fn increment(&self, facts: &AttemptFacts<'_>, delta: i64) -> Option<JoinHandle<()>> {
+        let key = counter_key(facts)?;
         if let Some(warning) = self.service.add_local(&key, delta) {
             unwritten(&warning);
-            return;
+            return None;
         }
-        if self.service.shared.is_none() {
-            return;
-        }
+        self.service.shared.as_ref()?;
+        let runtime = Handle::try_current()
+            .inspect_err(
+                |error| tracing::warn!(%error, "no runtime to update the shared in-flight count"),
+            )
+            .ok()?;
+        let writes = Arc::clone(&self.writes);
+        let finished = Arc::new(Notify::new());
+        let previous = writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), Arc::clone(&finished));
         let service = Arc::clone(&self.service);
         let shared = async move {
+            if let Some(wait) = previous {
+                wait.notified().await;
+            }
             if let Some(warning) = service.add_shared(&key, delta).await {
                 unwritten(&warning);
             }
+            let mut pending = writes.lock().unwrap_or_else(PoisonError::into_inner);
+            if pending
+                .get(&key)
+                .is_some_and(|last| Arc::ptr_eq(last, &finished))
+            {
+                pending.remove(&key);
+            }
+            drop(pending);
+            finished.notify_one();
         };
-        match Handle::try_current() {
-            Ok(runtime) => {
-                self.tracker.spawn_on(shared, &runtime);
-            }
-            Err(error) => {
-                tracing::warn!(%error, "no runtime to update the shared in-flight count");
-            }
-        }
+        Some(self.tracker.spawn_on(shared, &runtime))
     }
 
-    // The async outcome hooks can await both tiers without handing work to the tracker.
+    // Keep the write on the tracker even if an asynchronous callback is cancelled while waiting.
     async fn release(&self, event: &LoggerEvent) {
-        let Some(key) = counter_key(&logged_facts(event)) else {
-            return;
-        };
-        if let Some(warning) = self.service.increment(&key, -1).await {
-            unwritten(&warning);
+        if let Some(write) = self.increment(&logged_facts(event), -1)
+            && let Err(error) = write.await
+        {
+            tracing::warn!(%error, "the shared in-flight update did not finish");
         }
     }
 }
@@ -109,7 +138,7 @@ impl ApiCallLogger for LeastBusyLogger {
         } else {
             None
         };
-        self.increment(
+        let _write = self.increment(
             &AttemptFacts {
                 model_group: routed.model_group,
                 deployment_id: routed.deployment_id,
@@ -132,12 +161,12 @@ impl CallbackLogger for LeastBusyLogger {
     }
 
     fn log_success_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.increment(&logged_facts(event), -1);
+        let _write = self.increment(&logged_facts(event), -1);
         Ok(())
     }
 
     fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.increment(&logged_facts(event), -1);
+        let _write = self.increment(&logged_facts(event), -1);
         Ok(())
     }
 
@@ -162,14 +191,9 @@ pub struct InputHooks {
 impl InputHooks {
     #[must_use]
     pub fn of_server(state: &ServerState) -> Self {
-        let tracker = state.shared.http.tracker.clone();
         Self {
             registry: Arc::clone(&state.shared.callbacks),
-            least_busy: state
-                .routing
-                .services()
-                .least_busy()
-                .map(|service| Arc::new(LeastBusyLogger { service, tracker })),
+            least_busy: LeastBusyLogger::of_server(state),
         }
     }
 

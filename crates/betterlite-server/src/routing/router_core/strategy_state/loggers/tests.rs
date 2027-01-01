@@ -24,9 +24,11 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_routing::window::{Counts, UsageWindows as _, window_keys};
 use betterlite_router::usage_v2_accounting::keys::window_keys as v2_window_keys;
 use betterlite_router_ports::router_caches::RouterCaches;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use tokio::sync::Notify;
 use tokio_util::task::TaskTracker;
 
 use super::cost::CostLogger;
@@ -37,6 +39,7 @@ use super::usage::{UsageLogger, UsageV2Logger};
 use super::{COST_NAME, LATENCY_NAME, LEAST_BUSY_NAME, SelectorLoggers, USAGE_NAME, USAGE_V2_NAME};
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::tests::started_state;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routing::least_busy::build;
 use crate::routing::prompt_affinity::tests::{cache_at, clock, payload};
 use crate::routing::router_core::rpm::windows::CacheWindows;
@@ -105,6 +108,7 @@ fn least_busy(config: &Config) -> Arc<LeastBusyLogger> {
     Arc::new(LeastBusyLogger {
         service: build(config).unwrap(),
         tracker: TaskTracker::new(),
+        writes: Arc::default(),
     })
 }
 
@@ -824,4 +828,51 @@ async fn least_busy_redis_failure_leaves_the_local_count_usable() {
     )
     .await;
     assert_eq!(in_flight(&logger), Some(0));
+}
+
+// Hold the shared queue until the attempt has already returned. A release must wait behind its pre-call.
+#[rstest]
+#[case::success(Outcome::AsyncSuccess)]
+#[case::failure(Outcome::AsyncFailure)]
+#[case::sync_success(Outcome::SyncSuccess)]
+#[case::sync_failure(Outcome::SyncFailure)]
+#[tokio::test]
+async fn least_busy_redis_release_waits_for_the_queued_increment(#[case] outcome: Outcome) {
+    let redis = FakeRedis::try_start().await.unwrap();
+    let settings = format!("  redis_host: 127.0.0.1\n  redis_port: {}\n", redis.port());
+    let state = loaded_state(&strategy_config("least-busy", &settings), &BTreeMap::new());
+    let loggers = SelectorLoggers::of_server(&state);
+    loggers.register(&mut state.shared.callbacks.write().unwrap());
+    let logger = loggers.least_busy.as_ref().unwrap();
+    let keys = [request_count_key(GROUP, DEPLOYMENT).unwrap()];
+    let hold = Arc::new(Notify::new());
+    let before = logger
+        .writes
+        .lock()
+        .unwrap()
+        .insert(keys[0].clone(), Arc::clone(&hold));
+    assert!(before.is_none());
+    InputHooks::of_server(&state).log_pre_api_call(&routed(ROUTED));
+    assert_eq!(in_flight(logger), Some(1));
+    let mut release = Box::pin(finish(
+        logger,
+        outcome,
+        logged("acompletion", DEPLOYMENT, 1),
+    ));
+    let pending = release.as_mut().now_or_never().is_none();
+    assert_eq!(
+        pending,
+        matches!(outcome, Outcome::AsyncSuccess | Outcome::AsyncFailure)
+    );
+    assert_eq!(in_flight(logger), Some(0));
+    let delayed = logger.service.shared_counts(&keys).await;
+    assert!(matches!(delayed, SharedCounts::Values(counts) if counts == [None]));
+    hold.notify_one();
+    if pending {
+        release.await;
+    }
+    drain_tasks(&state).await;
+    let released = logger.service.shared_counts(&keys).await;
+    assert!(matches!(released, SharedCounts::Values(counts) if counts == [Some(0)]));
+    assert!(logger.writes.lock().unwrap().is_empty());
 }
