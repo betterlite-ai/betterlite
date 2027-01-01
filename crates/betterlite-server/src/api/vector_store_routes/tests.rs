@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod read_router;
 mod update_router;
 
 use std::collections::BTreeMap;
@@ -553,7 +554,7 @@ async fn processor_receives_route_data(
         .data(&stores, &key, &parts, RENAME.as_bytes())
         .await
         .unwrap();
-    assert_eq!(route, expected);
+    assert_eq!(RouteType::from(route), expected);
     assert_eq!(
         JsonValue::Object(data),
         serde_json::from_str::<JsonValue>(fields).unwrap()

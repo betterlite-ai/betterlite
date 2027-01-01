@@ -1,54 +1,79 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use axum::response::Response;
-use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 
 use super::Call;
-use super::projection::{self, FailureReply};
-use crate::api::vector_file_routes::failure::detail_response;
-use crate::api::vector_search_routes::router_port::dispatch::{
-    check_mock, router_failure, router_for, take_user_config,
-};
-use crate::messages_call::merge_overrides;
-use crate::messages_call::plan::route_input;
+use super::executor::Action;
+use super::provider::Provider;
+use super::reply::{Failure, Reply};
+use super::sdk::{Arguments, prepare};
+use crate::api::vector_file_routes::failure::{detail_response, internal_error};
+use crate::api::vector_search_routes::router_port::StoreContext;
+use crate::api::vector_search_routes::router_port::dispatch::router_for;
+use crate::api::vector_search_routes::router_port::store::route_store;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallOutput;
 
 impl Call<'_> {
-    pub(super) async fn route(
+    // route_request after the pre-call: an update's user_config router, then the proxy router, then the SDK
+    pub(super) async fn execute<Source>(
         &self,
-        route: RouteType,
-        prepared: &PreCallOutput,
-        fields: &mut Object,
-    ) -> Option<Response> {
-        let reply = FailureReply {
-            state: self.state,
-            key: self.key,
-            id: &prepared.logging.litellm_call_id,
+        action: Action,
+        mut prepared: PreCallOutput,
+        source: Source,
+    ) -> Response
+    where
+        Source: ClientSource<Client: WriteTransport>,
+    {
+        let (fields, user_config) = match prepare(self, action, &prepared) {
+            Ok(split) => split,
+            Err(response) => return *response,
         };
-        if let Err(response) = check_mock(&reply, self.request, fields) {
-            return Some(*response);
-        }
-        let input = route_input(
-            <&str>::from(route),
-            fields,
-            auth_is_proxy_admin(self.key),
-            None,
-        );
-        if route != RouteType::VectorStoreUpdate {
-            if !input.has_api_key_or_base.0 && !input.has_user_config.0 {
-                merge_overrides(fields);
+        let router = match router_for(self.state, self.key, user_config).await {
+            Ok(router) => router,
+            Err(refusal) => return detail_response(refusal.status(), &refusal.to_string()),
+        };
+        let logging = Arc::new(Mutex::new(prepared.logging));
+        let routed = match router {
+            Some(router) => {
+                let context = StoreContext::new(self.key, &logging);
+                let call = route_store(router.as_ref(), action, context, &prepared.data, &fields);
+                Box::pin(call).await
             }
-            return None;
-        }
-        let config = take_user_config(fields);
-        let router = match router_for(self.state, self.key, config).await {
-            Ok(router) => router?,
-            Err(refusal) => return Some(detail_response(refusal.status(), &refusal.to_string())),
+            None => None,
         };
-        let result = router.update(fields, &input, self.key).await?;
-        Some(match result {
-            Ok(body) => projection::success(self.state, self.key, route, prepared, body),
-            Err(error) => router_failure(&reply, self.request, &error),
-        })
+        let reply = if let Some(result) = routed {
+            Reply::Routed(result)
+        } else {
+            Reply::Direct(Box::pin(self.direct(action, fields, source, &logging)).await)
+        };
+        let Some(owned) = Arc::into_inner(logging) else {
+            return internal_error();
+        };
+        prepared.logging = owned.into_inner().unwrap_or_else(PoisonError::into_inner);
+        reply.respond(self, RouteType::from(action), &prepared)
+    }
+
+    async fn direct<Source>(
+        &self,
+        action: Action,
+        fields: Object,
+        source: Source,
+        logging: &Mutex<LoggingState>,
+    ) -> Result<Json, Failure>
+    where
+        Source: ClientSource<Client: WriteTransport>,
+    {
+        let provider = Provider {
+            server: &self.state.server,
+            source,
+        };
+        let args = Arguments::bind(self.stores, action, JsonValue::Object(fields))?;
+        Box::pin(args.invoke(&provider, action, logging)).await
     }
 }

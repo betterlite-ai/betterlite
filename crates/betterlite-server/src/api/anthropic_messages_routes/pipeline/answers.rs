@@ -1,29 +1,39 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use axum::Json as AxumJson;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::parked_stream::DetachedFailureHook;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::failures::fail;
+use super::failures::{RouteRequest, fail};
 use super::{AnswerInputs, CLIENT_MODEL_KEY, MessagesPipeline, ROUTE_TYPE};
 use crate::api::anthropic_messages_routes::errors::blocked::{decision_object, strip_total_tokens};
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
-use crate::api::anthropic_messages_routes::hooks::{HookError, SuccessfulCall};
+use crate::api::anthropic_messages_routes::hooks::{
+    FailedCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
+};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
+use crate::app::inference::stream_generator::native::NativeLog;
 use crate::app::inference::success_logging::FullReply;
+use crate::app::inference::success_logging::deferred::StreamSuccess;
 use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::custom_headers::custom_headers;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_first_chunk::answer::first_chunk_answer;
+use crate::pre_call::route_type::RouteType;
 use crate::shared_stream::call::{SharedCall, SharedSource};
 
 pub(super) async fn stream_answer(
@@ -44,66 +54,64 @@ pub(super) async fn stream_answer(
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            return Box::pin(fail(pipeline, key, failure, parts)).await;
+            let request = RouteRequest {
+                key,
+                parts,
+                logging: Some(inputs.logging),
+            };
+            return Box::pin(fail(pipeline, request, failure)).await;
         }
     };
-    let mut headers = response_headers(
-        &pipeline,
-        &key,
-        &inputs,
-        inputs.hidden.get("response_cost").cloned(),
-    );
+    let cost = inputs.hidden.get("response_cost").cloned();
+    let mut headers = response_headers(&pipeline, &key, &inputs, cost);
     if let Some(additional) = callback {
         headers.extend(additional);
     }
-    let stream = StreamAnswer {
-        inputs,
-        headers,
-        source,
-    };
-    open_stream(pipeline, key, stream, parts).await
+    let (call, model) = stream_call(&pipeline, key, inputs, source, parts);
+    let body = pipeline.streams.serve(call, model.as_deref()).await;
+    let include_id = pipeline.settings.include_call_id_in_error_body;
+    first_chunk_answer(body, headers, None, include_id).await
 }
 
-struct StreamAnswer {
-    inputs: AnswerInputs,
-    headers: HeaderMap,
-    source: SharedSource,
-}
-
-async fn open_stream(
-    pipeline: Arc<MessagesPipeline>,
+fn stream_call(
+    pipeline: &MessagesPipeline,
     key: MessagesKey,
-    stream: StreamAnswer,
-    parts: Parts,
-) -> ProducedResponse {
-    let StreamAnswer {
-        mut inputs,
-        headers,
-        source,
-    } = stream;
+    mut inputs: AnswerInputs,
+    source: SharedSource,
+    mut parts: Parts,
+) -> (SharedCall<UserAPIKeyAuth>, Option<String>) {
     if let Some(model) = inputs.client_model.as_deref() {
         inputs.data.insert(
             CLIENT_MODEL_KEY.to_owned(),
             JsonValue::String(model.to_owned()),
         );
     }
+    let auth = key.auth.clone();
+    let request_data = decision_object(&inputs.data);
+    let on_failure = DetachedHook {
+        hooks: Arc::clone(&pipeline.hooks),
+        key,
+        data: inputs.data,
+    };
+    let logging = inputs.logging;
+    let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    state.parked.on_detached_failure = Some(Arc::new(on_failure));
+    drop(state);
+    // The generator has the server ports, while only the pipeline knows the request's logging object.
+    parts.extensions.insert(NativeLog {
+        route_type: RouteType::AnthropicMessages,
+        success: Arc::new(StreamSuccess {
+            state: logging,
+            exit: pipeline.success.clone(),
+        }),
+    });
     let call = SharedCall {
         source,
-        key: key.auth,
-        request_data: decision_object(&inputs.data),
+        key: auth,
+        request_data,
         request: Some(parts),
     };
-    let body = pipeline
-        .streams
-        .serve(call, inputs.client_model.as_deref())
-        .await;
-    first_chunk_answer(
-        body,
-        headers,
-        None,
-        pipeline.settings.include_call_id_in_error_body,
-    )
-    .await
+    (call, inputs.client_model)
 }
 
 pub(super) async fn message_answer(
@@ -113,14 +121,20 @@ pub(super) async fn message_answer(
     mut inputs: AnswerInputs,
     parts: Parts,
 ) -> ProducedResponse {
-    match prepare_message(&pipeline, &key, body, &mut inputs).await {
-        Ok(answer) => Box::pin(finish_message(pipeline, key, inputs.data, answer, parts)).await,
+    let prepared = prepare_message(&pipeline, &key, body, &mut inputs).await;
+    let request = RouteRequest {
+        key,
+        parts,
+        logging: Some(inputs.logging),
+    };
+    match prepared {
+        Ok(answer) => Box::pin(finish_message(pipeline, request, inputs.data, answer)).await,
         Err(error) => {
             let failure = MessagesFailure {
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            Box::pin(fail(pipeline, key, failure, parts)).await
+            Box::pin(fail(pipeline, request, failure)).await
         }
     }
 }
@@ -184,16 +198,16 @@ struct MessageAnswer {
 
 async fn finish_message(
     pipeline: Arc<MessagesPipeline>,
-    key: MessagesKey,
+    request: RouteRequest,
     data: JsonMap,
     mut answer: MessageAnswer,
-    parts: Parts,
 ) -> ProducedResponse {
-    match pipeline
+    let headers = &request.parts.headers;
+    let hooked = pipeline
         .hooks
-        .post_call_response_headers_hook(&key, &data, Some(&answer.body), &parts.headers)
-        .await
-    {
+        .post_call_response_headers_hook(&request.key, &data, Some(&answer.body), headers)
+        .await;
+    match hooked {
         Ok(Some(callback)) => answer.headers.extend(callback),
         Ok(None) => {}
         Err(error) => {
@@ -201,19 +215,17 @@ async fn finish_message(
                 kind: FailureKind::from(error),
                 data,
             };
-            return Box::pin(fail(pipeline, key, failure, parts)).await;
+            return Box::pin(fail(pipeline, request, failure)).await;
         }
     }
     let serialized = JsonValue::Object(answer.body.clone()).to_string();
-    if let Err(error) = check_response_size(
-        serialized.as_bytes(),
-        pipeline.settings.max_response_size_mb,
-    ) {
+    let limit = pipeline.settings.max_response_size_mb;
+    if let Err(error) = check_response_size(serialized.as_bytes(), limit) {
         let failure = MessagesFailure {
             kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
             data,
         };
-        return Box::pin(fail(pipeline, key, failure, parts)).await;
+        return Box::pin(fail(pipeline, request, failure)).await;
     }
     if pipeline.settings.strip_anthropic_total_tokens {
         strip_total_tokens(&mut answer.body);
@@ -238,4 +250,30 @@ fn response_headers(
     );
     input.version = Some(pipeline.settings.version.clone());
     custom_headers(&input, pipeline.settings.detailed_timing)
+}
+
+struct DetachedHook {
+    hooks: Arc<dyn MessagesHooks>,
+    key: MessagesKey,
+    data: JsonMap,
+}
+
+#[async_trait]
+impl DetachedFailureHook for DetachedHook {
+    async fn fire(&self, state: Arc<Mutex<LoggingState>>, failure: &ExceptionFacts) {
+        let call = FailedCall {
+            key: &self.key,
+            data: &self.data,
+            exception: FailureException::Stream {
+                class: &failure.class_name,
+                status: failure.status_code,
+                message: failure.message.as_deref().unwrap_or_default(),
+            },
+            logging: Some(state),
+        };
+        match self.hooks.post_call_failure_hook(call).await {
+            Ok(()) | Err(HookError::Http { .. }) => {}
+            Err(error) => tracing::warn!(%error, "the detached messages failure hook failed"),
+        }
+    }
 }

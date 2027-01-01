@@ -1,0 +1,22 @@
+name: mcp-oauth-browser-register-trusted-native-callback
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env:
+  MCP_TRUSTED_NATIVE_REDIRECT_URIS: "myapp://host/oauth/*"
+request:
+  method: POST
+  path: /register
+  headers: {host: proxy.example.test, content-type: application/json}
+  body:
+    client_name: native-client
+    redirect_uris: ["myapp://host/oauth/callback"]
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /client_id, why: Each gateway seals the registration with a random nonce.}
+    - {pointer: /client_id_issued_at, why: Each gateway reads its own clock.}

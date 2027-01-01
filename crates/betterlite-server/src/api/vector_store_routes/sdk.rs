@@ -1,9 +1,7 @@
-mod tests;
-
 use std::collections::BTreeMap;
-use std::error::Error as StdError;
 use std::sync::Mutex;
 
+use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_store_http_write::config::WriteParams;
 use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
@@ -11,7 +9,6 @@ use betterlite_core::api::vector_store_read::{
     self as read, VectorStoreListRequest, VectorStoreReadDeps, VectorStoreReadRequest,
     VectorStoreReads,
 };
-use betterlite_core::api::vector_store_write::service::Operation as Write;
 use betterlite_core::api::vector_store_write::{
     self as write, VectorStoreWriteDeps, VectorStoreWriteRequest, VectorStoreWrites,
 };
@@ -19,35 +16,27 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_path_to_error::Segment;
-use thiserror::Error;
 
-use super::Operation;
+use super::Call;
+use super::executor::Action;
+use super::projection::FailureReply;
 use super::provider::Provider;
 use super::reply::Failure;
 use crate::api::vector_search_routes::registry::Stores;
+use crate::api::vector_search_routes::router_port::dispatch::{check_mock, take_user_config};
+use crate::credentials::registry::CredentialRegistry;
+use crate::messages_call::merge_overrides;
+use crate::pre_call::step_port::PreCallOutput;
 
-pub(super) enum Target {
-    List,
-    Retrieve,
-    Write(Write),
-}
-
-impl From<Operation<'_>> for Target {
-    fn from(operation: Operation<'_>) -> Self {
-        match operation {
-            Operation::List => Self::List,
-            Operation::Retrieve(_) => Self::Retrieve,
-            Operation::Update(_) => Self::Write(Write::Update),
-            Operation::Delete(_) => Self::Write(Write::Delete),
-        }
-    }
-}
+mod credentials;
+mod tests;
 
 #[derive(Deserialize)]
-struct Arguments {
+pub(super) struct Arguments {
+    litellm_credential_name: Option<String>,
     vector_store_id: Option<String>,
     after: Option<String>,
     before: Option<String>,
@@ -57,7 +46,7 @@ struct Arguments {
     api_base: Option<String>,
     api_key: Option<SecretString>,
     ssl_verify: Option<bool>,
-    extra_headers: Option<BTreeMap<String, String>>,
+    extra_headers: Option<BTreeMap<String, SecretString>>,
     extra_body: Option<JsonObject>,
     timeout: Option<f64>,
     request_timeout: Option<f64>,
@@ -65,29 +54,51 @@ struct Arguments {
     kwargs: JsonObject,
 }
 
-#[derive(Debug, Error)]
-pub(super) enum BindingError {
-    // The registry keeps CredentialFieldError private. Preserve it and its source chain.
-    #[error("{0}")]
-    Credential(#[source] Box<dyn StdError + Send + Sync>),
-    #[error("invalid vector store field: {field}")]
-    Field {
-        field: String,
-        #[source]
-        source: serde_path_to_error::Error<serde_json::Error>,
-    },
+// the fields the call sends, and an update's user_config when route_request hands it to its own router
+pub(super) fn prepare(
+    call: &Call<'_>,
+    action: Action,
+    prepared: &PreCallOutput,
+) -> Result<(Object, Option<JsonValue>), Box<Response>> {
+    let reply = FailureReply {
+        state: call.state,
+        key: call.key,
+        id: &prepared.logging.litellm_call_id,
+    };
+    check_mock(&reply, call.request, &prepared.data)?;
+    let mut fields = prepared.data.clone();
+    let user_config = if matches!(action, Action::Update) {
+        take_user_config(&mut fields)
+    } else {
+        let direct = fields
+            .keys()
+            .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
+        if !direct {
+            merge_overrides(&mut fields);
+        }
+        None
+    };
+    Ok((fields, user_config))
 }
 
 impl Arguments {
-    fn bind(stores: &Stores, mut fields: Object) -> Result<Self, BindingError> {
-        if let Some(name) = stores
-            .credentials
-            .fill_missing(&mut fields)
-            .map_err(|error| BindingError::Credential(Box::new(error)))?
+    // the direct branch and the router's executor bind here, after the router merged a picked deployment
+    pub(super) fn bind(
+        stores: &Stores,
+        action: Action,
+        mut arguments: JsonValue,
+    ) -> Result<Self, Failure> {
+        // Update accepts a caller body and retains its configured credential field restrictions.
+        if matches!(action, Action::Update)
+            && let JsonValue::Object(fields) = &mut arguments
+            && let Some(name) = stores
+                .credentials
+                .fill_missing(fields)
+                .map_err(|error| Failure::Credential(Box::new(error)))?
         {
             tracing::debug!(credential = %name, "unknown vector store credential");
         }
-        serde_path_to_error::deserialize(JsonValue::Object(fields)).map_err(|error| {
+        serde_path_to_error::deserialize(arguments).map_err(|error| {
             let field = error
                 .path()
                 .iter()
@@ -96,11 +107,77 @@ impl Arguments {
                     Segment::Seq { .. } | Segment::Enum { .. } | Segment::Unknown => None,
                 })
                 .unwrap_or("request");
-            BindingError::Field {
+            Failure::InvalidField {
                 field: field.to_owned(),
-                source: error,
+                source: error.into_inner(),
             }
         })
+    }
+
+    fn transport_headers(headers: BTreeMap<String, SecretString>) -> BTreeMap<String, String> {
+        headers
+            .into_iter()
+            .map(|(name, value)| (name, value.expose_secret().to_owned()))
+            .collect()
+    }
+
+    // the parameters the SDK call sends, read after the named credential filled what the call left out
+    fn write_params(
+        &mut self,
+        registry: &CredentialRegistry,
+        operation: Action,
+    ) -> Result<WriteParams, Failure> {
+        self.fill_credentials(registry, operation)?;
+        Ok(WriteParams {
+            api_key: self.api_key.take(),
+            api_base: self.api_base.take(),
+            ssl_verify: self.ssl_verify,
+        })
+    }
+
+    pub(super) async fn invoke<Source>(
+        mut self,
+        provider: &Provider<'_, Source>,
+        operation: Action,
+        logging: &Mutex<LoggingState>,
+    ) -> Result<Json, Failure>
+    where
+        Source: ClientSource<Client: WriteTransport>,
+    {
+        let params = self.write_params(&provider.server.shared.credentials, operation)?;
+        let headers = self.extra_headers.map(Self::transport_headers);
+        let transport = read::TransportRequest {
+            extra_query: None,
+            extra_headers: headers.as_ref(),
+            extra_body: self.extra_body.as_ref(),
+            timeout: self.timeout.or(self.request_timeout),
+            custom_llm_provider: self.custom_llm_provider.as_deref(),
+            params: &params,
+            kwargs: &self.kwargs,
+        };
+        let id = self
+            .vector_store_id
+            .as_deref()
+            .ok_or(Failure::Expected("vector_store_id", "a string"));
+        let target = match operation {
+            Action::List => Read::List(VectorStoreListRequest {
+                transport,
+                after: self.after.as_deref(),
+                before: self.before.as_deref(),
+                limit: self.limit.map(Some),
+                order: self.order.as_deref().map(Some),
+            }),
+            Action::Retrieve => Read::Retrieve(VectorStoreReadRequest {
+                transport,
+                vector_store_id: id?,
+            }),
+            Action::Update | Action::Delete => {
+                return provider
+                    .write_store(operation, logging, id?, transport)
+                    .await;
+            }
+        };
+        provider.read_store(logging, target).await
     }
 }
 
@@ -110,48 +187,6 @@ enum Read<'call> {
 }
 
 impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
-    pub(super) async fn invoke(
-        &self,
-        stores: &Stores,
-        fields: Object,
-        target: Target,
-        logging: &Mutex<LoggingState>,
-    ) -> Result<Json, Failure> {
-        let args = Arguments::bind(stores, fields)?;
-        let params = WriteParams {
-            api_key: args.api_key,
-            api_base: args.api_base,
-            ssl_verify: args.ssl_verify,
-        };
-        let transport = read::TransportRequest {
-            extra_query: None,
-            extra_headers: args.extra_headers.as_ref(),
-            extra_body: args.extra_body.as_ref(),
-            timeout: args.timeout.or(args.request_timeout),
-            custom_llm_provider: args.custom_llm_provider.as_deref(),
-            params: &params,
-            kwargs: &args.kwargs,
-        };
-        let read = match target {
-            Target::List => Read::List(VectorStoreListRequest {
-                transport,
-                after: args.after.as_deref(),
-                before: args.before.as_deref(),
-                limit: args.limit.map(Some),
-                order: args.order.as_deref().map(Some),
-            }),
-            Target::Retrieve => Read::Retrieve(VectorStoreReadRequest {
-                transport,
-                vector_store_id: args.vector_store_id.as_deref().ok_or(Failure::MissingId)?,
-            }),
-            Target::Write(operation) => {
-                let id = args.vector_store_id.as_deref().ok_or(Failure::MissingId)?;
-                return self.write_store(operation, logging, id, transport).await;
-            }
-        };
-        self.read_store(logging, read).await
-    }
-
     async fn read_store(
         &self,
         logging: &Mutex<LoggingState>,
@@ -177,7 +212,7 @@ impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
 
     async fn write_store(
         &self,
-        operation: Write,
+        action: Action,
         logging: &Mutex<LoggingState>,
         vector_store_id: &str,
         common: read::TransportRequest<'_>,
@@ -214,9 +249,10 @@ impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
             metadata: None,
             expires_after: None,
         };
-        let result = match operation {
-            Write::Update => writes.aupdate(&request).await,
-            Write::Delete => writes.adelete(&request).await,
+        let result = if matches!(action, Action::Update) {
+            writes.aupdate(&request).await
+        } else {
+            writes.adelete(&request).await
         };
         result.map_err(Failure::from)
     }

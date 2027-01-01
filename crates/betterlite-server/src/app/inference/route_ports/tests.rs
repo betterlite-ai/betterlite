@@ -1,10 +1,13 @@
 #![cfg(test)]
 
+mod rerank_target;
+mod vector_read_calls;
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -27,7 +30,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_sdk::call_wrapper::error::class_status;
-use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -44,7 +46,6 @@ mod search_context;
 
 use self::search_context::SearchContext;
 use super::vector_store::vector_store_router;
-use super::{RerankTarget, SdkRuntime, router_metadata};
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
@@ -668,23 +669,6 @@ async fn vector_search_context(#[case] fields: &str, #[case] direct: bool) {
     let input = route_input("avector_store_search", &data, false, None);
     let result = router.search(data, &input).await.unwrap().unwrap();
     assert_eq!(result, Json::Bool(direct));
-}
-
-#[tokio::test]
-async fn rerank_retry_requires_query() {
-    let state = state_for(&empty_config());
-    let target = RerankTarget {
-        direct: DirectRerank::from_server(&state),
-        metadata: router_metadata(&state).unwrap(),
-        clock: Arc::new(SdkRuntime {
-            start: Instant::now(),
-        }),
-    };
-    let request =
-        serde_json::from_str(r#"{"model":"hosted_vllm/primary-rerank","documents":["a"]}"#)
-            .unwrap();
-    let error = target.retry(request, None).await.unwrap_err();
-    assert!(error.to_string().contains("query"), "{error}");
 }
 
 #[tokio::test]

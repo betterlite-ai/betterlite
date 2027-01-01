@@ -5,6 +5,8 @@ use betterlite_openai::containers::container_file_http::ContainerFileUpload;
 use betterlite_openai::openai_base_config::Object;
 use thiserror::Error;
 
+use crate::api::user_router_ports::UserConfigRefusal;
+
 macro_rules! container_routes {
     ($($route:ident => $name:literal),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +87,8 @@ pub enum ContainerCallError {
     // litellm/__init__.py exports no function of this name, so LiteLLM's getattr raises AttributeError
     #[error("module 'litellm' has no attribute '{0}'")]
     Unavailable(String),
+    #[error(transparent)]
+    UserConfig(#[from] UserConfigRefusal),
 }
 
 #[async_trait]

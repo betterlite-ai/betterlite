@@ -34,6 +34,7 @@ use tower::ServiceExt as _;
 
 use super::{Endpoint, Routes, Startup, mount, prepare};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::user_router::video::video_ports;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::proxy_router::router::ProxyRouter;
 use crate::routes::key_auth::with_key_auth;
@@ -452,11 +453,12 @@ impl Direct for RecordingCalls {
 }
 
 fn recording_routes(state: &Arc<ServerState>) -> Routes {
+    let server_state = Arc::clone(state);
     Routes {
         server: Arc::clone(state),
         step: pre_call_step(state),
         resolve: Arc::new(|_| panic!("no model id supplied")),
-        bind: Arc::new(|output, _| {
+        bind: Arc::new(move |output, key| {
             let call_type = if output.data.contains_key("prompt") {
                 "avideo_remix"
             } else {
@@ -469,6 +471,7 @@ fn recording_routes(state: &Arc<ServerState>) -> Routes {
                 user_model: Some("user".to_owned()),
                 direct: Arc::new(RecordingCalls),
                 router: None,
+                users: video_ports(&server_state, key),
                 team_id: None,
                 admin_without_team: false,
                 uploads: Vec::new(),
