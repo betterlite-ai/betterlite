@@ -1,8 +1,8 @@
 #![cfg(test)]
-#[path = "attempt_executor/read_tests.rs"]
-mod attempt_executor_read_cases;
 #[path = "attempt_executor/tests.rs"]
 mod attempt_executor_logging_in_the_list;
+#[path = "attempt_executor/read_tests.rs"]
+mod attempt_executor_read_cases;
 #[path = "audio_executors/tests.rs"]
 mod audio_executors_tests;
 mod batch;

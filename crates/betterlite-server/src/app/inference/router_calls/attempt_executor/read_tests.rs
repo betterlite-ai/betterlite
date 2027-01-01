@@ -30,7 +30,7 @@ impl GenericCallExecutor for Failing {
 #[case::cancel("acancel_responses")]
 #[case::input_items("alist_input_items")]
 #[tokio::test]
-async fn attempt_executor_read_logs_one_failure_and_writes_no_model_info(#[case] name: &str) {
+async fn logs_one_failure_no_model_info(#[case] name: &str) {
     let state = installed(EMBED_CONFIG);
     let seen = delivery(&state);
     let listed: Arc<dyn GenericCallExecutor> = Arc::new(Failing);

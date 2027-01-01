@@ -106,30 +106,20 @@ where
             ssl_verify: call.params.ssl_verify,
         };
         let write = self.prepared_call(call, &resolved.response_id, &params);
-        self.send_write(call, state, env, &write)
-            .await
-            .map_err(|error| {
-                boundary(
-                    LifecycleWriteError::Transport(error),
-                    resolved.provider.as_deref(),
-                )
-            })
-    }
-
-    async fn send_write(
-        &self,
-        call: &ResponsesLifecycleWriteCall,
-        state: &mut LoggingState,
-        env: &PrePostEnv<'_>,
-        write: &WriteCall<'_>,
-    ) -> Result<WriteOutcome, WriteError> {
+        let transport = |error: WriteError| {
+            boundary(
+                LifecycleWriteError::Transport(error),
+                resolved.provider.as_deref(),
+            )
+        };
         let prepared = prepare(
             &self.deps,
             call.client_kind(),
-            write,
+            &write,
             &mut LogContext { state, env },
-        )?;
-        send(prepared).await
+        )
+        .map_err(transport)?;
+        send(prepared).await.map_err(transport)
     }
 
     fn prepared_call<'call>(
