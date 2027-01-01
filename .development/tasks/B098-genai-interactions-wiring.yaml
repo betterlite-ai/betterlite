@@ -189,6 +189,7 @@ scope:
     - crates/betterlite-server/src/app/inference/google/**
     - crates/betterlite-server/src/app/inference/google_generation/pipeline.rs
     - crates/betterlite-server/src/app/inference/google_generation/pipeline/**
+    - crates/betterlite-server/src/app/inference/google_generation/answers.rs
     - crates/betterlite-server/src/api/interaction_routes.rs
     - crates/betterlite-server/src/api/interaction_routes/**
     - crates/betterlite-server/src/api/response_tail.rs
