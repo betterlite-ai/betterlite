@@ -1,5 +1,5 @@
-mod dispatch;
 mod failure;
+mod routing;
 mod tests;
 
 use std::mem::take;
@@ -105,12 +105,12 @@ impl Call<'_> {
         let (id, hooked) = hooks.attach(prepared);
         self.id = Some(id.clone());
         self.data = hooked.data;
-        let dispatch = dispatch::execute(self.server, self.data.clone(), upload);
-        let response = Box::pin(hooked.hooks.during(&mut self.data, &id, dispatch))
+        let routed = routing::route(self.server, self.key, self.data.clone(), upload);
+        let response = Box::pin(hooked.hooks.during(&mut self.data, &id, routed))
             .await
             .map_err(|error| match error {
                 CallFailure::Hook(hook) => LlmApiFailure::from(hook),
-                CallFailure::Call(failure) => LlmApiFailure::from(failure),
+                CallFailure::Call(failure) => failure,
             })?;
         self.answer(&hooked.hooks, response, format, client_model.as_deref())
             .await

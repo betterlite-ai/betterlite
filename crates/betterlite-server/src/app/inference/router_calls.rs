@@ -12,6 +12,7 @@ pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
 pub(crate) mod image_executors;
+pub(crate) mod ocr_executor;
 mod ports;
 pub(crate) mod realtime_executors;
 mod responses_executors;
@@ -53,6 +54,7 @@ use self::audio_executors::{AudioExecutor, audio_executors, clients::for_single_
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
 use self::image_executors::{ImageExecutor, image_executors};
 use self::ports::{CallPorts, call_ports};
+use self::upload_handoff::executors::{Uploads, upload_executors};
 use self::responses_read_executors::responses_read_executors;
 use self::{assistants::AssistantAdapter, attempt_executor::attempt_executors};
 use self::{batch_calls::batch_calls, containers::container_sdk};
@@ -93,6 +95,7 @@ pub struct RouterCalls {
     // the generate content session its executors hold, which the Google routes reuse
     pub(crate) genai: Arc<GoogleSdkCall>,
     pub(crate) images: Arc<ImageExecutor>,
+    pub(crate) uploads: Arc<Uploads>,
     pub(crate) generic: Arc<RouterGeneric>,
     pub(crate) call_types: Arc<RouterCallTypes>,
     pub(crate) realtime_failure: Arc<FailureExit>,
@@ -160,6 +163,8 @@ fn assemble(
     let attempts = attempt_logging(state, seam)?;
     let (images, image_calls) = image_executors(state, seam, &attempts, picker)?;
     unwrapped.extend(image_calls);
+    let (uploads, upload_calls) = upload_executors(state)?;
+    unwrapped.extend(upload_calls);
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
     install_fallbacks(&mut ports);
@@ -179,6 +184,7 @@ fn assemble(
         decisions,
         genai,
         images,
+        uploads,
         generic,
         call_types: table,
         realtime_failure: Arc::clone(&attempts.exit),

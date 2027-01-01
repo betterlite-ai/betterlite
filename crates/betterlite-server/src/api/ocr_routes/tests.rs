@@ -25,7 +25,7 @@ use secrecy::ExposeSecret as _;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::dispatch::{connection_inputs, options};
+use crate::api::ocr_wiring::call::{connection_inputs, options};
 use super::{Pipeline, mount};
 use crate::api::ocr_request::{FormField, FormValue};
 use crate::app::callbacks::start;
