@@ -14,9 +14,10 @@ use betterlite_sdk::completion_request::ports::{
 };
 use opentelemetry::Context;
 
-use super::error::PromptRuntimeError;
+use super::error::status;
 use super::{Hook, PromptRuntime, merged_options};
 use crate::state::ServerState;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 enum Form<'call> {
     Blocking,
@@ -48,7 +49,7 @@ pub(in crate::app::inference) fn prompt_context(
 fn failed(error: PromptRuntimeError) -> PromptManagementError {
     let message = error.to_string();
     PromptManagementError {
-        status_code: error.status(),
+        status_code: status(&error),
         message,
     }
 }

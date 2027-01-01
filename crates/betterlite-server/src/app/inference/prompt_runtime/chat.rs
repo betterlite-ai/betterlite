@@ -16,9 +16,9 @@ use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 use serde::Deserialize;
 use std::sync::Arc;
 
-use super::error::PromptRuntimeError;
 use super::{Hook, PromptRuntime};
 use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 #[derive(Deserialize)]
 struct Inputs {

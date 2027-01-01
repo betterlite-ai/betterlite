@@ -6,15 +6,83 @@ use super::provider_config::{
     ASYNC_PROMPT_MERGED_PARAMS, ConfigLookup, bridges_to_chat_completions, resolve_provider_config,
 };
 use super::resolution::ModelResolver;
+use crate::api::response_id_traversal::response_id::ResponseRewriteError;
 use crate::api::responses_parameters::error::ResponsesParametersError;
 use crate::api::responses_parameters::prompt_merge::{
     ClientMessage, ReturnedMessage, input_to_chat_messages,
 };
 use apply::{FinishRequest, finish};
 pub(crate) use apply::{merge_request, text_value};
+use betterlite_logging::humanloop::http_transport::HttpTransportError;
+use betterlite_logging::humanloop::logger::HumanloopError;
+use betterlite_logging::langfuse_prompt_management::LangfusePromptManagementError;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::generic_prompt_api::error::PromptCompileError;
+use betterlite_models::generic_prompt_api::initializer::GenericPromptInitializerError;
+use betterlite_prompts::anthropic_cache_callbacks::error::CacheControlCallbackError;
+use betterlite_prompts::bitbucket::error::BitBucketPromptError;
+use betterlite_prompts::bitbucket::initializer::BitBucketInitializerError;
+use betterlite_prompts::dotprompt_compilation::compile::CompileError as DotpromptError;
+use betterlite_prompts::dotprompt_compilation::init::factory::DotpromptInitializerError;
+use betterlite_prompts::gitlab_prompt_compiler::error::CompileError as GitLabError;
+use betterlite_prompts::gitlab_prompt_compiler::error::InitializerError as GitLabInitializerError;
+use betterlite_prompts::orchestration::prompt_orchestration::PromptOrchestrationError;
+use std::io;
 use swap::PromptSwapError;
 use thiserror::Error;
+use tokio::sync::AcquireError;
+use tokio::task::JoinError;
+
+// B8560's dispatch takes one error type, so each manager's compile error widens into this one
+#[derive(Debug, Error)]
+pub enum PromptFactoryError {
+    #[error("the prompt loader is closing")]
+    Admission(#[from] AcquireError),
+    #[error("the prompt worker failed")]
+    Worker(#[from] JoinError),
+    #[error(transparent)]
+    Dotprompt(#[from] Box<DotpromptError>),
+    #[error(transparent)]
+    GitLab(#[from] Box<GitLabError>),
+    #[error(transparent)]
+    BitBucket(#[from] BitBucketPromptError),
+    #[error(transparent)]
+    Humanloop(#[from] HumanloopError<HttpTransportError>),
+    #[error(transparent)]
+    Langfuse(#[from] LangfusePromptManagementError),
+    #[error(transparent)]
+    CacheControl(#[from] CacheControlCallbackError),
+    #[error(transparent)]
+    Generic(#[from] PromptCompileError<io::Error>),
+}
+
+#[derive(Debug, Error)]
+pub enum PromptRuntimeError {
+    #[error("the prompt loader is closing")]
+    Admission(#[from] AcquireError),
+    #[error("the prompt worker failed")]
+    Worker(#[from] JoinError),
+    #[error("no prompt initializer is registered for the integration")]
+    UnknownIntegration(String),
+    #[error("could not initialize the dotprompt prompt manager")]
+    Dotprompt(#[from] DotpromptInitializerError),
+    #[error("could not initialize the Bitbucket prompt manager")]
+    BitBucket(#[from] BitBucketInitializerError),
+    #[error("could not initialize the GitLab prompt manager")]
+    GitLab(#[from] GitLabInitializerError),
+    #[error("could not initialize the generic prompt manager")]
+    Generic(#[from] GenericPromptInitializerError),
+    #[error("prompt_variables must be an object")]
+    Variables,
+    #[error("invalid prompt arguments")]
+    Arguments(#[from] ResponseRewriteError),
+    #[error("could not initialize prompt logging")]
+    Logging(#[from] LoggingStateError),
+    #[error("the prompt could not be compiled")]
+    Compile(#[from] PromptOrchestrationError<PromptFactoryError>),
+}
+
 pub const CARRY_UNMATCHED_MESSAGE_POINTS: &str = "_litellm_carry_unmatched_cache_control_points";
 #[derive(Debug, Error)]
 #[error("the async prompt outcome is malformed: {0}")]
@@ -23,7 +91,7 @@ pub struct AsyncOutcomeError(pub String);
 #[error("{message}")]
 pub struct PromptManagerError {
     #[source]
-    pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    pub source: Option<Box<PromptRuntimeError>>,
     pub message: String,
 }
 pub struct HookRequest<'request> {

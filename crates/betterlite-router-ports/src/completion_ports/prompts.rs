@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
@@ -30,7 +31,7 @@ use crate::router_source::RouterSource;
 pub struct PromptFailure {
     pub class: ErrorClass,
     #[source]
-    pub source: Box<dyn std::error::Error + Send + Sync>,
+    pub source: Box<PromptRuntimeError>,
 }
 
 // The logging object's compile step: what the prompt factory asks the logging object for.

@@ -11,7 +11,7 @@ use betterlite_prompts::dotprompt_compilation::init::manager::{DotpromptManager,
 use betterlite_prompts::dotprompt_templates::content::dotprompt_content_to_json;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::initializers::PromptBackend;
 
-use super::error::PromptRuntimeError;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 // Registered sources overlay directory entries in the same manager. An explicit prompt_directory
 // in the spec still goes through the initializer's own validation.

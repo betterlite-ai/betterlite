@@ -14,8 +14,9 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_container::stack::logging_state;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
-use super::error::PromptRuntimeError;
+use super::error::status;
 use super::{Hook, PromptRuntime, merged_options};
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 // A router can cancel an attempt mid-fetch. Return the original state even on that path.
 pub(super) struct Loan<'call> {
@@ -61,7 +62,7 @@ fn text(value: Option<&Json>) -> Option<&str> {
 
 fn failure(error: PromptRuntimeError) -> PromptFailure {
     let message = error.to_string();
-    let class = status_class(error.status(), &message).unwrap_or_else(|| plain_error(&message));
+    let class = status_class(status(&error), &message).unwrap_or_else(|| plain_error(&message));
     PromptFailure {
         class,
         source: Box::new(error),

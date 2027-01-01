@@ -31,9 +31,9 @@ use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 use betterlite_sdk::router_container::stack::logging_state;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
-use super::error::PromptRuntimeError;
 use super::{Hook, PromptRuntime, merged_options};
 use crate::state::ServerState;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 fn fields(input: &ParameterMap) -> JsonObject {
     input

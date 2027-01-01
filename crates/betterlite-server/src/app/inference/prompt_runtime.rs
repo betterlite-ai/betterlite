@@ -31,12 +31,12 @@ use betterlite_redact::secret::Redactor;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use tokio::sync::{RwLock, Semaphore};
 
-use self::error::PromptRuntimeError;
 use self::managers::SpecManagers;
-use crate::app::callbacks::catalog::prompt_factory::error::PromptFactoryError;
 use crate::app::callbacks::catalog::prompt_factory::{FactoryManager, PromptLoggerFactory};
 use crate::proxy_logging::state::callbacks::set_prompt_templates;
 use crate::state::ServerState;
+use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 // the process's one prompt factory, callback order and registry, over which each call builds its own dispatch
 pub struct PromptRuntime {

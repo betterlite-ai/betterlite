@@ -10,10 +10,11 @@ use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
 use opentelemetry::Context;
 
-use super::error::PromptRuntimeError;
+use super::error::status;
 use super::{Hook, PromptRuntime};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 #[async_trait]
 impl PromptTemplates for PromptRuntime {
@@ -76,7 +77,7 @@ impl PromptTemplates for PromptRuntime {
             Ok::<ChatCompletionPrompt, PromptRuntimeError>(prompt)
         };
         compiled.await.map_err(|error| ProxyHookError::Provider {
-            status: error.status(),
+            status: status(&error),
             message: error.to_string(),
         })
     }

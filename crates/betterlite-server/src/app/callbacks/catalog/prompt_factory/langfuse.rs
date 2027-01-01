@@ -9,7 +9,7 @@ use betterlite_prompts::orchestration::prompt_orchestration::{
     ChatCompletionPrompt, ChatCompletionPromptRequest, CompletionFuture, PromptOrchestrationError,
 };
 
-use super::error::PromptFactoryError;
+use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
 
 // LangfusePromptManagement lives in betterlite-logging, so the orphan rule needs this newtype to serve it here
 pub struct LangfusePrompts {

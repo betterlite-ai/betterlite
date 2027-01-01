@@ -16,11 +16,11 @@ use subtle::ConstantTimeEq as _;
 use tokio::sync::{OnceCell, RwLock};
 
 use super::directory::registered_dotprompt;
-use super::error::PromptRuntimeError;
 use super::transport::GenericPromptTransport;
 use crate::app::callbacks::catalog::prompt_factory::FactoryManager;
 use crate::app::callbacks::catalog::prompt_factory::gitlab_transport::SharedGitLabTransport;
 use crate::app::callbacks::catalog::prompt_factory::widened::Widened;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 type SpecKey = (String, Option<i64>);
 type ManagerSlot = Arc<OnceCell<FactoryManager>>;
@@ -28,8 +28,8 @@ type CachedManagers = BTreeMap<SpecKey, (PromptSpec, ManagerSlot)>;
 
 // A DB registration carries both the creation time and the revision returned by the last write.
 // Config registrations have no timestamps. Compare their typed fields without serializing secrets.
-fn same_registration(a: &PromptSpec, b: &PromptSpec) -> bool {
-    let (left, right) = (&a.litellm_params, &b.litellm_params);
+fn same_registration(known: &PromptSpec, requested: &PromptSpec) -> bool {
+    let (left, right) = (&known.litellm_params, &requested.litellm_params);
     let same_credentials = match (&left.api_key, &right.api_key) {
         (None, None) => true,
         (Some(old), Some(new)) => bool::from(
@@ -40,10 +40,10 @@ fn same_registration(a: &PromptSpec, b: &PromptSpec) -> bool {
         (None, Some(_)) | (Some(_), None) => false,
     };
     same_credentials
-        && a.created_at == b.created_at
-        && a.updated_at == b.updated_at
-        && a.created_by == b.created_by
-        && a.prompt_info == b.prompt_info
+        && known.created_at == requested.created_at
+        && known.updated_at == requested.updated_at
+        && known.created_by == requested.created_by
+        && known.prompt_info == requested.prompt_info
         && left.prompt_integration == right.prompt_integration
         && left.prompt_id == right.prompt_id
         && left.extra == right.extra

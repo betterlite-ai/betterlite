@@ -15,9 +15,9 @@ use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::task::TaskTracker;
 
-use super::error::PromptRuntimeError;
-use crate::app::callbacks::catalog::prompt_factory::error::PromptFactoryError;
 use crate::app::callbacks::catalog::prompt_factory::{FactoryManager, PromptLoggerFactory};
+use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 #[derive(Clone)]
 pub(super) struct Files {

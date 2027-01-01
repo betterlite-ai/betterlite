@@ -23,13 +23,13 @@ use futures_util::FutureExt as _;
 use tokio::sync::OnceCell;
 
 use self::error::ArmError;
-use super::error::PromptFactoryError;
 use super::gitlab_transport::SharedGitLabTransport;
 use super::humanloop::HumanloopPrompts;
 use super::langfuse::LangfusePrompts;
 use super::widened::Widened;
 use super::{AgentPrompts, FactoryManager, PromptArm, PromptLoggerFactory};
 use crate::routing::prompt_affinity::facts::bundled_facts;
+use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
 
 // _init_custom_logger_compatible_class's prompt manager arms, each building the instance init keeps
 pub fn build(factory: &PromptLoggerFactory, arm: PromptArm) -> Result<FactoryManager, ArmError> {

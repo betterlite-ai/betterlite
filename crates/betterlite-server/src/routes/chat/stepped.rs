@@ -21,13 +21,14 @@ use crate::api::request_intake::{IntakeCaller, replay};
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::prompt_runtime::chat::prepare_prompts;
-use crate::app::inference::prompt_runtime::error::PromptRuntimeError;
+use crate::app::inference::prompt_runtime::error::status;
 use crate::app::inference::prompt_runtime::pre_call::prompt_step;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::request_body_safety::scan_object;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::state::ServerState;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 use super::batch::{BatchStep, Batched, batch_chat};
 use super::cached::{Cached, cached_chat};
@@ -127,7 +128,7 @@ async fn prompt_failed(error: PromptRuntimeError, step: BatchStep<'_>, hooked: H
         logging: Some(step.failure.logging(&hooked.logging)),
     };
     let failure = LlmApiFailure::from(Raised {
-        status: Some(error.status()),
+        status: Some(status(&error)),
         message: error.to_string(),
     });
     let answer = Box::pin(handle_llm_api_exception(

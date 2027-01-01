@@ -14,7 +14,7 @@ use betterlite_core::api::responses_parameters::prompt_merge::{
     input_to_chat_messages, merge_prompt_management_input,
 };
 use betterlite_core::api::responses_provider_selection::prompting::{
-    HookRequest, MergeAnswer, MergeRequest, PromptManager,
+    HookRequest, MergeAnswer, MergeRequest, PromptManager, PromptManagerError,
 };
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -51,7 +51,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::PromptRuntime;
-use super::error::PromptRuntimeError;
+use super::error::status;
 use super::pre_call::prompt_step;
 use super::responses::Responses;
 use super::sdk::prompt_context;
@@ -72,6 +72,7 @@ use crate::pre_call::step_port::PreCallInput;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::state::logging_wiring;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 const NO_PROMPTS: &str = "model_list: []\n";
 
@@ -410,7 +411,10 @@ async fn an_unknown_integration_fails_the_compile() {
     else {
         panic!("an unknown integration has no manager");
     };
-    assert!(message.contains("langfuse"), "{message}");
+    assert_eq!(
+        message,
+        "no prompt initializer is registered for the integration"
+    );
 }
 
 // the proxy consumes a registered prompt, so the SDK hook later sees no prompt key to run on
@@ -605,13 +609,10 @@ async fn router_failure_keeps_the_cause_and_redacts_the_prompt() {
     let Err(failure) = PromptCompiler::compile(runtime.as_ref(), request, None).await else {
         panic!("the prompt requires an integer");
     };
-    let cause = failure
-        .source()
-        .unwrap()
-        .downcast_ref::<PromptRuntimeError>()
-        .unwrap();
+    assert!(failure.source().is_some());
+    let cause = failure.source.as_ref();
     assert!(matches!(cause, PromptRuntimeError::Compile(_)));
-    assert_eq!(cause.status(), 400);
+    assert_eq!(status(cause), 400);
     assert!(!failure.to_string().contains("private-prompt"));
 }
 
@@ -619,7 +620,7 @@ async fn response_merge(
     state: &ServerState,
     log: &mut LoggingState,
     request: &MergeRequest<'_>,
-) -> MergeAnswer {
+) -> Result<MergeAnswer, PromptManagerError> {
     let env = PrePostEnv {
         debug: DebugSettings::default(),
         globals: GlobalFlags::default(),
@@ -645,7 +646,7 @@ async fn response_merge(
     };
     assert!(AsyncPromptPort::runs_prompt_hooks(&responses, &gate));
     assert!(!PromptManager::runs_prompt_hooks(&responses, &gate));
-    let prompt = responses.async_merge_prompt(request).await.unwrap();
+    let prompt = responses.async_merge_prompt(request).await?;
     assert!(PromptManager::runs_prompt_hooks(&responses, &gate));
     assert_eq!(
         responses
@@ -654,7 +655,32 @@ async fn response_merge(
             .messages,
         prompt.messages
     );
-    prompt
+    Ok(prompt)
+}
+
+#[tokio::test]
+async fn responses_validation_preserves_the_typed_source() {
+    let state = configured(NO_PROMPTS);
+    let params = serde_json::from_str(r#"{"prompt_variables":"private-value"}"#).unwrap();
+    let request = MergeRequest {
+        model: "openai/gpt-4",
+        messages: &[],
+        non_default_params: &params,
+        prompt_id: Some("example"),
+        prompt_variables: params.get("prompt_variables"),
+        prompt_label: None,
+        prompt_version: None,
+        request_kwargs: &params,
+    };
+    let mut log = logging_state();
+    let error = response_merge(&state, &mut log, &request)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.source.as_deref(),
+        Some(PromptRuntimeError::Variables)
+    ));
+    assert_eq!(error.message, "prompt_variables must be an object");
 }
 
 #[tokio::test]
@@ -689,7 +715,7 @@ async fn responses_keep_client_sources_and_logging() {
         prompt_version: None,
         request_kwargs: &fields,
     };
-    let prompt = response_merge(&state, &mut log, &request).await;
+    let prompt = response_merge(&state, &mut log, &request).await.unwrap();
     assert_eq!(prompt.model, "gpt-4");
     assert_eq!(prompt.messages[1].source, Some(0));
     let merged = merge_prompt_management_input(&input, &prompt.messages).unwrap();

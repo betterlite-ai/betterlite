@@ -1,4 +1,3 @@
-pub mod error;
 pub mod gitlab_transport;
 pub mod humanloop;
 pub mod langfuse;
@@ -29,9 +28,9 @@ use betterlite_prompts::orchestration::prompt_orchestration::{
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
-use self::error::PromptFactoryError;
 use super::INIT_ERROR;
 use crate::state::shared::Shared;
+use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
 
 pub const INTEGRATION_NAME: &str = "litellm_agent";
 
