@@ -150,19 +150,8 @@ fn answered(
             "the moderation call answered a stream",
         )));
     };
-    let model_id = hidden.get("model_id").and_then(JsonValue::as_str);
-    let api_base = hidden
-        .get("api_base")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default();
-    let stamped = response_metadata(
-        Served {
-            model_id,
-            api_base,
-            model_name: hidden.get("litellm_model_name").and_then(JsonValue::as_str),
-        },
-        call,
-    );
+    let served = served_by(&hidden);
+    let stamped = response_metadata(&served, call);
     let key = KeyHeaderView::from_key(call.key).map_err(|error| {
         Failure::Call(ModerationFailure::plain(
             500,
@@ -174,9 +163,9 @@ fn answered(
         model_region: key.allowed_model_region.clone(),
         key,
         call_id: Some(call.id.to_owned()),
-        model_id: model_id.map(str::to_owned),
+        model_id: served.model_id.map(str::to_owned),
         cache_key: None,
-        api_base: Some(api_base.to_owned()),
+        api_base: Some(served.api_base.to_owned()),
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         response_cost: None,
         hidden_params: object_of(&stamped),
@@ -197,7 +186,18 @@ struct Served<'hidden> {
     model_name: Option<&'hidden str>,
 }
 
-fn response_metadata(served: Served<'_>, call: &Call<'_>) -> HiddenParams {
+fn served_by(hidden: &JsonMap) -> Served<'_> {
+    Served {
+        model_id: hidden.get("model_id").and_then(JsonValue::as_str),
+        api_base: hidden
+            .get("api_base")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default(),
+        model_name: hidden.get("litellm_model_name").and_then(JsonValue::as_str),
+    }
+}
+
+fn response_metadata(served: &Served<'_>, call: &Call<'_>) -> HiddenParams {
     let mut timing = TimingMetrics::new();
     let response_ms = call
         .started
