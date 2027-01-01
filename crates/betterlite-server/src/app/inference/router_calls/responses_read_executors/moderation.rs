@@ -14,14 +14,14 @@ use betterlite_sdk::call_wrapper::ports::WrapperClock as _;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 
 use super::{Answered, ExecutorParts, failed};
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::processor::calls::ProviderCallFailure;
-use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot};
+use crate::app::inference::attempt_logging::own_call::{OwnCallLoggingSlot, OwnRoute};
 use crate::app::inference::google_sdk_call::converted;
-use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
 // router.py's amoderation = factory_function(litellm.amoderation, call_type="moderation")
@@ -52,13 +52,37 @@ pub(super) fn executor(
 impl GenericCallExecutor for ModerationExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.parts.runtime.now();
-        let args = &request.args;
-        let deployment = self.parts.deployment(args)?;
-        // the moderation handler hands route_request no logging object, so litellm.amoderation's @client builds one
+        // the moderation handler hands route_request no logging object, so litellm.amoderation's @client builds one before it reads the deployment
         let opened = self
             .own
-            .open_unhanded(&self.server, &request, RouteType::Moderation);
+            .open_unhanded(&self.server, &request, OwnRoute::Moderation, start);
         let own = opened.await?;
+        let sent = self.send(&request, start).await;
+        let end = self.parts.runtime.now();
+        match (sent, own) {
+            (Ok(served), Some((call, state))) => {
+                if let GenericOutcome::Json(body) = &served {
+                    call.served(state, SuccessResult::Typed(body.clone()), end);
+                }
+                Ok(served)
+            }
+            (Err(error), Some((call, state))) => {
+                Box::pin(call.failed_call(state, &error, end)).await;
+                Err(error)
+            }
+            (answer, None) => answer,
+        }
+    }
+}
+
+impl ModerationExecutor {
+    async fn send(
+        &self,
+        request: &GenericRequest,
+        start: DateTime<FixedOffset>,
+    ) -> Result<GenericOutcome, GenericError> {
+        let args = &request.args;
+        let deployment = self.parts.deployment(args)?;
         let input: ModerationInput = converted(args.get("input")).map_err(GenericError::from)?;
         let model = args.get("model").and_then(Json::optional_str);
         // openai_client.moderations.create(input=input, model=model) sends no other field
@@ -67,27 +91,20 @@ impl GenericCallExecutor for ModerationExecutor {
             input,
             passthrough: IndexMap::new(),
         };
-        let outcome = match send(&self.executor, &deployment, &moderation).await {
-            Ok(outcome) => outcome,
-            Err(error) => return Err(self.refused(&error, own).await),
-        };
+        let outcome = send(&self.executor, &deployment, &moderation)
+            .await
+            .map_err(|error| self.refused(&error))?;
         let answer = Answered {
-            request: &request,
+            request,
             deployment: &deployment,
             body: converted(&outcome.response).map_err(GenericError::from)?,
             additional_headers: AdditionalHeaders::new(),
             start,
         };
-        let served = self.parts.answered(answer).await;
-        if let (Some(call), GenericOutcome::Json(body)) = (own, &served) {
-            call.served(SuccessResult::Typed(body.clone()));
-        }
-        Ok(served)
+        Ok(self.parts.answered(answer).await)
     }
-}
 
-impl ModerationExecutor {
-    async fn refused(&self, error: &ModerationError, own: Option<OwnCall>) -> GenericError {
+    fn refused(&self, error: &ModerationError) -> GenericError {
         // the openai exception keeps the provider's response headers for the failure hooks
         let headers = if let ModerationError::Provider { response } = error {
             Some(Box::new(ResponseHeaders::from(&response.headers)))
@@ -95,11 +112,10 @@ impl ModerationExecutor {
             None
         };
         let failure = route_error(error, &self.executor.redactor);
-        let raised = ProviderCallFailure::api(ProviderFailure::from(failure), headers);
-        if let Some(call) = own {
-            call.failed(&raised.class, raised.headers.as_deref()).await;
-        }
-        failed(raised)
+        failed(ProviderCallFailure::api(
+            ProviderFailure::from(failure),
+            headers,
+        ))
     }
 }
 

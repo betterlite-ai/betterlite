@@ -9,6 +9,7 @@ use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_error::error::message::set_class_message;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -30,13 +31,12 @@ use crate::api::image_routes::provider::{EDIT, GENERATE, ImageProvider};
 use crate::api::image_routes::transport::{Recorded, RecordingClient};
 use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::attempt_logging::AttemptLogging;
-use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot};
+use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot, OwnRoute};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterSeam;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
-use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
 pub(crate) struct ImageExecutor {
@@ -104,7 +104,7 @@ struct Attempt<'call> {
     deployment: &'call ChatDeployment,
     times: CallTimes,
     recorded: Recorded,
-    own: Option<OwnCall>,
+    own: Option<(OwnCall, LoggingState)>,
 }
 
 impl ImageExecutor {
@@ -132,6 +132,16 @@ impl ImageExecutor {
             .map(|handle| self.attempts.stamp(handle, &request.args, call_type))
             .transpose()
             .map_err(|error| GenericError::from(error.class))?;
+        // litellm.aimage_generation's @client builds its logging object before get_llm_provider resolves the model
+        let own = if request.call_type == GENERATE {
+            let (server, entered) = (&self.provider.server, self.clock.now());
+            let opened =
+                self.own
+                    .open_unhanded(server, request, OwnRoute::ImageGeneration, entered);
+            opened.await?
+        } else {
+            None
+        };
         let deployment = match self.picker.pick(&request.args) {
             Ok(picked) => picked,
             Err(error) => {
@@ -139,20 +149,14 @@ impl ImageExecutor {
                     let failed = self.attempts.failed(handle, &error.class, None, started);
                     Box::pin(failed).await;
                 }
+                if let Some((call, state)) = own {
+                    let ended = self.clock.now();
+                    Box::pin(call.failed(state, &error.class, None, ended)).await;
+                }
                 return Err(GenericError::from(error.class));
             }
         };
         let files = self.edit_files(request)?;
-        // litellm.aimage_generation's @client builds its logging object once the router picked
-        let own = if request.call_type == GENERATE {
-            let server = &self.provider.server;
-            let opened = self
-                .own
-                .open_unhanded(server, request, RouteType::ImageGeneration);
-            opened.await?
-        } else {
-            None
-        };
         let provider = direct.unwrap_or(&self.provider);
         let mut client = RecordingClient::from(provider.calls.as_ref());
         client.logging.clone_from(&request.logging);
@@ -221,8 +225,9 @@ impl ImageExecutor {
                 .failed(handle, &class, headers, attempt.times.start);
             Box::pin(failed).await;
         }
-        if let Some(own) = attempt.own {
-            Box::pin(own.failed(&class, recorded.headers.as_ref())).await;
+        if let Some((own, state)) = attempt.own {
+            let headers = recorded.headers.as_ref();
+            Box::pin(own.failed(state, &class, headers, attempt.times.end)).await;
         }
         let failure = GenericError::from(class);
         match recorded.headers {
@@ -267,8 +272,8 @@ impl ImageExecutor {
             answer: None,
         };
         update_answer(&self.metadata, &mut body, update).await;
-        if let Some(own) = attempt.own {
-            own.served(SuccessResult::Typed(body.clone()));
+        if let Some((own, state)) = attempt.own {
+            own.served(state, SuccessResult::Typed(body.clone()), attempt.times.end);
         }
         Ok(GenericOutcome::Json(body))
     }
