@@ -143,7 +143,10 @@ fn endpoint_index(
 pub(super) async fn resolve_headers<Store>(
     state: &PassThroughWriteState<Store>,
     endpoint: &PassThroughGenericEndpoint,
-) -> Result<Option<JsonObject>, PassthroughWriteError> {
+) -> Result<Option<JsonObject>, PassthroughWriteError>
+where
+    Store: GeneralSettingsStore,
+{
     let headers = json_object(&endpoint.headers);
     set_env_variables_in_header(
         state.secrets.as_ref(),
