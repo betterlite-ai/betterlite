@@ -1,7 +1,7 @@
 use super::{
-    ASK, AsyncAnswer, CacheParams, Duration, ErrorClass, Mode, PATH, Script, Status, TcpListener,
-    drain_tasks, fixture, hooked_app, install, logging, posted, probe, router_completion, timeout,
-    upstream,
+    ASK, AsyncAnswer, CacheParams, Direct, Duration, ErrorClass, Mode, PATH, Script, Status,
+    TcpListener, answer_text, drain_tasks, fixture, hooked_app, install, logging,
+    messages_dispatch, posted, probe, router_completion, timeout, upstream,
 };
 use rstest::rstest;
 use std::sync::atomic::Ordering;
@@ -176,4 +176,30 @@ async fn chat_cache_hook_reload(#[case] warm_with_hooks: bool) {
     let original = test.post(PATH, &raw, Status::OK).await;
     assert!(original.contains(r#""model":"gpt-4o-mini""#), "{original}");
     assert_eq!(test.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn messages_system_cache_followup() {
+    let test = fixture(Status::OK, false).await;
+    let hook = probe(&test.state, Mode::Messages);
+    let ask = format!(
+        r#"{{"model":"anthropic/claude-sonnet-4-20250514","api_base":"http://{}","api_key":"sk-test","messages":[{{"role":"user","content":"start"}}],"max_tokens":12,"system":"keep this","cache_control_injection_points":[{{"location":"message","role":"system","index":null,"control":{{"type":"ephemeral"}}}}]}}"#,
+        test.address
+    );
+    let port = messages_dispatch(&test.state);
+    let steps = Direct::Native(&port, None);
+    let result = steps
+        .call(&test.state, serde_json::from_str(&ask).unwrap())
+        .await;
+    drain_tasks(&test.state).await;
+    assert_eq!(answer_text(result), "hooked");
+    assert_eq!(hook.gates.load(Ordering::SeqCst), 2);
+    let observed = hook.system.get().unwrap();
+    assert!(
+        observed.contains("keep this") && observed.contains("cache_control"),
+        "{observed}"
+    );
+    let sent = test.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1].contains("cache_control") && sent[1].contains("keep this"));
 }

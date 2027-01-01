@@ -1,5 +1,11 @@
+use super::{ErrorClass, direct::advisor_fixture, upstream};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
+use axum::http::StatusCode;
+use betterlite_error::error::details::ResponseDetails;
+use betterlite_sdk::router_call_contract::error::FailureCause;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use tower::ServiceExt as _;
 
 use async_trait::async_trait;
 use betterlite_sdk::call_setup::RequestMap;
@@ -13,7 +19,7 @@ use rstest::rstest;
 use super::chat::{Mode, probe};
 use super::{
     EntryHook, HOOKED, Json, MESSAGE, MessagesExecuteError, PreRequestHook, Script,
-    SdkCallbackEntry, install, install_entry, json,
+    SdkCallbackEntry, SearchRequest, SearchShortCircuit, install, install_entry, json,
 };
 use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheParams;
@@ -346,5 +352,114 @@ async fn messages_search_only_entry() {
     let called = deployment(false);
     let answer = walked(&state, &called, ARGS, false).await;
     assert!(answered_text(answer).contains("hooked"));
+    assert!(called.sent.lock().unwrap().is_empty());
+}
+
+struct Window;
+
+fn window_error(model: &str) -> MessagesExecuteError {
+    let details = ResponseDetails::for_provider(
+        "window exceeded".to_owned(),
+        Some(model.to_owned()),
+        "anthropic",
+    );
+    let class = ErrorClass::ContextWindowExceeded(Box::new(details));
+    MessagesExecuteError::Classified(Box::new(class))
+}
+
+#[async_trait]
+impl PreRequestHook for Window {
+    fn callback_name(&self) -> &str {
+        "window"
+    }
+    async fn pre_request(
+        &self,
+        model: &str,
+        _messages: &[Json],
+        _kwargs: &mut RequestMap,
+    ) -> Result<Option<RequestMap>, MessagesExecuteError> {
+        if model.contains("haiku") {
+            return Err(window_error(model));
+        }
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl SearchShortCircuit for Window {
+    fn callback_name(&self) -> &str {
+        "window"
+    }
+
+    async fn try_short_circuit_search(
+        &self,
+        request: &SearchRequest<'_>,
+    ) -> Result<Option<Json>, MessagesExecuteError> {
+        Err(window_error(request.model))
+    }
+}
+
+fn install_window(state: &ServerState, search: bool) {
+    let entry = SdkCallbackEntry {
+        name: "window".to_owned(),
+        pre_request: (!search).then_some(Arc::new(Window)),
+        deployment: None,
+        search: search.then_some(Arc::new(Window)),
+        agentic: None,
+    };
+    state.sdk_callbacks.replace("window", Some(entry)).unwrap();
+}
+
+#[rstest]
+#[case::pre_request(false)]
+#[case::search(true)]
+#[tokio::test]
+async fn messages_window_cause(#[case] search: bool) {
+    let state = state_for(&empty_config());
+    install_window(&state, search);
+    let called = deployment(false);
+    let Err(GenericError::Failed(failure)) = walked(&state, &called, ARGS, false).await else {
+        panic!("expected a typed error");
+    };
+    let FailureCause::Messages { class, error } = failure.cause else {
+        panic!("expected a Messages cause");
+    };
+    assert!(matches!(class, ErrorClass::ContextWindowExceeded(_)));
+    assert!(
+        matches!(error.as_ref(), MessagesExecuteError::Classified(original) if original.as_ref() == &class)
+    );
+    assert!(called.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn messages_window_fallback() {
+    let provider = upstream("200 OK", MESSAGE);
+    let extra = format!(
+        "  - model_name: long\n    litellm_params: {{model: anthropic/claude-sonnet-4-20250514, api_key: sk-test, api_base: 'http://{}'}}\nrouter_settings:\n  num_retries: 0\n  context_window_fallbacks: [{{routed: [long]}}]\n",
+        provider.address
+    );
+    let (app, state, _tracking) = hooked_app(
+        "anthropic/claude-3-haiku-20240307",
+        provider.address,
+        &extra,
+    )
+    .await;
+    install_window(&state, false);
+    let body =
+        r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"max_tokens":12}"#;
+    let response = app.oneshot(posted("/v1/messages", body)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = provider.finish().unwrap();
+    assert!(sent.body.contains("claude-sonnet-4-20250514"));
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn messages_routed_advisor() {
+    let (state, data) = advisor_fixture();
+    install_window(&state, false);
+    let called = deployment(false);
+    let answer = walked(&state, &called, data, false).await;
+    assert!(answered_text(answer).contains("accepted"));
     assert!(called.sent.lock().unwrap().is_empty());
 }

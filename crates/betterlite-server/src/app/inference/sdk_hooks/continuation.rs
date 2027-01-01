@@ -1,4 +1,4 @@
-use super::entry::{self, EntryResult};
+use super::entry::{Entry, EntryResult, dispatcher};
 use super::{Json, RequestMap as Args, SdkHooks, converted, messages, routed};
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
@@ -26,36 +26,34 @@ use betterlite_sdk::router_call_contract::{
 };
 use bytes::Bytes;
 use futures_util::stream::{self, StreamExt as _};
+use opentelemetry::{Context, context::FutureExt as _};
 use serde_json::value::RawValue;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub(crate) type DirectResult = Result<MessagesOutcome, MessagesCallError>;
+type State = Arc<ServerState>;
 type Reply = Result<Box<RawValue>, GenericError>;
 type LoopResult = Result<Option<MessagesOutcome>, GenericError>;
 enum Follow<'a> {
-    Routed(&'a ServerState, &'a dyn Executor, &'a GenericRequest),
-    Direct(&'a ServerState, &'a Direct<'a>),
+    Routed(&'a State, &'a dyn Executor, &'a GenericRequest),
+    Direct(&'a State, &'a Direct<'a>),
 }
 struct Loop<'a> {
     port: Follow<'a>,
     hooks: &'a SdkHooks,
 }
 pub(super) async fn invoke(
-    state: &ServerState,
+    state: &State,
     hooks: &SdkHooks,
     executor: &dyn Executor,
     mut request: GenericRequest,
 ) -> Result<GenericOutcome, GenericError> {
-    if !(hooks.pre_request.is_empty() && hooks.search.is_empty())
-        && let EntryResult::Returned(answer) = entry::run(hooks, state, &mut request.args, None)
-            .await
-            .map_err(|error| {
-                let message = error.to_string();
-                messages::status_class(error.status(), &message)
-                    .unwrap_or_else(|| plain_error(&message))
-            })?
-    {
-        return routed_answer(answer);
+    if !hooks.pre_request.is_empty() || !hooks.search.is_empty() || !hooks.agentic.is_empty() {
+        let entry = Entry::new(&request.args, None);
+        let result = entry.run(hooks, state, &mut request.args).await;
+        if let EntryResult::Returned(answer) = result.map_err(|error| entry.failure(&error))? {
+            return routed_answer(answer);
+        }
     }
     let input = with_args(&request, request.args.clone());
     let sent = executor.call(input).await?;
@@ -170,12 +168,12 @@ pub(crate) enum Direct<'a> {
     Agent(&'a AgentBridge<'a>),
 }
 impl Direct<'_> {
-    pub(crate) async fn call(&self, state: &ServerState, data: Object) -> DirectResult {
+    pub(crate) async fn call(&self, state: &State, data: Object) -> DirectResult {
         let hooks = SdkHooks::snapshot(&state.sdk_callbacks, &state.shared.proxy_logging)
             .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
         self.attempt(state, &hooks, data).await
     }
-    async fn attempt(&self, state: &ServerState, hooks: &SdkHooks, data: Object) -> DirectResult {
+    async fn attempt(&self, state: &State, hooks: &SdkHooks, data: Object) -> DirectResult {
         let request = messages::pre_call(hooks, data).await?;
         let stream_flag = request.get("stream");
         if let (Self::Native(_, Some(log)), Some(Json::Bool(stream))) = (self, stream_flag) {
@@ -184,8 +182,22 @@ impl Direct<'_> {
         let sent = self.send(state, hooks, request.clone()).await;
         messages::settle(hooks, &request, sent).await
     }
-    async fn send(&self, state: &ServerState, hooks: &SdkHooks, mut args: Args) -> DirectResult {
-        let sent = match entry::run(hooks, state, &mut args, Some(self)).await? {
+    async fn send(&self, state: &State, hooks: &SdkHooks, mut args: Args) -> DirectResult {
+        if let Self::Native(dispatch, log) = self
+            && hooks.pre_request.is_empty()
+            && hooks.search.is_empty()
+            && hooks.agentic.is_empty()
+            && !args.contains_key("_websearch_interception_converted_stream")
+        {
+            let data = converted(args).map_err(|class| class_failure(&class))?;
+            let context = Context::current_with_value(Mutex::new(Some(SdkHooks::default())));
+            return dispatch
+                .dispatch(data, log.cloned())
+                .with_context(context)
+                .await;
+        }
+        let entry = Entry::new(&args, dispatcher(state, self)?);
+        let sent = match entry.run(hooks, state, &mut args).await? {
             EntryResult::Returned(outcome) => return Ok(outcome),
             EntryResult::Sent(outcome) => match self {
                 Self::Native(..) => outcome,

@@ -5,7 +5,7 @@ use betterlite_sdk::call_setup::hooks::{
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use super::messages::CALL_TYPE;
 use super::{SdkHooks, continuation};
@@ -32,7 +32,7 @@ pub async fn pre_called(
 
 // the wrapper's send inside its cache step, so a hit runs no exit hook: a failed send runs the failure hooks and keeps its own error, and a message runs the success hooks before the store
 pub async fn settled(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     hooks: &SdkHooks,
     executor: &dyn GenericCallExecutor,
     request: GenericRequest,

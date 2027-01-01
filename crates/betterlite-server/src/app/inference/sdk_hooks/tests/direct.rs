@@ -68,13 +68,23 @@ async fn messages_cache_before_hook() {
     assert!(records[0].contains("cache_control"), "{records:?}");
 }
 
+pub(super) fn advisor_fixture() -> (Arc<ServerState>, &'static str) {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load(
+        "model_list:\n  - model_name: executor\n    litellm_params: {model: openai/gpt-4o-mini}\n  - model_name: advisor\n    litellm_params: {model: openai/gpt-4o}\nlitellm_settings: {use_chat_completions_url_for_anthropic_messages: true}",
+    ).unwrap();
+    let data = r#"{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"mock_response":"accepted","tools":[{"type":"advisor_20260301","model":"openai/gpt-4o"}]}"#;
+    (state_for(&config), data)
+}
+
 #[tokio::test]
 async fn messages_direct_advisor() {
-    let config=ConfigLoader{lookup:BTreeMap::<String,String>::new()}.load("model_list:\n  - model_name: executor\n    litellm_params: {model: openai/gpt-4o-mini}\n  - model_name: advisor\n    litellm_params: {model: openai/gpt-4o}\nlitellm_settings: {use_chat_completions_url_for_anthropic_messages: true}").unwrap();
-    let state = state_for(&config);
+    let (state, request) = advisor_fixture();
     let (dispatch, _routing) = dispatch_and_routing(&state);
     let seen = observe(&state);
-    let data=serde_json::from_str(r#"{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"mock_response":"accepted","tools":[{"type":"advisor_20260301","model":"openai/gpt-4o"}]}"#).unwrap();
+    let data = serde_json::from_str(request).unwrap();
     let call = Direct::Native(dispatch.as_ref(), None);
     let result = call.call(&state, data).await;
     assert_eq!(answer_text(result), "accepted");

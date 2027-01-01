@@ -201,6 +201,7 @@ async fn empty_chat_preserves_the_tool() {
 }
 
 pub(super) struct Probe {
+    system: OnceLock<String>,
     pub(super) gates: AtomicUsize,
     logging: OnceLock<Arc<Mutex<LoggingState>>>,
     depths: Mutex<Vec<Option<Json>>>,
@@ -335,6 +336,10 @@ impl AgenticCallback for Probe {
     ) -> Result<AgenticGate, AgenticHookError> {
         let turn = self.gates.fetch_add(1, Ordering::SeqCst);
         let messages = matches!(self.mode, Mode::Messages);
+        if messages && let Some(system) = call.kwargs.get("system") {
+            assert!(!call.kwargs.contains_key("cache_control_injection_points"));
+            self.system.get_or_init(|| system.get().to_owned());
+        }
         let provider = if messages { "anthropic" } else { "openai" };
         assert_eq!(call.custom_llm_provider, provider);
         assert!(!call.stream);
@@ -381,6 +386,7 @@ impl AgenticCallback for Probe {
 
 pub(super) fn probe(state: &ServerState, mode: Mode) -> Arc<Probe> {
     let callback = Arc::new(Probe {
+        system: OnceLock::new(),
         gates: AtomicUsize::new(0),
         logging: OnceLock::new(),
         depths: Mutex::default(),
