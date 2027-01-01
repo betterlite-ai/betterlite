@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -21,6 +21,7 @@ use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::step::HookLog;
 use crate::router_views::RouterViews;
 use crate::sse_error_frames::SseFailure;
 
@@ -28,7 +29,7 @@ mod answers;
 pub(crate) mod failures;
 
 use answers::{message_answer, stream_answer};
-use failures::fail;
+use failures::{RouteRequest, fail};
 
 const ROUTE_TYPE: &str = "anthropic_messages";
 const MEDIA_TYPE: &str = "text/event-stream";
@@ -106,26 +107,60 @@ impl MessagesPipeline {
 
     async fn produce(
         self: Arc<Self>,
-        parts: Parts,
+        mut parts: Parts,
         key: MessagesKey,
         request_data: JsonMap,
         call: RequestCall,
     ) -> ProducedResponse {
+        let slot = HookLog::default();
+        parts.extensions.insert(slot.clone());
         let (request_parts, caller, prepared) = Arc::clone(&self)
             .run_pre_call(parts, key, request_data)
             .await;
         let output = match prepared {
             Ok(ready) => ready,
-            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
+            Err(failure) => {
+                let request = RouteRequest {
+                    key: caller,
+                    parts: request_parts,
+                    logging: slot
+                        .0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                        .map(|state| Arc::new(Mutex::new(state))),
+                };
+                return Box::pin(fail(self, request, failure)).await;
+            }
         };
+        self.dispatch(request_parts, caller, output, call).await
+    }
+
+    async fn dispatch(
+        self: Arc<Self>,
+        request_parts: Parts,
+        caller: MessagesKey,
+        mut output: PreCallOutput,
+        call: RequestCall,
+    ) -> ProducedResponse {
         let call_id = output.logging.litellm_call_id.clone();
-        let logging = Arc::new(Mutex::new(output.logging));
         let streaming = matches!(output.data.get("stream"), Some(JsonValue::Bool(true)));
+        if streaming {
+            self.hooks.prepare_stream(&mut output.logging);
+        }
+        let logging = Arc::new(Mutex::new(output.logging));
         self.success.defer_for_guardrails(&logging, streaming).await;
         let result = run_call(&self, call.steps, caller.clone(), output.data, &logging).await;
         let (outcome, data, answered_at) = match result {
             Ok(finished) => finished,
-            Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
+            Err(failure) => {
+                let request = RouteRequest {
+                    key: caller,
+                    parts: request_parts,
+                    logging: Some(logging),
+                };
+                return Box::pin(fail(self, request, failure)).await;
+            }
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {
@@ -151,9 +186,12 @@ impl MessagesPipeline {
     async fn run_pre_call(
         self: Arc<Self>,
         parts: Parts,
-        key: MessagesKey,
+        mut key: MessagesKey,
         data: JsonMap,
     ) -> (Parts, MessagesKey, Result<PreCallOutput, MessagesFailure>) {
+        // The anonymous key has no route. The proxy uses it to recognize pre-call failures.
+        key.request_route
+            .get_or_insert_with(|| parts.uri.path().to_owned());
         let input = PreCallInput {
             data,
             request: &parts,
