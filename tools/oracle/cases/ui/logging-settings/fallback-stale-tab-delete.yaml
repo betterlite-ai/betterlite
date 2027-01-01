@@ -68,6 +68,19 @@ steps:
           <<: *copied
           fallbacks: [{primary-model: [fallback-model]}]
     compare: *saved
+  # acceptance readback: backup-model is gone before the stale tab saves
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks
+          reference: [{primary-model: [fallback-model]}]
+          rust: [{primary-model: [fallback-model]}]
+          why: the first tab's delete removed backup-model from the stored fallbacks
+          link: *update
   # the second tab still holds both entries, since it rereads only after a failed save, and deletes primary-model
   - request:
       method: POST

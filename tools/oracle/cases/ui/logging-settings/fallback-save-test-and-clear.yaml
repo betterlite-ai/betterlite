@@ -167,6 +167,28 @@ steps:
           rust: [{primary-model: [fallback-model, backup-model]}]
           why: the shorter list replaces the stored fallbacks
           link: *update
+  # a second tab loaded after the edit still holds both entries, since it rereads only after a failed save, and deletes primary-model
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          <<: *copied
+          fallbacks: [{backup-model: [fallback-model]}]
+    compare: *saved
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks
+          reference: [{backup-model: [fallback-model]}]
+          rust: [{backup-model: [fallback-model]}]
+          why: the stale copy replaces fallbacks whole, so backup-model comes back and primary-model leaves
+          link: *update
   # deleting the last entry sends the copied settings with an empty fallback list
   - request:
       method: POST
