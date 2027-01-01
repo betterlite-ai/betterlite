@@ -36,7 +36,8 @@ use crate::app::inference::router_calls::tests::{installed, state_from};
 use crate::app::inference::router_completion::tests::install_router;
 use crate::state::ServerState;
 
-const DESCRIPTIONS: [&str; 3] = ["Chance of rain", "Future weather", "Past weather"];
+const CONTEXT_ERROR: &str = r#"{"error":{"message":"This model's maximum context length is 8192 tokens, however you requested 9000 tokens. Please reduce your prompt.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}"#;
+const SERVER_ERROR: &str = r#"{"error":{"message":"embedding backend unavailable","type":"server_error","param":null,"code":null}}"#;
 
 #[derive(Deserialize)]
 struct SentBody {
@@ -44,7 +45,7 @@ struct SentBody {
     input: Vec<String>,
 }
 
-// the mock provider: every embeddings body in the order it came, answered with one vector per text at the scripted status
+// the mock provider: every embeddings body in the order it came; 200 answers one vector per text, 400 a context overflow, anything else a server error
 struct Upstream {
     inputs: Mutex<Vec<Vec<String>>>,
     status: StatusCode,
@@ -62,10 +63,13 @@ impl ServerHandler for Weather {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> {
+        // a tool without a description, which the filter names by its name and the expansion sends without a null
+        let mut rain = Tool::new("rain", "Chance of rain", JsonObject::new());
+        rain.description = None;
         ready(Ok(ListToolsResult::with_all_items(vec![
             Tool::new("forecast", "Future weather", JsonObject::new()),
             Tool::new("history", "Past weather", JsonObject::new()),
-            Tool::new("rain", "Chance of rain", JsonObject::new()),
+            rain,
         ])))
     }
 }
@@ -83,7 +87,13 @@ fn routes(upstream: &Arc<Upstream>) -> Router {
             .map(|index| json!({"object":"embedding","index":index,"embedding":[1.0_f64, 0.5_f64]}))
             .collect();
         record.inputs.lock().unwrap().push(body.input);
-        let answer = json!({"object":"list","model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1},"data":data});
+        let answer: JsonValue = if record.status == StatusCode::OK {
+            json!({"object":"list","model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1},"data":data})
+        } else if record.status == StatusCode::BAD_REQUEST {
+            serde_json::from_str(CONTEXT_ERROR).unwrap()
+        } else {
+            serde_json::from_str(SERVER_ERROR).unwrap()
+        };
         (record.status, Json(answer))
     });
     Router::new()
@@ -186,9 +196,11 @@ async fn start_builds_the_waiting_index_through_the_router() {
     tasks.shutdown().await;
     assert_eq!(inputs.len(), 2);
     assert_eq!(inputs[0], ["test"]);
-    let mut descriptions = inputs[1].clone();
-    descriptions.sort();
-    assert_eq!(descriptions, DESCRIPTIONS);
+    let batch = &inputs[1];
+    assert_eq!(batch.len(), 3);
+    assert!(batch.contains(&String::from("Future weather")), "{batch:?}");
+    assert!(batch.contains(&String::from("Past weather")), "{batch:?}");
+    assert!(batch.iter().any(|text| text.ends_with("rain")), "{batch:?}");
 }
 
 #[tokio::test]
@@ -202,6 +214,28 @@ async fn start_leaves_no_hook_when_the_startup_embedding_fails() {
     assert_eq!(inputs[0], ["test"]);
     let described = inputs.iter().flatten().any(|text| text == "Future weather");
     assert!(!described);
+}
+
+#[tokio::test]
+async fn context_window_at_build_keeps_the_hook_and_blocks_filtering() {
+    let (state, upstream, mut tasks) = gateway(StatusCode::BAD_REQUEST, installed).await;
+    ask_for_a_build(&state).await;
+    start(&state).await;
+    let hook = state.shared.semantic_filter.current().unwrap();
+    let tools = [json!({"type":"function","name":"alpha-forecast","description":"Future weather"})];
+    let answer = hook
+        .index
+        .filter_tool_names("Will it be sunny?", &tools)
+        .await;
+    let ready_index = hook.index.is_ready().await;
+    let inputs = recorded(&upstream);
+    tasks.shutdown().await;
+    assert!(
+        matches!(answer, Err(SemanticFilterError::ContextWindow(_))),
+        "{answer:?}"
+    );
+    assert!(!ready_index);
+    assert_eq!(inputs[0], ["test"]);
 }
 
 #[tokio::test]

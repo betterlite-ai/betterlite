@@ -39,15 +39,15 @@ fn upstream(status: &str, body: &str) -> Serving<Vec<Request>> {
     serve_each(vec![reply(status, &JSON_HEADERS, body)]).unwrap()
 }
 
-// the production calls, whose only embedding executor is the blocking one this task registers
+// the production calls, whose blocking embedding executor this task registers
 fn production(state: &Arc<ServerState>) -> RouterCalls {
     router_calls(state).unwrap()
 }
 
-// aembedding's production executor is B10419's, so the async leg registers the same provider call the cache uses
-fn with_aembedding(state: &Arc<ServerState>) -> RouterCalls {
+// calls with one embedding executor under the given call type, over the provider call the cache uses; B10419 owns the production aembedding one
+fn only(state: &Arc<ServerState>, call_type: &str) -> RouterCalls {
     let seam = proxy_seam(state).unwrap();
-    let executors: CallExecutors = vec![(String::from("aembedding"), cache_executor(state, &seam))];
+    let executors: CallExecutors = vec![(String::from(call_type), cache_executor(state, &seam))];
     let parts = completion_parts(state).unwrap();
     assemble(state, &seam, parts, executors, sdk_call(state)).unwrap()
 }
@@ -87,7 +87,7 @@ async fn encoder_aembedding_sends_the_list_through_the_async_call() {
     let served = upstream("200 OK", EMBEDDINGS);
     let state = installed(&config(served.address));
     let encoder = RouterEncoder {
-        single: Arc::clone(&with_aembedding(&state).single),
+        single: Arc::clone(&only(&state, "aembedding").single),
         call: EncoderCall::Aembedding,
     };
     let vectors = encoder.embedder("embed").embed(&texts()).await.unwrap();
@@ -104,7 +104,7 @@ async fn encoder_aembedding_sends_the_list_through_the_async_call() {
 async fn encoder_aembedding_never_reaches_the_blocking_executor() {
     let state = installed(&config(SocketAddr::from(([127, 0, 0, 1], 1))));
     let encoder = RouterEncoder {
-        single: Arc::clone(&production(&state).single),
+        single: Arc::clone(&only(&state, "embedding").single),
         call: EncoderCall::Aembedding,
     };
     let Err(EmbedError::Other(text)) = encoder.embedder("embed").embed(&texts()).await else {
@@ -117,7 +117,7 @@ async fn encoder_aembedding_never_reaches_the_blocking_executor() {
 async fn encoder_embedding_never_reaches_the_async_executor() {
     let state = installed(&config(SocketAddr::from(([127, 0, 0, 1], 1))));
     let encoder = RouterEncoder {
-        single: Arc::clone(&with_aembedding(&state).single),
+        single: Arc::clone(&only(&state, "aembedding").single),
         call: EncoderCall::Embedding,
     };
     let Err(EmbedError::Other(text)) = encoder.embedder("embed").embed(&texts()).await else {

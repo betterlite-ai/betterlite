@@ -1,10 +1,10 @@
 name: semantic-filter-runtime-context-window-at-build-blocks
-# the startup description embedding overflows the model's context, so the filter keeps that failure and the request answers 400 before any model call
+# the startup description embedding overflows the model's context, so the filter keeps that failure and the expanded reference answers 400 before any model call
 config: |-
   model_list:
-    - model_name: plain-model
+    - model_name: mcp-model
       litellm_params:
-        model: openai/gpt-plain-upstream
+        model: openai/gpt-mcp-upstream
         api_base: "{{upstream}}/v1"
         api_key: sk-model
     - model_name: filter-embed
@@ -29,18 +29,12 @@ request:
   path: /v1/chat/completions
   headers: {authorization: Bearer sk-filter-master, content-type: application/json}
   body:
-    model: plain-model
+    model: mcp-model
     messages: [{role: user, content: Will it be sunny tomorrow?}]
     tools:
-      - type: function
-        function:
-          name: get_weather
-          description: Get the current weather for a city.
-          parameters:
-            type: object
-            properties:
-              city: {type: string}
-            required: [city]
+      - type: mcp
+        server_label: alpha
+        server_url: "litellm_proxy/mcp/alpha"
 upstream:
   - &initialize
     status: 200
@@ -76,6 +70,9 @@ upstream:
   - status: 400
     headers: {content-type: application/json}
     body: {"error":{"message":"This model's maximum context length is 8192 tokens, however you requested 9000 tokens. Please reduce your prompt.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}
+  - *initialize
+  - *initialized
+  - *listing
 compare:
   headers: [content-type]
   headers_present: []
@@ -85,4 +82,6 @@ compare:
     - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}
     - {pointer: /upstream/3/body, why: the two MCP clients identify themselves differently at initialization}
     - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/8/body, why: the two MCP clients identify themselves differently at initialization}
     - {pointer: /upstream/5/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/10/body/params, why: rmcp attaches a progress token to a cursorless tools/list}

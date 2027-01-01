@@ -79,20 +79,10 @@ impl GatewayFilterRuntime {
         }
         served.names
     }
-}
 
-#[async_trait]
-impl SemanticFilterRuntime for GatewayFilterRuntime {
-    async fn build_index(
-        &self,
-        settings: &SemanticToolFilterSettings,
-    ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
-        // a router the database sync installs after startup counts for the next build
-        if self.router.get().is_none() {
-            tracing::warn!("Cannot initialize semantic filter: llm_router is None");
-            return Err(SemanticFilterError::Failed(NO_ROUTER.to_owned()));
-        }
-        let filter = SemanticMCPToolFilter::new(
+    // initialize_from_config's SemanticMCPToolFilter: always enabled, over LiteLLMRouterEncoder's blocking and async router calls
+    fn filter(&self, settings: &SemanticToolFilterSettings) -> SemanticMCPToolFilter {
+        SemanticMCPToolFilter::new(
             SemanticFilterSettings {
                 embedding_model: settings.embedding_model.clone(),
                 top_k: settings.top_k,
@@ -110,7 +100,47 @@ impl SemanticFilterRuntime for GatewayFilterRuntime {
                     call: EncoderCall::Aembedding,
                 }),
             },
-        );
+        )
+    }
+}
+
+// the hook passes only the caller, so no header, tag or trace id reaches the listing
+fn discovery_input(
+    caller: &UserAPIKeyAuth,
+    gateway_tools: Vec<McpToolConfig>,
+) -> ResponsesMcpDiscoveryInput<UserAPIKeyAuth> {
+    ResponsesMcpDiscoveryInput {
+        request: DiscoveryRequest {
+            secret_fields: None,
+            user_api_key_auth: Some(caller.clone()),
+            metadata: None,
+            litellm_metadata: None,
+            litellm_params: None,
+            proxy_server_request: None,
+            litellm_trace_id: None,
+            litellm_call_id: None,
+            model: None,
+            guardrails: None,
+            guardrail_config: None,
+        },
+        tools: Vec::new(),
+        gateway_tools,
+        permission_context: None,
+    }
+}
+
+#[async_trait]
+impl SemanticFilterRuntime for GatewayFilterRuntime {
+    async fn build_index(
+        &self,
+        settings: &SemanticToolFilterSettings,
+    ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
+        // a router the database sync installs after startup counts for the next build
+        if self.router.get().is_none() {
+            tracing::warn!("Cannot initialize semantic filter: llm_router is None");
+            return Err(SemanticFilterError::Failed(NO_ROUTER.to_owned()));
+        }
+        let filter = self.filter(settings);
         let listing: &Listing = &self.upstream.listing;
         filter
             .build_router_from_mcp_registry(listing)
@@ -145,25 +175,7 @@ impl SemanticFilterRuntime for GatewayFilterRuntime {
             settings,
             ApiLimits::default(),
         );
-        // the hook passes only the caller, so no header, tag or trace id reaches the listing
-        let input = ResponsesMcpDiscoveryInput {
-            request: DiscoveryRequest {
-                secret_fields: None,
-                user_api_key_auth: Some(user_api_key_dict.clone()),
-                metadata: None,
-                litellm_metadata: None,
-                litellm_params: None,
-                proxy_server_request: None,
-                litellm_trace_id: None,
-                litellm_call_id: None,
-                model: None,
-                guardrails: None,
-                guardrail_config: None,
-            },
-            tools: Vec::new(),
-            gateway_tools: split.gateway_tools,
-            permission_context: None,
-        };
+        let input = discovery_input(user_api_key_dict, split.gateway_tools);
         let found = Box::pin(discovery.discover_to_openai(&input))
             .await
             .map_err(|error| SemanticFilterError::Failed(error.to_string()))?;
