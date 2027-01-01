@@ -9,18 +9,24 @@ use betterlite_core::api::rerank_call::{AsyncRerankArgs, AsyncRerankPlan, PlanEn
 use betterlite_core::api::rerank_provider_plan::plan::{
     CatalogIdentity, RerankException, RerankPlan,
 };
+use betterlite_error::error::message::set_class_message;
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use betterlite_provider::api::rerank_operations::logging::logging_state;
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
 
+use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
+use crate::pre_call::route_type::RouteType;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
@@ -41,7 +47,10 @@ pub(crate) struct DirectRerank {
     registry: JSONProviderRegistry,
     globals: GlobalCredentials,
     vertex_mint: CredentialCache,
+    own: OwnCallLoggingSlot,
 }
+
+pub(crate) const HIDDEN_PARAMS: &str = "_hidden_params";
 
 impl DirectRerank {
     pub(crate) fn from_server(state: &Arc<ServerState>) -> Self {
@@ -73,6 +82,7 @@ impl DirectRerank {
             registry: JSONProviderRegistry::load(),
             globals: GlobalCredentials::from(config),
             vertex_mint: vertex_credential_cache(state),
+            own: OwnCallLoggingSlot::default(),
         }
     }
 
@@ -94,18 +104,39 @@ impl DirectRerank {
 
 #[async_trait]
 impl RerankRouter for DirectRerank {
+    // litellm.arerank's @client builds the call's OwnCallLogging state, which the provider code writes and the exits log
     async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException> {
+        let mut request = args.kwargs.clone();
+        request.insert("model".to_owned(), Json::Text(args.model.clone()));
+        let server = Arc::downgrade(&self.server);
+        let opened = self.own.open(&server, &request, RouteType::Rerank).await;
+        let mut own = opened.map_err(|error| logging_failure(&args.model, &error))?;
+        let answered = self.provider_rerank(args, own.state.get_mut()).await;
+        match &answered {
+            Ok(response) => match answer_body(response) {
+                Ok(body) => own.served(SuccessResult::Typed(body)),
+                Err(error) => tracing::warn!(%error, "the rerank answer was not logged"),
+            },
+            Err(exception) => {
+                let mut class = exception.class.clone();
+                set_class_message(&mut class, exception.message.clone());
+                own.failed(&class, None).await;
+            }
+        }
+        answered
+    }
+}
+
+impl DirectRerank {
+    async fn provider_rerank(
+        &self,
+        args: AsyncRerankArgs,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, RerankException> {
         let redactor = &self.server.executor.redactor;
         let model_cost = self.model_cost.load();
         let context = self.resolution(&model_cost);
         let identity = CatalogIdentity { context: &context };
-        let call_id = args
-            .kwargs
-            .get("litellm_call_id")
-            .and_then(json_text)
-            .unwrap_or_default();
-        let mut logging = logging_state(redactor, "arerank", &args.model, &call_id, &args.kwargs)
-            .map_err(|error| logging_failure(&args.model, &error))?;
         let operations = ProxyOperations::new(RerankContext {
             environment: &self.environment,
             cohere: &self.cohere,
@@ -127,8 +158,18 @@ impl RerankRouter for DirectRerank {
             entry: &entry,
             redactor,
         };
-        arerank(&async_plan, args, &mut logging).await
+        arerank(&async_plan, args, logging).await
     }
+}
+
+// the record as the provider code built it, its hidden params where update_answer lifts them out
+pub(crate) fn answer_body(response: &RerankResponse) -> Result<Json, CallError> {
+    let mut fields: JsonObject = serde_json::to_value(response)
+        .and_then(serde_json::from_value)
+        .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
+    let hidden: JsonObject = response.hidden_params.clone().into_iter().collect();
+    fields.insert(String::from(HIDDEN_PARAMS), Json::Object(hidden));
+    Ok(Json::Object(fields))
 }
 
 // LiteLLM applies the YAML environment_variables to the process before serving, so the rerank provider reads them too
@@ -145,13 +186,6 @@ pub(crate) fn environment(state: &ServerState) -> BTreeMap<String, String> {
         }
     }
     environment
-}
-
-pub(super) fn json_text(value: &Json) -> Option<String> {
-    match value {
-        Json::Text(text) => Some(text.clone()),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-    }
 }
 
 fn logging_failure<T>(model: &str, error: &T) -> RerankException

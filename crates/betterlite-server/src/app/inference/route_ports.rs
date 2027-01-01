@@ -13,12 +13,10 @@ use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::message::set_class_message;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
-use betterlite_router_ports::router_caches::attempts::{AttemptLeg, DeploymentCallbacks};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
@@ -33,7 +31,7 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::cached::{hit_response, stamp_routed_hit, store_rerank};
-use crate::api::rerank_routes::direct::DirectRerank;
+use crate::api::rerank_routes::direct::{DirectRerank, HIDDEN_PARAMS, answer_body};
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
@@ -43,16 +41,14 @@ use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
 use crate::messages_call::MessagesCallError;
-use crate::proxy_router::handle::RouterHandle;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
 const ARERANK: &str = "arerank";
-const HIDDEN_PARAMS: &str = "_hidden_params";
 
-// The router must see the deployment's cooldown before it picks a retry.
+// DirectRerank's own logging object drives the router's deployment callbacks, so the cooldown lands before the router picks a retry
 struct RerankExecutor {
-    callbacks: DeploymentCallbacks,
+    target: RerankTarget,
 }
 
 struct RerankTarget {
@@ -68,21 +64,14 @@ pub(crate) fn rerank_executor(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
 ) -> Result<(String, Arc<dyn GenericCallExecutor>), RouterCallsError> {
-    let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
-    let start = Instant::now();
-    let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime { start });
-    let callbacks = DeploymentCallbacks {
-        inner: Arc::new(rerank_target(state, Arc::clone(&clock))?),
-        source: Arc::<RouterHandle>::clone(&seam.router),
-        cooldowns: Arc::clone(&runtime.cooldowns),
-        counters: Arc::clone(&runtime.counters),
-        clock,
-        leg: AttemptLeg::Async,
-    };
-    Ok((
-        callbacks.name().to_owned(),
-        Arc::new(RerankExecutor { callbacks }),
-    ))
+    if seam.runtime.is_none() {
+        return Err(RouterCallsError::from(RouterPortError::MissingTokenLimits));
+    }
+    let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime {
+        start: Instant::now(),
+    });
+    let target = rerank_target(state, clock)?;
+    Ok((ARERANK.to_owned(), Arc::new(RerankExecutor { target })))
 }
 
 fn rerank_target(
@@ -122,7 +111,7 @@ pub(crate) fn router_metadata(
 impl GenericCallExecutor for RerankExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let result = self
-            .callbacks
+            .target
             .call(request.args, request.logging.as_ref())
             .await
             .map_err(|error| GenericError::from(error.class))?;
@@ -268,16 +257,6 @@ fn hit_logging(server: &ServerState, request: &RequestMap, model: &str) -> Optio
         correlation: Arc::default(),
         deferred: Arc::default(),
     })
-}
-
-// the record as the provider code built it, its hidden params where update_answer lifts them out
-fn answer_body(response: &RerankResponse) -> Result<Json, CallError> {
-    let mut fields: JsonObject = serde_json::to_value(response)
-        .and_then(serde_json::from_value)
-        .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
-    let hidden: JsonObject = response.hidden_params.clone().into_iter().collect();
-    fields.insert(String::from(HIDDEN_PARAMS), Json::Object(hidden));
-    Ok(Json::Object(fields))
 }
 
 // LiteLLM raises PermissionDeniedError with an empty provider for a fully blocked model.
