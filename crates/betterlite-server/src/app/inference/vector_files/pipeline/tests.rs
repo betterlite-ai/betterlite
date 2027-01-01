@@ -157,8 +157,11 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
         let cli = SharedCli {
             user_model: None,
             cli_overrides: CliOverrides {
+                temperature: None,
+                request_timeout: None,
+                max_tokens: None,
                 api_base: Some(base.to_owned()),
-                ..CliOverrides::default()
+                headers: None,
             },
         };
         let defaults = ModelDefaults::from(&state.config.sections.moderation_model);
