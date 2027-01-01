@@ -121,6 +121,10 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/src/app/inference/prompt_runtime.rs
+    - crates/betterlite-server/src/app.rs
+    - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
     - crates/betterlite-server/src/app/inference/prompt_runtime/**
     - crates/betterlite-server/src/state/callback_loggers/prompts.rs
     - crates/betterlite-server/src/state/callback_loggers/prompts/**
