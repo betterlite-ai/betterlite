@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::runtime::Handle;
 
 use super::super::identity::r#override;
 use super::{ChatTarget, CompletionError, EntrySections, Leg, RowError, row_error};
@@ -20,9 +22,13 @@ mod tests;
 
 pub(super) type ManagedContext<'call> = ResolutionContext<'call, dyn EnvironmentLookup + 'call>;
 
+type Reads = BTreeMap<String, Option<SecretString>>;
+type Prepared = Result<ChatDeployment, CallError>;
+
+// the reads awaited before this pass, and the first name the pass asked for without one, as LiteLLM's or-chains read lazily
 struct ManagedEnvironment<'call> {
-    secrets: Arc<SecretLookup>,
-    environment: &'call BTreeMap<String, String>,
+    reads: &'call Reads,
+    missed: Cell<Option<String>>,
 }
 
 impl EnvironmentLookup for ManagedEnvironment<'_> {
@@ -32,16 +38,30 @@ impl EnvironmentLookup for ManagedEnvironment<'_> {
     }
 
     fn secret(&self, name: &str) -> Option<SecretString> {
-        match self.secrets.get_secret_str(self.environment, name, None) {
-            Ok(value) => value.filter(|secret| !secret.expose_secret().is_empty()),
-            Err(_error) => {
-                tracing::warn!(name, "could not read provider default");
-                None
-            }
+        if let Some(read) = self.reads.get(name) {
+            return read.clone();
+        }
+        let first = self.missed.take();
+        self.missed.set(first.or_else(|| Some(name.to_owned())));
+        None
+    }
+}
+
+async fn read_default(
+    secrets: &SecretLookup,
+    environment: &BTreeMap<String, String>,
+    name: &str,
+) -> Option<SecretString> {
+    match secrets.get_secret_str(environment, name, None).await {
+        Ok(value) => value.filter(|secret| !secret.expose_secret().is_empty()),
+        Err(_error) => {
+            tracing::warn!(name, "could not read provider default");
+            None
         }
     }
 }
 
+// runs on the blocking pool and the resolution is sync, so each pass blocks on the one name it missed first until a pass misses none
 pub(super) fn prepare(
     mut target: ChatTarget,
     mut request: RequestMap,
@@ -50,24 +70,47 @@ pub(super) fn prepare(
         Arc::make_mut(&mut target.rows).defaults.organization = Some(org.clone());
     }
     // ChatCalls carries the same live lookup as Shared.secrets, including manager replacements.
-    let lookup: &dyn EnvironmentLookup = &ManagedEnvironment {
-        secrets: Arc::clone(&target.client.calls.anthropic.secrets.lookup),
-        environment: &target.rows.environment,
+    let secrets = Arc::clone(&target.client.calls.anthropic.secrets.lookup);
+    let runtime = Handle::current();
+    let mut reads = Reads::new();
+    loop {
+        let untouched = request.clone();
+        let (prepared, missed) = resolve_pass(&target, &mut request, &reads);
+        let Some(name) = missed else {
+            Arc::make_mut(&mut target.rows).prepared = Some(prepared?);
+            return Ok((target, request));
+        };
+        request = untouched;
+        let read = runtime.block_on(read_default(&secrets, &target.rows.environment, &name));
+        reads.insert(name, read);
+    }
+}
+
+fn resolve_pass(
+    target: &ChatTarget,
+    request: &mut RequestMap,
+    reads: &Reads,
+) -> (Result<Prepared, CallError>, Option<String>) {
+    let managed = ManagedEnvironment {
+        reads,
+        missed: Cell::default(),
     };
+    let lookup: &dyn EnvironmentLookup = &managed;
     let snapshot = target.rows.model_cost.load();
     let names = BTreeSet::new();
     let context = target.rows.context(&snapshot, &names, lookup);
-    let prepared = target.pick_with(&request, Some(&context));
+    let prepared = target.pick_with(request, Some(&context));
     // The async SDK infers the original provider before applying an Azure override.
-    if let Ok(picked) = &prepared
-        && !azure_override(&request)
+    let bridged = if let Ok(picked) = &prepared
+        && !azure_override(request)
         && !picked.api_base.is_empty()
         && let slug @ ("openai" | "azure" | "azure_ai") = Provider::slug(picked)
     {
-        bridge_arguments(&target, &mut request, picked, slug, &context)?;
-    }
-    Arc::make_mut(&mut target.rows).prepared = Some(prepared);
-    Ok((target, request))
+        bridge_arguments(target, request, picked, slug, &context)
+    } else {
+        Ok(())
+    };
+    (bridged.map(|()| prepared), managed.missed.take())
 }
 
 fn bridge_arguments(

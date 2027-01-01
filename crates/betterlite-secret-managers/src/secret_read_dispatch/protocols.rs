@@ -1,4 +1,6 @@
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use secrecy::SecretString;
@@ -8,6 +10,7 @@ use crate::aws_kms::AwsKmsError;
 use crate::cyberark::CyberArkSecretManager;
 use crate::google_kms::GoogleKmsError;
 use crate::google_secret_manager::GoogleSecretManagerError;
+use crate::secret_contracts::SecretFuture;
 use crate::vault::HashicorpSecretManager;
 
 #[derive(Debug)]
@@ -22,7 +25,10 @@ pub enum AzureKeyVaultError {
 }
 
 pub trait AzureKeyVaultClient: Send + Sync {
-    fn get_secret(&self, secret_name: &str) -> Result<AzureSecret, AzureKeyVaultError>;
+    fn get_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> SecretFuture<'borrowed, AzureSecret, AzureKeyVaultError>;
 }
 
 #[derive(Debug)]
@@ -34,11 +40,17 @@ pub struct GoogleKmsDecryptRequest<'request> {
 pub trait GoogleKmsClient: Send + Sync {
     fn resource_name(&self) -> &str;
 
-    fn decrypt(&self, request: GoogleKmsDecryptRequest<'_>) -> Result<Vec<u8>, GoogleKmsError>;
+    fn decrypt<'borrowed>(
+        &'borrowed self,
+        request: GoogleKmsDecryptRequest<'borrowed>,
+    ) -> SecretFuture<'borrowed, Vec<u8>, GoogleKmsError>;
 }
 
 pub trait AwsKmsClient: Send + Sync {
-    fn decrypt(&self, ciphertext_blob: &[u8]) -> Result<Vec<u8>, AwsKmsError>;
+    fn decrypt<'borrowed>(
+        &'borrowed self,
+        ciphertext_blob: &'borrowed [u8],
+    ) -> SecretFuture<'borrowed, Vec<u8>, AwsKmsError>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,27 +60,30 @@ pub enum AwsSecretsManagerError {
 }
 
 pub trait AwsSecretsManagerClient: Send + Sync {
-    fn sync_read_secret(
-        &self,
-        secret_name: &str,
-        primary_secret_name: Option<&str>,
-    ) -> Result<Option<SecretString>, AwsSecretsManagerError>;
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        primary_secret_name: Option<&'borrowed str>,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AwsSecretsManagerError>;
 }
 
 pub trait GoogleSecretManagerClient: Send + Sync {
     // ast-grep-ignore: no-long-names
-    fn get_secret_from_google_secret_manager(
-        &self,
-        secret_name: &str,
-    ) -> Result<Option<SecretString>, GoogleSecretManagerError>;
+    fn get_secret_from_google_secret_manager<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, GoogleSecretManagerError>;
 }
 
 pub type VaultProbe = Arc<HashicorpSecretManager<VaultHttpTransport>>;
 pub type CyberArkProbe = Arc<CyberArkSecretManager<ConjurHttpTransport>>;
 
+pub type ReaderFuture<'borrowed> =
+    Pin<Box<dyn Future<Output = Option<SecretString>> + Send + 'borrowed>>;
+
 // Vault and CyberArk both swallow every read failure into None in LiteLLM
-pub trait SyncSecretReader: Send + Sync {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString>;
+pub trait ManagerSecretReader: Send + Sync {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call>;
 
     fn vault_client(self: Arc<Self>) -> Option<VaultProbe> {
         None
@@ -91,5 +106,8 @@ pub enum InfisicalError {
 }
 
 pub trait InfisicalClient: Send + Sync {
-    fn get_secret(&self, secret_name: &str) -> Result<InfisicalSecret, InfisicalError>;
+    fn get_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> SecretFuture<'borrowed, InfisicalSecret, InfisicalError>;
 }

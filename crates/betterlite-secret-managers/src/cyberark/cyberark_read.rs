@@ -5,7 +5,6 @@ use super::CyberArkSecretManager;
 use super::error::CyberArkError;
 use super::transport::{ConjurRequest, ConjurResponse, ConjurTransport, HttpMethod};
 
-pub(super) mod blocking;
 mod tests;
 
 // Python's quote(name, safe="") leaves only letters, digits and "_.-~" unescaped.

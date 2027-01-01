@@ -376,22 +376,22 @@ fn build_keeps_a_declared_model_info_id() {
     );
 }
 
-#[test]
-fn the_config_router_reads_the_ptu_flag_through_the_lookup() {
+#[tokio::test]
+async fn the_config_router_reads_the_ptu_flag_through_the_lookup() {
     let config = load_config();
     let environment = BTreeMap::new();
     let secrets = lookup_answering_flag("true");
-    let construction = RouterConstruction::read(&secrets, &environment);
+    let construction = RouterConstruction::read(&secrets, &environment).await;
     let parts = RouterParts::from_config(&config, false, construction);
     assert!(parts.construction.ptu_cost_attribution);
     *secrets.manager.write().unwrap() = None;
-    let reloaded = RouterConstruction::read(&secrets, &environment);
+    let reloaded = RouterConstruction::read(&secrets, &environment).await;
     let emptied = RouterParts::from_config(&config, false, reloaded);
     assert!(!emptied.construction.ptu_cost_attribution);
     let environment_only = RouterParts::from_config(
         &config,
         false,
-        RouterConstruction::read(&SecretLookup::environment_only(), &environment),
+        RouterConstruction::read(&SecretLookup::environment_only(), &environment).await,
     );
     assert!(!environment_only.construction.ptu_cost_attribution);
 }

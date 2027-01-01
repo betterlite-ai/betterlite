@@ -15,7 +15,7 @@ pub mod github_response;
 pub mod live;
 pub mod manager;
 mod no_oidc;
-mod oidc;
+pub mod oidc;
 mod os_environ;
 pub mod ports;
 mod values;
@@ -51,13 +51,21 @@ pub enum ManagerSource<'snapshot> {
     Snapshot(Option<&'snapshot ManagerState>),
 }
 
+pub type Environment = BTreeMap<String, String>;
+
 pub struct SecretRequest<'request> {
     pub source: ManagerSource<'request>,
-    pub env: &'request BTreeMap<String, String>,
+    pub env: &'request Environment,
     pub name: &'request str,
 }
 
 pub type SecretResult = Result<Option<SecretValue>, SecretLookupError>;
+
+#[derive(Clone, Copy)]
+pub enum TokenScope {
+    Shared,
+    Snapshot,
+}
 
 pub struct SecretLookup {
     pub manager: SharedManager,
@@ -69,22 +77,32 @@ pub struct SecretLookup {
 
 impl Clone for SecretLookup {
     fn clone(&self) -> Self {
-        let tokens = self
-            .oidc_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        self.with_tokens(TokenScope::Snapshot)
+    }
+}
+
+impl SecretLookup {
+    #[must_use]
+    pub fn with_tokens(&self, scope: TokenScope) -> Self {
+        let oidc_cache = match scope {
+            TokenScope::Shared => Arc::clone(&self.oidc_cache),
+            TokenScope::Snapshot => {
+                let cache = self
+                    .oidc_cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                Arc::new(Mutex::new(cache.clone()))
+            }
+        };
         Self {
             manager: Arc::clone(&self.manager),
             oidc_http: Arc::clone(&self.oidc_http),
             azure_tokens: Arc::clone(&self.azure_tokens),
             clock: Arc::clone(&self.clock),
-            oidc_cache: Mutex::new(tokens),
+            oidc_cache,
         }
     }
-}
 
-impl SecretLookup {
     // an os.environ/ name reads the given environment and an oidc/ name fails
     #[must_use]
     pub fn environment_only() -> Self {
@@ -97,9 +115,9 @@ impl SecretLookup {
         }
     }
 
-    pub fn get_secret(
+    pub async fn get_secret(
         &self,
-        env: &BTreeMap<String, String>,
+        env: &Environment,
         secret_name: &str,
         _default_value: Option<SecretValue>,
     ) -> SecretResult {
@@ -108,13 +126,14 @@ impl SecretLookup {
             env,
             name: secret_name,
         })
+        .await
     }
 
-    pub fn resolve(&self, request: SecretRequest<'_>) -> SecretResult {
+    pub async fn resolve(&self, request: SecretRequest<'_>) -> SecretResult {
         let SecretRequest { source, env, name } = request;
         let resolved_name = os_environ::resolve(name);
         if let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) {
-            return oidc::read(self, env, &resolved_name, oidc_name);
+            return oidc::read(self, env, &resolved_name, oidc_name).await;
         }
         let current;
         let snapshot = match source {
@@ -137,32 +156,33 @@ impl SecretLookup {
             })
         });
         if let Some(manager) = managed {
-            return Ok(manager::read(manager, env, &resolved_name));
+            return Ok(manager::read(manager, env, &resolved_name).await);
         }
         Ok(env
             .get(&resolved_name)
             .map(|text| values::environment_value(text)))
     }
 
-    pub fn get_secret_str(
+    pub async fn get_secret_str(
         &self,
-        environment: &BTreeMap<String, String>,
+        environment: &Environment,
         name: &str,
         fallback: Option<SecretValue>,
     ) -> Result<Option<SecretString>, SecretLookupError> {
         Ok(self
-            .get_secret(environment, name, fallback)?
+            .get_secret(environment, name, fallback)
+            .await?
             .and_then(SecretValue::into_text))
     }
 
-    pub fn get_secret_bool(
+    pub async fn get_secret_bool(
         &self,
-        env: &BTreeMap<String, String>,
+        env: &Environment,
         name: &str,
         default_value: Option<bool>,
     ) -> Result<Option<bool>, SecretLookupError> {
         let fallback = default_value.map(SecretValue::Bool);
-        let value = self.get_secret(env, name, fallback)?;
+        let value = self.get_secret(env, name, fallback).await?;
         Ok(value.as_ref().and_then(SecretValue::as_bool))
     }
 }

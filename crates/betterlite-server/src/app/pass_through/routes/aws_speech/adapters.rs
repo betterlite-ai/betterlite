@@ -15,7 +15,6 @@ use opentelemetry::Context;
 use secrecy::ExposeSecret as _;
 use tokio::sync::{OnceCell, Semaphore};
 use tokio::time::timeout;
-use tokio_util::task::TaskTracker;
 
 use crate::api::llm_api_exception::LlmApiAnswer;
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
@@ -98,7 +97,6 @@ impl RouterModels for RouterCatalog {
 
 // the three names B3621's routes read, in _resolve_aws_passthrough_region's order
 const REGION_NAMES: [&str; 3] = ["AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION"];
-// a secret manager read runs on the blocking pool, and a stuck one must not hold the request
 const REGION_WAIT: Duration = Duration::from_secs(10);
 
 // The router shares its EnvironmentLookup, but each handler future owns its resolved values.
@@ -106,7 +104,6 @@ struct RegionSnapshot(BTreeMap<String, String>);
 
 pub struct LiveRegions {
     pub secrets: LiveSecrets,
-    pub tasks: TaskTracker,
     pub slots: Arc<Semaphore>,
 }
 
@@ -136,34 +133,28 @@ impl LiveRegions {
     async fn read(
         &self,
         name: &'static str,
-        environment: &OnceCell<Arc<BTreeMap<String, String>>>,
+        environment: &OnceCell<BTreeMap<String, String>>,
     ) -> Option<String> {
-        let Ok(slot) = Arc::clone(&self.slots).acquire_owned().await else {
+        let Ok(_slot) = self.slots.acquire().await else {
             tracing::warn!(secret = name, "the region lookup pool is closed");
             return None;
         };
         // Copy the live environment once, only after admission to the bounded pool.
         let captured = environment
-            .get_or_init(|| async { Arc::new(self.secrets.environment.lock().await.clone()) })
+            .get_or_init(|| async { self.secrets.environment.lock().await.clone() })
             .await;
-        let variables = Arc::clone(captured);
-        let lookup = Arc::clone(&self.secrets.lookup);
-        // A timed-out blocking read still owns its slot until the manager returns.
-        let job = self.tasks.spawn_blocking(move || {
-            let result = lookup.get_secret_str(&variables, name, None);
-            drop(slot);
-            result
-        });
-        match job.await {
-            Ok(Ok(value)) => return value.map(|text| text.expose_secret().to_owned()),
-            Ok(Err(error)) => {
-                tracing::warn!(%error, secret = name, "the AWS region could not be read");
-            }
+        match self
+            .secrets
+            .lookup
+            .get_secret_str(captured, name, None)
+            .await
+        {
+            Ok(value) => value.map(|text| text.expose_secret().to_owned()),
             Err(error) => {
-                tracing::warn!(%error, secret = name, "the region lookup task failed");
+                tracing::warn!(%error, secret = name, "the AWS region could not be read");
+                None
             }
         }
-        None
     }
 }
 

@@ -12,18 +12,19 @@ use super::{
 };
 
 // An empty environment value counts as unset, as docs/compatibility.md requires of every env read.
-pub(super) fn secret_text(
+pub(super) async fn secret_text(
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
     name: &'static str,
 ) -> Result<Option<SecretString>, ManusResponsesError> {
     let value = secrets
         .get_secret_str(environment, name, None)
+        .await
         .map_err(|source| ManusResponsesError::Environment { name, source })?;
     Ok(value.filter(|text| !text.expose_secret().is_empty()))
 }
 
-fn resolve_api_key(
+async fn resolve_api_key(
     config: &ManusResponsesConfig,
     explicit: Option<&str>,
 ) -> Result<SecretString, ManusResponsesError> {
@@ -38,11 +39,12 @@ fn resolve_api_key(
     {
         return Ok(key.clone());
     }
-    secret_text(&config.secrets, &config.environment, MANUS_API_KEY_ENV)?
+    secret_text(&config.secrets, &config.environment, MANUS_API_KEY_ENV)
+        .await?
         .ok_or(ManusResponsesError::MissingApiKey)
 }
 
-pub(super) fn validated_headers(
+pub(super) async fn validated_headers(
     config: &ManusResponsesConfig,
     headers: &Headers,
     litellm_params: Option<&Params>,
@@ -51,7 +53,7 @@ pub(super) fn validated_headers(
         Some(params) => json::text(params, "api_key")?,
         None => None,
     };
-    let key = resolve_api_key(config, explicit)?;
+    let key = resolve_api_key(config, explicit).await?;
     let mut validated = headers.clone();
     validated.insert(String::from(API_KEY_HEADER), key.expose_secret().to_owned());
     validated.insert(

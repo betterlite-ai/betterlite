@@ -18,7 +18,7 @@ const GENERAL_SETTINGS: &str = "general_settings";
 const ENVIRONMENT_PREFIX: &str = "os.environ/";
 
 // ProxyConfig.parse_search_tools: the top-level list wins, general_settings answers when it is empty, and nothing configured is None
-pub fn parse_search_tools(
+pub async fn parse_search_tools(
     config: &BTreeMap<String, JsonValue>,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
@@ -41,7 +41,7 @@ pub fn parse_search_tools(
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
         tracing::info!("    {name} ({provider})");
-        match config_tool(entry, index, secrets, environment) {
+        match config_tool(entry, index, secrets, environment).await {
             Ok(tool) => parsed.push(tool),
             Err(error) => {
                 tracing::error!("Error parsing search tool {name}: {error}");
@@ -97,7 +97,7 @@ fn required_text(
     text.ok_or(SearchToolsError::NotText { field })
 }
 
-fn config_tool(
+async fn config_tool(
     entry: &JsonValue,
     index: usize,
     secrets: &SecretLookup,
@@ -116,7 +116,7 @@ fn config_tool(
         })?;
     let search_tool_id = optional_text(fields.get(SEARCH_TOOL_ID).cloned(), SEARCH_TOOL_ID)?;
     let search_tool_info = tool_info(fields.get(SEARCH_TOOL_INFO))?;
-    let litellm_params = config_params(resolved_params(params, secrets, environment)?)?;
+    let litellm_params = config_params(resolved_params(params, secrets, environment).await?)?;
     Ok(ConfigSearchTool {
         search_tool_id,
         search_tool_name,
@@ -125,7 +125,7 @@ fn config_tool(
     })
 }
 
-fn resolved_params(
+async fn resolved_params(
     params: &JsonValue,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
@@ -139,7 +139,7 @@ fn resolved_params(
     for (key, value) in fields {
         resolved.insert(
             key.clone(),
-            resolve_param(key, value, secrets, environment)?,
+            resolve_param(key, value, secrets, environment).await?,
         );
     }
     Ok(resolved)
@@ -186,7 +186,7 @@ fn optional_text(
 }
 
 // get_secret for an os.environ/ value in litellm_params, which leaves every other value as it was sent
-fn resolve_param(
+async fn resolve_param(
     key: &str,
     value: &JsonValue,
     secrets: &SecretLookup,
@@ -201,6 +201,7 @@ fn resolve_param(
     let name = text.replace(ENVIRONMENT_PREFIX, "");
     let resolved = secrets
         .get_secret(environment, &name, None)
+        .await
         .map_err(|source| SearchToolsError::Secret {
             field: key.to_owned(),
             source,
