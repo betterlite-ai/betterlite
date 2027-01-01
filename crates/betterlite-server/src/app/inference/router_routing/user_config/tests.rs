@@ -313,6 +313,55 @@ async fn a_generic_call_selects_the_user_row_the_caller_may_use(
     assert_eq!(second.finish().is_ok(), !first_row);
 }
 
+#[rstest]
+#[case::ocr(
+    "aocr",
+    ("mistral/mistral-ocr-latest", "/v1"),
+    r#"{"model":"client-model","document":{"type":"document_url","document_url":"https://example.org/a.pdf"}}"#,
+    r#"{"pages":[{"index":0,"markdown":"Answer"}],"usage_info":{"pages_processed":1}}"#,
+    ("POST /v1/ocr ", "authorization: bearer user-key")
+)]
+#[case::list_skills(
+    "alist_skills",
+    ("anthropic/claude-sonnet-4-5", ""),
+    r#"{"model":"client-model","custom_llm_provider":"anthropic"}"#,
+    r#"{"data":[],"next_page":null,"has_more":false}"#,
+    ("GET /v1/skills", "x-api-key: user-key")
+)]
+#[tokio::test]
+async fn ocr_and_skills_use_the_user_deployments_credentials(
+    #[case] route_type: &'static str,
+    #[case] row: (&str, &str),
+    #[case] data: &str,
+    #[case] response: &str,
+    #[case] expected: (&str, &str),
+) {
+    let upstream = serving("application/json", response);
+    let state = proxy(UNREACHABLE);
+    let (model, path) = row;
+    let base = format!("http://{}{path}", upstream.address);
+    let config = user_config("client-model", model, &base);
+    let answer = user_config_router(&state, None)
+        .route(route_type, config, map(data), None)
+        .await
+        .unwrap();
+    let MessagesOutcome::Message { hidden, .. } = answer else {
+        panic!("expected a full response");
+    };
+    assert_eq!(
+        hidden.get("api_base").and_then(JsonValue::as_str),
+        Some(base.as_str())
+    );
+    let sent = upstream.finish().unwrap();
+    let (endpoint, credential) = expected;
+    assert!(sent.line.starts_with(endpoint), "{}", sent.line);
+    assert!(
+        sent.head.to_ascii_lowercase().contains(credential),
+        "{}",
+        sent.head
+    );
+}
+
 // the lookup runs on the deployment the router picked, so a warmed answer never reaches a caller no user row is open to
 #[tokio::test]
 async fn a_cached_answer_needs_a_row_the_caller_may_use() {
