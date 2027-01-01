@@ -14,4 +14,11 @@ deviations:
     why: >-
       The value is the client's input, so a malformed one is a 4xx, and no working setup relies on the 500.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L40-L45
+  - what: >-
+      OCR and Skills reject caller-selected destinations in user_config with HTTP 400 when
+      a deployment could fall back to proxy credentials. The pinned OCR route accepts an optional
+      key alongside the destination. Skills passes both to the Anthropic credential resolver in
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/skills/transformation.py#L41-L51
+    why: This is a security fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/ocr/dispatch.py#L15-L33
 kept_bugs: []

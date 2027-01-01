@@ -44,7 +44,9 @@ impl LoggedTarget {
                 .await;
         }
         let outcome = Box::pin(self.logged_attempt(request, handle, attempt, clock)).await;
-        if let (Some(opened), Ok(reply)) = (&own, &outcome) {
+        if let (Some(opened), Ok(reply)) = (&own, &outcome)
+            && !matches!(reply, CallOutcome::ChatStream(chat) if chat.model_response == Json::Null)
+        {
             let replay = cache::buffered_hit(reply, &opened.handle);
             opened.served(replay.as_ref().unwrap_or(reply));
         }
@@ -99,6 +101,6 @@ impl LoggedTarget {
             clock,
         };
         let modified = gateway.pre_call(&arguments).await?;
-        Box::pin(cache::send(&gateway, modified, attempt)).await
+        Box::pin(cache::send(&gateway, modified, attempt, self.now)).await
     }
 }

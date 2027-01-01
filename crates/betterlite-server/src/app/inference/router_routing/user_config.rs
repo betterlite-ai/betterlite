@@ -69,12 +69,12 @@ impl UserConfigRouting for UserConfigRouter {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Routed {
+        let checked = requires_destination_check(route_type, &user_config, &data);
         let config = converted(user_config).map_err(|class| class_failure(&class))?;
         let source = UserRouterSource {
             state: Arc::clone(&self.state),
         };
-        // Responses can resolve live proxy credentials, so keep its destination check before building.
-        let user = if route_type == RESPONSES {
+        let user = if checked {
             source.build_for_call(config).await
         } else {
             source.build(config).await
@@ -99,6 +99,39 @@ impl UserConfigRouting for UserConfigRouter {
             _ => self.targeted(route_type, &user, data, &scope).await,
         }
     }
+}
+
+// A deployment key is safe only while neither defaults nor a fallback can replace it.
+fn requires_destination_check(route: &str, config: &JsonValue, data: &JsonMap) -> bool {
+    if !matches!(
+        route,
+        "aocr" | "acreate_skill" | "alist_skills" | "aget_skill" | "adelete_skill"
+    ) {
+        return route == RESPONSES;
+    }
+    let overrides = [
+        "fallbacks",
+        "default_fallbacks",
+        "context_window_fallbacks",
+        "content_policy_fallbacks",
+        "default_litellm_params",
+    ];
+    if data.contains_key("api_key")
+        || overrides
+            .into_iter()
+            .any(|field| config.get(field).is_some() || data.contains_key(field))
+    {
+        return true;
+    }
+    let Some(rows) = config.get("model_list").and_then(JsonValue::as_array) else {
+        return true;
+    };
+    rows.is_empty()
+        || rows.iter().any(|row| {
+            row.pointer("/litellm_params/api_key")
+                .and_then(JsonValue::as_str)
+                .is_none_or(|key| key.trim().is_empty())
+        })
 }
 
 impl UserConfigRouter {

@@ -15,7 +15,7 @@ use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -35,6 +35,7 @@ use crate::app::inference::router_routing::realtime;
 use crate::cache_routes::live::LiveCache;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
+use crate::sse_data_generator::types::ItemStream;
 use crate::state::ServerState;
 
 const ANSWER: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
@@ -423,11 +424,7 @@ async fn ocr_and_skills_use_the_user_deployments_credentials(
 #[tokio::test]
 async fn a_cached_answer_needs_a_row_the_caller_may_use() {
     let upstream = serving("application/json", ANSWER);
-    let state = proxy(UNREACHABLE);
-    *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
-        cache: memory_cache(),
-        redis: RedisOverrides::default(),
-    });
+    let state = caching_proxy();
     let owned = |team: &str| {
         json(&format!(
             r#"{{"cache_responses":true,"model_list":[{{"model_name":"client-model","model_info":{{"id":"user-one","team_id":"{team}"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}"#,
@@ -605,19 +602,40 @@ fn refuse_a_build_failure_with_500_and_no_param() {
     assert!(failure.message.contains("no calls"), "{}", failure.message);
 }
 
+#[rstest]
+#[case::responses(
+    "aresponses",
+    "openai/gpt-4o",
+    r#"{"model":"user-model","input":"hi"}"#
+)]
+#[case::ocr("aocr", "mistral/mistral-ocr-latest", r#"{"model":"user-model","document":{"type":"document_url","document_url":"https://example.org/a.pdf"}}"#)]
+#[case::skills(
+    "alist_skills",
+    "anthropic/claude-sonnet-4-5",
+    r#"{"model":"user-model","custom_llm_provider":"anthropic"}"#
+)]
 #[tokio::test]
-async fn refuse_a_responses_destination_before_loading_proxy_credentials() {
+async fn refuse_a_destination_before_loading_proxy_credentials(
+    #[case] route: &'static str,
+    #[case] model: &str,
+    #[case] data: &str,
+) {
     let upstream = serving("application/json", ANSWER);
-    let state = proxy(UNREACHABLE);
+    let environment = BTreeMap::from([
+        ("MISTRAL_API_KEY".to_owned(), "proxy-mistral".to_owned()),
+        ("ANTHROPIC_API_KEY".to_owned(), "proxy-anthropic".to_owned()),
+    ]);
+    let state = state_from("model_list: []", &environment);
     let base = format!("http://{}/v1", upstream.address);
-    let config = user_config("user-model", "openai/gpt-4o", &base);
+    let mut config = user_config("user-model", model, &base);
+    if route != "aresponses" {
+        config["model_list"][0]["litellm_params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("api_key");
+    }
     let answer = user_config_router(&state, None)
-        .route(
-            "aresponses",
-            config,
-            map(r#"{"model":"user-model","input":"hi"}"#),
-            None,
-        )
+        .route(route, config, map(data), None)
         .await;
     let Err(MessagesCallError::Call(failure)) = answer else {
         panic!("expected a destination refusal");
@@ -651,4 +669,87 @@ async fn refuse_an_os_environ_value_with_the_health_route_message() {
         message,
         "Environment variable references are not permitted in request parameters."
     );
+}
+
+#[tokio::test]
+async fn streamed_mock_caches_the_prompt_usage_only_after_exhaustion() {
+    let state = caching_proxy();
+    let config = json(
+        r#"{"cache_responses":true,"num_retries":0,"model_list":[{"model_name":"client-model","litellm_params":{"model":"openai/gpt-4o","api_key":"user-key","mock_response":"hello"}}]}"#,
+    );
+    let router = user_config_router(&state, None);
+    let call = |stream| {
+        router.route(
+            "acompletion",
+            config.clone(),
+            chat("client-model", stream),
+            None,
+        )
+    };
+    let mut cancelled = fresh_stream(call(true).await.unwrap());
+    cancelled.next().await.unwrap().unwrap();
+    drop(cancelled);
+    state.shared.cache_writes.wait_idle().await;
+    let fresh = fresh_stream(call(true).await.unwrap());
+    let chunks: Vec<_> = fresh.collect().await;
+    assert!(chunks.iter().all(Result::is_ok));
+    state.shared.cache_writes.wait_idle().await;
+    let hit = call(false).await.unwrap();
+    let MessagesOutcome::Message { body, hidden } = hit else {
+        panic!("expected the assembled mock");
+    };
+    assert_eq!(hidden.get("cache_hit"), Some(&JsonValue::Bool(true)));
+    assert!(body["usage"]["prompt_tokens"].as_u64().unwrap() > 0);
+}
+
+fn fresh_stream(answer: MessagesOutcome) -> ItemStream {
+    let MessagesOutcome::Stream { source, hidden } = answer else {
+        panic!("expected a fresh stream");
+    };
+    assert_ne!(hidden.get("cache_hit"), Some(&JsonValue::Bool(true)));
+    source.items
+}
+
+fn caching_proxy() -> Arc<ServerState> {
+    let state = proxy(UNREACHABLE);
+    *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
+        cache: memory_cache(),
+        redis: RedisOverrides::default(),
+    });
+    state
+}
+
+#[tokio::test]
+async fn a_failed_stream_does_not_cache_partial_content() {
+    let broken = CHAT_STREAM.replace(
+        "data: [DONE]",
+        r#"data: {"error":{"message":"broken stream","code":500}}"#,
+    );
+    let headers = [("content-type", "text/event-stream")];
+    let upstream = serve_each(vec![
+        reply("200 OK", &headers, &broken),
+        reply("200 OK", &headers, CHAT_STREAM),
+    ])
+    .unwrap();
+    let state = caching_proxy();
+    let base = format!("http://{}/v1", upstream.address);
+    let mut config = user_config("client-model", "openai/gpt-4o", &base);
+    config["cache_responses"] = JsonValue::Bool(true);
+    config["num_retries"] = JsonValue::from(0_u32);
+    let router = user_config_router(&state, None);
+    let call = || {
+        router.route(
+            "acompletion",
+            config.clone(),
+            chat("client-model", true),
+            None,
+        )
+    };
+    let mut first = fresh_stream(call().await.unwrap());
+    first.next().await.unwrap().unwrap();
+    assert!(first.any(|item| async move { item.is_err() }).await);
+    state.shared.cache_writes.wait_idle().await;
+    let second = fresh_stream(call().await.unwrap());
+    assert!(second.all(|item| async move { item.is_ok() }).await);
+    assert_eq!(upstream.finish().unwrap().len(), 2_usize);
 }

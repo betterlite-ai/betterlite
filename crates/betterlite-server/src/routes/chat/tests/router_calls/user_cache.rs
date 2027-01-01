@@ -74,8 +74,11 @@ impl DeploymentHook for Hooks {
     }
 }
 
+#[rstest]
+#[case::ordinary(false)]
+#[case::converted(true)]
 #[tokio::test]
-async fn websearch_rewrites_tools_before_both_cache_lookups() {
+async fn websearch_rewrites_tools_before_both_cache_lookups(#[case] stream: bool) {
     let upstream = serve(reply("200 OK", &[JSON_TYPE], ANSWER), Duration::ZERO).unwrap();
     let settings = format!("{CLIENT_SIDE}{SEARCH}");
     let (app, state, _test) = hooked_app("openai/gpt-4o", upstream.address, &settings).await;
@@ -84,20 +87,10 @@ async fn websearch_rewrites_tools_before_both_cache_lookups() {
         .sdk_callbacks
         .install(&state.config, &state.shared)
         .unwrap();
-    let hooks = Arc::new(Hooks::default());
-    let counter = SdkCallbackEntry {
-        name: hooks.callback_name().to_owned(),
-        deployment: Some(Arc::<Hooks>::clone(&hooks)),
-        agentic: None,
-        pre_request: None,
-        search: None,
-    };
-    state
-        .sdk_callbacks
-        .replace(hooks.callback_name(), Some(counter))
-        .unwrap();
+    let hooks = record_tools(&state);
     let tools = r#","tools":[{"type":"function","function":{"name":"litellm_web_search","description":"before-rewrite","parameters":{"type":"object"}}}]"#;
-    let body = user_chat(&upstream.address.to_string(), CACHED, tools);
+    let extra = format!(r#","stream":{stream}{tools}"#);
+    let body = user_chat(&upstream.address.to_string(), CACHED, &extra);
     let first = ask(app.clone(), &body).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     let sent = upstream.finish().unwrap();
@@ -108,6 +101,15 @@ async fn websearch_rewrites_tools_before_both_cache_lookups() {
     let second = ask(app, &repeat).await;
     assert_eq!(second.status, StatusCode::OK, "{}", second.body);
     assert!(header(&second.headers, KEY).is_some());
+    if stream {
+        assert!(!sent.body.contains(r#""stream":true"#));
+        assert!(
+            header(&second.headers, "content-type")
+                .unwrap()
+                .starts_with("text/event-stream")
+        );
+        assert!(second.body.contains("data: [DONE]"), "{}", second.body);
+    }
     assert_eq!(hooks.pre.load(Ordering::SeqCst), 2_usize);
     let wire: RequestMap = serde_json::from_str(&sent.body).unwrap();
     let recorded = hooks.successful_tools.lock().unwrap();
@@ -159,4 +161,20 @@ async fn a_user_router_replay_logs_one_free_hit(
     };
     assert_eq!(hit.cache_hit, Some(true));
     assert_eq!(hit.response_cost, Decimal::ZERO);
+}
+
+fn record_tools(state: &ServerState) -> Arc<Hooks> {
+    let hooks = Arc::new(Hooks::default());
+    let counter = SdkCallbackEntry {
+        name: hooks.callback_name().to_owned(),
+        deployment: Some(Arc::<Hooks>::clone(&hooks)),
+        agentic: None,
+        pre_request: None,
+        search: None,
+    };
+    state
+        .sdk_callbacks
+        .replace(hooks.callback_name(), Some(counter))
+        .unwrap();
+    hooks
 }
