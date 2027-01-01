@@ -105,8 +105,13 @@ async fn run_async_success(
             if !may_run_callback(logging, logger.as_ref()) {
                 continue;
             }
-            let details = (!plan.stream_event && logger.reads_call_details())
-                .then(|| shared_success_call(&mut shared_call, logging, &plan));
+            let details = if plan.stream_event {
+                None
+            } else {
+                logger
+                    .reads_call_details()
+                    .then(|| shared_success_call(&mut shared_call, logging, &plan))
+            };
             let stored = built.get_or_init(|| event_payload(handler, logging, &plan));
             let selected = stored
                 .as_ref()
@@ -259,6 +264,7 @@ fn store_built_payload(
     store_payload(state, payload.as_ref());
 }
 
+// The event's payload is the standard logging object; a chunk without one asks B190 for a fresh build
 fn event_payload(
     handler: &SuccessHandler<'_>,
     state: &LoggingState,
@@ -270,12 +276,12 @@ fn event_payload(
     if stored.is_some() {
         return stored;
     }
-    let prepared = &plan.prepared;
-    let response = prepared.result.response();
-    let mut built =
-        handler
-            .payload_builder
-            .build(state, response, prepared.start_time, prepared.end_time)?;
+    let mut built = handler.payload_builder.build(
+        state,
+        plan.prepared.result.response(),
+        plan.prepared.start_time,
+        plan.prepared.end_time,
+    )?;
     if plan.redaction.stored_payload_is_redacted() {
         redact_payload(&mut built);
     }

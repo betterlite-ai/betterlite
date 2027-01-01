@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::failure::PreCallFailure;
 
 use super::super::error::pre_call_failure;
 use super::super::success::now_seconds;
@@ -65,17 +64,14 @@ fn proxy_failures_keep_their_carried_type() {
     assert_eq!(untyped.code.as_deref(), Some("500"));
 }
 
-fn proxy_error(error_type: &str, code: ExceptionCode) -> PreCallError {
-    PreCallError {
-        data: JsonMap::new(),
-        failure: PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
-            message: String::from("refused"),
-            error_type: error_type.to_owned(),
-            param: None,
-            code,
-            headers: BTreeMap::new(),
-            openai_code: None,
-            provider_specific_fields: BTreeMap::new(),
-        }))),
-    }
+fn proxy_error(error_type: &str, code: ExceptionCode) -> PreCallFailure {
+    PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
+        message: String::from("refused"),
+        error_type: error_type.to_owned(),
+        param: None,
+        code,
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })))
 }

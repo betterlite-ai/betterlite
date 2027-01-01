@@ -6,12 +6,12 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::authorize::authorize;
-use super::pending::Pending;
 use super::{BodyResponse, ProviderCompletion, body_response};
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::responses_read_routes::error::internal;
@@ -23,7 +23,7 @@ use crate::app::inference::handler_hooks::logging::{RequestLog, deferred, snapsh
 use crate::app::inference::handler_hooks::settlement::{SettleGuard, settle_guard};
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::pre_call::step_port::PreCallOutput;
-use crate::routes::chat::call_hooks::{CallFailure, during_call};
+use crate::routes::chat::call_hooks::{CallFailure, RouteHooks};
 
 pub(super) async fn finish_provider(
     state: &ResponsesReadState,
@@ -55,6 +55,23 @@ pub(super) async fn finish_provider(
         logging: &read.logging.state,
     }))
     .await
+}
+
+struct Pending {
+    exit: SuccessExit,
+    logging: Arc<Mutex<LoggingState>>,
+    reply: Option<FullReply>,
+    armed: bool,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if self.armed
+            && let Some(reply) = self.reply.take()
+        {
+            self.exit.log_full_reply(&self.logging, reply);
+        }
+    }
 }
 
 struct ReadCall<'call> {
@@ -105,10 +122,11 @@ async fn read_call<'call>(
     })
 }
 
-async fn invoke(
+async fn served(
     read: &mut ReadCall<'_>,
     operation: ProviderOperation,
-) -> Result<ProviderOutcome, CallFailure<LlmApiFailure>> {
+    call_id: &str,
+) -> Result<ProviderOutcome, Box<Response>> {
     let state = read.state;
     let auth = read.auth;
     let sent = read.data.clone();
@@ -124,16 +142,7 @@ async fn invoke(
     };
     let call_type = hook_call_type(operation);
     let logs = &state.hooks.logging;
-    during_call(logs, auth, call_type, &mut read.data, invoked).await
-}
-
-async fn served(
-    read: &mut ReadCall<'_>,
-    operation: ProviderOperation,
-    call_id: &str,
-) -> Result<ProviderOutcome, Box<Response>> {
-    let state = read.state;
-    let called = invoke(read, operation).await;
+    let called = RouteHooks::during_call(logs, auth, call_type, &mut read.data, invoked).await;
     let mut outcome = match called {
         Ok(outcome) => outcome,
         Err(CallFailure::Call(failure)) => return Err(refused(read, failure).await),

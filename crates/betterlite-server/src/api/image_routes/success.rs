@@ -32,7 +32,7 @@ use crate::api::response_tail::{finish_body, header_cost, header_input, header_v
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::inference::handler_hooks::logging::RequestLog;
 use crate::app::inference::handler_hooks::settlement::{SettleGuard, settle_guard};
-use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::images::steps;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
@@ -68,20 +68,6 @@ pub(super) struct ImageMetadata {
     pub(super) optional_params: ImageParams,
 }
 
-fn edit_guard(
-    server: &ServerState,
-    incoming: &Incoming,
-    edit: Option<&(Uploads, Logging)>,
-) -> Option<Box<SettleGuard>> {
-    let (_, logging) = edit?;
-    let held = logging.lock().unwrap_or_else(PoisonError::into_inner);
-    Some(Box::new(settle_guard(
-        server,
-        &held.litellm_call_id,
-        &incoming.auth,
-    )))
-}
-
 pub(super) async fn execute(
     state: &ImageState,
     mut data: JsonMap,
@@ -91,7 +77,10 @@ pub(super) async fn execute(
     let Some(server) = incoming.parts.extensions.get::<Arc<ServerState>>() else {
         return detail_response(500, "missing server state for the image route");
     };
-    let settle = edit_guard(server, incoming, edit.as_ref());
+    let settle = edit.as_ref().map(|(_, logging)| {
+        let held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+        Box::new(settle_guard(server, &held.litellm_call_id, &incoming.auth))
+    });
     let calls = match router_calls(server) {
         Ok(calls) => calls,
         Err(error) => return detail_response(500, &error.to_string()),
@@ -120,32 +109,23 @@ pub(super) async fn execute(
     };
     let outcome = edit_log::called(&pipeline, server, &mut answer).await;
     drop(guard);
-    finish(state, server, &calls, answer, (route_type, outcome)).await
+    match outcome {
+        Ok(Message { body, hidden }) => match complete(state, &mut answer, body, hidden).await {
+            Ok(response) => response,
+            Err(refusal) => Box::pin(refused(state, server, &calls, answer, refusal)).await,
+        },
+        Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
+        Err(CallFailure::Call(error)) => {
+            let failure = RouteCallError { route_type, error };
+            Box::pin(error::failed(state, server, &calls, answer, failure)).await
+        }
+        Err(CallFailure::Hook(refusal)) => {
+            Box::pin(refused(state, server, &calls, answer, refusal)).await
+        }
+    }
 }
 
 type ImageResult = Result<MessagesOutcome, CallFailure<MessagesCallError>>;
-
-async fn finish(
-    state: &ImageState,
-    server: &ServerState,
-    calls: &RouterCalls,
-    mut answer: Answer<'_>,
-    (route_type, outcome): (&'static str, ImageResult),
-) -> Response {
-    let refusal = match outcome {
-        Ok(Message { body, hidden }) => match complete(state, &mut answer, body, hidden).await {
-            Ok(response) => return response,
-            Err(refusal) => refusal,
-        },
-        Ok(Stream { .. }) => return detail_response(500, "unexpected image stream"),
-        Err(CallFailure::Call(error)) => {
-            let failure = RouteCallError { route_type, error };
-            return Box::pin(error::failed(state, server, calls, answer, failure)).await;
-        }
-        Err(CallFailure::Hook(refusal)) => refusal,
-    };
-    Box::pin(refused(state, server, calls, answer, refusal)).await
-}
 
 pub(super) async fn dispatch_image(
     dispatch: &Dispatch,

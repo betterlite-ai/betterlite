@@ -1,16 +1,19 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
+use axum::Json;
 use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::request_payload::{RequestJson, request_json};
+use crate::api::response_tail::{finish_body, header_cost, header_input, header_view};
 use crate::api::responses_read_routes::error::{denial_response, internal};
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome,
@@ -19,14 +22,14 @@ use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::custom_headers::custom_headers;
+use crate::custom_headers::input::CustomHeadersInput;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::PreCallInput;
 
 mod authorize;
 mod hooked;
 mod model;
-mod pending;
-mod tail;
 
 pub(super) async fn provider_flow(
     state: &ResponsesReadState,
@@ -58,15 +61,19 @@ pub(super) async fn provider_flow(
         Ok(output) => output,
         Err(error) => return state.processor.rejected(error, &auth).await,
     };
-    let completion = ProviderCompletion {
-        context: &context,
-        auth: &auth,
-        key: &key,
-        operation,
-        client_model,
-        request_headers: &parts.headers,
-    };
-    Box::pin(hooked::finish_provider(state, completion, output)).await
+    Box::pin(hooked::finish_provider(
+        state,
+        ProviderCompletion {
+            context: &context,
+            auth: &auth,
+            key: &key,
+            operation,
+            client_model,
+            request_headers: &parts.headers,
+        },
+        output,
+    ))
+    .await
 }
 
 struct Prepared {
@@ -162,38 +169,80 @@ struct BodyResponse<'response> {
 }
 
 async fn body_response(input: &BodyResponse<'_>) -> Response {
-    let body = match finalized(input) {
+    let body = match response_body(input) {
         Ok(body) => body,
         Err(response) => return *response,
     };
-    match Box::pin(tail::answer(input, &body)).await {
+    match Box::pin(answer(input, &body)).await {
         Ok(response) => response,
         Err(error) => internal(&error.to_string()),
     }
 }
 
-fn finalized(input: &BodyResponse<'_>) -> Result<ProviderBody, Box<Response>> {
-    let mut answer = match &input.outcome.body {
-        ProviderBody::Response(response) => (**response).clone(),
-        ProviderBody::Delete(result) => return Ok(ProviderBody::Delete(result.clone())),
-        ProviderBody::InputItems(items) => return Ok(ProviderBody::InputItems(items.clone())),
-    };
-    if input.operation == ProviderOperation::Get || input.operation == ProviderOperation::Cancel {
-        model::override_response_model(
-            &mut answer,
-            &input.request_data,
-            &input.outcome.hidden,
-            input.client_model.as_deref(),
-        );
-        if let Err(error) = input
-            .state
-            .policy
-            .encrypt(&mut answer, &input.context.principal)
-        {
-            let denied =
-                denial_response(error.to_string(), error.status_code(), Some(input.call_id));
-            return Err(Box::new(denied));
-        }
+async fn answer(
+    input: &BodyResponse<'_>,
+    body: &ProviderBody,
+) -> Result<Response, ResponseRewriteError> {
+    let mut sent = hooked::provider_json(body)?;
+    let custom = headers_input(input)?;
+    let mut headers = custom_headers(&custom, input.state.detailed_timing);
+    let data = &input.request_data;
+    if let JsonValue::Object(fields) = &mut sent {
+        finish_body(fields, data);
     }
-    Ok(ProviderBody::Response(Box::new(answer)))
+    let hooks = &input.state.hooks;
+    let added = hooks.response_headers(data, input.auth, &sent, input.request_headers);
+    headers.extend(added.await);
+    let mut response = Json(sent).into_response();
+    response.headers_mut().extend(headers);
+    Ok(response)
+}
+
+fn headers_input(input: &BodyResponse<'_>) -> Result<CustomHeadersInput, ResponseRewriteError> {
+    let outcome = input.outcome;
+    let data = &input.request_data;
+    let cost = header_cost(&outcome.hidden, data);
+    let key = input.key.headers.clone();
+    let mut custom = header_input(key, Some(input.call_id), &outcome.hidden, data, cost);
+    if !outcome.model_id.is_empty() {
+        custom.model_id = Some(outcome.model_id.clone());
+    }
+    custom.api_base = Some(outcome.api_base.clone());
+    custom.version = Some(input.state.version.clone());
+    let held = input.logging.lock().unwrap_or_else(PoisonError::into_inner);
+    custom.logging = Some(header_view(&held)?);
+    drop(held);
+    Ok(custom)
+}
+
+fn response_body(input: &BodyResponse<'_>) -> Result<ProviderBody, Box<Response>> {
+    match &input.outcome.body {
+        ProviderBody::Response(response) => {
+            let mut answer = (**response).clone();
+            if input.operation == ProviderOperation::Get
+                || input.operation == ProviderOperation::Cancel
+            {
+                model::override_response_model(
+                    &mut answer,
+                    &input.request_data,
+                    &input.outcome.hidden,
+                    input.client_model.as_deref(),
+                );
+                if let Err(error) = input
+                    .state
+                    .policy
+                    .encrypt(&mut answer, &input.context.principal)
+                {
+                    return Err(Box::new(denial_response(
+                        error.to_string(),
+                        error.status_code(),
+                        Some(input.call_id),
+                    )));
+                }
+            }
+            Ok(ProviderBody::Response(Box::new(answer)))
+        }
+        ProviderBody::Delete(result) => Ok(ProviderBody::Delete(result.clone())),
+        ProviderBody::InputItems(items) => Ok(ProviderBody::InputItems(items.clone())),
+    }
 }

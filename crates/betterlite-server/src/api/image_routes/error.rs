@@ -21,7 +21,7 @@ use crate::app::inference::failure_logging::{HookStep, hook_step};
 use crate::app::inference::router_calls::RouterCalls;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::MessagesCallError;
-use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 use crate::state::ServerState;
@@ -131,11 +131,12 @@ pub(super) async fn failed(
     mut answer: Answer<'_>,
     failure: RouteCallError,
 ) -> Response {
+    let incoming = answer.incoming;
+    let call_id = &incoming.call_id;
     if let Some(logging) = answer.logging.take() {
         let caught = LlmApiFailure::from(failure);
         return exits::logged_failure(state, server, calls, answer, (&logging, caught)).await;
     }
-    let incoming = answer.incoming;
     let image = generation_failure(&failure.error);
     let error = ProxyHookError::from(&LlmApiFailure::from(failure));
     let hook = HookStep {
@@ -145,25 +146,7 @@ pub(super) async fn failed(
         route: Some(incoming.parts.uri.path()),
     };
     let _replacement = hook_step(&server.shared.proxy_logging, hook, None).await;
-    render(&image, &incoming.call_id, state.include_call_id)
-}
-
-pub(super) fn proxy_failure(exception: &ProxyException) -> ImageRouteFailure {
-    let status = exception.code.parse::<u16>().ok().map_or(500, bounded);
-    let carried = exception.error_type.as_str();
-    let error_type = if carried.is_empty() || carried == "None" {
-        openai_error_type_for(status)
-    } else {
-        carried
-    };
-    ImageRouteFailure {
-        status,
-        error_type: Some(error_type.to_owned()),
-        // openai_error_param: a param that str(None) wrote is null
-        param: exception.param.clone().filter(|param| param != "None"),
-        code: Some(status.to_string()),
-        message: exception.message.clone(),
-    }
+    render(&image, call_id, state.include_call_id)
 }
 
 fn generation_failure(error: &MessagesCallError) -> ImageRouteFailure {
@@ -195,18 +178,39 @@ pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {
     )
 }
 
-pub(super) fn pre_call_failure(error: &PreCallError) -> ImageRouteFailure {
-    let (status, detail) = match &error.failure {
-        PreCallFailure::Proxy(exception) => return proxy_failure(exception),
-        PreCallFailure::RateLimited(limit) => {
-            return provider_failure(429, limit.message.clone());
+// the hook failures a route raises before or around the call, all rendered as the pre-call step renders them
+pub(super) fn pre_call_failure(failure: &PreCallFailure) -> ImageRouteFailure {
+    match failure {
+        PreCallFailure::Http { status, detail } => {
+            let bounded_status = bounded(*status);
+            let message = detail
+                .as_str()
+                .map_or_else(|| detail.to_string(), str::to_owned);
+            ImageRouteFailure::plain(
+                bounded_status,
+                Some(openai_error_type_for(bounded_status)),
+                &message,
+            )
         }
-        PreCallFailure::Http { status, detail } => (bounded(*status), detail),
-    };
-    let message = detail
-        .as_str()
-        .map_or_else(|| detail.to_string(), str::to_owned);
-    ImageRouteFailure::plain(status, Some(openai_error_type_for(status)), &message)
+        PreCallFailure::Proxy(exception) => {
+            let status = exception.code.parse::<u16>().ok().map_or(500, bounded);
+            let carried = exception.error_type.as_str();
+            let error_type = if carried.is_empty() || carried == "None" {
+                openai_error_type_for(status)
+            } else {
+                carried
+            };
+            ImageRouteFailure {
+                status,
+                error_type: Some(error_type.to_owned()),
+                // openai_error_param: a param that str(None) wrote is null
+                param: exception.param.clone().filter(|param| param != "None"),
+                code: Some(status.to_string()),
+                message: exception.message.clone(),
+            }
+        }
+        PreCallFailure::RateLimited(limit) => provider_failure(429, limit.message.clone()),
+    }
 }
 
 pub(super) fn dispatch_failure(error: &DispatchError) -> ImageRouteFailure {

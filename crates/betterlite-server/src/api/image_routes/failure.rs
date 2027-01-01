@@ -7,6 +7,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::{ImageState, Incoming, error};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::pre_call::failure::PreCallFailure;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, hook_exception};
 
 pub(super) async fn failure_response(
@@ -27,7 +28,8 @@ pub(super) async fn hook_failed(
     error: ProxyHookError,
 ) -> Response {
     state.hooks.failure(data, &incoming.auth, &error).await;
-    let failure = error::proxy_failure(&hook_exception(error, RaisedAt::Handler));
+    let raised = PreCallFailure::Proxy(Box::new(hook_exception(error, RaisedAt::Handler)));
+    let failure = error::pre_call_failure(&raised);
     error::render(&failure, &incoming.call_id, state.include_call_id)
 }
 

@@ -15,7 +15,7 @@ deviations:
   - what: The internal proxy loggers (class names with _PROXY_, such as the parallel request limiter) keep litellm_call_id on their payload when litellm_settings.standard_logging_payload_excluded_fields lists it; every other callback still gets it removed.
     why: LiteLLM's limiters read litellm_call_id from kwargs, where the excluded fields never reach, so excluding it leaves their stash settlement working. betterlite's limiter loggers read the id from the payload, so without this they would never settle the request's stash.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L5003
-  - what: An admitted Responses read releases its parallel request slot and limiter stash if authorization or logging setup fails, or if the client disconnects before the post-call or failure hook finishes.
+  - what: An admitted Responses read or image edit releases its parallel request slot and limiter stash if authorization or logging setup fails, or if the client disconnects before the post-call or failure hook finishes.
     why: LiteLLM releases the slot explicitly on a client disconnect only in its streaming generator; a cancelled non-streaming read leaves it to the limiter's success callback or the slot TTL. A dropped read here would otherwise keep one stash entry per call for the life of the process, since the hook side never settles. The release is idempotent per stash, so it never double-counts with the success logger.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3847
 kept_bugs: []
