@@ -171,8 +171,7 @@ pub(crate) fn take_state(
     handle.replace_state(placeholder)
 }
 
-// Websockets return only a JSON acknowledgement. Use the same fallback engine with a
-// bridge that retains the wrapper's retry count even on a statusless exception.
+// Keep the deployment retry count when a websocket attempt fails without an HTTP status.
 pub(super) struct SessionWalks(pub(super) Arc<GenericFallbacksAdapter>);
 
 struct SessionCall(Arc<dyn GenericAttempt>);

@@ -162,8 +162,7 @@ impl RealtimeFailureDispatch for RealtimeLoggingObject {
     }
 }
 
-// A routing deadline can drop the session while a queued dispatch owns the real state.
-// Cleanup still needs to see each resource claim, including writes queued during that dispatch.
+// Cleanup needs the latest settlement flags even if a routing deadline cancels the logging drain.
 pub struct Settlement<'call> {
     pub logging: &'call RealtimeLoggingObject,
     pub shared: &'call Mutex<LoggingState>,

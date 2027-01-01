@@ -282,7 +282,6 @@ async fn walk_backend_message_limit() {
     tasks.shutdown().await;
 }
 
-#[derive(Default)]
 struct OneTurn {
     input: Mutex<VecDeque<String>>,
     received: Notify,
@@ -348,7 +347,8 @@ async fn walk_returned_failure() {
 fn frames(input: &[&str]) -> Arc<OneTurn> {
     Arc::new(OneTurn {
         input: Mutex::new(input.iter().map(|message| (*message).to_owned()).collect()),
-        ..OneTurn::default()
+        received: Notify::new(),
+        frames: Mutex::new(Vec::new()),
     })
 }
 

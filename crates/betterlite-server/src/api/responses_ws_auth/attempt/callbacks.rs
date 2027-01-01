@@ -99,7 +99,12 @@ impl PresidioGuardrailCallback for Guard<'_> {
         };
         let inputs = GuardrailApiInputs {
             texts: Some(vec![text.to_owned()]),
-            ..GuardrailApiInputs::default()
+            images: None,
+            tools: None,
+            tool_calls: None,
+            structured_messages: None,
+            model: None,
+            stream_holdback_chars: None,
         };
         let result = self
             .0

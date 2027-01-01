@@ -100,7 +100,9 @@ impl<'call> Native<'call> {
                 api_base: Some(self.plan.url.to_string()),
                 headers: Some(headers),
                 complete_input_dict: Some(RawBody::Object(body)),
-                ..AdditionalArgs::default()
+                request_str: None,
+                openai_sdk: None,
+                passthrough: RequestMap::new(),
             },
         });
     }
@@ -125,8 +127,7 @@ impl<'call> Native<'call> {
         });
     }
 
-    // The relay reports its terminal event synchronously. Finish its asynchronous callbacks
-    // before the executor returns the same logging state to the router.
+    // Finish terminal callbacks before returning the logging state to the router.
     pub(crate) async fn finish(self) {
         let Some(event) = self
             .terminal
@@ -175,7 +176,7 @@ impl WsNativeLogging for Native<'_> {
                 model: Some(update.model.to_owned()),
                 user: update.user.map(str::to_owned),
                 optional_params: state.optional_params.clone(),
-                ..CallUpdate::default()
+                additional_params: RequestMap::new(),
             };
             outcome = update_from_kwargs(state, update.kwargs, Some(update.litellm_params), call);
         });
@@ -231,7 +232,11 @@ impl WsNativeLogging for Native<'_> {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
             total_tokens: usage.total_tokens,
-            ..LoggedUsage::default()
+            prompt_tokens_details: None,
+            completion_tokens_details: None,
+            server_tool_use: None,
+            cost: None,
+            extras: RequestMap::new(),
         };
         self.slot
             .edit(&mut |state| record_partial(state, &partial, response_cost));
