@@ -5,15 +5,16 @@ use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::{Serving, serve};
 
 use super::*;
-use crate::app::inference::handler_hooks::tests::WritingHooks;
+use crate::app::inference::handler_hooks::tests::{SlowLogger, WritingHooks};
 use crate::app::inference::router_completion::tests::install_router;
-use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
+use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::failure_hook::ports::RequestStatus;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{
     Exchanged, drain_tasks, exchanged, hooked_app, posted,
 };
+use scopeguard::guard;
 
 const GENERATION: &str = r#"{"model":"routed","prompt":"a cat"}"#;
 const HOOKED: &str = r#"{"created":2,"data":[{"url":"https://hooked.example/cat.png"}]}"#;
@@ -139,24 +140,48 @@ async fn proxy_hooks_edit_runs_the_during_call_hook_as_aimage_edit() {
     assert_eq!(successes(&test), 1);
 }
 
-#[tokio::test]
-async fn proxy_hooks_edit_during_failure_answers_although_the_upstream_answered() {
+#[rstest]
+#[case::accepted(false, 200)]
+#[case::refused(true, 403)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_hooks_edit_answers_while_the_served_edits_logger_is_stalled(
+    #[case] refuses: bool,
+    #[case] status: u16,
+) {
     let (app, state, test, upstream) = gateway("200 OK", ANSWER).await;
-    test.hooks.set_during(Err(refusal()));
-    // the hook answers after the upstream did, so the call's 200 is already in hand when the refusal wins
-    let slow = ScriptedHooks {
+    let slow = Arc::new(SlowLogger::default());
+    record_successes(&state, &slow);
+    if refuses {
+        test.hooks.set_during(Err(refusal()));
+    }
+    let writing = WritingHooks {
         inner: Arc::clone(&test.hooks),
-        during_delay: Duration::from_millis(300),
-        guardrail_entry: None,
+        wait_for_log: Some(Arc::clone(&slow.entered)),
+        metadata: serde_json::from_str(r#"{"applied_guardrails":["image-guard"]}"#).unwrap(),
     };
-    install_hooks_service(&test.logging, Arc::new(slow));
-    let exchange = exchanged(app, edit_posted(), upstream).await;
-    assert_refused(&exchange);
+    install_hooks_service(&test.logging, Arc::new(writing));
+    let release = guard(&slow.release, Notify::notify_one);
+    let request = exchanged(app, edit_posted(), upstream);
+    let exchange = timeout(Duration::from_secs(5), request).await.unwrap();
+    assert_eq!(exchange.status.as_u16(), status, "{}", exchange.body);
     assert!(!exchange.sent.is_empty());
+    assert!(slow.seen.logged().is_empty());
+    drop(release);
     drain_tasks(&state).await;
+    let logged = slow.seen.logged();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].call_id, "client-call");
+    let body = serde_json::to_value(&logged[0].response).unwrap();
+    assert_eq!(body["data"][0]["b64_json"], "YQ==");
     let calls = test.hooks.calls();
-    assert_eq!((calls.failures, calls.successes), (1, 0));
-    assert_eq!(successes(&test), 0);
+    if refuses {
+        assert_refused(&exchange);
+        assert_eq!((calls.failures, calls.successes), (1, 0));
+        assert_eq!(successes(&test), 0);
+    } else {
+        assert_eq!((calls.failures, calls.successes), (0, 1));
+        assert!(header_of(&exchange.headers, "x-hooked-model-id").is_some());
+    }
 }
 
 #[tokio::test]
@@ -205,6 +230,7 @@ async fn proxy_hooks_generation_post_call_proxy_exception_answers_a_null_param()
 // a post-call hook that records its guardrail and writes a hidden header from the deployment id it was handed
 fn install_writing(test: &TestProxyLogging, metadata: &str) {
     let writing = WritingHooks {
+        wait_for_log: None,
         inner: Arc::clone(&test.hooks),
         metadata: serde_json::from_str(metadata).unwrap(),
     };

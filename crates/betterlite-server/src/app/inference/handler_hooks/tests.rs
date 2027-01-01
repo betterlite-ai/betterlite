@@ -2,21 +2,29 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::operation::moderation::ModerationFailure;
 use betterlite_core::routes::CallType;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
+use tokio::sync::Notify;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::HandlerHooks;
 use super::moderation::ModerationHooks;
 use crate::api::image_routes::hooks::ImageHooks;
 use crate::api::rerank_routes::{RerankHooks as _, failure::RerankFailure, success::object_of};
+use crate::app::inference::success_logging::tests::recording::SeenSuccesses;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -258,10 +266,34 @@ fn image_json(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
 }
 
+// a success logger that holds the dispatch, and so the logging state, longer than the test waits for the answer
+#[derive(Default)]
+pub(crate) struct SlowLogger {
+    pub(crate) entered: Arc<Notify>,
+    pub(crate) seen: SeenSuccesses,
+    pub(crate) release: Notify,
+}
+
+#[async_trait]
+impl CallbackLogger for SlowLogger {
+    fn callback_name(&self) -> &'static str {
+        "slow_logger"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.entered.notify_one();
+        timeout(Duration::from_secs(10), self.release.notified())
+            .await
+            .unwrap();
+        self.seen.async_log_success_event(event).await
+    }
+}
+
 // the recording hooks, with a post-call hook that writes into the request's metadata bucket and, from the deployment id it was handed, a hidden response header
 pub(crate) struct WritingHooks {
     pub(crate) inner: Arc<RecordingProxyHooks>,
     pub(crate) metadata: JsonMap,
+    pub(crate) wait_for_log: Option<Arc<Notify>>,
 }
 
 impl ProxyHooks for WritingHooks {
@@ -276,7 +308,12 @@ impl ProxyHooks for WritingHooks {
         &'call self,
         call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
-        self.inner.during_call_hook(call)
+        Box::pin(async move {
+            if let Some(entered) = &self.wait_for_log {
+                entered.notified().await;
+            }
+            self.inner.during_call_hook(call).await
+        })
     }
 
     fn post_call_success_hook<'call>(
@@ -367,6 +404,7 @@ async fn image_post_call_hook_drops_the_headers_its_hidden_params_no_longer_carr
 async fn image_post_call_hook_hands_the_hidden_params_and_keeps_the_data_edits() {
     let test = proxy_logging().unwrap();
     let writing = WritingHooks {
+        wait_for_log: None,
         inner: Arc::clone(&test.hooks),
         metadata: object(r#"{"applied_guardrails": ["image-guard"]}"#),
     };

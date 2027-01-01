@@ -12,7 +12,6 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 
 use super::{
     ProviderBody, ProviderOperation, ProviderOutcome, ResponsesProcessor, ServerProcessor,
-    read_failed,
 };
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
@@ -43,7 +42,7 @@ impl ResponsesProcessor for ServerProcessor {
 
     async fn rejected(&self, error: PreCallError, auth: &UserAPIKeyAuth) -> Response {
         let failure = LlmApiFailure::from(error.failure);
-        read_failed(&self.state, failure, error.data, auth, None).await
+        Self::failed(&self.state, failure, error.data, auth, None).await
     }
 
     async fn denied(
@@ -55,7 +54,7 @@ impl ResponsesProcessor for ServerProcessor {
     ) -> Response {
         let failure =
             LlmApiFailure::from((error.status_code(), JsonValue::String(error.to_string())));
-        read_failed(&self.state, failure, data, auth, Some(&shared)).await
+        Self::failed(&self.state, failure, data, auth, Some(&shared)).await
     }
 }
 

@@ -46,7 +46,7 @@ use crate::api::responses_read_routes::processor::{
     ProviderOperation, ProviderOutcome, ResponsesProcessor,
 };
 use crate::api::responses_read_routes::state::ResponsesReadState;
-use crate::app::inference::handler_hooks::tests::WritingHooks;
+use crate::app::inference::handler_hooks::tests::{SlowLogger, WritingHooks};
 use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
@@ -161,6 +161,7 @@ fn not_found() -> LlmApiFailure {
 
 fn install_writing(rig: &Rig, metadata: &str) {
     let writing = WritingHooks {
+        wait_for_log: None,
         inner: Arc::clone(&rig.test.hooks),
         metadata: serde_json::from_str(metadata).unwrap(),
     };
@@ -187,7 +188,7 @@ async fn get(rig: &Rig) -> Answer {
     read(rig, Method::GET, &format!("/v1/responses/{managed}")).await
 }
 
-fn refusal() -> ProxyHookError {
+pub(super) fn refusal() -> ProxyHookError {
     ProxyHookError::Http {
         status: 403,
         detail: String::from("the read hook refused"),
@@ -343,28 +344,6 @@ async fn read_hooks_provider_answer_is_logged_despite_a_late_during_refusal() {
     assert_eq!(seen.logged().len(), 1);
 }
 
-// a success logger that holds the dispatch, and so the logging state, longer than the test waits for the answer
-#[derive(Default)]
-struct SlowLogger {
-    delivered: AtomicUsize,
-    release: Notify,
-}
-
-#[async_trait]
-impl CallbackLogger for SlowLogger {
-    fn callback_name(&self) -> &'static str {
-        "slow_logger"
-    }
-
-    async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        timeout(Duration::from_secs(10), self.release.notified())
-            .await
-            .unwrap();
-        self.delivered.fetch_add(1, Ordering::AcqRel);
-        Ok(())
-    }
-}
-
 // a refusal answers its error before the provider's answer logs, so neither answer waits on the success callbacks
 #[rstest]
 #[case::served(false, StatusCode::OK)]
@@ -388,10 +367,10 @@ async fn read_hooks_get_answers_while_a_slow_success_logger_runs(
             Some("openai/gpt-4o-mini")
         );
     }
-    assert_eq!(slow.delivered.load(Ordering::Acquire), 0);
+    assert!(slow.seen.logged().is_empty());
     slow.release.notify_one();
     drain_tasks(&rig.server).await;
-    assert_eq!(slow.delivered.load(Ordering::Acquire), 1);
+    assert_eq!(slow.seen.logged().len(), 1);
 }
 
 // a logger that reads the call details, as LiteLLM's CustomLogger gets kwargs and the response object; a failure event records None
@@ -453,7 +432,7 @@ fn logged_delete(logger: &CallDetailsLogger) -> Arc<SuccessCall> {
 }
 
 // parallel_limiter::install, then the limiter's loggers fill_registry appends; answers the proxy hook init_callbacks registers first
-fn install_v3_limiter(server: &ServerState) -> Arc<dyn ProxyCallback> {
+pub(super) fn install_v3_limiter(server: &ServerState) -> Arc<dyn ProxyCallback> {
     let fake = fake_limiter();
     let factory = V3LimiterCallbacks {
         batch_store: fake.batch_store,
@@ -496,7 +475,7 @@ async fn delete_on(server: &Arc<ServerState>) -> Answer {
     send(&router_for(state), request).await
 }
 
-fn register_logger<Recorder: CallbackLogger + 'static>(
+pub(super) fn register_logger<Recorder: CallbackLogger + 'static>(
     server: &ServerState,
     logger: &Arc<Recorder>,
 ) {
@@ -516,9 +495,9 @@ fn register_logger<Recorder: CallbackLogger + 'static>(
 }
 
 #[derive(Default)]
-struct PausedFailure {
-    entered: Notify,
-    release: Notify,
+pub(super) struct PausedFailure {
+    pub(super) entered: Arc<Notify>,
+    pub(super) release: Notify,
     success: Notify,
 }
 

@@ -1,5 +1,6 @@
 mod audio;
 mod image;
+pub(crate) mod logging;
 pub(crate) mod moderation;
 mod rerank;
 pub(crate) mod tests;

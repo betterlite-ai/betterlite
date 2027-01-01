@@ -204,39 +204,40 @@ impl ServerProcessor {
             now: Utc::now().fixed_offset(),
         }
     }
-}
 
-pub(crate) async fn read_failed(
-    state: &Arc<ServerState>,
-    failure: LlmApiFailure,
-    data: JsonMap,
-    auth: &UserAPIKeyAuth,
-    logging: Option<&Arc<Mutex<LoggingState>>>,
-) -> Response {
-    let call_id = data
-        .get("litellm_call_id")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned);
-    let model_id = logging
-        .and_then(|shared| logged_model_id(&shared.lock().unwrap_or_else(PoisonError::into_inner)));
-    let exit = router_calls(state).ok().map(|calls| calls.realtime_failure);
-    let call = FailureCall {
-        key: auth,
-        data,
-        call_id: call_id.as_deref(),
-        model_id: model_id.as_deref(),
-        version: Some(env!("CARGO_PKG_VERSION")),
-        redactor: &state.redactor,
-        notices: &state.proxy_diagnostics.notices,
-        timing: state.config.sections.detailed_timing,
-        logging: logging
-            .zip(exit)
-            .map(|(shared, failures)| failures.logging(shared)),
-    };
-    let sections = &state.config.sections;
-    handle_llm_api_exception(failure, call, &state.shared.proxy_logging)
-        .await
-        .response(sections.error_body_call_id.include_call_id_in_error_body)
+    pub(super) async fn failed(
+        state: &Arc<ServerState>,
+        failure: LlmApiFailure,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
+    ) -> Response {
+        let call_id = data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+        let model_id = logging.and_then(|shared| {
+            logged_model_id(&shared.lock().unwrap_or_else(PoisonError::into_inner))
+        });
+        let exit = router_calls(state).ok().map(|calls| calls.realtime_failure);
+        let call = FailureCall {
+            key: auth,
+            data,
+            call_id: call_id.as_deref(),
+            model_id: model_id.as_deref(),
+            version: Some(env!("CARGO_PKG_VERSION")),
+            redactor: &state.redactor,
+            notices: &state.proxy_diagnostics.notices,
+            timing: state.config.sections.detailed_timing,
+            logging: logging
+                .zip(exit)
+                .map(|(shared, failures)| failures.logging(shared)),
+        };
+        let sections = &state.config.sections;
+        handle_llm_api_exception(failure, call, &state.shared.proxy_logging)
+            .await
+            .response(sections.error_body_call_id.include_call_id_in_error_body)
+    }
 }
 
 // the caller's own metadata dictionary, which the logging object keeps apart from the router's litellm_metadata

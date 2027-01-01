@@ -10,14 +10,21 @@ use betterlite_core::api::response_id_codecs::response::build_response_id;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as SentRequest;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
+use scopeguard::guard;
+use tokio::sync::Notify;
+use tokio::task::yield_now;
+use tokio::time::timeout;
 
 use super::harness::{
     Answer, CANCEL_BODY, DELETE_REJECTED, GET_BODY, PROVIDER_BUSY, config, error_member,
     no_cache_store, provider_request, read_state, routed_state, router_for, send,
 };
+use super::hook_cases::{PausedFailure, install_v3_limiter, refusal, register_logger};
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
+use crate::app::inference::handler_hooks::tests::WritingHooks;
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
@@ -299,6 +306,48 @@ async fn router_read_refused_mid_call_hands_the_failure_hook_the_routes_logging_
     // the provider's pre_call stamped the first handoff on the route's state, which the executor's placeholder never had
     assert!(details.first_api_call_start_time.is_some());
     assert!(first.finish().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_hooks_a_refusal_during_attempt_logging_stays_cancellable() {
+    let first = upstream(&[]);
+    let second = upstream(&[("404 fixture", &PROVIDER_HEADERS, FAILED)]);
+    let (server, router) = routed(first.address, second.address, NO_RETRIES);
+    let logger = Arc::new(PausedFailure::default());
+    register_logger(&server, &logger);
+    let _limiter_hook = install_v3_limiter(&server);
+    let logging = &server.shared.proxy_logging;
+    let limiter = logging.limiter.get().unwrap();
+    let _claimed = limiter.stashes.claim(Some("routed-call"));
+    let _dynamic = logging.dynamic_stashes.claim(Some("routed-call"));
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_during(Err(refusal()));
+    let writing = WritingHooks {
+        inner: Arc::clone(&hooks),
+        wait_for_log: Some(Arc::clone(&logger.entered)),
+        metadata: JsonMap::new(),
+    };
+    install_hooks_service(logging, Arc::new(writing));
+    let release = guard(&logger.release, Notify::notify_one);
+    let request = server.shared.http.tracker.spawn(async move {
+        let path = format!("/v1/responses/{}", second_id());
+        read(&router, Method::GET, &path, "{}", &master_caller()).await
+    });
+    timeout(Duration::from_secs(10), async {
+        while hooks.calls().during.is_empty() {
+            yield_now().await;
+        }
+        assert!(!logging.dynamic_stashes.is_empty());
+        request.abort();
+        assert!(matches!(request.await, Err(error) if error.is_cancelled()));
+        while !limiter.stashes.is_empty() || !logging.dynamic_stashes.is_empty() {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(release);
+    drain_tasks(&server).await;
 }
 
 // an ordinary GET is a management call priced at zero, and the key's allowed region rides on the answer
