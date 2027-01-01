@@ -49,15 +49,24 @@ impl StreamIdentity {
         {
             choice.finish_reason = Some(reason.clone());
         }
-        serde_json::to_vec(&shown).and_then(|bytes| serde_json::from_slice(&bytes))
+        let bytes = serde_json::to_vec(&shown)?;
+        serde_json::from_slice(&bytes)
     }
+}
+
+// LiteLLM's chunk handler sends a chunk with output, sends a finished one as the terminal chunk, and holds the rest.
+#[derive(Default)]
+enum Branch {
+    Output,
+    Terminal,
+    #[default]
+    Held,
 }
 
 #[derive(Default)]
 struct Decision {
-    output: bool,
-    fingerprint: bool,
-    preserved: bool,
+    branch: Branch,
+    calls: bool,
     finish_reason: Option<String>,
 }
 
@@ -80,13 +89,13 @@ pub(super) fn lift(body: &mut JsonObject) -> (Option<JsonObject>, JsonObject, St
         let copied = !matches!(value, Json::Null)
             && !key.starts_with('_')
             && !RESERVED.contains(&key.as_str())
-            && (key != "citations" || !decision.output);
+            && (key != "citations" || !matches!(decision.branch, Branch::Output));
         if copied {
             root.insert(key.clone(), value.clone());
         }
     }
     // Only the branches that call preserve_upstream_non_openai_attributes put the event's own root extras back.
-    if decision.preserved {
+    if !matches!(decision.branch, Branch::Held) {
         let public = extras
             .into_iter()
             .filter(|(key, value)| !key.starts_with('_') && !matches!(value, Json::Null));
@@ -127,7 +136,8 @@ fn overrides(
         }
     }
     if let Some(Json::Text(fingerprint)) = fields.get("system_fingerprint")
-        && !decision.fingerprint
+        && !decision.calls
+        && !matches!(decision.branch, Branch::Output)
     {
         identity.fingerprint = Some(fingerprint.clone());
     }
@@ -151,15 +161,16 @@ fn normalize_reasoning(body: &mut JsonObject) {
 }
 
 fn decide(body: &JsonObject) -> Decision {
-    let Some(Json::List(choices)) = body.get("choices") else {
-        return Decision::default();
-    };
-    let Some(Json::Object(choice)) = choices.first() else {
-        return Decision::default();
-    };
-    let Some(Json::Object(delta)) = choice.get("delta") else {
-        return Decision::default();
-    };
+    if let Some(Json::List(choices)) = body.get("choices")
+        && let Some(Json::Object(choice)) = choices.first()
+        && let Some(Json::Object(delta)) = choice.get("delta")
+    {
+        return decide_choice(choice, delta);
+    }
+    Decision::default()
+}
+
+fn decide_choice(choice: &JsonObject, delta: &JsonObject) -> Decision {
     let given = |fields: &JsonObject, key: &str| {
         fields
             .get(key)
@@ -179,7 +190,11 @@ fn decide(body: &JsonObject) -> Decision {
         || OUTPUT_KEYS.into_iter().any(|key| given(delta, key))
         || provided
         || (given(delta, "role") && !finished);
-    let calls = given(delta, "tool_calls") || given(delta, "function_call");
+    let branch = match (output, finished) {
+        (true, _) => Branch::Output,
+        (false, true) => Branch::Terminal,
+        (false, false) => Branch::Held,
+    };
     // The MCP loop's last chunk has no provider output, so LiteLLM sends it as the terminal chunk; a follow-up round needs call results.
     let looping = !output && metadata.is_some_and(|fields| given(fields, "mcp_call_results"));
     let finish_reason = if let Some(Json::Text(reason)) = choice.get("finish_reason")
@@ -190,9 +205,8 @@ fn decide(body: &JsonObject) -> Decision {
         None
     };
     Decision {
-        output,
-        fingerprint: output || calls,
-        preserved: output || finished,
+        branch,
+        calls: given(delta, "tool_calls") || given(delta, "function_call"),
         finish_reason,
     }
 }
