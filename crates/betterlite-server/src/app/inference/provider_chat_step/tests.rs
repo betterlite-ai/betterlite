@@ -73,17 +73,15 @@ const SEARCH_SETTINGS: &str = "litellm_settings:
 const MOCKED: &str = r#"      mock_response: {"id": "m1", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini", "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "litellm_web_search", "arguments": "{\"query\":\"paris\"}"}}]}, "finish_reason": "tool_calls"}]}
 "#;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 enum Run {
     Patch,
     Forward,
     Headers,
     MainPlan,
-    #[default]
     Nothing,
 }
 
-#[derive(Default)]
 struct Rerun {
     run: Run,
     // the request tools each provider gate saw, one entry per call
@@ -251,15 +249,25 @@ async fn upstream(answers: &'static [&'static str]) -> Upstream {
     }
 }
 
-fn install(state: &ServerState, run: Run) -> Arc<Rerun> {
+fn rerun_callback(run: Run) -> (Arc<Rerun>, Arc<dyn AgenticCallback>) {
     let callback = Arc::new(Rerun {
         run,
-        ..Rerun::default()
+        gate_tools: Mutex::default(),
+        gate_kwargs: Mutex::default(),
+        params: Mutex::default(),
+        runs: Mutex::default(),
+        loop_gates: Mutex::default(),
+        main_kwargs: Mutex::default(),
     });
+    (Arc::clone(&callback), callback)
+}
+
+fn install(state: &ServerState, run: Run) -> Arc<Rerun> {
+    let (callback, agentic) = rerun_callback(run);
     let entry = SdkCallbackEntry {
         name: "rerun".to_owned(),
         deployment: None,
-        agentic: Some(Arc::<Rerun>::clone(&callback)),
+        agentic: Some(agentic),
         pre_request: None,
         search: None,
     };
@@ -859,11 +867,7 @@ async fn openai_adapter_alone_runs_the_provider_loop(
     #[case] provider: Adapter,
     #[case] runs: bool,
 ) {
-    let callback = Arc::new(Rerun {
-        run: Run::Patch,
-        ..Rerun::default()
-    });
-    let callbacks: Vec<Arc<dyn AgenticCallback>> = vec![Arc::<Rerun>::clone(&callback)];
+    let (callback, agentic) = rerun_callback(Run::Patch);
     let response = RawValue::from_string(SEARCH.to_owned()).unwrap();
     let optional_params: JsonMap = serde_json::from_str(r#"{"tools":[]}"#).unwrap();
     let kwargs = JsonMap::new();
@@ -883,7 +887,7 @@ async fn openai_adapter_alone_runs_the_provider_loop(
         .unwrap();
     let mut request = ChatRequest::parse(ASK.as_bytes()).unwrap();
     attempt.prepare(&mut request);
-    let result = run_provider_hooks(&call, &attempt, &callbacks, &continuation)
+    let result = run_provider_hooks(&call, &attempt, &[agentic], &continuation)
         .await
         .unwrap();
     assert_eq!(result.is_some(), runs);
