@@ -17,6 +17,7 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::operation::{CallResult, Entry, Operation};
 use betterlite_core::routes::CallType;
+use betterlite_logging::logging_failure::FailureClock as _;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
@@ -24,6 +25,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::cost_value;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
@@ -38,12 +40,16 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::router_routing::images::steps;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
 use crate::messages_call::outcome::MessagesOutcome::{Message, Stream};
 use crate::state::ServerState;
 
+use self::edit_log::post_success;
 use super::{ImageState, Incoming, error};
+
+mod edit_log;
 
 // B8399 owns the proxy's hook and status services; the route keeps their four effects behind this port
 #[async_trait]
@@ -78,6 +84,9 @@ pub(super) struct Answer<'call> {
     pub(super) incoming: &'call Incoming,
     pub(super) data: JsonMap,
     pub(super) logging: Option<Logging>,
+    // an edit's success exit, settled before the call; generation builds its own logging object
+    exit: Option<SuccessExit>,
+    answered_at: DateTime<FixedOffset>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -109,14 +118,22 @@ pub(super) async fn execute(
     } else {
         (None, None, GENERATE)
     };
+    // an edit never streams, so a post_call guardrail defers its success log
+    let exit = match SuccessExit::for_step(server, logging.as_ref(), false).await {
+        Ok(exit) => exit,
+        Err(error) => return detail_response(500, &error.to_string()),
+    };
     let pipeline = steps(state, server, &calls, &incoming.auth, route_type);
     let admin = auth_is_proxy_admin(&incoming.auth);
     let outcome = pipeline.call(data.clone(), admin, logging.as_ref()).await;
+    let answered_at = calls.images.attempts.exit.runtime.clock.now();
     drop(guard);
     let answer = Answer {
         incoming,
         data,
         logging,
+        exit,
+        answered_at,
     };
     match outcome {
         Ok(Message { body, hidden }) => complete(state, &answer, body, hidden).await,
@@ -161,8 +178,7 @@ async fn complete(
         Ok(content) => content,
         Err(error) => return detail_response(500, &class_failure(&error).to_string()),
     };
-    let success = hooks.post_success(&answer.data, reply, answer.logging.as_ref());
-    let final_body = match success.await {
+    let final_body = match post_success(hooks, answer, reply, &hidden).await {
         Ok(processed) => processed,
         Err(failure) => {
             return failure_response(state, &answer.data, &failure, &incoming.call_id).await;

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::response::Response;
@@ -27,7 +27,10 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
-use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
+use crate::api::llm_api_exception::{
+    FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
+};
+use crate::app::inference::router_calls::router_calls;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
@@ -178,28 +181,31 @@ impl ServerProcessor {
         }
     }
 
-    // _handle_llm_api_exception over self.data, the call id and no logging object
+    // _handle_llm_api_exception over self.data, the call id and the request's logging object, which rides in the data
     async fn failed(
         &self,
         failure: LlmApiFailure,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
+        logging: &Arc<Mutex<LoggingState>>,
     ) -> Response {
         let state = &self.state;
         let call_id = data
             .get("litellm_call_id")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
+        let model_id = logged_model_id(&logging.lock().unwrap_or_else(PoisonError::into_inner));
+        let exit = router_calls(state).ok().map(|calls| calls.realtime_failure);
         let call = FailureCall {
             key: auth,
             data,
             call_id: call_id.as_deref(),
-            model_id: None,
+            model_id: model_id.as_deref(),
             version: Some(env!("CARGO_PKG_VERSION")),
             redactor: &state.redactor,
             notices: &state.proxy_diagnostics.notices,
             timing: state.config.sections.detailed_timing,
-            logging: None,
+            logging: exit.map(|failures| failures.logging(logging)),
         };
         let sections = &state.config.sections;
         handle_llm_api_exception(failure, call, &state.shared.proxy_logging)
