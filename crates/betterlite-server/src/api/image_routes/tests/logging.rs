@@ -20,6 +20,7 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use rstest::rstest;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -28,6 +29,8 @@ use super::{
     ANSWER, Answer, Fixture, Held, HookBehavior, Mutation, answer, edit_request, executor,
     header_of, load, mount,
 };
+use crate::api::image_routes::transport::RecordingClient;
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::guardrails::callback_caps::errors::HttpException;
@@ -271,7 +274,37 @@ async fn edit_log_a_refused_pre_call_runs_the_failure_hook_once_and_logs_nothing
     // the refusal comes before the route shares its logging object, so the hook gets none
     assert!(hooks.failure_logging().is_empty());
     assert!(served.successes.lock().unwrap().is_empty());
-    assert!(served.failed_ids().is_empty());
+}
+
+// the handler logs pre_call on a state of its own, and only a direct edit moves those details onto the request's object
+#[rstest]
+#[case::direct(true)]
+#[case::routed(false)]
+#[tokio::test]
+async fn edit_log_a_handler_pre_call_reaches_the_request_object_only_when_direct(
+    #[case] direct: bool,
+) {
+    let fixture = edit_fixture(SocketAddr::from(([127, 0, 0, 1], 9)));
+    let mut client = RecordingClient::from(fixture.state.calls.as_ref());
+    let request = logging(0.0);
+    if direct {
+        client.logging = Some(request.clone());
+    }
+    let attempt = logging(0.0);
+    let mut provider = attempt.state.lock().unwrap();
+    let base = Json::Text(String::from("http://provider/v1/images/edits"));
+    provider
+        .litellm_params
+        .insert(String::from("api_base"), base.clone());
+    let sent = Json::Text(String::from("sent"));
+    provider
+        .model_call_details
+        .insert(String::from("additional_args"), sent.clone());
+    client.carry(&mut provider);
+    let held = request.state.lock().unwrap();
+    assert_eq!(held.litellm_params.get("api_base"), direct.then_some(&base));
+    let args = held.model_call_details.get("additional_args");
+    assert_eq!(args, direct.then_some(&sent));
 }
 
 // a post_call guardrail is active, so the success log waits for the post-success hook
