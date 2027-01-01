@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::app::inference::sdk_hooks::selected::Selected;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -23,7 +22,7 @@ use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
 };
 use crate::app::inference::failure_logging::{HookStep, call_exception, hook_step};
-use crate::app::inference::sdk_hooks::chat::CALL;
+use crate::app::inference::sdk_hooks::{chat::CALL, selected::Selected};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
@@ -248,17 +247,18 @@ async fn notify(sdk: &Selected, failure: &PlainFailure, call: &CallContext<'_>) 
     let redact = |value: &str| call.errors.redactor.redact_internal_details(value);
     let message = redact(&failure.message);
     let class = map_openai_sdk_status(&OpenaiExceptionInput {
+        status_code: failure.status,
+        status_code_is_synthesized: false,
         model: deployment.litellm_model.clone(),
         custom_llm_provider: Provider::slug(deployment).to_owned(),
         error_str: message.clone(),
-        status_code: failure.status,
-        status_code_is_synthesized: false,
         message: Some(message),
         body: Some(OpenaiErrorBody {
             kind: failure.error_type.as_deref().map(redact),
             param: failure.param.as_deref().map(redact),
             code: failure.openai_code.as_deref().map(redact),
-            ..OpenaiErrorBody::default()
+            message: None,
+            error: None,
         }),
     });
     failure_deployment_hook(&sdk.gateway.hooks.deployment, &sdk.request, &class, CALL).await;

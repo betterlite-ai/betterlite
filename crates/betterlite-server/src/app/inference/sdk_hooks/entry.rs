@@ -174,7 +174,7 @@ impl MessagesInterceptor for Entry {
         Ok(Answer::Response(Json::Object(RequestMap::new())))
     }
 }
-// B1118 has resolved the provider, injected cache marks and merged named arguments here.
+
 // InterceptorRequest.stream is the client's original intent, so take the hook's flag separately.
 fn arguments(request: &InterceptorRequest<'_>, stream: bool) -> RequestMap {
     let mut fields = RequestMap::new();
