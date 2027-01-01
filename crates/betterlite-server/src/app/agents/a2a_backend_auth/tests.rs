@@ -192,3 +192,29 @@ async fn entra_hop_passes_the_unresolved_token_error_through() {
     ));
     assert!(error.to_string().starts_with(ENTRA_UNRESOLVED));
 }
+
+// B141's deviation: the hop holds no Azure credential source, so a token Azure would mint fails closed
+#[rstest]
+#[case::client_secret(
+    r#"{"tenant_id":"oracle-tenant","client_id":"oracle-client","client_secret":"entra-secret"}"#,
+    "no client secret source is configured"
+)]
+#[case::username_password(
+    r#"{"client_id":"oracle-client","azure_username":"oracle-user","azure_password":"entra-password"}"#,
+    "no username and password source is configured"
+)]
+#[case::federated_token(
+    r#"{"azure_ad_token":"oidc/entra-assertion","tenant_id":"oracle-tenant","client_id":"oracle-client"}"#,
+    "no OIDC source is configured"
+)]
+#[tokio::test]
+async fn entra_hop_refuses_a_token_azure_would_mint(#[case] params: &str, #[case] message: &str) {
+    let hop = EntraHopAuth { secrets: live(&[]) };
+    let agent_params = serde_json::from_str::<AgentParams>(params).unwrap();
+    let error = hop.resolve(&agent_params, None).await.unwrap_err();
+    assert!(matches!(
+        error,
+        BackendAuthError::Entra(CredentialsError::Source(_))
+    ));
+    assert_eq!(error.to_string(), message);
+}
