@@ -209,9 +209,9 @@ impl Provider {
         // Strip the identity before logging, resolution or dispatch, even for non-OCR modes.
         let identity = params.shift_remove(&self.identity_field);
         if matches!(mode, Some("ocr") | None)
-            && let Some(trusted) = identity
+            && let Some(Json::Text(id)) = identity
             && let Some(server) = self.server.upgrade()
-            && let Some(credentials) = ocr::credentials(&server, trusted, params)
+            && let Some(credentials) = ocr::credentials(&server, &id, params)?
         {
             return entry(&server, Some(credentials))
                 .map_err(|error| ProbeFailure::internal(error.to_string()));

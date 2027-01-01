@@ -8,7 +8,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
-use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError, SysRng};
@@ -159,17 +158,9 @@ impl LiveHealth {
     // A mounting-specific key keeps caller fields from choosing a credential slot.
     fn identify(&self, deployment: &mut DeploymentSpec) {
         if let Some(id) = deployment.id().map(str::to_owned) {
-            let params = &mut deployment.litellm_params;
-            // Textract signs with the selected snapshot, including rows registered after startup.
-            let identity = if text(params, "model")
-                .is_some_and(|model| model.starts_with("aws_textract/"))
-                || text(params, "custom_llm_provider") == Some("aws_textract")
-            {
-                Json::Object(params.clone())
-            } else {
-                Json::Text(id)
-            };
-            params.insert(self.identity_field.clone(), identity);
+            deployment
+                .litellm_params
+                .insert(self.identity_field.clone(), Json::Text(id));
         }
     }
 
@@ -187,42 +178,33 @@ impl LiveHealth {
             routing_groups: Arc::new(indexes.routing_groups.clone()),
             inferred_provider: Arc::new(move |model: &str| (router.inferred)(model)),
         };
-        state.cycle.catalog = Some(catalog.clone());
-        let view = Snapshot {
-            catalog,
-            access: AccessGroups::default(),
-        };
-        let mut rows = view.get_model_list(None, None)?;
+        let mut rows = catalog.get_model_list(None, None)?;
         for row in &mut rows {
             self.identify(row);
         }
         state.deployments = Some(Arc::new(rows));
-        state.router = Some(Arc::new(view));
+        state.cycle.catalog = Some(catalog.clone());
+        state.router = Some(Arc::new(catalog));
         Ok(())
     }
 }
 
-struct Snapshot {
-    catalog: CycleCatalog,
-    access: AccessGroups,
-}
-
-impl Snapshot {
+impl CycleCatalog {
     fn with_view<F, T>(&self, read: F) -> T
     where
         F: FnOnce(LiveRouter<'_>) -> T,
     {
         read(LiveRouter {
-            catalog: &self.catalog.handle,
-            model_group_alias: &self.catalog.aliases,
-            routing_groups: &self.catalog.routing_groups,
-            access_groups: &self.access,
-            inferred_provider: self.catalog.inferred_provider.as_ref(),
+            catalog: &self.handle,
+            model_group_alias: &self.aliases,
+            routing_groups: &self.routing_groups,
+            access_groups: &AccessGroups::default(),
+            inferred_provider: self.inferred_provider.as_ref(),
         })
     }
 }
 
-impl HealthRouter for Snapshot {
+impl HealthRouter for CycleCatalog {
     fn get_deployment(&self, id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
         self.with_view(|view| view.get_deployment(id))
     }

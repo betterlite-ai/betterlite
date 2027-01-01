@@ -19,7 +19,12 @@ use rstest::rstest;
 use secrecy::SecretString;
 
 use super::{Credentials, OcrProbe, credentials, deployment};
+use crate::app::inference::router_completion::tests::install_router;
+use crate::health_access_and_connections::credential_scope::CONFIG_CONNECTION_FIELDS;
+use crate::health_access_and_connections::visibility::HealthRouter as _;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::health::native::probes;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 
 #[tokio::test]
 async fn ocr_forwards_request_and_headers() {
@@ -137,11 +142,31 @@ async fn textract_never_borrows_a_live_signer_after_an_override(#[case] name: &s
             Json::Text("configured".to_owned()),
         ),
     ]);
+    assert!(install_router(&state, false));
+    let live = state.shared.router.get().unwrap();
+    let mut catalog = live.catalog.write().unwrap();
+    Arc::make_mut(&mut catalog).push(DeploymentSpec {
+        model_name: "scan".to_owned(),
+        litellm_params: trusted.clone(),
+        model_info: JsonObject::from([("id".to_owned(), Json::Text("trusted".to_owned()))]),
+        extra: JsonObject::new(),
+    });
+    drop(catalog);
+    let (_, source) = probes(&state);
+    let mut selected = source.get_deployment("trusted").unwrap().unwrap();
+    selected
+        .litellm_params
+        .retain(|field, _| !CONFIG_CONNECTION_FIELDS.contains(&field.as_str()));
+    assert_eq!(
+        selected.litellm_params[&source.identity_field],
+        Json::Text("trusted".to_owned())
+    );
+    assert!(!format!("{selected:?}").contains("configured"));
     assert!(matches!(
-        credentials(&state, Json::Object(trusted.clone()), &trusted),
+        credentials(&state, "trusted", &trusted).unwrap(),
         Some(Credentials::Textract(_))
     ));
-    let mut params = trusted.clone();
+    let mut params = trusted;
     params.insert(name.to_owned(), Json::Text("other".to_owned()));
-    assert!(credentials(&state, Json::Object(trusted), &params).is_none());
+    assert!(credentials(&state, "trusted", &params).unwrap().is_none());
 }

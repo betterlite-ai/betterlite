@@ -134,8 +134,14 @@ async fn ocr_uses_the_selected_deployment_and_reads_provider_headers(#[case] con
     database.close().await;
 }
 
+#[rstest]
+#[case::configured("aws_textract/detect-document-text", false)]
+#[case::override_model("aws_textract/analyze-document", true)]
 #[tokio::test]
-async fn textract_signs_with_credentials_registered_after_mount() {
+async fn textract_signs_with_credentials_registered_after_mount(
+    #[case] model: &str,
+    #[case] override_model: bool,
+) {
     use crate::routes::tests::{empty_config, state_for};
     use betterlite_models::decisions::Json;
     use betterlite_models::model_registration::JsonObject;
@@ -155,15 +161,30 @@ async fn textract_signs_with_credentials_registered_after_mount() {
     let app = mount(Router::new(), &state);
     assert!(install_router(&state, false));
     let live = state.shared.router.get().unwrap();
+    let mut model_info = JsonObject::from([
+        ("id".to_owned(), Json::Text("fresh".to_owned())),
+        ("db_model".to_owned(), Json::Bool(true)),
+        ("mode".to_owned(), Json::Text("ocr".to_owned())),
+    ]);
+    if override_model {
+        model_info.insert(
+            "health_check_model".to_owned(),
+            Json::Text("aws_textract/detect-document-text".to_owned()),
+        );
+        model_info.insert(
+            "health_check_params".to_owned(),
+            Json::Object(JsonObject::from([(
+                "aws_session_token".to_owned(),
+                Json::Text("probe-token".to_owned()),
+            )])),
+        );
+    }
     {
         let mut catalog = live.catalog.write().unwrap();
         Arc::make_mut(&mut catalog).push(DeploymentSpec {
             model_name: "scan".to_owned(),
             litellm_params: JsonObject::from([
-                (
-                    "model".to_owned(),
-                    Json::Text("aws_textract/detect-document-text".to_owned()),
-                ),
+                ("model".to_owned(), Json::Text(model.to_owned())),
                 (
                     "api_base".to_owned(),
                     Json::Text(format!("http://{}/", upstream.address)),
@@ -185,11 +206,7 @@ async fn textract_signs_with_credentials_registered_after_mount() {
                     Json::Text("live-token".to_owned()),
                 ),
             ]),
-            model_info: JsonObject::from([
-                ("id".to_owned(), Json::Text("fresh".to_owned())),
-                ("db_model".to_owned(), Json::Bool(true)),
-                ("mode".to_owned(), Json::Text("ocr".to_owned())),
-            ]),
+            model_info,
             extra: JsonObject::new(),
         });
     }
@@ -204,11 +221,17 @@ async fn textract_signs_with_credentials_registered_after_mount() {
     assert!(!text.contains("live-secret"));
     let captured = upstream.finish().unwrap();
     assert!(captured.head.contains("Credential=live-id/"));
+    assert!(captured.head.contains("Textract.DetectDocumentText"));
+    let token = if override_model {
+        "probe-token"
+    } else {
+        "live-token"
+    };
     assert!(
         captured
             .head
             .to_ascii_lowercase()
-            .contains("x-amz-security-token: live-token")
+            .contains(&format!("x-amz-security-token: {token}"))
     );
     assert!(!captured.body.contains("live-secret"));
 }

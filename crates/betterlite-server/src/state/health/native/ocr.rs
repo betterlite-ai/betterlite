@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use axum::http::HeaderMap;
 use betterlite_models::decisions::Json;
 use betterlite_ocr::ocr_config::connection::OcrInputSource;
-use betterlite_ocr::ocr_error::OcrSecretError;
+use betterlite_ocr::ocr_error::{OcrError, OcrSecretError};
 use betterlite_ocr::ocr_http::SecretSource;
 use betterlite_server_management::health_probe_modes::response::{
     REGION_HEADER, REMAINING_REQUESTS_HEADER, REMAINING_TOKENS_HEADER,
@@ -17,7 +17,6 @@ use crate::proxy_router::handle::chat_params;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_ocr::ocr_error::OcrError;
 use betterlite_ocr::ocr_route::aocr;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_server_management::health_probe_modes::calls::{HealthProbeReply, OcrCall};
@@ -27,9 +26,12 @@ use betterlite_server_ops::health_native_backend::seams::OcrProbeCall;
 
 use super::{reply, status_failure, unclassified};
 use crate::api::ocr_wiring::{client, textract_signer};
+use crate::health_access_and_connections::visibility::HealthRouter as _;
 use crate::state::ServerState;
-use betterlite_ocr::ocr_http::OcrClient;
-use betterlite_ocr::ocr_provider::OcrConfigKind;
+use betterlite_ocr::ocr_auth::AwsRequestSigner;
+use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_server_management::health_cycle::ports::ProbeFailure;
+use betterlite_server_management::health_probe_settings::model_settings::ModelHealthSettings;
 
 mod tests;
 
@@ -40,39 +42,43 @@ pub(super) struct OcrProbe {
 
 pub(super) enum Credentials {
     Startup(usize),
-    Textract(JsonObject),
+    Textract(Arc<dyn AwsRequestSigner>),
 }
 
 pub(super) fn credentials(
-    server: &ServerState,
-    trusted: Json,
+    server: &Arc<ServerState>,
+    id: &str,
     params: &JsonObject,
-) -> Option<Credentials> {
-    match trusted {
-        Json::Text(id) => deployment(server, &id, params).map(Credentials::Startup),
-        Json::Object(original) => {
-            unchanged(&original, params).then_some(Credentials::Textract(original))
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => None,
+) -> Result<Option<Credentials>, ProbeFailure> {
+    if text(params, "model").is_none_or(|model| !model.starts_with("aws_textract/"))
+        && text(params, "custom_llm_provider") != Some("aws_textract")
+    {
+        return Ok(deployment(server, id, params).map(Credentials::Startup));
     }
-}
-
-impl OcrProbe {
-    async fn ports(
-        &self,
-        server: &Arc<ServerState>,
-        kind: OcrConfigKind,
-    ) -> Result<OcrClient, OcrError> {
-        match &self.credentials {
-            Some(Credentials::Startup(slot)) => client(server, Some(*slot), kind).await,
-            Some(Credentials::Textract(params)) => {
-                let mut ports = client(server, None, kind).await?;
-                ports.aws = textract_signer(server, params)?;
-                Ok(ports)
-            }
-            None => client(server, None, kind).await,
-        }
+    let Some(router) = server.shared.router.get() else {
+        return Ok(None);
+    };
+    let Some(row) = router
+        .get_deployment(id)
+        .map_err(|error| ProbeFailure::internal(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let health = ModelHealthSettings::parse(&row.model_info)
+        .map_err(|error| ProbeFailure::internal(error.to_string()))?;
+    let mut trusted = row.litellm_params;
+    if let Some(overrides) = health.params {
+        trusted.extend(overrides);
     }
+    if let Some(model) = health.model {
+        trusted.insert("model".to_owned(), Json::Text(model));
+    }
+    if !unchanged(&trusted, params) {
+        return Ok(None);
+    }
+    let signer = textract_signer(server, &trusted)
+        .map_err(|error| ProbeFailure::internal(error.to_string()))?;
+    Ok(Some(Credentials::Textract(signer)))
 }
 
 struct Exchange {
@@ -117,7 +123,16 @@ impl OcrProbeCall for OcrProbe {
             }
             request.transport.extra_headers_source = OcrInputSource::Request;
         }
-        let mut ports = self.ports(&server, request.config).await.map_err(failure)?;
+        let slot = match &self.credentials {
+            Some(Credentials::Startup(slot)) => Some(*slot),
+            Some(Credentials::Textract(_)) | None => None,
+        };
+        let mut ports = client(&server, slot, request.config)
+            .await
+            .map_err(failure)?;
+        if let Some(Credentials::Textract(signer)) = &self.credentials {
+            ports.aws = Arc::clone(signer);
+        }
         let exchange = Arc::new(Exchange {
             secrets: ports.secrets,
             headers: Mutex::default(),
@@ -149,17 +164,12 @@ fn failure(error: OcrError) -> HealthProbeError {
 // Catalog order can change during reload. Credential stores remain indexed by the startup list.
 pub(super) fn deployment(server: &ServerState, id: &str, params: &JsonObject) -> Option<usize> {
     let config = &server.config;
-    let generated = generated_ids(config);
     let slot = config
         .model_list
         .iter()
-        .zip(generated.iter())
+        .zip(generated_ids(config).iter())
         .position(|(row, fallback)| {
-            row.model_info
-                .id
-                .as_ref()
-                .or(fallback.as_ref())
-                .is_some_and(|known| known == id)
+            row.model_info.id.as_deref().or(fallback.as_deref()) == Some(id)
         })?;
     let original = chat_params(config, slot)?;
     unchanged(&original, params).then_some(slot)
