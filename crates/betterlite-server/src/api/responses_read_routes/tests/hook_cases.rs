@@ -410,7 +410,11 @@ async fn read_hooks_payload_loggers_get_no_event_for_a_delete(
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&rig.server, &seen);
     let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
-    let suffix = if method == Method::POST { "/cancel" } else { "" };
+    let suffix = if method == Method::POST {
+        "/cancel"
+    } else {
+        ""
+    };
     let answer = read(&rig, method, &format!("/v1/responses/{managed}{suffix}")).await;
     assert_eq!(answer.status, StatusCode::OK);
     drain_tasks(&rig.server).await;
