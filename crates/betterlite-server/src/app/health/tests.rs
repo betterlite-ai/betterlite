@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
@@ -16,7 +17,7 @@ use serde::Deserialize;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
-use super::{mount, mount_public};
+use super::{mount, mount_public, probes::mock_delay};
 use crate::app::inference::evals::tests::capture;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
 
@@ -164,3 +165,18 @@ async fn pointfive_health_checks_at_init_and_reads_again_for_one_ping() {
 }
 
 mod background;
+
+#[rstest]
+#[case::configured("{}", Some(23.0), 23)]
+#[case::fallback("{}", None, 600)]
+#[case::request(r#"{"timeout":null,"request_timeout":"3"}"#, Some(23.0), 3)]
+#[case::direct(r#"{"timeout":1,"request_timeout":3}"#, Some(23.0), 1)]
+fn background_loop_resolves_the_completion_mock_timeout(
+    #[case] options: &str,
+    #[case] configured: Option<f64>,
+    #[case] seconds: u64,
+) {
+    let params: Object = serde_json::from_str(options).unwrap();
+    let delay = mock_delay(&params, configured).unwrap();
+    assert_eq!(delay, Duration::from_secs(seconds));
+}

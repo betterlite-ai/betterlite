@@ -38,6 +38,8 @@ use crate::server::inputs::StartupOutputs;
 use crate::state::ServerState;
 use crate::state::health::background_probe;
 
+mod diagnostics;
+
 const CHAT: &str = r#"{"id":"chatcmpl-health","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
 const DENIED: &str = r#"{"error":{"message":"provider refused this health key","type":"invalid_request_error","code":"invalid_api_key"}}"#;
 const EMBEDDING: &str = r#"{"object":"list","data":[{"index":0,"object":"embedding","embedding":[1,2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":3,"total_tokens":3}}"#;
@@ -721,15 +723,17 @@ async fn background_loop_embedding_ignores_completion_deployment_id() {
 }
 
 #[rstest]
-#[case::alone("")]
-#[case::before_mock_response(", mock_response: mocked")]
+#[case::alone("timeout: 0.05")]
+#[case::before_mock_response("timeout: 0.05, mock_response: mocked")]
+#[case::request_timeout("request_timeout: 0.05")]
+#[case::precedence("timeout: 0.05, request_timeout: 60")]
 #[tokio::test]
-async fn background_loop_mock_timeout_precedes_completion_response(#[case] response: &str) {
+async fn background_loop_mock_timeout_precedes_completion_response(#[case] options: &str) {
     let upstream = provider("200 OK", TEXT);
     let row = format!(
         "  - model_name: timed
     litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: 'http://{}/v1', api_key: key-mock}}
-    model_info: {{id: timed, mode: completion, health_check_params: {{mock_timeout: true, timeout: 0.05{response}}}}}",
+    model_info: {{id: timed, mode: completion, health_check_params: {{mock_timeout: true, {options}}}}}",
         upstream.address
     );
     let settings = "background_health_checks: true\n  health_check_details: true";

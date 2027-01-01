@@ -11,9 +11,7 @@ use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
-use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::dispatch::log::TracingCallLog;
-use betterlite_core::dispatch::{Dispatch, NoRules};
+use betterlite_core::dispatch::{Dispatch, NoRules, error::DispatchError, log::TracingCallLog};
 use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCall, TextCompletionCallInput,
     TextCompletionFailure, TextCompletionRequest, TextCompletionResult,
@@ -24,13 +22,14 @@ use betterlite_core::xai_mistral::fim;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::{CompletionEndpoint, reasoning::KeyCache};
-use betterlite_openai::text_completion_execution::CompletionExecutor;
+use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionExecutor};
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 use betterlite_tokenizer::count::Counter;
+use opentelemetry::Context;
 use tokio::sync::OnceCell;
 
-use crate::app::health::probes::headers::capture_chat;
+use crate::app::health::probes::{diagnostics::ProbeLog, headers::capture_chat};
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -141,7 +140,15 @@ impl TextCompletionCall for CompletionCalls {
         &self,
         call: TextCompletionCallInput<'_>,
     ) -> Result<TextCompletionResult, TextCompletionFailure> {
-        text_answer(self, &call).await
+        let context = Context::current();
+        let Some(log) = context.get::<ProbeLog>().cloned() else {
+            return text_answer(self, &call).await;
+        };
+        let sent = Box::pin(log.send(&self.execution, &self.state, call)).await;
+        let CompletionCallAnswer::Buffered(reply) = sent.map_err(bridge::bridge_failure)? else {
+            return Err(TextCompletionFailure::internal(bridge::MISMATCHED));
+        };
+        Ok(bridge::text_result(reply))
     }
 
     async fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {

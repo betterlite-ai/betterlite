@@ -1,7 +1,8 @@
-mod diagnostics;
+pub(crate) mod diagnostics;
 pub(crate) mod headers;
 
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::selection::{MockPermission, resolve_mock};
@@ -14,8 +15,7 @@ use betterlite_core::mock::chat::answer;
 use betterlite_logging::spend_sanitize::REDACTED_BY_LITELM;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
-use betterlite_openai::chat::client_mock;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::{client_mock, deployment::ChatDeployment};
 use betterlite_openai::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::request::accepts;
@@ -26,8 +26,7 @@ use betterlite_openai::text_completion_request::{
 use betterlite_provider::provider::Provider;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::GenericRequest;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericRequest, error::GenericError};
 use betterlite_server_management::health_probe_modes::calls::{HealthProbeReply, ProbeCall};
 use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::{
@@ -42,8 +41,7 @@ use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::router_calls::text_executors::{
     Answer, COMPLETION, CREDENTIALS, EMBEDDING, ProviderCall, intake_fields,
 };
-use crate::app::inference::router_completion::RouterPortError;
-use crate::app::inference::router_completion::chat_target::ChatTarget;
+use crate::app::inference::router_completion::{RouterPortError, chat_target::ChatTarget};
 use crate::app::inference::shadow_eval::sdk_call::direct_target;
 use crate::routes::chat::provider_fields::provider_body;
 use crate::state::ServerState;
@@ -89,10 +87,8 @@ impl EmbeddingProbeCall for DirectProbes {
             .await?;
         // Settings::direct reads only presence. Dispatch takes the credential from the typed row.
         if explicit_key {
-            request.args.insert(
-                "api_key".to_owned(),
-                Json::Text(REDACTED_BY_LITELM.to_owned()),
-            );
+            let marker = Json::Text(REDACTED_BY_LITELM.to_owned());
+            request.args.insert("api_key".to_owned(), marker);
         }
         let mut provider = self.provider_call(&request, row)?;
         let context = diagnostics::context(&provider, None);
@@ -108,7 +104,8 @@ impl TextCompletionProbeCall for DirectProbes {
         let (request, row) = self.prepare(COMPLETION, call, kind).await?;
         let mut provider = self.provider_call(&request, row)?;
         if matches!(request.args.get("mock_timeout"), Some(Json::Bool(true))) {
-            sleep(provider.row.timeout).await;
+            let global = self.target.rows.defaults.request_timeout;
+            sleep(mock_delay(&provider.data, global)?).await;
             return probe_reply(Err(
                 provider.provider_error(408, "This is a mock timeout error")
             ));
@@ -118,7 +115,15 @@ impl TextCompletionProbeCall for DirectProbes {
         }
         provider.fields = completion_fields(provider.fields, &provider.row)?;
         let endpoint = execution.endpoint(&provider.row);
-        probe_reply(headers::complete(provider, endpoint).await)
+        let slot = headers::ChatHeaders::default();
+        let context = diagnostics::context(&provider, Some(endpoint)).with_value(slot.clone());
+        let mut result = Box::pin(provider.complete()).with_context(context).await;
+        if let Ok((_, hidden)) = &mut result
+            && let Some(headers) = slot.0.get()
+        {
+            hidden.insert("headers".to_owned(), headers.clone());
+        }
+        probe_reply(result)
     }
 }
 
@@ -141,18 +146,14 @@ impl DirectProbes {
         parameters.shift_remove("model_info");
         let mut target = self.target.clone();
         if let Some(key) = &call.api_key {
-            Arc::make_mut(&mut target.rows)
-                .defaults
-                .api_keys
-                .insert(0, key.clone());
+            let defaults = &mut Arc::make_mut(&mut target.rows).defaults;
+            defaults.api_keys.insert(0, key.clone());
         }
         let (ready, args) = attempt_deployment(&target, parameters, kind)
             .await
             .map_err(unclassified)?;
         let mut row = ready.pick(&args).map_err(unclassified)?;
-        if call.api_key.is_some() {
-            row.api_key = call.api_key;
-        }
+        row.api_key = call.api_key.or(row.api_key);
         let logging = call
             .logging
             .and_then(|log| log.logging_state())
@@ -201,6 +202,20 @@ impl DirectProbes {
             intake: None,
         })
     }
+}
+
+pub(super) fn mock_delay(data: &Object, global: Option<f64>) -> Result<Duration, HealthProbeError> {
+    let seconds = ["timeout", "request_timeout"]
+        .into_iter()
+        .find_map(|name| data.get(name).filter(|value| !value.is_null()))
+        .map(|value| match value.as_str() {
+            Some(raw) => raw.parse::<f64>().map_err(unclassified),
+            None => transcode(value).map_err(unclassified),
+        })
+        .transpose()?
+        .or(global)
+        .unwrap_or(600.0);
+    Duration::try_from_secs_f64(seconds).map_err(unclassified)
 }
 
 fn completion_mock(
