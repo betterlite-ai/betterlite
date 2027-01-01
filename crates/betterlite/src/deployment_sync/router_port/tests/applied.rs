@@ -1,5 +1,8 @@
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
+use betterlite_router::router_runtime_settings::applied::AppliedStrategy;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use rstest::rstest;
 
 use crate::deployment_sync::ports::DeploymentRouter as _;
 
@@ -156,4 +159,72 @@ async fn indexes_alias_updates_change_shadowing_and_priority_lookups() {
     assert!(after.routing_groups.is_priority_group("first"));
     assert!(!after.routing_groups.is_priority_group("urgent"));
     assert!(after.aliases.is_empty());
+}
+
+const SHUFFLE: Option<AppliedStrategy> = Some(AppliedStrategy {
+    strategy: RoutingStrategy::SimpleShuffle,
+    args: None,
+});
+
+#[tokio::test]
+async fn strategy_switch_simple_shuffle_row_lands_in_the_applied_value() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
+    let live = handle.get().unwrap();
+    assert_eq!(live.applied_settings().strategy, None);
+    let mut runtime = RouterRuntimeSettings::default();
+    update(
+        &port,
+        &mut runtime,
+        &[
+            ("routing_strategy", r#""simple-shuffle""#),
+            ("routing_strategy_args", r#"{"ttl": 5}"#),
+        ],
+    )
+    .unwrap();
+    assert_eq!(live.applied_settings().strategy, SHUFFLE);
+}
+
+#[rstest]
+#[case::lar1("lar1", "apply_lar1")]
+#[case::least_busy("least-busy", "init_routing_strategy")]
+#[case::latency("latency-based-routing", "init_routing_strategy")]
+#[case::cost("cost-based-routing", "init_routing_strategy")]
+#[case::usage_v2("usage-based-routing-v2", "init_routing_strategy")]
+#[case::usage("usage-based-routing", "init_routing_strategy")]
+#[case::provider_budget("provider-budget-routing", "init_routing_strategy")]
+#[tokio::test]
+async fn strategy_switch_refused_row_fails_its_pair_and_keeps_the_applied_strategy(
+    #[case] strategy: &str,
+    #[case] step: &str,
+) {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
+    let live = handle.get().unwrap();
+    let mut runtime = RouterRuntimeSettings::default();
+    update(
+        &port,
+        &mut runtime,
+        &[("routing_strategy", r#""simple-shuffle""#)],
+    )
+    .unwrap();
+    let quoted = format!("\"{strategy}\"");
+    let (name, message) = target_error(update(
+        &port,
+        &mut runtime,
+        &[("routing_strategy", quoted.as_str()), ("num_retries", "4")],
+    ));
+    assert_eq!(name, step);
+    assert_eq!(
+        message,
+        format!(
+            "router_settings.routing_strategy '{strategy}' is not supported, only simple-shuffle is"
+        )
+    );
+    assert_eq!(live.applied_settings().strategy, SHUFFLE);
+    assert_eq!(live.applied_settings().num_retries, None);
+    assert_eq!(
+        runtime.values.get("routing_strategy"),
+        Some(&json(r#""simple-shuffle""#))
+    );
 }
