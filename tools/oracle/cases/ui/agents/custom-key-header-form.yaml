@@ -20,7 +20,8 @@ env: {ORACLE_CASE_GROUP: ui-agents-custom-key-header-form}
 upstream: []
 database:
   seed:
-    keys: [{token: sk-unrelated-ops}]
+    users: [{user_id: ops-owner, user_email: ops@example.com}]
+    keys: [{token: sk-unrelated-ops, user_id: ops-owner}]
 steps:
   # the add form's LangGraph body with its credential fields and one model grant
   - request:
