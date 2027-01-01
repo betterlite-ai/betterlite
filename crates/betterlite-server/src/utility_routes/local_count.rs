@@ -82,10 +82,10 @@ async fn count(
         tools: tools.as_deref(),
         tool_choice: None,
     };
-    let (total, counted) = counter.count_with_engine(&token_request).await?;
-    let texter = counter.texter(&counted);
+    let (total, selected) = counter.count_with_engine(&token_request).await?;
+    let texter = counter.texter(&selected);
     let total_tokens = media_total(&texter, state, media, total).await?;
-    let tokenizer_type = match counted.engine {
+    let tokenizer_type = match selected.engine {
         Engine::Tiktoken(_) => OPENAI_TOKENIZER,
         Engine::HuggingFace(_) => HUGGINGFACE_TOKENIZER,
     };
