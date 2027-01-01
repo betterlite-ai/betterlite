@@ -16,7 +16,8 @@ use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, re
 use crate::cache_settings_update::manager::CacheParams;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::failure_ports::tests::record_failures;
-use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 use crate::state::ServerState;
 
 const EMBEDDING_MODEL: &str = "openai/text-embedding-3-small";
@@ -41,7 +42,7 @@ async fn embeddings_log_served_call_reaches_the_logger_once_with_the_call_id() {
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, state, _test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let exchange = exchanged(app, posted("/v1/embeddings", ASKED), upstream).await;
@@ -62,7 +63,7 @@ async fn embeddings_log_upstream_500_logs_one_failure_and_runs_the_failure_hook_
         r#"{"error":{"message":"boom","type":"server_error"}}"#,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, state, test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let failures = record_failures(&state);
@@ -92,7 +93,7 @@ async fn embeddings_log_waits_for_the_post_call_hook_when_a_guardrail_defers_it(
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, state, test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     guard_post_call(&test.logging, guarded);
     if !hook_ok {
         test.hooks
@@ -122,7 +123,7 @@ async fn embeddings_log_complete_cache_hit_logs_once_as_a_free_cache_hit(
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, state, test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     open_local_cache(&state);
     guard_post_call(&test.logging, guarded);
     if !hook_ok {
@@ -157,7 +158,7 @@ async fn embeddings_log_partial_cache_hit_logs_the_provider_result_before_the_me
         reply("200 OK", &headers, SECOND_ANSWER),
     ];
     let upstream = serve_each(answers).unwrap();
-    let (app, state, _test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, state, _test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     open_local_cache(&state);
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);

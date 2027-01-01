@@ -4,6 +4,7 @@ mod check_loggers;
 mod deadlines;
 mod identity;
 mod inputs;
+mod pre_routing;
 mod settings;
 mod source;
 pub(crate) mod tests;
@@ -11,12 +12,14 @@ mod tool_calls;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
 use betterlite_router::router_compaction::armings::ArmingsError;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
+use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_tokenizer::count::error::CountError;
@@ -36,6 +39,7 @@ use crate::routing::cooldown_policy::listener::RouterFailures;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::startup::StartupServicesError;
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::routing::routing_timeouts::RoutingTimeoutError;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::error::ChatCallsError;
@@ -73,6 +77,8 @@ pub enum RouterPortError {
 pub struct AssembledCompletion {
     pub completion: RouterCompletion,
     pub summary: Arc<RouterSummary>,
+    // Preview probes must see the same catalog and health filters as a live selection.
+    pub eligibility: Arc<dyn DeploymentHealth>,
 }
 
 // the assembled completion and the router services its selection reads, whose checks the proxy slot registers as loggers
@@ -157,6 +163,7 @@ pub(crate) fn assemble_completion(
         Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
     ));
+    let input = Arc::new(InputHooks::of_server(state));
     let target = |leg| -> Arc<dyn CallTarget> {
         Arc::new(LoggedTarget {
             callbacks: state.sdk_callbacks.clone(),
@@ -166,6 +173,9 @@ pub(crate) fn assemble_completion(
                 leg,
             },
             failure: Arc::clone(&failure),
+            input: Arc::clone(&input),
+            server: Arc::downgrade(state),
+            now: SystemTime::now,
         })
     };
     assemble_with_targets(state, seam, target(Leg::Async), target(Leg::Blocking))
@@ -179,9 +189,9 @@ fn assemble_with_targets(
 ) -> Result<Assembled, RouterPortError> {
     let settings = Arc::new(router_settings(seam)?);
     let summary = Arc::new(RouterSummary::default());
-    let (built_parts, services) = parts(state, seam, async_target, sync_target, &summary)?;
+    let built = parts(state, seam, async_target, sync_target, &summary)?;
     let completion = RouterCompletion {
-        parts: Arc::new(built_parts),
+        parts: Arc::new(built.completion),
         settings,
         counters: Arc::new(Mutex::new(BTreeMap::new())),
     };
@@ -190,7 +200,8 @@ fn assemble_with_targets(
         assembled: AssembledCompletion {
             completion,
             summary,
+            eligibility: built.eligibility,
         },
-        services,
+        services: built.services,
     })
 }

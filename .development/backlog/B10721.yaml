@@ -1,0 +1,13 @@
+id: B10721
+milestone: R2 bug fixes
+title: The realtime and Responses websockets run as the router's generic calls, with its retries, fallbacks and cooldowns
+status: todo
+depends_on: [B10422, B10449]
+file: tasks/B10721-websocket-sessions-run-as-generic-calls.yaml
+covers: []
+parent: null
+split_from: B10422
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 use serde_json::Number;
 
 use super::support::{Harness, deployment, lock, request, settings, text};
@@ -92,4 +93,32 @@ async fn logging_handle_reaches_a_queued_text_completion() {
     assert_eq!(*lock(&harness.scheduler.priorities), vec![5_i64]);
     let seen = request_handles(&lock(&harness.executor("atext_completion").calls));
     assert_eq!(handle_counts(&seen, &handle), (1, 0));
+}
+
+#[rstest]
+#[case::given(true)]
+#[case::none(false)]
+#[tokio::test]
+async fn walk_handle_is_the_attempts_own_handle_or_none(#[case] given: bool) {
+    let harness = embedding_harness();
+    let handle = logging_handle();
+    let scope = AttemptScope {
+        logging: given.then(|| handle.clone()),
+        caller: None,
+    };
+    harness
+        .calls
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(text("hi")),
+            request(&[]),
+            &scope,
+        )
+        .await
+        .expect("the first attempt answers");
+    let attempt = Arc::clone(&lock(&harness.fallbacks.attempts)[0]);
+    match attempt.logging() {
+        Some(walked) => assert!(given && Arc::ptr_eq(&walked.state, &handle.state)),
+        None => assert!(!given),
+    }
 }

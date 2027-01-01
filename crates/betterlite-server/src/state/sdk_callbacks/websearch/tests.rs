@@ -58,6 +58,8 @@ use super::search::{RouterSearch, SearchParts, search_tool_config};
 use super::{CALLBACK_NAME, WebSearchCallback, build};
 use crate::routes::tests::state_for;
 
+mod chat_hooks;
+
 const MODEL: &str = "claude-sonnet-4-20250514";
 const QUERY: &str = "weather in paris";
 const NATIVE_TOOL: &str = r#"[{"type": "web_search_20250305", "name": "web_search"}]"#;

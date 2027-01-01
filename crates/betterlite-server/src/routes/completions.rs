@@ -1,5 +1,5 @@
 use crate::api::request_intake::IntakeCaller;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -21,6 +21,7 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::{CompletionEndpoint, reasoning::KeyCache};
 use betterlite_openai::text_completion_execution::CompletionExecutor;
@@ -32,7 +33,8 @@ use tokio::sync::OnceCell;
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::response_cache::CacheStepSlot;
-use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::router_calls::text_executors::COMPLETION;
+use crate::app::inference::router_routing::single::unrouted;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
@@ -42,7 +44,6 @@ use crate::state::ServerState;
 use self::answer::{Answered, completion_answer};
 use self::blocked::hook_answer;
 use self::bridge::{text_answer, text_stream};
-use self::cached::{store_completion, storing};
 use self::error::{failure_answer, internal_failure, render, request_failure};
 use self::failed::{call_failed, step_failure};
 use self::stepped::{StepRequest, stepped_completion};
@@ -56,7 +57,8 @@ mod error;
 mod failed;
 mod hidden;
 mod options;
-mod read_through;
+mod provider;
+mod routed;
 mod stepped;
 pub(crate) mod streaming;
 mod success_log;
@@ -71,7 +73,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     router.with_state(completion_state(state))
 }
 
-fn completion_state(state: &Arc<ServerState>) -> CompletionState {
+pub(super) fn completion_state(state: &Arc<ServerState>) -> CompletionState {
     let executor = Arc::clone(&state.executor);
     CompletionState {
         state: Arc::clone(state),
@@ -98,7 +100,7 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
 }
 
 #[derive(Clone)]
-struct CompletionState {
+pub(super) struct CompletionState {
     state: Arc<ServerState>,
     execution: Arc<CompletionExecutor>,
     catalog_keys: Arc<KeyCache>,
@@ -176,7 +178,7 @@ impl TextCompletionCall for CompletionCalls {
     }
 }
 
-async fn completions(
+pub(super) async fn completions(
     State(mut state): State<CompletionState>,
     model_in_path: Option<Path<String>>,
     caller: IntakeCaller,
@@ -210,7 +212,10 @@ async fn completions(
         Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
     };
     let model = path_model.as_deref().or(request.model.as_deref());
-    let deployment = match read_through::route(&state.state, model, &caller).await {
+    let read = state.state.model_read_through.read_through.as_deref();
+    let lookup = unrouted(&state.state.executor.deployments, model, read, COMPLETION);
+    let missing = |error| provider::not_found(&state.state, error);
+    let deployment = match lookup.await.map_err(missing) {
         Ok(deployment) => deployment,
         Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
     };
@@ -221,15 +226,14 @@ async fn completions(
         stepped: None,
         exit: None,
     };
-    Box::pin(execute(&state, request, &deployment, call, None)).await
+    Box::pin(execute(&state, request, deployment, call)).await
 }
 
 async fn execute(
     state: &CompletionState,
-    mut request: CompletionRequest,
+    request: CompletionRequest,
     deployment: &ChatDeployment,
     mut call: RouteCall<'_>,
-    attempt: Option<Box<CacheAttempt>>,
 ) -> Response {
     let include = call.include_call_id;
     let alias = request.model.clone();
@@ -238,16 +242,14 @@ async fn execute(
         Ok(failure) => failure,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
     };
-    // only a logged stream keeps the chat chunks its end of stream assembles
-    let exits = stream_exits(&call, failure.as_ref(), streaming).map(Arc::new);
     let endpoint = state.execution.endpoint(deployment);
-    stepped::fill(&mut request.passthrough, deployment, endpoint);
-    let operation = dispatch_operation(state, request, deployment, &call, exits.clone());
+    let logging = call.stepped.as_ref().map(|step| Arc::clone(&step.logging));
+    let operation = dispatch_operation(state, request, deployment, (call.id, logging), None);
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            return streaming::render(storing(stream, attempt), deployment, &call, exits).await;
+            return streaming::render(stream, deployment, &call, None).await;
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt {
@@ -256,25 +258,27 @@ async fn execute(
             return render(&failure_answer(unbuilt), Some(call.id), include);
         }
         Err(CallFailure::Call(error)) => {
-            return Box::pin(call_failed(error, &call, failure.as_deref())).await;
+            let raised = failure_answer(error);
+            return Box::pin(call_failed(raised, &call, failure.as_deref())).await;
         }
         Err(CallFailure::Hook(error)) => {
-            return Box::pin(hook_answer(error, streaming, deployment, call)).await;
+            return Box::pin(hook_answer(error, streaming, Some(deployment), call)).await;
         }
     };
-    store_completion(attempt.as_deref(), &result);
     let answer = Answered { result, alias };
-    Box::pin(completion_answer(answer, endpoint, deployment, call, state)).await
+    completion_answer(answer, endpoint, deployment, &call)
 }
 
 // the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
 fn dispatch_operation(
     state: &CompletionState,
-    request: CompletionRequest,
+    mut request: CompletionRequest,
     deployment: &ChatDeployment,
-    call: &RouteCall<'_>,
+    (id, logging): (&str, Option<Arc<Mutex<LoggingState>>>),
     exits: Option<Arc<StreamExits>>,
 ) -> Operation {
+    let endpoint = state.execution.endpoint(deployment);
+    stepped::fill(&mut request.passthrough, deployment, endpoint);
     let calls = Arc::new(CompletionCalls {
         state: Arc::clone(&state.state),
         execution: Arc::clone(&state.execution),
@@ -285,12 +289,12 @@ fn dispatch_operation(
     });
     let streaming = request.stream == Some(true);
     let operation = TextCompletionRequest {
-        call_id: call.id.to_owned(),
+        call_id: id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         dispatch: Arc::clone(&state.dispatch),
         calls,
-        logging: call.stepped.as_ref().map(|step| Arc::clone(&step.logging)),
+        logging,
     };
     if streaming {
         Operation::TextStream(operation)

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
+use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::call_helpers::generic_params::normalize_generic_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -14,12 +15,19 @@ use betterlite_router::adaptive_selection::StateSnapshot;
 use betterlite_router::adaptive_selection::snapshot::snapshot_cells;
 use betterlite_router::bandit_math::{BanditCell, initial_cell};
 use betterlite_router::catalog_updates::updater::CatalogEffects as _;
+use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_sdk::router_completion::types::Selection;
+use betterlite_server::app::inference::router_completion::router_completion;
+use betterlite_server::routing::router_core::strategy_state::loggers::{
+    LATENCY_NAME, LEAST_BUSY_NAME,
+};
 use betterlite_server::routing::strategy_registration::catalog::{CatalogError, catalog_config};
 use betterlite_server::routing::strategy_registration::{start, strategy_snapshot};
 use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::logging_start::fill_registry;
 use betterlite_server::server::shared_state::shared_from_process;
 use betterlite_server::state::ServerState;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -33,7 +41,8 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::{
-    HandleRouter, LiveRuntime, RouterSlots, backend_deployment, build, deployment, router, set_info,
+    HandleRouter, LiveRuntime, RouterSlots, backend_deployment, build, deployment, router,
+    set_info, update,
 };
 use crate::deployment_sync::ports::DeploymentRouter as _;
 use crate::deployment_sync::router_port::catalog::upsert_live;
@@ -168,6 +177,54 @@ async fn installed_with(rows: Vec<JsonObject>) -> (Arc<ServerState>, HandleRoute
 
 fn snapshots(state: &ServerState) -> Vec<Vec<StateSnapshot>> {
     strategy_snapshot(state).unwrap().adaptive_snapshots()
+}
+
+fn assert_selectors(state: &ServerState, callbacks: &[&str], input: &[&str]) {
+    let registry = state.shared.callbacks.read().unwrap();
+    let selectors = |list| {
+        registry
+            .list_identities(list)
+            .iter()
+            .map(|identity| identity.class_name.as_str())
+            .filter(|name| [LEAST_BUSY_NAME, LATENCY_NAME].contains(name))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selectors(CallbackList::Callbacks), callbacks);
+    assert_eq!(selectors(CallbackList::Input), input);
+}
+
+#[tokio::test]
+async fn strategy_switch_updates_an_existing_completion_on_selection() {
+    let (state, port) = installed_with(vec![deployment("chat", "dep-a")]).await;
+    fill_registry(&state.config, &state).unwrap();
+    let completion = router_completion(&state).unwrap().completion;
+    let request = serde_json::from_str::<JsonObject>(
+        r#"{"model":"chat","messages":[{"role":"user","content":"hello"}]}"#,
+    )
+    .unwrap();
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
+    let select = || completion.parts.routing.select(&selection);
+    let mut runtime = RouterRuntimeSettings::default();
+    let mut switch = |strategy: &str| {
+        update(&port, &mut runtime, &[("routing_strategy", strategy)]).unwrap();
+    };
+    let original = select().await.unwrap();
+    assert_eq!(original.model_info["id"], Json::Text("dep-a".to_owned()));
+    assert_selectors(&state, &[], &[]);
+    let busy = &[LEAST_BUSY_NAME];
+    switch(r#""least-busy""#);
+    assert_eq!(select().await.unwrap(), original);
+    assert_selectors(&state, busy, busy);
+    switch(r#""latency-based-routing""#);
+    assert_selectors(&state, busy, busy);
+    assert_eq!(select().await.unwrap(), original);
+    assert_selectors(&state, &[LATENCY_NAME], &[]);
+    switch(r#""least-busy""#);
+    assert_eq!(select().await.unwrap(), original);
+    assert_selectors(&state, busy, busy);
+    switch(r#""simple-shuffle""#);
+    assert_eq!(select().await.unwrap(), original);
+    assert_selectors(&state, &[], &[]);
 }
 
 #[tokio::test]

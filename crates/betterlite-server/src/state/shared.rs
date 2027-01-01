@@ -12,6 +12,7 @@ mod tests;
 use super::ServerState;
 use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
+use betterlite_logging::otel::plumbing::exporters::ExporterFactories;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -29,6 +30,7 @@ use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
+use betterlite_db::database_failures::gate::DbLookupStallTracker;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -185,6 +187,7 @@ pub struct Shared {
     // the reconnect the startup database opened with, so every server retry shares its cooldown; None exactly when db is
     pub db_reconnect: Option<Arc<ServingReconnect>>,
     pub routed_db: Option<RoutedStores>,
+    pub(crate) lookup_stalls: Arc<DbLookupStallTracker>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub config_sync: SharedConfigSync,
@@ -238,6 +241,7 @@ pub struct Shared {
     pub audit: Arc<audit_sink::Parts>,
     // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
+    pub trace_exporters: Option<Arc<ExporterFactories>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,

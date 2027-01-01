@@ -103,9 +103,8 @@ async fn attempt(
     let body = super::body::read_json(&call.state.request_body, request).await?;
     let (model, session_type) = match call.route {
         Route::ClientSecret => {
-            let RealtimeContract::ClientSecretRequest(record) =
-                decoded(&body, RealtimeContractKind::ClientSecretRequest)?
-            else {
+            let contract = decoded(&body, RealtimeContractKind::ClientSecretRequest)?;
+            let RealtimeContract::ClientSecretRequest(record) = contract else {
                 return Err(super::errors::shape_error());
             };
             let prepared = prepare(call, rule.as_deref(), &record).boxed().await?;
@@ -113,9 +112,8 @@ async fn attempt(
             (prepared.model, prepared.session_type)
         }
         Route::Transcription => {
-            let RealtimeContract::TranscriptionRequest(record) =
-                decoded(&body, RealtimeContractKind::TranscriptionRequest)?
-            else {
+            let contract = decoded(&body, RealtimeContractKind::TranscriptionRequest)?;
+            let RealtimeContract::TranscriptionRequest(record) = contract else {
                 return Err(super::errors::shape_error());
             };
             let model = record

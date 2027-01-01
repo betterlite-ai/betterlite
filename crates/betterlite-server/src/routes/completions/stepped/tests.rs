@@ -13,7 +13,8 @@ use betterlite_http_fixture::{reply::reply, server::serve};
 use tower::ServiceExt as _;
 
 use crate::app::inference::evals::tests::capture;
-use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::posted;
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 
 #[tokio::test]
 async fn public_text_header_order() {
@@ -22,7 +23,7 @@ async fn public_text_header_order() {
     let upstream = serve(response_bytes, Duration::ZERO).unwrap();
     let settings = "general_settings:\n  public_routes: ['/v1/completions']\n";
     let (app, _state, test) =
-        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, settings).await;
+        routed_app("openai/gpt-3.5-turbo-instruct", upstream.address, settings).await;
     let body = r#"{"model":"routed","prompt":"original","extra_headers":{"x-scope":"first","X-Scope":"second"}}"#;
     let edited = r#"{"model":"routed","prompt":"edited prompt","extra_headers":{"x-scope":"edited","X-Scope":"second"}}"#;
     test.hooks

@@ -39,6 +39,7 @@ pub(super) fn strategy_args(config: &Config) -> BTreeMap<String, JsonValue> {
         RoutingStrategy::SimpleShuffle
         | RoutingStrategy::LeastBusy
         | RoutingStrategy::CostBasedRouting
+        | RoutingStrategy::ProviderBudgetRouting
         | RoutingStrategy::UsageBasedRoutingV2 => {}
     }
     args

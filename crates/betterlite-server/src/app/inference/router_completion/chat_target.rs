@@ -1,37 +1,46 @@
-mod default_keys;
+mod attempt;
+pub(in crate::app::inference) mod attempt_row;
 pub(super) mod handoff;
+mod own_attempt;
 mod picked_row;
 pub(in crate::app::inference) mod sdk;
 pub(crate) mod tests;
 
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
+use betterlite_config::types::Config;
 use betterlite_logging::logging_failure::FailureClock;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
-use tokio::task::JoinSet;
+use betterlite_sdk::router_completion::types::Deployment;
+use serde_json::Number;
 
-use self::default_keys::ManagedContext;
+use self::attempt_row::{resolve_row, startup_attempt};
 use self::picked_row::row_of;
-use super::deadlines::record_deadline;
+use super::identity::catalog::{installed_rows, selection};
 use super::identity::r#override;
+use super::identity::{STARTUP_INDEX, startup_ids};
 use super::{RouterPortError, RouterSeam, attempt_exit};
 use crate::app::inference::attempt_logging::AttemptLogging;
 // the fine-tuning executors still stamp their attempt through this path
 pub(in crate::app::inference) use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
+use crate::app::inference::default_keys::{AttemptCall, AttemptContext, attempt_deployment};
 use crate::app::inference::failure_logging::FailureExit;
-use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
+use crate::routes::chat::streaming::ChatCalls;
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
@@ -56,80 +65,11 @@ pub(super) struct LoggedTarget {
     pub(super) callbacks: Slot,
     pub(super) picker: ChatTarget,
     pub(super) failure: Arc<FailureExit>,
-}
-
-impl LoggedTarget {
-    async fn attempt(
-        &self,
-        request: RequestMap,
-        logging: Option<&LoggingHandle>,
-        attempt: Attempt,
-    ) -> Result<CallOutcome, CallError> {
-        let Some(handle) = logging else {
-            if model_info_id(&request).is_some() {
-                return Box::pin(self.dispatch(request, None, attempt)).await;
-            }
-            return self.picker.invoke(request, None, attempt).await;
-        };
-        let runtime = Arc::clone(&self.failure.runtime);
-        let clock: Arc<dyn FailureClock> = runtime;
-        if model_info_id(&request).is_none() {
-            return self
-                .picker
-                .invoke(request, Some((handle, clock)), attempt)
-                .await;
-        }
-        Box::pin(self.logged_attempt(request, handle, attempt, clock)).await
-    }
-
-    pub(super) async fn logged_attempt(
-        &self,
-        mut request: RequestMap,
-        handle: &LoggingHandle,
-        attempt: Attempt,
-        clock: Arc<dyn FailureClock>,
-    ) -> Result<CallOutcome, CallError> {
-        let attempts = AttemptLogging {
-            exit: Arc::clone(&self.failure),
-        };
-        let asynchronous = matches!(self.picker.leg, Leg::Async);
-        request.insert("acompletion".to_owned(), Json::Bool(asynchronous));
-        record_deadline(handle, &request)?;
-        let started = attempts.stamp(handle, &request, None)?;
-        let outcome = Box::pin(self.dispatch(request, Some((handle, clock)), attempt)).await;
-        if let Err(error) = &outcome {
-            let headers = error.response_headers.as_deref();
-            attempts
-                .failed(handle, &error.class, headers, started)
-                .await;
-        }
-        outcome
-    }
-
-    async fn dispatch(
-        &self,
-        request: RequestMap,
-        log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
-        attempt: Attempt,
-    ) -> Result<CallOutcome, CallError> {
-        let (ready, arguments) = self.picker.clone().prepare(request).await?;
-        let deployment = ready.pick(&arguments)?;
-        if matches!(ready.leg, Leg::Blocking) {
-            return sdk::dispatch(&ready, arguments, log, attempt, deployment).await;
-        }
-        let hooks = SdkHooks::snapshot(&self.callbacks, &self.failure.proxy_logging)
-            .map_err(|error| plain_error(&error.to_string()))?;
-        let (logging, clock) = log.unzip();
-        let gateway = GatewayContinuation {
-            target: ready,
-            hooks,
-            deployment,
-            logging: logging.cloned(),
-            clock,
-        };
-        let modified = gateway.pre_call(&arguments).await?;
-        Box::pin(gateway.send(modified, attempt)).await
-    }
+    // Logging.pre_call runs litellm.input_callback before the provider call, where least-busy counts the attempt
+    pub(super) input: Arc<InputHooks>,
+    // weak, since the server holds the router calls this target sits in
+    pub(super) server: Weak<ServerState>,
+    pub(super) now: fn() -> SystemTime,
 }
 
 // the attempt step RouterCalls wraps its generic executors in, over a failure exit built as this router's chat attempts build theirs
@@ -172,6 +112,9 @@ impl CallTarget for LoggedTarget {
             callbacks: self.callbacks.clone(),
             picker,
             failure: Arc::clone(&self.failure),
+            input: Arc::clone(&self.input),
+            server: Weak::clone(&self.server),
+            now: self.now,
         }
         .call(request, logging)
         .await
@@ -201,13 +144,29 @@ impl DeploymentPick for ChatTarget {
 }
 
 impl ChatTarget {
+    // the deployment picker that reads a routed attempt's row over these calls and the config's rows
+    pub(crate) fn new(state: &ServerState, config: &Config, calls: &Arc<ChatCalls>) -> Self {
+        let runtimes = state.embedding_runtimes();
+        let rows = RowInputs::new(
+            config,
+            state.shared.environment.clone(),
+            Arc::clone(&calls.executor.model_cost),
+            Arc::clone(runtimes.azure),
+        );
+        Self {
+            client: Arc::new(Client::over_calls(state, Arc::clone(calls))),
+            rows: Arc::new(rows),
+            leg: Leg::Async,
+        }
+    }
+
     async fn invoke(
         &self,
         request: RequestMap,
         log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let (ready, arguments) = self.clone().prepare(request).await?;
+        let (ready, arguments) = attempt_deployment(self, request, AttemptCall::Completion).await?;
         if model_info_id(&arguments).is_some() {
             let deployment = ready.pick(&arguments)?;
             sdk::dispatch(&ready, arguments, log, attempt, deployment).await
@@ -217,20 +176,10 @@ impl ChatTarget {
         }
     }
 
-    async fn prepare(self, request: RequestMap) -> Result<(Self, RequestMap), CallError> {
-        let mut jobs = JoinSet::new();
-        jobs.spawn_blocking(move || default_keys::prepare(self, request));
-        let Some(Ok(ready)) = jobs.join_next().await else {
-            let error = plain_error("could not resolve chat deployment");
-            return Err(CallError::from(error));
-        };
-        ready
-    }
-
-    fn pick_with(
+    pub(in crate::app::inference) fn pick_with(
         &self,
         request: &RequestMap,
-        context: Option<&ManagedContext<'_>>,
+        context: Option<&AttemptContext<'_>>,
     ) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
@@ -240,7 +189,7 @@ impl ChatTarget {
         let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
         let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
-            default_keys::startup_attempt(self, found, request, original, context)?
+            startup_attempt(self, found, request, original, context)?
         } else {
             let (model, arguments) = change.unzip();
             let params = arguments.as_ref().unwrap_or(request);
@@ -250,10 +199,9 @@ impl ChatTarget {
                 row.model_info.id =
                     Some(sdk::direct_key(&self.client, params, &row.litellm_params)?);
             }
-            let mut rebuilt =
-                default_keys::resolve_row(self, &row, params, context).map_err(|error| {
-                    row_error(&self.client, &row.model_name, error, wanted.is_some())
-                })?;
+            let mut rebuilt = resolve_row(self, &row, params, context).map_err(|error| {
+                row_error(&self.client, &row.model_name, error, wanted.is_some())
+            })?;
             if let Some(found) = matching {
                 r#override::apply_parameters(&mut rebuilt, found, request)?;
                 let mut pins = VertexPins::default();
@@ -268,6 +216,19 @@ impl ChatTarget {
         }
         Ok(picked)
     }
+}
+
+// TimedClients' marker for a row the router selected: its file position, or null when no startup row is its twin
+pub(crate) fn startup_marker(
+    config: &Config,
+    router: &ProxyRouter,
+    row: &Deployment,
+    request: &RequestMap,
+) -> (String, Json) {
+    let startup = installed_rows(config, &router.catalog_snapshot(), &startup_ids(config));
+    let index = selection(&startup, router, row, request);
+    let marker = index.map_or(Json::Null, |value| Json::Number(Number::from(value)));
+    (STARTUP_INDEX.to_owned(), marker)
 }
 
 fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {

@@ -1,0 +1,19 @@
+name: health-drain-ok-with-token
+config: |
+  model_list: []
+  general_settings:
+    enable_drain_endpoint: true
+    drain_endpoint_token: secret
+env: {}
+request:
+  method: GET
+  path: /health/drain
+  headers:
+    x-drain-token: secret
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

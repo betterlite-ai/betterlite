@@ -185,7 +185,13 @@ pub(super) fn chat_call_failure(
                 status: failure.status,
                 error_type: Some(failure.error_type),
                 param: failure.param,
-                message: route.to_string(),
+                message: if let ChatError::Provider { response } = &route {
+                    let body = str::from_utf8(&response.body).unwrap_or_default();
+                    let detail = calls.state.executor.redactor.redact_internal_details(body);
+                    format!("Error code: {} - {detail}", response.status)
+                } else {
+                    route.to_string()
+                },
             }
         }
         CallError::Operation { source } => TextCompletionFailure::internal(&source.to_string()),

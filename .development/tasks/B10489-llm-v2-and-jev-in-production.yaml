@@ -106,6 +106,9 @@ scope:
   - crates/betterlite-router/src/jev_classifier/tests/**
   - crates/betterlite-router/src/strategy_registration.rs
   - crates/betterlite-router/src/strategy_registration/**
+  - crates/betterlite-router/src/automatic_router_pipeline/complexity.rs
+  - crates/betterlite-router/src/pre_routing_registry/support.rs
+  - tools/oracle/src/router_probes/strategy_registration.rs
   - crates/betterlite-server/src/app/inference/router_calls.rs
   - crates/betterlite-server/src/app/inference/router_calls/classifier.rs
   - crates/betterlite-server/src/app/inference/router_calls/classifier/**

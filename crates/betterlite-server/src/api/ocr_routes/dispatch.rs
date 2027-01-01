@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,56 +14,181 @@ use betterlite_ocr::ocr_input::{LiteLLMOcrRequest, OcrConnectionInputs, OcrDocum
 use betterlite_ocr::ocr_route::aocr;
 use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
+use secrecy::SecretString;
 
-use super::failure::RouteError;
 use crate::api::ocr_wiring::client;
 use crate::state::ServerState;
 
-pub(super) async fn execute(
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Config,
+    Routed,
+}
+
+#[derive(thiserror::Error)]
+#[error("{error}")]
+pub(crate) struct Failed {
+    #[source]
+    pub(crate) error: OcrError,
+    pub(crate) provider: Option<&'static str>,
+}
+
+impl fmt::Debug for Failed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Failed")
+            .field("provider", &self.provider)
+            .field("status", &self.error.http_status_code())
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) async fn execute(
     server: &Arc<ServerState>,
     mut data: Object,
     upload: Option<OcrDocumentInput>,
-) -> Result<OCRResponse, RouteError> {
-    let document = if let Some(file) = upload {
-        file
-    } else {
-        let inline = data
-            .remove("document")
-            .ok_or(OcrError::MissingField("document"))?;
-        OcrDocumentInput::Document(decode_document(&to_json(&inline)?)?)
+    source: Source,
+) -> Result<OCRResponse, Failed> {
+    let unresolved = |error| Failed {
+        error,
+        provider: None,
     };
-    let (request, slot) = sdk_request(server, &data, document)?;
-    let ports = client(server, slot, request.config).await?;
-    Ok(Box::pin(aocr(ports, request)).await?)
+    let document = input_document(&mut data, upload).map_err(unresolved)?;
+    let (request, slot) = sdk_request(server, &data, document, source).map_err(unresolved)?;
+    let provider = Some(request.config.provider());
+    let ports = match client(server, slot, request.config).await {
+        Ok(ports) => ports,
+        Err(error) => return Err(Failed { error, provider }),
+    };
+    Box::pin(aocr(ports, request))
+        .await
+        .map_err(|error| Failed { error, provider })
+}
+
+fn input_document(
+    data: &mut Object,
+    upload: Option<OcrDocumentInput>,
+) -> Result<OcrDocumentInput, OcrError> {
+    if let Some(file) = upload {
+        return Ok(file);
+    }
+    let inline = data
+        .remove("document")
+        .ok_or(OcrError::MissingField("document"))?;
+    let wire = to_json(&inline)?;
+    Ok(OcrDocumentInput::Document(decode_document(&wire)?))
 }
 
 fn sdk_request(
     server: &ServerState,
     data: &Object,
     document: OcrDocumentInput,
+    source: Source,
 ) -> Result<(LiteLLMOcrRequest, Option<usize>), OcrError> {
     let name = data
         .get("model")
         .and_then(JsonValue::as_str)
         .ok_or(OcrError::MissingField("model"))?;
-    let deployment = server
-        .config
-        .model_list
-        .iter()
-        .enumerate()
-        .find(|(_, row)| row.model_name == name);
+    let deployment = match source {
+        Source::Config => server
+            .config
+            .model_list
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.model_name == name),
+        Source::Routed => None,
+    };
     let params = deployment.map(|(_, row)| &row.litellm_params);
     let model = params.and_then(|row| row.model.as_deref()).unwrap_or(name);
-    let connection = connection_inputs(params, data)?;
-    let slot = deployment.map(|(index, _)| index);
+    let mut connection = connection_inputs(params, data)?;
+    routed_connection(data, &mut connection);
+    let slot = match source {
+        Source::Config => deployment.map(|(index, _)| index),
+        Source::Routed => routed_slot(server, data),
+    };
     let aws = &server.config.sections.bedrock_settings.deployments;
     let region = slot
         .and_then(|index| aws.get(index))
         .and_then(|row| row.region_name.as_deref());
     let optional_params = options(model, data, region)?;
+    let provider = data.get("custom_llm_provider").and_then(JsonValue::as_str);
     let request =
-        LiteLLMOcrRequest::from_inputs(model, document, None, optional_params, connection)?;
+        LiteLLMOcrRequest::from_inputs(model, document, provider, optional_params, connection)?;
     Ok((request, slot))
+}
+
+fn routed_connection(data: &Object, connection: &mut OcrConnectionInputs) {
+    if let Some(key) = data.get("api_key").and_then(JsonValue::as_str) {
+        connection.api_key = Some(SecretString::from(key.to_owned()));
+    }
+    if let Some(base) = data.get("api_base").and_then(JsonValue::as_str) {
+        connection.api_base = Some(base.to_owned());
+    }
+}
+
+// Document preparation can fail before the provider has received a request.
+macro_rules! document_errors {
+    () => {
+        OcrError::EmptyFile
+            | OcrError::FileRead { .. }
+            | OcrError::DocumentTask(_)
+            | OcrError::InvalidMimeType(_)
+            | OcrError::CohereImageOnly
+            | OcrError::MissingDocumentUrl
+            | OcrError::InvalidDataUri
+            | OcrError::ReductoSource
+            | OcrError::InlineDocumentTooLarge
+            | OcrError::BlockedDocumentUrl
+            | OcrError::DownloadDisabled
+            | OcrError::DownloadTooLarge
+            | OcrError::TooManyRedirects
+    };
+}
+
+pub(crate) const fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> {
+    match error {
+        OcrError::Provider { headers, .. } => Some(headers.as_slice()),
+        document_errors!()
+        | OcrError::RequestFormat
+        | OcrError::RequestField { .. }
+        | OcrError::MissingField(_)
+        | OcrError::Pages(_)
+        | OcrError::Features
+        | OcrError::DotModel
+        | OcrError::TooLarge { .. }
+        | OcrError::ResponseField { .. }
+        | OcrError::EmptyContent
+        | OcrError::MissingRedirectLocation
+        | OcrError::InvalidRedirect
+        | OcrError::OperationStatus(_)
+        | OcrError::NumericRange(_)
+        | OcrError::PollLocation
+        | OcrError::PollOrigin
+        | OcrError::PollTimeout
+        | OcrError::Unsupported(_)
+        | OcrError::InvalidProvider(_)
+        | OcrError::InvalidModel { .. }
+        | OcrError::InvalidRequest(_)
+        | OcrError::InvalidResponse(_)
+        | OcrError::MissingAzureAiCredentials
+        | OcrError::MissingDocIntelCredentials
+        | OcrError::MissingReductoApiKey
+        | OcrError::Secret(_)
+        | OcrError::Auth(_)
+        | OcrError::Transport(_)
+        | OcrError::Params(_)
+        | OcrError::Headers(_)
+        | OcrError::Http(_) => None,
+    }
+}
+
+fn routed_slot(server: &ServerState, data: &Object) -> Option<usize> {
+    let id = data.get("model_info")?.get("id")?.as_str()?;
+    server
+        .executor
+        .deployments
+        .iter()
+        .position(|row| row.model_id == id)
 }
 
 // Only the deployment and server environment can select credential sources.
@@ -93,13 +219,14 @@ const SERVER_AUTH_FIELDS: &[&str] = &[
     "vertex_ai_location",
 ];
 
-pub(super) fn options(
+pub(crate) fn options(
     model: &str,
     data: &Object,
     region: Option<&str>,
 ) -> Result<Options, OcrError> {
     let mut params = Options::new();
-    for field in consumed_optional_param_names(model, None)? {
+    let provider = data.get("custom_llm_provider").and_then(JsonValue::as_str);
+    for field in consumed_optional_param_names(model, provider)? {
         let value = match field {
             "aws_region_name" => region.map(|name| Json::Text(name.to_owned())),
             name if SERVER_AUTH_FIELDS.contains(&name) => None,
@@ -112,7 +239,7 @@ pub(super) fn options(
     Ok(params)
 }
 
-pub(super) fn connection_inputs(
+pub(crate) fn connection_inputs(
     params: Option<&LiteLlmParams>,
     data: &Object,
 ) -> Result<OcrConnectionInputs, OcrError> {

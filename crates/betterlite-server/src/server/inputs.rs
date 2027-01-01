@@ -39,6 +39,7 @@ use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
 
@@ -92,6 +93,7 @@ pub struct StartupOutputs {
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
+    pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub guardrails: SharedGuardrails,
     pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,

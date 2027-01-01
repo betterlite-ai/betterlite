@@ -1,0 +1,103 @@
+kind: http_scenario
+name: interception-chat-provider-openai-search-loop
+# The first chat omits the description. The deployment hook rebuilds the full tool after the search.
+config: |-
+  model_list:
+    - model_name: gpt-search
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        additional_drop_params: ["tools[0].function.description"]
+  search_tools:
+    - search_tool_name: oracle-search
+      litellm_params:
+        search_provider: perplexity
+        api_key: oracle-key
+        api_base: "{{upstream}}"
+  litellm_settings:
+    callbacks: ["websearch_interception"]
+    websearch_interception_params:
+      enabled_providers: ["openai"]
+      search_tool_name: oracle-search
+  router_settings:
+    num_retries: 0
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: search-call-runs-perplexity-and-the-follow-up
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        model: gpt-search
+        messages:
+          - role: user
+            content: What is the weather in Paris today?
+        tools:
+          - type: web_search_20250305
+            name: web_search
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: chatcmpl-ws-call
+          object: chat.completion
+          created: 1741476542
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message:
+                role: assistant
+                content: null
+                tool_calls:
+                  - id: call_ws_1
+                    type: function
+                    function:
+                      name: litellm_web_search
+                      arguments: "{\"query\": \"weather in Paris today\"}"
+              finish_reason: tool_calls
+          usage:
+            prompt_tokens: 40
+            completion_tokens: 12
+            total_tokens: 52
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: perplexity-ws
+          results:
+            - title: Paris weather
+              url: "https://weather.example.test/paris"
+              snippet: Sunny and 21C in Paris.
+              date: "2025-01-11"
+              last_updated: "2025-01-12"
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: chatcmpl-ws-answer
+          object: chat.completion
+          created: 1741476543
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message:
+                role: assistant
+                content: It is sunny and 21C in Paris today.
+              finish_reason: stop
+          usage:
+            prompt_tokens: 90
+            completion_tokens: 14
+            total_tokens: 104
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []

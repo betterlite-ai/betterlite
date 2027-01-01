@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use axum::body::{Body, to_bytes};
-use axum::extract::FromRequestParts as _;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigError;
@@ -31,7 +30,6 @@ use super::vertex::resolve;
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::alerting::bindings::install;
 use crate::alerting::bindings::tests::support::{configure, queued};
-use crate::api::request_intake::IntakeCaller;
 use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::proxy_logging::hooks_service::install_hooks;
 use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
@@ -39,7 +37,6 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_over;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::tests::{executor_and_shared, state_for, state_in};
-use crate::routing::router_weights::scope;
 use crate::server::chat_setup::entry::RowError;
 use crate::server::chat_setup::provider_call::CallError;
 use crate::server::chat_setup::{ChatSetupError, chat_executor};
@@ -140,14 +137,16 @@ async fn embedding_defaults_leave_bedrock_chat_id_and_saved_weight_unchanged() {
     let expected = &original.executor.deployments[1].model_id;
     let state = state_for(&config_for(source));
     assert_eq!(&state.executor.deployments[1].model_id, expected);
-    let mut parts = Request::new(()).into_parts().0;
-    parts.extensions.insert(weighted("g", expected));
-    parts.extensions.insert(Arc::clone(&state));
-    let caller = IntakeCaller::from_request_parts(&mut parts, &())
-        .await
-        .unwrap();
-    let choice = scope(&caller, Some("g")).await;
-    assert_eq!(&choice.pick(&state.executor).unwrap().model_id, expected);
+    let rows = format!("- {{model_name: g, model_info: {{id: other}}, litellm_params: {{model: openai/gpt-4, mock_response: [1]}}}}
+- {{model_name: g, model_info: {{id: '{expected}'}}, litellm_params: {{model: bedrock/anthropic.claude-v2, top_p: 0.7, mock_response: [2]}}}}");
+    let app = adapters::routes(installed(&rows, &rows)).layer(Extension(weighted("g", expected)));
+    assert_mock(
+        app,
+        r#"{"model":"g","input":"hello"}"#,
+        expected,
+        &[2.0_f64],
+    )
+    .await;
 }
 fn weighted(group: &str, id: &str) -> AuthContext {
     let saved = format!(r#"{{"router_settings":{{"weights":{{"{group}":{{"{id}":1}}}}}}}}"#);
@@ -960,6 +959,7 @@ async fn unknown_model_redacts_a_key_like_model() {
     assert!(!reply.error.message.contains("sk-secretsecretsecretsecret"));
 }
 mod adapters;
+mod registrations;
 fn embedding_request(path: &str, body: &str) -> Request<Body> {
     Request::post(path)
         .header("content-type", "application/json")
@@ -986,6 +986,7 @@ mod deployment_defaults;
 mod expansion;
 mod regional;
 mod responses;
+pub(crate) mod router_logging_calls;
 mod routing;
 mod subscription;
 mod success_log;

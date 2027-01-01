@@ -1,0 +1,23 @@
+# service=ms_teams without ms_teams in general_settings.alerting answers 422 auth_error, even with Slack configured.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L539-L545
+name: alerting-composed-teams-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/services?service=ms_teams
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

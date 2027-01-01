@@ -18,6 +18,7 @@ use betterlite_auth::key_context::model_access::{
     enforce_model_access,
 };
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_ws_auth::Failure;
 use betterlite_models::model_registration::JsonObject;
@@ -28,6 +29,8 @@ use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header, request:
 use super::admission::Access;
 use super::transport::{Client, dispatch};
 use super::{ALIAS, AdmissionError, Call, Gateway, PATH, Services, protocol, scope_path};
+use crate::app::inference::router_routing::realtime::request_calls;
+use crate::app::inference::router_routing::selection::route_plan;
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
 use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::entity_model_access::EntityModelRule;
@@ -35,7 +38,6 @@ use crate::failure_hook::hook::FailureKey;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::step_port::PreCall;
 use crate::proxy_logging::state::{FailureCall, route_hooks::post_call_failure_hook};
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
 use betterlite_auth::auth_errors::conversion::other_message_exception;
 
@@ -184,8 +186,10 @@ impl Services for Live {
     }
 }
 
+const ACOMPLETION: &str = "acompletion";
+
 pub(super) struct ModelSource<'request> {
-    pub(super) state: &'request ServerState,
+    pub(super) state: &'request Arc<ServerState>,
     pub(super) rule: Option<&'request EntityModelRule>,
     pub(super) route: &'request str,
 }
@@ -240,11 +244,29 @@ impl KeyModelAuthorizer for ModelSource<'_> {
     }
 }
 
+// is_valid_fallback_model: route_request plans an acompletion with a fixed message and the call is never awaited
 #[async_trait]
 impl FallbackRouteProbe for ModelSource<'_> {
     async fn probe(&self, model: &str) -> Result<(), ProbeDenial> {
-        pick_deployment(&self.state.executor, model)
-            .map(|_deployment| ())
-            .map_err(|error| ProbeDenial(Box::new(other_message_exception(&error.to_string()))))
+        let denied = |message: &str| ProbeDenial(Box::new(other_message_exception(message)));
+        let message = Object::from_iter([
+            ("role".to_owned(), JsonValue::from("user")),
+            ("content".to_owned(), JsonValue::from("Who was Alexander?")),
+        ]);
+        let data = Object::from_iter([
+            ("model".to_owned(), JsonValue::from(model)),
+            (
+                "messages".to_owned(),
+                JsonValue::Array(vec![JsonValue::Object(message)]),
+            ),
+        ]);
+        // the plan reads llm_router at each attempt, so a router the read-through installs serves the retry
+        let calls = request_calls(self.state)
+            .await
+            .map_err(|error| denied(&error.to_string()))?;
+        let planned = route_plan(self.state, &calls, ACOMPLETION, &data, None);
+        Box::pin(planned)
+            .await
+            .map_err(|refused| denied(&refused.to_string()))
     }
 }

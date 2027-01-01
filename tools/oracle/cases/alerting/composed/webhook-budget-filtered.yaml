@@ -1,0 +1,23 @@
+# alert_types [] turns budget_alerts off, so the webhook probe sends no event and still answers null.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L453-L470
+name: alerting-composed-webhook-budget-filtered
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [webhook]
+    alert_types: []
+  model_list: []
+env:
+  WEBHOOK_URL: "{{upstream}}/budget"
+request:
+  method: GET
+  path: /health/services?service=webhook
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

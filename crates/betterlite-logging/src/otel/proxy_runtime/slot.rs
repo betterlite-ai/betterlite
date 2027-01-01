@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
+use opentelemetry::trace::TraceContextExt as _;
+use tokio::sync::OnceCell;
 use tokio::task_local;
 
 use crate::otel::config::destination::OtelDestination;
@@ -22,9 +24,17 @@ task_local! {
 pub struct RequestSlot {
     trace: Mutex<RequestTraceContext>,
     live_root: Mutex<Context>,
+    sealed: OnceCell<Context>,
 }
 
 impl RequestSlot {
+    fn logging_context(&self) -> Option<Context> {
+        self.sealed.get().cloned().or_else(|| {
+            let root = self.live_root().clone();
+            root.has_active_span().then_some(root)
+        })
+    }
+
     pub(crate) fn trace(&self) -> MutexGuard<'_, RequestTraceContext> {
         match self.trace.lock() {
             Ok(guard) => guard,
@@ -37,6 +47,13 @@ impl RequestSlot {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+}
+
+// An excluded HTTP route has authenticated baggage even though the instrumentor never opened a span.
+pub fn seal_logging_context(context: Context) {
+    if let Ok(slot) = ACTIVE_REQUEST_SLOT.try_with(Arc::clone) {
+        let _first = slot.sealed.set(context);
     }
 }
 
@@ -70,6 +87,7 @@ where
     let slot = Arc::new(RequestSlot {
         trace: Mutex::new(trace),
         live_root: Mutex::new(live.clone()),
+        sealed: OnceCell::new(),
     });
     enter_request_slot(Some(slot), future.with_context(live)).await
 }
@@ -93,7 +111,15 @@ where
     F: Future,
 {
     match slot {
-        Some(active) => ACTIVE_REQUEST_SLOT.scope(active, future).await,
+        Some(active) => {
+            let sealed = active.logging_context();
+            let scoped = ACTIVE_REQUEST_SLOT.scope(active, future);
+            if let Some(context) = sealed {
+                scoped.with_context(context).await
+            } else {
+                scoped.await
+            }
+        }
         None => future.await,
     }
 }
@@ -104,7 +130,10 @@ where
     F: FnOnce() -> T,
 {
     match slot {
-        Some(active) => ACTIVE_REQUEST_SLOT.sync_scope(active, body),
+        Some(active) => {
+            let _guard = active.logging_context().map(Context::attach);
+            ACTIVE_REQUEST_SLOT.sync_scope(active, body)
+        }
         None => body(),
     }
 }

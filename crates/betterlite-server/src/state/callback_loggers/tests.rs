@@ -60,8 +60,11 @@ use crate::server::shared_state::shared;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
+mod pointfive_delivery;
+
 const PAYLOAD: &str = r#"{"id":"chatcmpl-1","trace_id":"trace-1","session_id":"session-1","call_type":"completion","response_cost":0.5,"status":"success","status_fields":{"llm_api_status":"success","guardrail_status":"not_run"},"total_tokens":5,"prompt_tokens":2,"completion_tokens":3,"startTime":1704067200.0,"endTime":1704067201.5,"completionStartTime":1704067200.5,"response_time":1.0,"model_map_information":{},"model":"gpt-4o","api_base":"https://api.openai.com","metadata":{},"saved_cache_cost":0.0,"request_tags":["team-a"],"model_parameters":{},"hidden_params":{},"end_user":"user-1","cache_hit":false,"response":{"id":"chatcmpl-resp","usage":{"total_tokens":5}}}"#;
 const MISSING_HEADERS: &str = "callback_settings:\n  my_webhook:\n    callback_type: generic_api\n    endpoint: https://hook\n";
+const POINTFIVE: &str = "litellm_settings:\n  callbacks:\n    - pointfive\n  pointfive_params:\n    api_url: http://127.0.0.1:9\n";
 const ZEROBUS: &str = "litellm_settings:\n  callbacks:\n    - zerobus\ncallback_settings:\n  zerobus:\n    server_endpoint: \"https://1234567890123456.zerobus.us-west-2.cloud.databricks.com\"\n    workspace_url: \"https://dbc-1a2b3c4d.cloud.databricks.com\"\n    client_id: sp-client-id\n    table_name: main.litellm.traces\n";
 
 fn config(source: &str) -> Config {
@@ -289,6 +292,31 @@ async fn callback_loggers_resolve_zerobus_with_the_live_secrets() {
     assert!(addr_eq(Arc::as_ptr(&logger), Arc::as_ptr(&built)));
 }
 
+// the arm's init check blocks a worker through the catalog's runtime seam, as zerobus's does
+#[tokio::test(flavor = "multi_thread")]
+async fn callback_loggers_resolve_pointfive_with_the_live_secrets() {
+    let (loaded, values) = shared_with(POINTFIVE, &[]);
+    assert!(!values.environment.contains_key("POINTFIVE_API_KEY"));
+    values
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("POINTFIVE_API_KEY".to_owned(), "pf-live-key".to_owned());
+    let slot = Slot::new(&loaded, &values);
+    let logger = resolve(&slot, "pointfive").unwrap().unwrap();
+    assert_eq!(logger.callback_name(), "pointfive");
+    let built = slot.existing("pointfive").unwrap();
+    assert!(addr_eq(Arc::as_ptr(&logger), Arc::as_ptr(&built)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn callback_loggers_refuse_pointfive_without_a_key() {
+    let slot = slot_with(POINTFIVE, &[]);
+    assert!(resolve(&slot, "pointfive").unwrap().is_none());
+    assert!(slot.existing("pointfive").is_none());
+}
+
 #[tokio::test]
 async fn catalog_initialization_failure_leaves_the_callback_unbuilt() {
     let slot = slot_with("", &[("LANGSMITH_BATCH_SIZE", "invalid")]);
@@ -379,9 +407,17 @@ async fn newrelic_without_a_team_key_reaches_the_catalog() {
 }
 
 #[tokio::test]
-async fn newrelic_with_otel_v2_and_no_runtime_names_newrelic() {
+async fn newrelic_shares_v2_runtime() {
     let slot = slot_with("", &[("LITELLM_OTEL_V2", "true")]);
-    assert_eq!(unavailable_name(resolve(&slot, "newrelic")), "newrelic");
+    let callback = resolve(&slot, "newrelic").unwrap().unwrap();
+    let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
+    assert!(runtime.v2_enabled);
+    let built = runtime.loggers.lock().unwrap();
+    assert!(
+        built
+            .iter()
+            .any(|logger| Arc::ptr_eq(&logger.callback, &callback))
+    );
 }
 
 #[rstest]
@@ -528,4 +564,16 @@ async fn hook_names_resolve_to_none() {
         unavailable_name(slot.catalog.resolve_logger("presidio")),
         "presidio"
     );
+}
+
+#[test]
+fn errors_before_resolution() {
+    let environment = [
+        ("LITELLM_OTEL_V2", "true"),
+        ("OTEL_ATTRIBUTE_COUNT_LIMIT", "-1"),
+    ];
+    let slot = slot_with("", &environment);
+    let error = slot.runtime.as_ref().err().unwrap();
+    assert!(error.to_string().contains("OTEL_ATTRIBUTE_COUNT_LIMIT"));
+    assert!(slot.catalog.in_memory_loggers().is_empty());
 }

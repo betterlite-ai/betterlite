@@ -1,0 +1,48 @@
+name: langfuse-content-stream
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: tracing-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [langfuse_otel]
+  callback_settings:
+    otel:
+      capture_message_content: SPAN_AND_EVENT
+env:
+  LITELLM_OTEL_V2: "true"
+  LANGFUSE_HOST: http://127.0.0.1:1
+  LANGFUSE_PUBLIC_KEY: pk-local
+  LANGFUSE_SECRET_KEY: sk-local
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: tracing-chat
+    messages: [{role: user, content: hi}]
+    stream: true
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-tracing","object":"chat.completion.chunk","created":1700000003,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-tracing","object":"chat.completion.chunk","created":1700000003,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-tracing","object":"chat.completion.chunk","created":1700000003,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/id, why: the proxy generates the stream id}
+    - {pointer: /0/created, why: the proxy timestamps each chunk}
+    - {pointer: /1/id, why: the proxy generates the stream id}
+    - {pointer: /1/created, why: the proxy timestamps each chunk}
+    - {pointer: /2/id, why: the proxy generates the stream id}
+    - {pointer: /2/created, why: the proxy timestamps each chunk}

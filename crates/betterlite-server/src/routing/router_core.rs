@@ -9,6 +9,7 @@ use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::error::RoutingError;
+use betterlite_router::router_core::pipeline::pre_routing::PreRoutingHook;
 use betterlite_router::router_core::pipeline::{self, Resolved};
 use betterlite_router::router_core::route::{
     ClientAccess, RouteContext, RoutePolicy, RouteRequest,
@@ -71,8 +72,10 @@ pub struct RouterServices {
     credentials: Option<Arc<CredentialRegistry>>,
     // the selectors' state routing_strategy_init and _init_routing_groups built once over the router cache
     strategies: Option<Arc<StrategyState>>,
-    // the server's one in-flight store, read only when a strategy kind is least-busy
+    // A completion assembled before a switch to least-busy must read the same store as the new logger.
     in_flight: Option<Arc<LeastBusy>>,
+    // Router.async_pre_routing_hook, which the async selection runs before it resolves the group
+    pre_routing: Option<Arc<dyn PreRoutingHook>>,
     // the selection's kept dispatch, whose strategy switch builds a missing service into the strategy state
     switch: Option<StrategySwitch>,
 }
@@ -99,6 +102,7 @@ impl RouterServices {
             credentials: None,
             strategies: None,
             in_flight: None,
+            pre_routing: None,
             switch: None,
         })
     }
@@ -185,6 +189,13 @@ impl RouterServices {
     #[must_use]
     pub fn with_credentials(mut self, registry: Arc<CredentialRegistry>) -> Self {
         self.credentials = Some(registry);
+        self
+    }
+
+    // the pre-routing strategies the config registers, which every async selection hands the request to first
+    #[must_use]
+    pub fn with_pre_routing(mut self, hook: Arc<dyn PreRoutingHook>) -> Self {
+        self.pre_routing = Some(hook);
         self
     }
 }

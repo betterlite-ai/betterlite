@@ -17,6 +17,7 @@ use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
 use crate::alerting::bindings::AlertBindingError;
 use crate::app::callbacks::hooks::HookError;
+use crate::app::callbacks::telemetry::TelemetryError;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::management::memory_sso::generation::SsoLoadError;
 use crate::app::mcp::upstream::UpstreamBuildError;
@@ -27,6 +28,8 @@ use crate::state::sdk_callbacks::error::SdkCallbackError;
 
 #[derive(Debug, Error)]
 pub enum ServerError {
+    #[error(transparent)]
+    Telemetry(#[from] Arc<TelemetryError>),
     #[error(transparent)]
     ErrorLayer {
         #[from]

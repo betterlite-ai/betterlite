@@ -1,3 +1,5 @@
+pub(crate) mod executors;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -5,7 +7,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 
-#[derive(Default)]
 pub(crate) struct UploadHandoff<T> {
     next: AtomicU64,
     pub(crate) files: Mutex<BTreeMap<String, Arc<T>>>,
@@ -15,6 +16,15 @@ pub(crate) struct UploadHandoff<T> {
 pub(crate) struct UploadGuard<'call, T> {
     pub(crate) handoff: &'call UploadHandoff<T>,
     pub(crate) key: String,
+}
+
+impl<T> Default for UploadHandoff<T> {
+    fn default() -> Self {
+        Self {
+            next: AtomicU64::default(),
+            files: Mutex::default(),
+        }
+    }
 }
 
 impl<T> UploadHandoff<T> {

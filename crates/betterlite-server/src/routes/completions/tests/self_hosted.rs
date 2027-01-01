@@ -9,7 +9,8 @@ use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 use tokio::net::TcpListener;
 
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{exchanged, posted};
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -246,7 +247,7 @@ async fn text_stream(given: StreamInputs) {
         ""
     };
     let (app, _state, _hooks) =
-        hooked_app("hosted_vllm/local-model", upstream.address, settings).await;
+        routed_app("hosted_vllm/local-model", upstream.address, settings).await;
     let request = posted(
         "/v1/completions",
         &given.request.replace("text-model", "routed"),

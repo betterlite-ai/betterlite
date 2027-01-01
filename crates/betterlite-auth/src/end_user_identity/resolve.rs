@@ -74,21 +74,7 @@ impl EndUserIdResolver {
                 Verdict::Invalid => has_default_budget.then(|| raw_end_user_id.to_owned()),
             });
         }
-        let deadline = if lookups.deadline_seconds <= 0.0_f64 {
-            Duration::ZERO
-        } else {
-            Duration::try_from_secs_f64(lookups.deadline_seconds).unwrap_or(Duration::MAX)
-        };
-        let is_valid = match timeout(deadline, exists_in_db(lookups, raw_end_user_id)).await {
-            Ok(is_valid) => is_valid,
-            Err(_elapsed) => {
-                tracing::debug!(
-                    deadline_seconds = lookups.deadline_seconds,
-                    "end_user validation: existence probe exceeded its deadline"
-                );
-                false
-            }
-        };
+        let is_valid = lookups.validate(raw_end_user_id).await;
         self.cache_verdict(&cache_key, is_valid).await?;
         Ok((is_valid || has_default_budget).then(|| raw_end_user_id.to_owned()))
     }
@@ -127,9 +113,33 @@ impl EndUserIdResolver {
     }
 }
 
+impl DatabaseLookups {
+    async fn validate(&self, end_user_id: &str) -> bool {
+        let probe = exists_in_db(self.end_users.as_ref(), self.users.as_ref(), end_user_id);
+        let deadline = if self.deadline_seconds <= 0.0_f64 {
+            Duration::ZERO
+        } else if let Ok(duration) = Duration::try_from_secs_f64(self.deadline_seconds) {
+            duration
+        } else {
+            return probe.await;
+        };
+        timeout(deadline, probe).await.unwrap_or_else(|_elapsed| {
+            tracing::debug!(
+                deadline_seconds = self.deadline_seconds,
+                "end_user validation: existence probe exceeded its deadline"
+            );
+            false
+        })
+    }
+}
+
 // either lookup answering a row validates the id; a failure only logs and falls through
-async fn exists_in_db(lookups: &DatabaseLookups, end_user_id: &str) -> bool {
-    let end_user_found = match lookups.end_users.end_user_exists(end_user_id).await {
+pub async fn exists_in_db(
+    end_users: &dyn EndUserExistence,
+    users: &dyn UserExistence,
+    end_user_id: &str,
+) -> bool {
+    let end_user_found = match end_users.end_user_exists(end_user_id).await {
         Ok(found) => found,
         Err(error) => {
             tracing::debug!("end_user validation: get_end_user_object lookup failed: {error}");
@@ -145,7 +155,7 @@ async fn exists_in_db(lookups: &DatabaseLookups, end_user_id: &str) -> bool {
         user_id_upsert: false,
         check_db_only: false,
     };
-    match lookups.users.user_exists(&probe).await {
+    match users.user_exists(&probe).await {
         Ok(found) => found,
         Err(error) => {
             tracing::debug!("end_user validation: get_user_object lookup failed: {error}");

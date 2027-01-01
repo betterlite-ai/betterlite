@@ -12,7 +12,8 @@ use super::{
     Captured, HOSTED_CHAT_REPLY, HOSTED_CHAT_STREAM, HOSTED_CHAT_STREAM_WITH_USAGE, exchange,
     sent_json, text_exchange,
 };
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{exchanged, posted};
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 
 #[rstest]
 #[case::unchanged("[]", Some(1024))]
@@ -60,7 +61,7 @@ async fn openai_overrides_preserve_output_limit_recovery(#[case] stream: bool) {
         &error,
     );
     let served = serve_http(response, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app("openai/gpt-4o", served.address, "").await;
+    let (app, _state, _test) = routed_app("openai/gpt-4o", served.address, "").await;
     let body = format!(
         r#"{{"model":"routed","prompt":"hello","stream":{stream},"extra_body":{{"max_tokens":1}}}}"#
     );
@@ -84,7 +85,7 @@ async fn openai_overrides_keep_the_stream_usage_choice(#[case] usage: bool) {
         HOSTED_CHAT_STREAM_WITH_USAGE,
     );
     let served = serve_http(response, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app("openai/gpt-4o", served.address, "").await;
+    let (app, _state, _test) = routed_app("openai/gpt-4o", served.address, "").await;
     let body = format!(
         r#"{{"model":"routed","prompt":"hello","stream":true,
         "stream_options":{{"include_usage":{usage}}},"extra_body":{{"temperature":1}}}}"#
@@ -520,7 +521,7 @@ async fn openai_alias_admits_logprobs_without_mapping(
         HOSTED_CHAT_REPLY,
     );
     let served = serve_http(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app("openai/gpt-5", served.address, "").await;
+    let (app, state, _test) = routed_app("openai/gpt-5", served.address, "").await;
     let snapshot = super::azure::catalog_snapshot(catalog);
     state.executor.model_cost.store(snapshot);
     let body = format!(
@@ -541,7 +542,7 @@ async fn openai_qualified_alias_deployment_keeps_sampling() {
         HOSTED_CHAT_REPLY,
     );
     let served = serve_http(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app("openai/gpt-5", served.address, "").await;
+    let (app, state, _test) = routed_app("openai/gpt-5", served.address, "").await;
     let snapshot = super::azure::catalog_snapshot(
         r#"{
         "gpt-5":{"litellm_provider":"openai","mode":"chat","supports_none_reasoning_effort":false},
@@ -573,7 +574,7 @@ async fn openai_o_series_reads_the_qualified_schema_flag(
         HOSTED_CHAT_REPLY,
     );
     let served = serve_http(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app("openai/o3-mini", served.address, "").await;
+    let (app, state, _test) = routed_app("openai/o3-mini", served.address, "").await;
     let catalog = format!(
         r#"{{
         "openai/o3-mini":{{"litellm_provider":"openai","mode":"chat","supports_response_schema":{qualified}}},
@@ -701,7 +702,7 @@ async fn openai_o_series_keeps_membership_after_reload(
         HOSTED_CHAT_REPLY,
     );
     let served = serve_http(response, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app("openai/o3-mini", served.address, "").await;
+    let (app, state, _test) = routed_app("openai/o3-mini", served.address, "").await;
     let first = r#"{"model":"routed","prompt":"before","logprobs":3,"allowed_openai_params":[],"drop_params":false}"#;
     let refused = app
         .clone()

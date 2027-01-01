@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -22,7 +22,7 @@ use super::records::{
     SelectionSettings,
 };
 use super::selection::ResponsesMcpSelection;
-use super::served::registry_serves as serves;
+use super::served::{registry_serves as serves, served_names};
 use super::tags::parent_request_tags as compute_tags;
 use super::tools::{McpToolConfig, proxy_path_mcp_name};
 
@@ -928,4 +928,36 @@ async fn served_names_skip_the_registry_without_proxy_paths() {
     assert_eq!(result.split.other_tools.len(), 1);
     assert_eq!(result.routes, vec![true, false]);
     assert!(result.should_use_gateway);
+}
+
+fn name_set(values: &[&str]) -> BTreeSet<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn served_names_keep_a_registry_server_name() {
+    let registry = FakeRegistry::new(vec![server(ServerKind::Weather)]);
+    let catalog = FakeCatalog::new(true);
+    let served = served_names(name_set(&["Weather"]), &registry, &catalog, &policy()).await;
+    assert_eq!(served.names, name_set(&["Weather"]));
+    assert_eq!(lookups(&catalog), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn served_names_drop_an_unknown_name_without_a_database() {
+    let registry = FakeRegistry::new(vec![server(ServerKind::Weather)]);
+    let catalog = FakeCatalog::new(false).serving("billing");
+    let served = served_names(name_set(&["billing"]), &registry, &catalog, &policy()).await;
+    assert!(served.names.is_empty());
+    assert_eq!(lookups(&catalog), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn served_names_keep_a_toolset_name_the_catalog_has() {
+    let registry = FakeRegistry::new(vec![server(ServerKind::Weather)]);
+    let catalog = FakeCatalog::new(true).serving("billing");
+    let requested = name_set(&["billing", "unknown"]);
+    let served = served_names(requested, &registry, &catalog, &policy()).await;
+    assert_eq!(served.names, name_set(&["billing"]));
+    assert_eq!(lookups(&catalog), strings(&["billing", "unknown"]));
 }

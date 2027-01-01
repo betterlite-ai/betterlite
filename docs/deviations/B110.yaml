@@ -10,4 +10,11 @@ deviations:
       trace data; the architect must assign the missing backend and remove this limitation before advertising enabled
       ingestion.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L35-L66
+  - what: >-
+      Langfuse content capture skips the input or output when its observation copy would exceed the proxy's
+      default JSON limit of 16 MiB. The proxy continues to relay the request or response without truncation.
+    why: >-
+      LiteLLM collects the entire stream to render the root output. A client can keep a stream open indefinitely,
+      so the proxy bounds memory used to observe each body separately.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/otel/langfuse_logger.py#L48-L58
 kept_bugs: []

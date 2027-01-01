@@ -1,9 +1,8 @@
-use rstest::rstest;
-
 use super::*;
 use crate::app::inference::evals::tests::capture;
 use crate::proxy_logging::testing::TestProxyLogging;
-use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::posted;
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
 use betterlite_config::sections::settings::JsonValue;
@@ -14,6 +13,7 @@ use betterlite_http_fixture::{
     server::{Serving, serve as serve_http},
 };
 use betterlite_models::{decisions::Json, model_registration::JsonObject, source::CatalogStore};
+use rstest::rstest;
 
 mod azure;
 mod overrides;
@@ -155,7 +155,7 @@ async fn chat_bridge_keeps_text_credentials_in_headers() {
         HOSTED_TEXT_REPLY,
     );
     let upstream = serve_http(response, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app(
+    let (app, _state, _test) = routed_app(
         "text-completion-openai/gpt-3.5-turbo-instruct",
         upstream.address,
         "",
@@ -181,7 +181,7 @@ async fn hooked_gateway_rejects_forbidden_text_affinity() {
     let response = reply("200 OK", &[], HOSTED_TEXT_REPLY);
     let upstream = serve_http(response, Duration::ZERO).unwrap();
     let (app, _state, _test) =
-        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
+        routed_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
     let request = posted(
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","provider_affinity_header":"Authorization","session_id":"stable"}"#,
@@ -204,7 +204,7 @@ async fn hooked_gateway_forwards_scoped_headers_and_text_affinity(#[case] settin
     );
     let upstream = serve_http(response, Duration::ZERO).unwrap();
     let (app, _state, _test) =
-        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, settings).await;
+        routed_app("openai/gpt-3.5-turbo-instruct", upstream.address, settings).await;
     let request = posted(
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","provider_affinity_header":"x-session","session_id":"stable","extra_headers":{"x-scope":"extra"},"provider_specific_header":[{"custom_llm_provider":"text-completion-openai","extra_headers":{"x-scope":"scoped"}},{"custom_llm_provider":"fireworks_ai","extra_headers":{"x-scope":"wrong"}}]}"#,
@@ -225,7 +225,7 @@ async fn hooked_gateway_forwards_scoped_headers_and_text_affinity(#[case] settin
 async fn routed_text_ignores_model_info(#[case] settings: &str) {
     let response = reply("200 OK", &[], HOSTED_TEXT_REPLY);
     let upstream = serve_http(response, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app("together_ai/other", upstream.address, settings).await;
+    let (app, _state, _test) = routed_app("together_ai/other", upstream.address, settings).await;
     let request = posted(
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","model_info":{"base_model":"openai/gpt-oss-20b"},"reasoning_effort":"low"}"#,
@@ -256,7 +256,7 @@ async fn hooked_gateway_base_model_precedence(#[case] configured: &str, #[case] 
     );
     let upstream = serve_http(response, Duration::ZERO).unwrap();
     let extra = format!("    model_info: {{base_model: '{configured}'}}\n");
-    let (app, _state, _test) = hooked_app("together_ai/other", upstream.address, &extra).await;
+    let (app, _state, _test) = routed_app("together_ai/other", upstream.address, &extra).await;
     let body =
         format!(r#"{{"model":"routed","prompt":"hello","reasoning_effort":"low",{supplied}}}"#);
     let answer = exchange(app, posted("/v1/completions", &body), upstream)
@@ -277,7 +277,7 @@ async fn hooked_gateway_accepts_fireworks_text_options() {
     );
     let upstream = serve_http(response, Duration::ZERO).unwrap();
     let model = "fireworks_ai/accounts/fireworks/models/deepseek-v3p1";
-    let (app, _state, _test) = hooked_app(model, upstream.address, "").await;
+    let (app, _state, _test) = routed_app(model, upstream.address, "").await;
     let request = posted(
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","drop_params":false,"chat_template_kwargs":{"enable_thinking":false},"reasoning_history":"preserve"}"#,
@@ -578,7 +578,7 @@ async fn gateway_text_scope_limits(
     );
     let upstream = serve_http(response, Duration::ZERO).unwrap();
     let (app, _state, _test) =
-        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
+        routed_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
     let scope = |value: &str| {
         format!(r#"{{"custom_llm_provider":"{provider}","extra_headers":{{"x-scope":"{value}"}}}}"#)
     };
@@ -619,7 +619,7 @@ async fn text_exchange(
     };
     let response = reply("200 OK", &[("content-type", kind)], upstream);
     let served = serve_http(response, Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(model, served.address, extra).await;
+    let (app, state, test) = routed_app(model, served.address, extra).await;
     let router = match route {
         "bare" => routes(&state),
         _ => app,

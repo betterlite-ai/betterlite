@@ -151,6 +151,7 @@ const fn configured_strategy(strategy: Option<RoutingStrategy>) -> &'static str 
         Some(RoutingStrategy::LatencyBasedRouting) => "latency-based-routing",
         Some(RoutingStrategy::CostBasedRouting) => "cost-based-routing",
         Some(RoutingStrategy::UsageBasedRoutingV2) => "usage-based-routing-v2",
+        Some(RoutingStrategy::ProviderBudgetRouting) => "provider-budget-routing",
         Some(RoutingStrategy::Lar1) => "lar1",
     }
 }

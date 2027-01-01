@@ -1,0 +1,17 @@
+# The required service query parameter missing is FastAPI's 422 before the handler.
+name: health-routes-services-missing-name
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /health/services
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

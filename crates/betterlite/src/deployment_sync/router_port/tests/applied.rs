@@ -186,17 +186,17 @@ async fn strategy_switch_simple_shuffle_row_lands_in_the_applied_value() {
 }
 
 #[rstest]
-#[case::lar1("lar1", "apply_lar1")]
-#[case::least_busy("least-busy", "init_routing_strategy")]
-#[case::latency("latency-based-routing", "init_routing_strategy")]
-#[case::cost("cost-based-routing", "init_routing_strategy")]
-#[case::usage_v2("usage-based-routing-v2", "init_routing_strategy")]
-#[case::usage("usage-based-routing", "init_routing_strategy")]
-#[case::provider_budget("provider-budget-routing", "init_routing_strategy")]
+#[case::lar1("lar1", RoutingStrategy::Lar1)]
+#[case::least_busy("least-busy", RoutingStrategy::LeastBusy)]
+#[case::latency("latency-based-routing", RoutingStrategy::LatencyBasedRouting)]
+#[case::cost("cost-based-routing", RoutingStrategy::CostBasedRouting)]
+#[case::usage_v2("usage-based-routing-v2", RoutingStrategy::UsageBasedRoutingV2)]
+#[case::usage("usage-based-routing", RoutingStrategy::UsageBasedRouting)]
+#[case::provider_budget("provider-budget-routing", RoutingStrategy::ProviderBudgetRouting)]
 #[tokio::test]
-async fn strategy_switch_refused_row_fails_its_pair_and_keeps_the_applied_strategy(
+async fn strategy_switch_publishes_strategy_and_retry_count(
     #[case] strategy: &str,
-    #[case] step: &str,
+    #[case] expected: RoutingStrategy,
 ) {
     let (handle, port) = router();
     port.build(build(vec![deployment("chat", "dep-a")])).await;
@@ -208,21 +208,41 @@ async fn strategy_switch_refused_row_fails_its_pair_and_keeps_the_applied_strate
         &[("routing_strategy", r#""simple-shuffle""#)],
     )
     .unwrap();
-    let quoted = format!("\"{strategy}\"");
-    let (name, message) = target_error(update(
+    assert_eq!(live.applied_settings().strategy, SHUFFLE);
+    let quoted = serde_json::to_string(strategy).unwrap();
+    update(
         &port,
         &mut runtime,
         &[("routing_strategy", quoted.as_str()), ("num_retries", "4")],
+    )
+    .unwrap();
+    let applied = live.applied_settings();
+    assert_eq!(applied.strategy.unwrap().strategy, expected);
+    assert_eq!(applied.num_retries, Some(4_i64));
+    assert_eq!(runtime.values.get("routing_strategy"), Some(&json(&quoted)));
+}
+
+#[tokio::test]
+async fn invalid_strategy_keeps_the_applied_settings() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("chat", "dep-a")])).await;
+    let mut runtime = RouterRuntimeSettings::default();
+    update(
+        &port,
+        &mut runtime,
+        &[("routing_strategy", r#""simple-shuffle""#)],
+    )
+    .unwrap();
+    let (name, message) = target_error(update(
+        &port,
+        &mut runtime,
+        &[("routing_strategy", r#""bogus""#), ("num_retries", "4")],
     ));
-    assert_eq!(name, step);
-    assert_eq!(
-        message,
-        format!(
-            "router_settings.routing_strategy '{strategy}' is not supported, only simple-shuffle is"
-        )
-    );
-    assert_eq!(live.applied_settings().strategy, SHUFFLE);
-    assert_eq!(live.applied_settings().num_retries, None);
+    assert_eq!(name, "init_routing_strategy");
+    assert!(message.contains("Invalid routing_strategy: 'bogus'"));
+    let applied = handle.get().unwrap().applied_settings();
+    assert_eq!(applied.strategy, SHUFFLE);
+    assert_eq!(applied.num_retries, None);
     assert_eq!(
         runtime.values.get("routing_strategy"),
         Some(&json(r#""simple-shuffle""#))

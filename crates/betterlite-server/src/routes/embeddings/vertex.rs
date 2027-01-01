@@ -1,11 +1,11 @@
-use std::{collections::BTreeSet, sync::Arc};
-use std::{ptr, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use crate::state::ServerState;
 use axum::http::HeaderMap;
 use betterlite_config::loader::parse_deployment;
 use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::mock_response::MockResponse;
+use betterlite_config::sections::{azure_credentials, bedrock_settings};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
@@ -174,22 +174,27 @@ pub(super) struct Settings {
     pub verify: Option<bool>,
     pub configured: Configured,
     pub mock: Option<MockResponse>,
-    pub credentials: Credentials,
+    pub aws: bedrock_settings::Settings,
+    azure: azure_credentials::Settings,
+    base: Option<String>,
     pub defaults: EmbeddingDefaults,
     pub row: RowSource,
 }
+// the executor hands over an owned copy of the startup row, so its model_id finds the config entry
 pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
-    let is_selected = |candidate: &ChatDeployment| ptr::addr_eq(candidate, row);
+    let is_selected = |candidate: &ChatDeployment| candidate.model_id == row.model_id;
     let index = server.executor.deployments.iter().position(is_selected)?;
     let (config, sections) = (&server.config, &server.config.sections);
-    let (aws, azure) = (&sections.bedrock_settings, &sections.azure_credentials);
+    let (aws, azure) = settings::startup_auth(config, index)?;
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
     let params = &config.model_list.get(index)?.litellm_params;
     Some(Settings {
         verify: params.ssl_verify,
         configured: Configured::from(params),
         mock: sections.mock_response.deployments.get(index)?.clone(),
-        credentials: Credentials::at(index, aws, azure, params.api_base.clone())?,
+        aws,
+        azure,
+        base: params.api_base.clone(),
         defaults: defaults.clone(),
         row: RowSource::startup(config, index)?,
     })
@@ -236,12 +241,14 @@ impl EmbeddingCall for Selected {
             let vertex = state.vertex.as_ref();
             return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
         };
+        let auth = Credentials::at(0, &settings.aws, &settings.azure, settings.base.clone())
+            .ok_or(EmbeddingError::MissingApiKey)?;
         let mut context = self.context().await?;
         if matches!(adapter, Adapter::Bedrock) {
             wildcard::bedrock(model, call.request, context.defaults)?;
         }
         let backend = model.to_owned();
-        let (auth, key) = (&settings.credentials, settings.configured.key);
+        let key = settings.configured.key;
         let deployment = &mut call.deployment;
         let aws = auth.apply(server, &adapter, key, deployment).await?;
         context.settings = &aws;
@@ -261,12 +268,13 @@ impl Selected {
             }
             Some(_) | None => &chat.client,
         };
+        let aws = settings.aws.deployments.first();
         Ok(Context {
             client,
             shared: server.anthropic_runtime.runtime.as_deref().ok(),
             azure: &server.azure_runtime.composition,
             workers: &state.workers,
-            settings: &settings.credentials.aws,
+            settings: aws.ok_or(EmbeddingError::MissingApiKey)?,
             token: None,
             hub: &server.config.sections.model_hub_credentials.inner,
             defaults: &settings.defaults,

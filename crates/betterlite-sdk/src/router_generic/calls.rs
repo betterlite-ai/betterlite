@@ -4,11 +4,12 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 
 use super::attempt::generic_attempt;
-use super::ports::{GenericAttempt, MessagesAttempt};
+use super::ports::{AttemptFailure, AttemptSuccess, GenericAttempt, MessagesAttempt};
 use super::{
     GenericError, GenericOutcome, MESSAGES_ATTEMPT, MID_STREAM_CONTROLS_KEY, PLAIN_ATTEMPT,
     RequestMap, RouterGenericParts,
 };
+use crate::call_wrapper::state::LoggingHandle;
 use crate::router_call_contract::GenericCallExecutor;
 use crate::router_completion::ORIGINAL_FUNCTION;
 use crate::router_completion::ports::CallCompaction;
@@ -58,7 +59,18 @@ impl GenericAttempt for PlainAttempt {
         self.scope.caller.clone()
     }
 
+    fn logging(&self) -> Option<&LoggingHandle> {
+        self.scope.logging.as_ref()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.call_for_retry(request)
+            .await
+            .map(|answer| answer.outcome)
+            .map_err(|failure| failure.error)
+    }
+
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AttemptSuccess, AttemptFailure> {
         generic_attempt(self, request).await
     }
 }
@@ -75,7 +87,18 @@ impl GenericAttempt for WrappedAttempt {
         self.plain.caller()
     }
 
+    fn logging(&self) -> Option<&LoggingHandle> {
+        self.plain.logging()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.call_for_retry(request)
+            .await
+            .map(|answer| answer.outcome)
+            .map_err(|failure| failure.error)
+    }
+
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AttemptSuccess, AttemptFailure> {
         self.attempt.attempt(request, Arc::clone(&self.plain)).await
     }
 }

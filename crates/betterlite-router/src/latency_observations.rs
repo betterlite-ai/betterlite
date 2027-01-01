@@ -30,7 +30,7 @@ const MINUTE_FORMAT: &str = "%Y-%m-%d-%H-%M";
 pub struct LatencyObservations {
     settings: Settings,
     clock: Clock,
-    cache: Mutex<LocalTtlCache>,
+    cache: Arc<Mutex<LocalTtlCache>>,
 }
 
 // the values one success callback records, once the batch, window and channel checks pass
@@ -49,8 +49,18 @@ impl LatencyObservations {
         Ok(Self {
             settings,
             clock,
-            cache: Mutex::new(cache),
+            cache: Arc::new(Mutex::new(cache)),
         })
+    }
+
+    // Rebuilding a selector changes future observations without replacing the router's cached group maps.
+    #[must_use]
+    pub fn with_settings(&self, settings: Settings) -> Self {
+        Self {
+            settings,
+            clock: Arc::clone(&self.clock),
+            cache: Arc::clone(&self.cache),
+        }
     }
 
     // log_success_event and async_log_success_event: one read-modify-write of the model group's map

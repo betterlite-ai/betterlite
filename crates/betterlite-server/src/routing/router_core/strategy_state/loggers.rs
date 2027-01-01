@@ -1,0 +1,197 @@
+pub mod cost;
+pub mod latency;
+pub mod least_busy;
+pub mod selectors;
+pub(super) mod tests;
+pub mod usage;
+
+use std::mem::take;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::{CallbackRegistry, Registration};
+use betterlite_models::decisions::Json;
+use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use indexmap::IndexMap;
+
+use self::cost::CostLogger;
+use self::latency::LatencyLogger;
+use self::least_busy::LeastBusyLogger;
+use self::selectors::{registration_order, usage_ttl};
+use self::usage::{UsageLogger, UsageV2Logger};
+use crate::routing::router_core::rpm::Clock;
+use crate::routing::router_core::rpm::windows::CacheWindows;
+use crate::state::ServerState;
+
+pub const LEAST_BUSY_NAME: &str = "LeastBusyLoggingHandler";
+pub const LATENCY_NAME: &str = "LowestLatencyLoggingHandler";
+pub const USAGE_NAME: &str = "LowestTPMLoggingHandler";
+pub const USAGE_V2_NAME: &str = "LowestTPMLoggingHandler_v2";
+pub const COST_NAME: &str = "LowestCostLoggingHandler";
+
+// Plain database callback names have no attributes, even when they match a selector class.
+const ROUTER_SELECTOR: &str = "router_selector";
+
+// _register_router_selector: least-busy joins litellm.input_callback for log_pre_api_call, and every selector litellm.callbacks
+const INPUT_AND_CALLBACKS: &[CallbackList] = &[CallbackList::Input, CallbackList::Callbacks];
+const CALLBACKS: &[CallbackList] = &[CallbackList::Callbacks];
+
+// one logger per selector state StrategyState built, so a strategy nobody configured writes nothing
+#[derive(Default)]
+pub struct SelectorLoggers {
+    pub least_busy: Option<Arc<LeastBusyLogger>>,
+    pub latency: Option<Arc<LatencyLogger>>,
+    pub usage: Option<Arc<UsageLogger>>,
+    pub usage_v2: Option<Arc<UsageV2Logger>>,
+    pub cost: Option<Arc<CostLogger>>,
+    // the configured strategy, then each routing group's in config order, as Router.__init__ registers them
+    pub order: Vec<RoutingStrategy>,
+}
+
+fn usage_logger(state: &ServerState, clock: Clock) -> Arc<UsageLogger> {
+    Arc::new(UsageLogger {
+        windows: Arc::new(CacheWindows {
+            cache: Arc::clone(&state.shared.cache),
+        }),
+        ttl_seconds: usage_ttl(&state.config),
+        clock,
+    })
+}
+
+impl SelectorLoggers {
+    // the selectors' state lives on the routing Runtime and the in-flight counts on the server's RoutingState
+    #[must_use]
+    pub fn of_server(state: &ServerState) -> Self {
+        let Some(runtime) = state.token_limits.as_ref() else {
+            return Self::default();
+        };
+        let strategies = &runtime.strategies;
+        let tracker = state.shared.http.tracker.clone();
+        Self {
+            least_busy: strategies
+                .least_busy
+                .load(Ordering::Relaxed)
+                .then(|| LeastBusyLogger::of_server(state))
+                .flatten(),
+            latency: strategies.latency.as_ref().map(|observations| {
+                Arc::new(LatencyLogger {
+                    observations: Arc::clone(observations),
+                })
+            }),
+            usage: strategies
+                .usage
+                .load(Ordering::Relaxed)
+                .then(|| usage_logger(state, Arc::clone(&strategies.clock))),
+            usage_v2: strategies.pre_call.as_ref().map(|check| {
+                Arc::new(UsageV2Logger {
+                    check: Arc::clone(check),
+                })
+            }),
+            cost: strategies.cost.get().map(|router| {
+                Arc::new(CostLogger {
+                    router: Arc::clone(router),
+                    tracker,
+                })
+            }),
+            order: registration_order(&state.config),
+        }
+    }
+
+    // Router.__init__ registers the default selector first, then each routing group's, before deployment_callback_on_success and the budget limiter
+    pub fn register(&mut self, registry: &mut CallbackRegistry) {
+        for kind in take(&mut self.order) {
+            self.register_kind(registry, kind);
+        }
+    }
+
+    // a kind whose service was never built has no logger to register
+    pub fn register_kind(&mut self, registry: &mut CallbackRegistry, kind: RoutingStrategy) {
+        let Some(logger) = self.logger(kind) else {
+            return;
+        };
+        let Some((identity, lists)) = registration(kind) else {
+            return;
+        };
+        let mut joined = false;
+        for list in lists {
+            let sink = CallbackSink::Logger(Arc::clone(&logger));
+            joined |= registry.register(identity.clone(), sink, *list) == Registration::Registered;
+        }
+        // Only a logger that joined a list owns its removal or a pre-call reservation.
+        if joined {
+            self.order.push(kind);
+        } else if kind == RoutingStrategy::UsageBasedRoutingV2 {
+            self.usage_v2 = None;
+        }
+    }
+
+    fn logger(&self, kind: RoutingStrategy) -> Option<Arc<dyn CallbackLogger>> {
+        let logger: Arc<dyn CallbackLogger> = match kind {
+            RoutingStrategy::LeastBusy => self.least_busy.clone()?,
+            RoutingStrategy::LatencyBasedRouting => self.latency.clone()?,
+            RoutingStrategy::UsageBasedRouting => self.usage.clone()?,
+            RoutingStrategy::UsageBasedRoutingV2 => self.usage_v2.clone()?,
+            RoutingStrategy::CostBasedRouting => self.cost.clone()?,
+            RoutingStrategy::SimpleShuffle
+            | RoutingStrategy::Lar1
+            | RoutingStrategy::ProviderBudgetRouting => return None,
+        };
+        Some(logger)
+    }
+}
+
+pub(super) fn registration(
+    kind: RoutingStrategy,
+) -> Option<(CallbackIdentity, &'static [CallbackList])> {
+    let (name, lists) = match kind {
+        RoutingStrategy::LeastBusy => (LEAST_BUSY_NAME, INPUT_AND_CALLBACKS),
+        RoutingStrategy::LatencyBasedRouting => (LATENCY_NAME, CALLBACKS),
+        RoutingStrategy::UsageBasedRouting => (USAGE_NAME, CALLBACKS),
+        RoutingStrategy::UsageBasedRoutingV2 => (USAGE_V2_NAME, CALLBACKS),
+        RoutingStrategy::CostBasedRouting => (COST_NAME, CALLBACKS),
+        RoutingStrategy::SimpleShuffle
+        | RoutingStrategy::Lar1
+        | RoutingStrategy::ProviderBudgetRouting => return None,
+    };
+    let identity = CallbackIdentity {
+        class_name: name.to_owned(),
+        attributes: IndexMap::from([(ROUTER_SELECTOR.to_owned(), Attribute::Flag(true))]),
+    };
+    Some((identity, lists))
+}
+
+// kwargs["litellm_params"]["metadata"]["model_group"], which the router's target stamps on every routed call
+#[must_use]
+pub fn model_group(event: &LoggerEvent) -> Option<&str> {
+    match event.litellm_metadata.get("model_group") {
+        Some(Json::Text(group)) => Some(group.as_str()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
+}
+
+// the two litellm_params keys the usage selector reads: the logged metadata and model_info.id
+#[must_use]
+pub fn litellm_params(event: &LoggerEvent) -> JsonMap {
+    let mut params = JsonMap::new();
+    params.insert(
+        "metadata".to_owned(),
+        Json::Object((*event.litellm_metadata).clone()),
+    );
+    // the router copies model_info into the metadata, so a payload that excludes model_id still names the deployment
+    if let Some(id) = model_info_id(&event.litellm_metadata).or(event.payload.model_id.as_deref()) {
+        let model_info = IndexMap::from([("id".to_owned(), Json::Text(id.to_owned()))]);
+        params.insert("model_info".to_owned(), Json::Object(model_info));
+    }
+    params
+}
+
+// isinstance(response_obj, ModelResponse): only a chat reply carries the usage the latency and cost selectors count
+pub const CHAT_CALL_TYPES: [&str; 2] = ["completion", "acompletion"];

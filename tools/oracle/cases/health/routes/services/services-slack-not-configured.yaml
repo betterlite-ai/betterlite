@@ -1,0 +1,18 @@
+# slack without "slack" in general_settings.alerting is the 422 rendered as an auth_error with code 422.
+name: health-routes-services-slack-not-configured
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: "/health/services?service=slack"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM prints the Python repr of the detail dict, betterlite writes its own message"}

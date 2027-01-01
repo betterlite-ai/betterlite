@@ -24,6 +24,7 @@ use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 use crate::state::ServerState;
 
 // a local cache on the booted gateway, and the router built again over it
@@ -190,7 +191,7 @@ async fn callbacks_keep_the_caller_data() {
     );
     let served = serve_http(response, Duration::ZERO).unwrap();
     let extra = "      best_of: 2\n      echo: true\n      allowed_openai_params: [temperature]\n";
-    let (app, _state, test) = hooked_app(TEXT_OPENAI, served.address, extra).await;
+    let (app, _state, test) = routed_app(TEXT_OPENAI, served.address, extra).await;
     let hooks = Arc::new(DataHooks::default());
     let installed: Arc<dyn ProxyHooks> = Arc::<DataHooks>::clone(&hooks);
     install_hooks_service(&test.logging, installed);

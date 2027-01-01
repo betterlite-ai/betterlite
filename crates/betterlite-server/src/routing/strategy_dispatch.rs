@@ -10,6 +10,7 @@ pub const fn strategy_from_config(strategy: Option<ConfiguredStrategy>) -> Routi
         Some(ConfiguredStrategy::LatencyBasedRouting) => RoutingStrategy::LatencyBasedRouting,
         Some(ConfiguredStrategy::CostBasedRouting) => RoutingStrategy::CostBasedRouting,
         Some(ConfiguredStrategy::UsageBasedRoutingV2) => RoutingStrategy::UsageBasedRoutingV2,
+        Some(ConfiguredStrategy::ProviderBudgetRouting) => RoutingStrategy::ProviderBudgetRouting,
         Some(ConfiguredStrategy::Lar1) => RoutingStrategy::Lar1,
     }
 }

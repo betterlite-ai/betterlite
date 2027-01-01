@@ -14,6 +14,7 @@ use betterlite_prompts::message_content::Message;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::context::tag_routing::TagInputs;
 use betterlite_router::deployment_catalog::types::Authority;
+use betterlite_router::model_group_usage::access_filter::KeyGrants;
 use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::pipeline::Resolved;
 use betterlite_router::router_core::route::{
@@ -29,6 +30,8 @@ use betterlite_sdk::router_completion::types::{RouterError, Selection};
 use std::mem::take;
 use std::sync::{Arc, Mutex};
 pub(super) struct RouteShape<'route> {
+    // Moderation keeps text in kwargs for classification but supplies no input to the window check.
+    pub(super) input: Option<&'route Json>,
     pub(super) specific_deployment: bool,
     pub(super) affinity: Option<&'route Mutex<AffinityRequest>>,
     pub(super) kind: RouteKind,
@@ -37,6 +40,7 @@ pub(super) struct RouteShape<'route> {
 }
 pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
+    pub(super) grants: Option<KeyGrants>,
     authority: Authority<'route>,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) facts: RequestFacts,
@@ -72,7 +76,7 @@ pub(super) async fn prepared_route<'route>(
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
     let indexes = Arc::clone(&shape.settled.indexes);
-    let facts = route_facts(adapter, &snapshot, selection).await;
+    let facts = route_facts(adapter, &snapshot, selection, shape.input).await;
     let (prompt_messages, prompt_kwargs) = if shape.synchronous {
         (None, None)
     } else {
@@ -89,6 +93,7 @@ pub(super) async fn prepared_route<'route>(
         .then(|| SyncRouteServices(Arc::clone(&adapter.config.services)));
     let mut inputs = RouteInputs {
         model: selection.0,
+        grants: routing_helpers::caller_grants(selection),
         authority: Authority {
             team_id: selection.4.and_then(team_id),
             proxy_admin: selection.4.is_some_and(auth_is_proxy_admin),
@@ -111,9 +116,13 @@ async fn route_facts(
     adapter: &RoutingAdapter,
     snapshot: &DeploymentCatalog,
     selection: &Selection<'_>,
+    input: Option<&Json>,
 ) -> RequestFacts {
-    let mut facts = routing_helpers::facts_for(selection, selection.3);
-    if adapter.config.enable_pre_call_checks && !facts.compaction_pending {
+    let mut facts = routing_helpers::facts_for(selection, input);
+    if adapter.config.enable_pre_call_checks
+        && !facts.compaction_pending
+        && (facts.messages.is_some() || facts.input.is_some())
+    {
         facts.input_token_count =
             routing_helpers::pre_call_tokens(&adapter.config, snapshot, selection, &facts).await;
     }
@@ -123,13 +132,14 @@ pub(super) fn resolved_tags(
     adapter: &RoutingAdapter,
     view: RoutingView<'_>,
     kwargs: &RequestMap,
+    kind: RouteKind,
 ) -> Result<Option<TagInputs>, RouterError> {
-    let Some(group) = view.tag_group else {
+    let Some(group) = view.tag_group.filter(|_| kind != RouteKind::Blocking) else {
         return Ok(None);
     };
     let startup = adapter.config.services.tag_policy();
     let applied = view.router.applied_settings();
-    let tags = TagInputs::from_request(group.into_inner(), kwargs, startup, &applied)?;
+    let tags = TagInputs::from_request(group.name.into_inner(), kwargs, startup, &applied)?;
     Ok(Some(tags))
 }
 
@@ -268,7 +278,7 @@ fn invalid_message(index: usize, error: &serde_json::Error) -> RouterError {
         "the request field messages has an invalid message at index {index}: {error}"
     ))
 }
-fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
+pub(super) fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
     serde_json::to_value(request)
         .and_then(serde_json::from_value)
         .map_err(|error| {
