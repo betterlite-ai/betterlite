@@ -48,7 +48,11 @@ pub(super) async fn cached_call(
         Ok(exit) => exit,
         Err(error) => return internal_failure(&error.to_string(), call.id, call.include_call_id),
     };
-    let Some(mut attempt) = completion_attempt(state, deployment, &call, kwargs).await else {
+    let cached = match logging {
+        Some(handle) => lookup(state, deployment, kwargs, Arc::clone(handle)).await,
+        None => None,
+    };
+    let Some(mut attempt) = cached else {
         return Box::pin(execute(state, request, deployment, call, None)).await;
     };
     match attempt.found().await {
@@ -65,17 +69,6 @@ pub(super) async fn cached_call(
             Box::pin(execute(state, request, deployment, call, Some(attempt))).await
         }
     }
-}
-
-// only a stepped request has the hooked data the key is built from
-async fn completion_attempt(
-    state: &CompletionState,
-    deployment: &ChatDeployment,
-    call: &RouteCall<'_>,
-    kwargs: &JsonMap,
-) -> Option<Box<CacheAttempt>> {
-    let stepped = call.stepped.as_ref()?;
-    lookup(state, deployment, kwargs, Arc::clone(&stepped.logging)).await
 }
 
 pub(super) async fn lookup(

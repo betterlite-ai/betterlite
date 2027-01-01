@@ -1,4 +1,3 @@
-// the route types route_request hands the router's call type table, each under the call type router.py registers for it
 const TABLE_CALL_TYPES: [(&str, &str); 5] = [
     ("aget_responses", "aget_responses"),
     ("adelete_responses", "adelete_responses"),

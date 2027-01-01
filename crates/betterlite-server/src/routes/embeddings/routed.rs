@@ -168,8 +168,7 @@ async fn reply(
     Box::pin(finish(value, headers, logged, call, redactor)).await
 }
 
-// The router retains the provider headers. The embedding operation also knows the
-// upstream's custom error type and parameter, which the generic status class lacks.
+// The generic status class lacks the upstream's custom error type and parameter.
 fn restore_provider_error(
     error: &mut MessagesCallError,
     failure: Option<(String, EmbeddingRoute)>,
@@ -187,8 +186,7 @@ fn restore_provider_error(
     Some(id)
 }
 
-// A named ID bypasses the router's pool screen. An inaccessible ID must not
-// fall through to a public pattern, even when both match the requested name.
+// An inaccessible deployment ID must never fall through to a public pattern.
 pub(crate) fn admit(
     state: &ServerState,
     caller: Option<&UserAPIKeyAuth>,
@@ -217,8 +215,7 @@ pub(crate) fn admit(
             .then_some(())
             .ok_or_else(missing);
     }
-    // Only adapters that understand an expanded embedding model may compete.
-    // Leave selection and the relative weights of all supported rows to the router.
+    // Only adapters that support the expanded embedding model may compete.
     let lookup = LookupRequest {
         model,
         authority,

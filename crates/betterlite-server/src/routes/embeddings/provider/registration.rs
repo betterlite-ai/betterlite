@@ -10,7 +10,6 @@ use crate::app::inference::router_calls::text_executors::failed;
 use crate::state::ServerState;
 
 // Different templates, credentials or TLS policies can share a model_info.id.
-// Match the parameters the router bound, including the expanded model for a pattern.
 pub(in crate::routes::embeddings) fn registered(
     state: &ServerState,
     catalog: CatalogView<'_>,
