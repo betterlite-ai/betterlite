@@ -24,8 +24,7 @@ impl NativeMessagesSession {
     #[new]
     #[cfg_attr(test, mutants::skip)]
     fn new(settings: &str) -> PyResult<Self> {
-        let mut core = MessagesCore::build(settings)?;
-        core.secrets.lookup = Arc::new(session_lookup());
+        let core = MessagesCore::build(settings, session_lookup())?;
         Ok(Self {
             core: Arc::new(core),
         })

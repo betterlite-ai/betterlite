@@ -47,7 +47,6 @@ use super::error::SessionError;
 // One Python messages session: the host every call of it sends with, its secret reader and the key it lends.
 pub(crate) struct MessagesCore {
     pub(crate) host: AnthropicMessagesHost,
-    // the router's executors build a core with no Python reader, so the native session swaps its reader in
     pub(crate) secrets: LiveSecrets,
     pub(crate) use_bearer_for_custom_base: bool,
     // the key the session settings name, lent to a call whose payload carries none
@@ -56,7 +55,7 @@ pub(crate) struct MessagesCore {
 
 impl MessagesCore {
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn build(settings: &str) -> Result<Self, SessionError> {
+    pub(crate) fn build(settings: &str, lookup: SecretLookup) -> Result<Self, SessionError> {
         let wire: SessionWire = serde_json::from_str(settings)?;
         let environment = wire.environment.unwrap_or_else(process_environment);
         let client = outbound_client(&environment)?;
@@ -68,7 +67,7 @@ impl MessagesCore {
         let api_key = wire.api_key;
         Ok(Self {
             secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
+                lookup: Arc::new(lookup),
                 environment: Arc::new(AsyncMutex::new(environment.clone())),
             },
             use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
