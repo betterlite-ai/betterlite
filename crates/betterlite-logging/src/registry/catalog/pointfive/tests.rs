@@ -14,7 +14,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use indexmap::IndexMap;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -218,22 +218,24 @@ async fn pointfive_concurrent_first_resolutions_share_one_logger() {
     let tracker = inputs.tracker.clone();
     let catalog = Arc::new(LoggerCatalog::new(inputs).with_pointfive(environment_only(&[])));
     let barrier = Arc::new(Barrier::new(RESOLVERS));
-    let mut resolutions = JoinSet::new();
-    for _ in 0..RESOLVERS {
-        let racing = Arc::clone(&catalog);
-        let start = Arc::clone(&barrier);
-        resolutions.spawn_blocking(move || {
-            start.wait();
-            racing
-                .resolve_logger(CALLBACK_NAME)
-                .unwrap()
-                .expect("the configured key passes the init check")
-        });
-    }
-    let mut loggers = Vec::new();
-    while let Some(joined) = resolutions.join_next().await {
-        loggers.push(joined.expect("the resolution finishes"));
-    }
+    let resolutions = (0..RESOLVERS)
+        .map(|_| {
+            let racing = Arc::clone(&catalog);
+            let start = Arc::clone(&barrier);
+            async move {
+                spawn_blocking(move || {
+                    start.wait();
+                    racing
+                        .resolve_logger(CALLBACK_NAME)
+                        .unwrap()
+                        .expect("the configured key passes the init check")
+                })
+                .await
+                .expect("the resolution finishes")
+            }
+        })
+        .collect::<JoinSet<_>>();
+    let loggers = resolutions.join_all().await;
     let first = loggers.first().expect("every resolution answers");
     assert_eq!(loggers.len(), RESOLVERS);
     assert!(loggers.iter().all(|logger| Arc::ptr_eq(logger, first)));
