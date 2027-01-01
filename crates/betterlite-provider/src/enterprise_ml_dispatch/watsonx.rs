@@ -15,28 +15,43 @@ use super::error::EnterpriseError;
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
-    Ok(WatsonxEnvironment {
+    let mut read = WatsonxEnvironment {
         watsonx_iam_url: source.text("WATSONX_IAM_URL").await?,
-        wx_api_key: source.secret("WX_API_KEY").await?,
-        watsonx_api_key: source.secret("WATSONX_API_KEY").await?,
-        watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
-        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY").await?,
-        watsonx_token: source.secret("WATSONX_TOKEN").await?,
-        watsonx_api_base: source.text("WATSONX_API_BASE").await?,
-        watsonx_url: source.text("WATSONX_URL").await?,
-        wx_url: source.text("WX_URL").await?,
-        wml_url: source.text("WML_URL").await?,
-        watsonx_project_id: source.text("WATSONX_PROJECT_ID").await?,
-        wx_project_id: source.text("WX_PROJECT_ID").await?,
-        project_id: source.text("PROJECT_ID").await?,
-        watsonx_region: source.text("WATSONX_REGION").await?,
-        wx_region: source.text("WX_REGION").await?,
-        region: source.text("REGION").await?,
-        watsonx_deployment_space_id: source.text("WATSONX_DEPLOYMENT_SPACE_ID").await?,
-        watsonx_space_id: source.text("WATSONX_SPACE_ID").await?,
-        wx_space_id: source.text("WX_SPACE_ID").await?,
-        space_id: source.text("SPACE_ID").await?,
-    })
+        ..WatsonxEnvironment::default()
+    };
+    let secrets = [
+        ("WX_API_KEY", &mut read.wx_api_key),
+        ("WATSONX_API_KEY", &mut read.watsonx_api_key),
+        ("WATSONX_APIKEY", &mut read.watsonx_apikey),
+        ("WATSONX_ZENAPIKEY", &mut read.watsonx_zenapikey),
+        ("WATSONX_TOKEN", &mut read.watsonx_token),
+    ];
+    for (name, slot) in secrets {
+        *slot = source.secret(name).await?;
+    }
+    let texts = [
+        ("WATSONX_API_BASE", &mut read.watsonx_api_base),
+        ("WATSONX_URL", &mut read.watsonx_url),
+        ("WX_URL", &mut read.wx_url),
+        ("WML_URL", &mut read.wml_url),
+        ("WATSONX_PROJECT_ID", &mut read.watsonx_project_id),
+        ("WX_PROJECT_ID", &mut read.wx_project_id),
+        ("PROJECT_ID", &mut read.project_id),
+        ("WATSONX_REGION", &mut read.watsonx_region),
+        ("WX_REGION", &mut read.wx_region),
+        ("REGION", &mut read.region),
+        (
+            "WATSONX_DEPLOYMENT_SPACE_ID",
+            &mut read.watsonx_deployment_space_id,
+        ),
+        ("WATSONX_SPACE_ID", &mut read.watsonx_space_id),
+        ("WX_SPACE_ID", &mut read.wx_space_id),
+        ("SPACE_ID", &mut read.space_id),
+    ];
+    for (name, slot) in texts {
+        *slot = source.text(name).await?;
+    }
+    Ok(read)
 }
 
 // an absent or null value takes the next default, and an explicit text is used as given, empty included
