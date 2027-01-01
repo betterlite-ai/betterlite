@@ -19,6 +19,7 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
+use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::sync::Notify;
@@ -29,8 +30,6 @@ use super::{
     ANSWER, Answer, Fixture, Held, HookBehavior, Mutation, answer, edit_request, executor,
     header_of, load, mount,
 };
-use crate::api::image_routes::transport::RecordingClient;
-use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::guardrails::callback_caps::errors::HttpException;
@@ -44,6 +43,11 @@ use crate::state::ServerState;
 const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const CALL_ID: &str = "edit-call";
 const FAILED: &str = r#"{"error":{"message":"provider failed","type":"server_error"}}"#;
+const OPENAI: &str =
+    "model: openai/gpt-image-1, api_base: 'http://{address}/v1', api_key: sk-upstream";
+// Azure's edit runs through llm_http_handler's async_image_edit_handler, which logs pre_call on a state of its own
+const AZURE: &str = "model: azure/my-edits, api_base: 'http://{address}', api_key: azure-key, api_version: '2024-02-01'";
+const AZURE_PATH: &str = "/openai/deployments/my-edits/images/edits?api-version=2024-02-01";
 
 // what each success or failure event carries
 struct Logged {
@@ -113,15 +117,20 @@ fn assert_replaced(answered: &Answer) {
     assert_eq!(error.get("code"), Some(&JsonValue::from("418")));
 }
 
-fn edit_fixture(address: SocketAddr) -> Fixture {
+fn routed_fixture(address: SocketAddr, deployment: &str) -> Fixture {
+    let listed = deployment.replace("{address}", &address.to_string());
     let config = load(&format!(
         "model_list:
   - model_name: art
     model_info: {{id: edited}}
-    litellm_params: {{model: openai/gpt-image-1, api_base: 'http://{address}/v1', api_key: sk-upstream}}
+    litellm_params: {{{listed}}}
 router_settings: {{num_retries: 0}}"
     ));
     Fixture::new(&config, executor(&config))
+}
+
+fn edit_fixture(address: SocketAddr) -> Fixture {
+    routed_fixture(address, OPENAI)
 }
 
 // a recording success and failure logger in the server's own logging wiring and registry
@@ -184,6 +193,7 @@ fn edit_for(model: &str) -> Request<Body> {
             ("model", None, model),
             ("prompt", None, "paint"),
             ("user", None, "painter"),
+            ("size", None, "1024x1024"),
             ("image", Some("new.png"), "original"),
         ],
     );
@@ -254,12 +264,13 @@ async fn edit_log_a_failed_edit_without_a_call_id_header_answers_the_logged_id()
 async fn edit_log_a_refused_pre_call_runs_the_failure_hook_once_and_logs_nothing_else() {
     let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
     let fixture = edit_fixture(upstream.address);
-    fixture
-        .edit
-        .set_mutation(Mutation::Fail(PreCallFailure::Http {
+    fixture.edit.set_mutation(Mutation::Refuse(
+        PreCallFailure::Http {
             status: 403,
             detail: JsonValue::String(String::from("forbidden")),
-        }));
+        },
+        String::from("refusal-call"),
+    ));
     let hooks = recording_hooks(&fixture.server);
     hooks.set_failure(Some(HttpException {
         status: 418,
@@ -269,6 +280,9 @@ async fn edit_log_a_refused_pre_call_runs_the_failure_hook_once_and_logs_nothing
     let request = edit_for("art");
     let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
     assert_replaced(&answered);
+    // no logging object exists yet, so the id the refused data carries answers, not the intake header's
+    let answered_id = header_of(&answered.headers, "x-litellm-call-id");
+    assert_eq!(answered_id.as_deref(), Some("refusal-call"));
     drain_tasks(&fixture.server).await;
     assert_eq!(hooks.handed_failures().len(), 1);
     // the refusal comes before the route shares its logging object, so the hook gets none
@@ -276,35 +290,130 @@ async fn edit_log_a_refused_pre_call_runs_the_failure_hook_once_and_logs_nothing
     assert!(served.successes.lock().unwrap().is_empty());
 }
 
-// the handler logs pre_call on a state of its own, and only a direct edit moves those details onto the request's object
-#[rstest]
-#[case::direct(true)]
-#[case::routed(false)]
+// the data's id differs from the logging object's, and request_litellm_call_id takes the object's first
 #[tokio::test]
-async fn edit_log_a_handler_pre_call_reaches_the_request_object_only_when_direct(
-    #[case] direct: bool,
+async fn edit_log_a_failed_edit_answers_the_logging_object_id_over_the_data_id() {
+    let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
+    let fixture = edit_fixture(upstream.address);
+    let served = record_both(&fixture.server);
+    let data_id = String::from("data-call");
+    fixture.edit.set_mutation(Mutation::SetCallId(data_id));
+    let answered = answer(
+        fixture
+            .router
+            .clone()
+            .oneshot(edit_for("art"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(answered.status, 500, "{:?}", answered.body);
+    let answered_id = header_of(&answered.headers, "x-litellm-call-id");
+    assert_eq!(answered_id.as_deref(), Some(CALL_ID));
+    drain_tasks(&fixture.server).await;
+    assert_eq!(served.failed_ids(), [Some(CALL_ID.to_owned())]);
+}
+
+// the router hands aimage_edit the request's object, so the resolved options, the request's id and the provider's pre_call land on it
+#[rstest]
+#[case::openai(OPENAI, "openai", "/v1/images/edits")]
+#[case::azure(AZURE, "azure", AZURE_PATH)]
+#[tokio::test]
+async fn edit_log_a_routed_edit_writes_the_provider_call_on_the_request_object(
+    #[case] deployment: &str,
+    #[case] provider: &str,
+    #[case] path: &str,
 ) {
-    let fixture = edit_fixture(SocketAddr::from(([127, 0, 0, 1], 9)));
-    let mut client = RecordingClient::from(fixture.state.calls.as_ref());
-    let request = logging(0.0);
-    if direct {
-        client.logging = Some(request.clone());
-    }
-    let attempt = logging(0.0);
-    let mut provider = attempt.state.lock().unwrap();
-    let base = Json::Text(String::from("http://provider/v1/images/edits"));
-    provider
-        .litellm_params
-        .insert(String::from("api_base"), base.clone());
-    let sent = Json::Text(String::from("sent"));
-    provider
-        .model_call_details
-        .insert(String::from("additional_args"), sent.clone());
-    client.carry(&mut provider);
-    let held = request.state.lock().unwrap();
-    assert_eq!(held.litellm_params.get("api_base"), direct.then_some(&base));
-    let args = held.model_call_details.get("additional_args");
-    assert_eq!(args, direct.then_some(&sent));
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let fixture = routed_fixture(upstream.address, deployment);
+    let served = Arc::new(Served::default());
+    record_successes(&fixture.server, &served);
+    let answered = answer(
+        fixture
+            .router
+            .clone()
+            .oneshot(edit_for("art"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    let url = format!("http://{}{path}", upstream.address);
+    let logged = served.successes.lock().unwrap();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].api_base, url);
+    assert_eq!(logged[0].provider.as_deref(), Some(provider));
+    assert_eq!(logged[0].call_id.as_deref(), Some(CALL_ID));
+    assert_eq!(logged[0].model_id.as_deref(), Some("edited"));
+    let state = fixture.hooks.logging.lock().unwrap().take().unwrap();
+    let held = state.lock().unwrap();
+    let size = Json::Text(String::from("1024x1024"));
+    assert_eq!(held.optional_params.get("size"), Some(&size));
+    assert_eq!(held.litellm_params.get("api_base"), Some(&Json::Text(url)));
+    let details = &held.model_call_details;
+    let Some(Json::Object(options)) = details.get("optional_params") else {
+        panic!("image_edit wrote the call's optional_params: {details:?}");
+    };
+    assert_eq!(options.get("size"), Some(&size));
+    assert_eq!(
+        details.get("input"),
+        Some(&Json::Text(String::from("paint")))
+    );
+    let Some(Json::Object(call_params)) = details.get("litellm_params") else {
+        panic!("image_edit wrote the call's litellm_params: {details:?}");
+    };
+    let call_id = Json::Text(CALL_ID.to_owned());
+    assert_eq!(call_params.get("litellm_call_id"), Some(&call_id));
+    assert_eq!(held.litellm_params.get("litellm_call_id"), Some(&call_id));
+    let Some(Json::Text(started)) = details.get("api_call_start_time") else {
+        panic!("pre_call stamped the provider call: {details:?}");
+    };
+    DateTime::parse_from_rfc3339(started).unwrap();
+}
+
+// a failed provider call leaves the same details on the object the failure hook and the failure logger read
+#[rstest]
+#[case::openai(OPENAI, "openai", "/v1/images/edits")]
+#[case::azure(AZURE, "azure", AZURE_PATH)]
+#[tokio::test]
+async fn edit_log_a_failed_routed_edit_logs_the_provider_call_on_the_request_object(
+    #[case] deployment: &str,
+    #[case] provider: &str,
+    #[case] path: &str,
+) {
+    let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
+    let fixture = routed_fixture(upstream.address, deployment);
+    let hooks = recording_hooks(&fixture.server);
+    let served = record_both(&fixture.server);
+    let answered = answer(
+        fixture
+            .router
+            .clone()
+            .oneshot(edit_for("art"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(answered.status, 500, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    let url = format!("http://{}{path}", upstream.address);
+    let failed = served.failures.lock().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].api_base, url);
+    assert_eq!(failed[0].provider.as_deref(), Some(provider));
+    assert_eq!(failed[0].call_id.as_deref(), Some(CALL_ID));
+    let handed = hooks.failure_logging();
+    assert_eq!(handed.len(), 1);
+    let details = handed[0].details();
+    let params = details.optional_params.unwrap();
+    assert_eq!(params.get("size"), Some(&JsonValue::from("1024x1024")));
+    let Some(JsonValue::String(started)) = details.first_api_call_start_time else {
+        panic!("pre_call stamped the provider call");
+    };
+    DateTime::parse_from_rfc3339(&started).unwrap();
+    let stored = details.standard_logging_object.unwrap();
+    assert_eq!(stored["api_base"].as_str(), Some(url.as_str()));
 }
 
 // a post_call guardrail is active, so the success log waits for the post-success hook

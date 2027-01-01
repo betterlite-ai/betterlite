@@ -169,6 +169,10 @@ enum Mutation {
     SetMessages(JsonValue),
     GuardrailCharge,
     Fail(PreCallFailure),
+    // the pre-call step writes this id into the data after the inner step minted the state's
+    SetCallId(String),
+    // a refusal whose data carries an id of its own
+    Refuse(PreCallFailure, String),
 }
 
 #[derive(Clone)]
@@ -219,9 +223,11 @@ impl PreCall<UserAPIKeyAuth> for RecordingPreCall {
         });
         lock(&self.events).push(String::from("pre_call"));
         let mutation = lock(&self.mutation).clone();
-        if let Mutation::Fail(failure) = &mutation {
+        if let Mutation::Fail(failure) | Mutation::Refuse(failure, _) = &mutation {
+            let mut refused = input.data.clone();
+            apply_mutation(&mutation, &mut refused);
             return Err(PreCallError {
-                data: input.data.clone(),
+                data: refused,
                 failure: failure.clone(),
             });
         }
@@ -256,6 +262,12 @@ fn apply_mutation(mutation: &Mutation, data: &mut JsonMap) {
             data.insert(
                 "litellm_metadata".to_owned(),
                 serde_json::from_str(metadata).unwrap(),
+            );
+        }
+        Mutation::SetCallId(id) | Mutation::Refuse(_, id) => {
+            data.insert(
+                String::from("litellm_call_id"),
+                JsonValue::String(id.clone()),
             );
         }
         Mutation::Keep | Mutation::Fail(_) => {}
