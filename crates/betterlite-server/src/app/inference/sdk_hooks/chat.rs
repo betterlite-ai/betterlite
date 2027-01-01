@@ -66,12 +66,13 @@ impl GatewayContinuation {
         let info = dispatch.entry("model_info".to_owned());
         info.or_insert_with(|| model_info(&deployment));
         let provider = ProviderAttempt::new(
-            &deployment.provider,
+            &deployment,
             &mut dispatch,
-            deployment.global_drop_params,
+            &self.target.client.calls,
+            self.target.rows.defaults.request_timeout,
         )
         .map(Arc::new)
-        .map_err(|error| plain_error(&error.to_string()))?;
+        .map_err(|error| error.classify(&deployment.litellm_model))?;
         let context = Context::current_with_value(Arc::clone(&provider));
         let log = self.logging.as_ref().zip(self.clock.clone());
         let sending = sdk::dispatch(&self.target, dispatch, log, attempt, deployment);
@@ -136,7 +137,7 @@ impl GatewayContinuation {
         };
         let provided = run_provider_hooks(&call, provider, &self.hooks.agentic, &followup).await;
         let replaced;
-        let kept = match provided.map_err(|error| plain_error(&error.to_string()))? {
+        let kept = match provided.map_err(|error| error.classify(call.model))? {
             None => outcome,
             Some(ChatLoopResult::Response(raw)) => {
                 replaced = raw;
