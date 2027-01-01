@@ -14,6 +14,11 @@
       "path": "ui/litellm-dashboard/tests/mocks/autoRouterPresets.ts",
       "preimage": "b85f8b41e677c1e4e486b8856355198d5266556bef1fda2f1b0cdd23aea308f5",
       "postimage": "ee300c3bda8cd28d9e58d95186178b2e0bd7795231c0f88ff06ed944bbe996d3"
+    },
+    {
+      "path": "ui/litellm-dashboard/eslint-suppressions.json",
+      "preimage": "016e69a2f945c4e1139d9f5a24095177793944e2768f2e0f426df093c3bdd902",
+      "postimage": "eb1cd8811e6aca358cbe60ac431d06df9e238bcb58b4c03122247671e7e9f06a"
     }
   ]
 }

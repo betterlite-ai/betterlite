@@ -96,3 +96,18 @@ diff --git a/ui/litellm-dashboard/tests/mocks/autoRouterPresets.ts b/ui/litellm-
 +const CATALOG_PATH = resolve(__dirname, "../betterlite/fixtures/autorouter_presets.json");
 
  export const BUNDLED_PRESETS_RESPONSE = JSON.parse(readFileSync(CATALOG_PATH, "utf8")) as AutoRouterPresetsResponse;
+diff --git a/ui/litellm-dashboard/eslint-suppressions.json b/ui/litellm-dashboard/eslint-suppressions.json
+--- a/ui/litellm-dashboard/eslint-suppressions.json
++++ b/ui/litellm-dashboard/eslint-suppressions.json
+@@ -1548,11 +1548,8 @@
+   "src/components/cloudzero_export_modal.tsx": {
+     "local/filename-pascal-case": {
+       "count": 1
+     },
+-    "no-restricted-syntax": {
+-      "count": 3
+-    },
+     "react-hooks/immutability": {
+       "count": 1
+     }
+   },
