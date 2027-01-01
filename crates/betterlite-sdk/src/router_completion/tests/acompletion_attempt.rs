@@ -11,7 +11,7 @@ use super::support::{
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::{CallError, plain_error};
 use crate::router_completion::ATTEMPTED_TARGETS;
-use crate::router_completion::types::{CallCounts, RouterService};
+use crate::router_completion::types::{CallCounts, Picked, RouterService};
 
 #[tokio::test]
 async fn acompletion_attempt_builds_arguments_in_litellm_order() {
@@ -235,4 +235,34 @@ async fn acompletion_attempt_keeps_the_counters() {
         }
     );
     assert_eq!(error.num_retries, Some(3));
+}
+
+// the route's writes land on the attempt's own request, a key it dropped leaves it, and an edit of a dropped key wins
+#[test]
+fn picked_writes_and_drops_reach_the_attempt_request() {
+    let picked = Picked {
+        deployment: deployment("group", "dep-model"),
+        edits: object(&[("max_tokens", json("64")), ("temperature", json("0.2"))]),
+        removed: vec![
+            String::from("max_completion_tokens"),
+            String::from("max_tokens"),
+        ],
+    };
+    let mut request = object(&[
+        ("max_completion_tokens", json("900")),
+        ("max_tokens", json("900")),
+        ("user", text("caller")),
+    ]);
+    let mut messages = Json::Null;
+    let chosen = picked.apply(&mut request, &mut messages);
+    assert_eq!(chosen, deployment("group", "dep-model"));
+    assert_eq!(
+        request,
+        object(&[
+            ("user", text("caller")),
+            ("max_tokens", json("64")),
+            ("temperature", json("0.2")),
+        ])
+    );
+    assert_eq!(messages, Json::Null);
 }

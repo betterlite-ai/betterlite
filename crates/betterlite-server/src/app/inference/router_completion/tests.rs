@@ -8,6 +8,7 @@ pub(crate) mod cooldown_selection;
 mod fallback_cooldown_handoff;
 mod fallback_cooldown_walk;
 mod fallback_errors;
+mod pre_routing_selection;
 mod runtime_settings;
 pub(crate) mod startup;
 mod strategy_logged_picks;
