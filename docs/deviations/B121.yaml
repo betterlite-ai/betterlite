@@ -1,0 +1,15 @@
+task: B121
+deviations:
+  - what: With --run_gunicorn, reaching the request limit stops the process and releases the port. Gunicorn normally replaces the worker and keeps the port open.
+    why: The native server runs one process and relies on its supervisor to restart it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L588-L608
+  - what: With a uvicorn request limit, negative restart jitter produces an error naming the flag and exit code 1 before the lifespan starts.
+    why: Uvicorn fails on its first attempt to draw the limit. Checking earlier avoids starting jobs and database connections for a process that cannot serve.
+    link: https://github.com/encode/uvicorn/blob/0.54.0/uvicorn/server.py#L79-L83
+  - what: When --run_hypercorn has both TLS paths and --ciphers, the proxy warns once and uses the server's cipher suites.
+    why: Hypercorn accepts OpenSSL cipher strings. The native rustls listener cannot apply them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L456-L463
+  - what: With --run_granian, an explicit --granian_threads or GRANIAN_RUNTIME_THREADS exits 1 before the lifespan starts.
+    why: The proxy starts its Tokio runtime before parsing the CLI. The native launcher cannot resize that runtime, so it reports the unsupported setting.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L505-L506
+kept_bugs: []

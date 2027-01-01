@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,7 +10,10 @@ use betterlite_server_ops::worker_options::LaunchPlan;
 
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::error::LifespanError;
-use crate::lifespan::{LifespanInputs, run_proxy};
+use crate::lifespan::{ProxyLifespanInputs, run_proxy};
+use crate::proxy_cli::error::RunError;
+use crate::proxy_cli::style::{GREEN, YELLOW};
+use crate::terminal_styling::{color, supports_color};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -47,18 +50,53 @@ pub trait MetricsProcess: Send + Sync {
 
 // B4177's launchers for --run_gunicorn, --run_hypercorn and --run_granian
 pub trait BackendLauncher: Send + Sync {
-    fn launch(&self, plan: LaunchPlan) -> BoxFuture<'_, Result<(), PortError>>;
+    fn launch(
+        &self,
+        plan: LaunchPlan,
+        inputs: ProxyLifespanInputs,
+        runner: Arc<dyn LifespanRunner>,
+    ) -> BoxFuture<'_, Result<(), RunError>>;
+}
+
+pub struct NativeBackend;
+
+impl BackendLauncher for NativeBackend {
+    fn launch(
+        &self,
+        plan: LaunchPlan,
+        mut inputs: ProxyLifespanInputs,
+        runner: Arc<dyn LifespanRunner>,
+    ) -> BoxFuture<'_, Result<(), RunError>> {
+        Box::pin(async move {
+            if let Some(threads) = plan.runtime_threads {
+                return Err(RunError::Failure {
+                    message: format!(
+                        "The native server does not support --granian_threads {threads}. Omit the flag and unset GRANIAN_RUNTIME_THREADS."
+                    ),
+                });
+            }
+            let paint = supports_color(&inputs.lifecycle.environment);
+            let output = &mut inputs.lifecycle.output;
+            let starting = format!("LiteLLM Proxy: {}", plan.start_message);
+            writeln!(output, "{}\n", color(GREEN, &starting, paint))?;
+            for warning in plan.warnings {
+                let message = format!("LiteLLM: {warning}");
+                writeln!(output, "{}\n", color(YELLOW, &message, paint))?;
+            }
+            runner.run(inputs).await.map_err(RunError::from)
+        })
+    }
 }
 
 // The proxy's startup, serve and shutdown order: B8374's run_proxy unless the caller injects it
 pub trait LifespanRunner: Send + Sync {
-    fn run(&self, inputs: LifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>>;
+    fn run(&self, inputs: ProxyLifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>>;
 }
 
 pub struct RealLifespanRunner;
 
 impl LifespanRunner for RealLifespanRunner {
-    fn run(&self, inputs: LifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>> {
+    fn run(&self, inputs: ProxyLifespanInputs) -> BoxFuture<'_, Result<(), LifespanError>> {
         Box::pin(run_proxy(inputs))
     }
 }

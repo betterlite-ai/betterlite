@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use rstest::rstest;
@@ -101,7 +101,7 @@ pub(super) async fn invoke(
         EXCHANGE_TIMEOUT,
         Box::pin(completion(
             request,
-            &ModelCatalog::default(),
+            CatalogStore::bundled().load(),
             &handlers,
             &client(),
         )),
@@ -179,7 +179,7 @@ async fn openai_error_preserves_status_and_headers() {
         EXCHANGE_TIMEOUT,
         Box::pin(completion(
             request,
-            &ModelCatalog::default(),
+            CatalogStore::bundled().load(),
             &handlers,
             &client(),
         )),
@@ -214,7 +214,7 @@ async fn claude_remote_media_uses_url_policy() {
         EXCHANGE_TIMEOUT,
         Box::pin(completion(
             request,
-            &ModelCatalog::default(),
+            CatalogStore::bundled().load(),
             &handlers,
             &client(),
         )),
