@@ -32,20 +32,7 @@ where
             ttft_percentile: arguments.ttft_percentile,
         },
     };
-    let samples =
-        context
-            .route
-            .services
-            .latency()
-            .map_or_else(ModelGroupSamples::default, |service| {
-                service
-                    .samples(context.model_group)
-                    .unwrap_or_else(|error| {
-                        // the cache read LiteLLM makes answers nothing it cannot read, and the pick ranks that empty map
-                        tracing::warn!(%error, "the latency samples are unreadable");
-                        ModelGroupSamples::default()
-                    })
-            });
+    let samples = recorded_samples(context);
     let minute = minute_label(SystemTime::now());
     let selection = Selection {
         deployments: context.deployments,
@@ -67,4 +54,20 @@ where
             // an index past the pool is how the pipeline reaches its no-deployment error
             .map(|choice| choice.unwrap_or(context.deployments.len())),
     )
+}
+
+// the cache read LiteLLM makes answers nothing it cannot read, and the pick ranks that empty map
+fn recorded_samples(context: &StrategyContext<'_>) -> ModelGroupSamples {
+    context
+        .route
+        .services
+        .latency()
+        .map_or_else(ModelGroupSamples::default, |service| {
+            service
+                .samples(context.model_group)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "the latency samples are unreadable");
+                    ModelGroupSamples::default()
+                })
+        })
 }
