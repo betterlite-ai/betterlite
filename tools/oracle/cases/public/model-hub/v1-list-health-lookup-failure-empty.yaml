@@ -1,5 +1,5 @@
 kind: helper
-name: model-hub-v1-list-health-lookup-failure-empty-health
+name: model-hub-v1-list-health-lookup-failure-empty
 call:
   b3193:
     function: model_hub_list
