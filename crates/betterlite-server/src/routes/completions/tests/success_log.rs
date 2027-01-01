@@ -513,6 +513,18 @@ async fn completions_typed_log_prices_the_tier_the_router_default_drop_list_leav
     assert_eq!(logged.response_cost, expected);
 }
 
+// a router default_litellm_params service_tier reaches the bill on a deployment that names no tier
+#[tokio::test]
+async fn completions_typed_log_prices_the_router_default_tier() {
+    let extra = "    model_info:\n      id: text-deployment\nrouter_settings:\n  default_litellm_params:\n    service_tier: priority\n";
+    let model = "openai/gpt-4o-mini";
+    let (_exchange, logged, merged) =
+        logged_call(model, MINI_ANSWER, extra, ASKED, Duration::ZERO).await;
+    let priority = Decimal::new(275, 8);
+    assert_eq!(decimal(merged.get("response_cost")), priority);
+    assert_eq!(logged.response_cost, priority);
+}
+
 // completion() copies the request's aws_region_name, then the router default's, then the deployment's
 #[rstest]
 #[case::router_default_beats_the_deployment(
