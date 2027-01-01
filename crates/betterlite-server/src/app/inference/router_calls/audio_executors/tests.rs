@@ -1,13 +1,17 @@
 #![cfg(test)]
 
 use secrecy::SecretString;
+use std::io::Write as _;
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
@@ -128,27 +132,38 @@ impl WrapperClock for Stepping {
     }
 }
 
-// the body is read before the response metadata, so the hidden _response_ms and the logged window close on one reading
+// a speech upstream that sends its head, moves the clock a hundred seconds on, then sends the body
+fn delayed_speech(listener: TcpListener, clock: Arc<Stepping>) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let (mut stream, _peer) = listener.accept().unwrap();
+        let _request = read_request(&mut stream).unwrap();
+        let head = b"HTTP/1.1 200 OK\r\ncontent-type: audio/mpeg\r\ncontent-length: 3\r\n\r\n";
+        stream.write_all(head).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        clock.0.fetch_add(100_i64, Ordering::Relaxed);
+        stream.write_all(b"ID3").unwrap();
+    })
+}
+
+// the body is read before the response metadata, so its delay is in the window, and _response_ms and the logged window close on one reading
 #[tokio::test]
 async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
-    let upstream = serve(
-        reply("200 OK", &[("content-type", "audio/mpeg")], "ID3"),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let clock = Arc::new(Stepping(AtomicI64::new(0_i64)));
+    let upstream = delayed_speech(listener, Arc::clone(&clock));
     let state = installed(&format!(
         "model_list:
   - model_name: voice
     model_info: {{id: only}}
-    litellm_params: {{model: openai/tts-1, api_key: row-key, api_base: 'http://{}/v1'}}",
-        upstream.address
+    litellm_params: {{model: openai/tts-1, api_key: row-key, api_base: 'http://{address}/v1'}}"
     ));
     let logged = record_own(&state);
     let seam = proxy_seam(&state).unwrap();
     let (_, picker) = cache_executor(&state, &seam);
     let (mut audio, entries) = audio_executors(&state, &seam, picker).unwrap();
     drop(entries);
-    Arc::get_mut(&mut audio).unwrap().clock = Arc::new(Stepping(AtomicI64::new(0_i64)));
+    Arc::get_mut(&mut audio).unwrap().clock = clock;
     let request = GenericRequest {
         call_type: "aspeech".to_owned(),
         args: json_request(
@@ -176,9 +191,9 @@ async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
         panic!("the hidden params have no _response_ms: {hidden:?}");
     };
     let window = Decimal::new(millis.as_i64().unwrap(), 3_u32);
-    assert!(window > Decimal::ZERO);
+    assert!(window > Decimal::from(100_u32), "{window}");
     assert_eq!(event.response_time, window);
-    upstream.finish().unwrap();
+    upstream.join().unwrap();
 }
 
 #[tokio::test]

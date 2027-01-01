@@ -121,7 +121,10 @@ impl<'call> ProxyOperations<'call> {
             credentials: credentials.as_ref(),
             ai_credentials: ai_credentials.as_ref(),
         };
-        self.vertex_ranking(params).send(request, logging).await
+        let entered = self.context.clock.monotonic();
+        let answered = self.vertex_ranking(params).send(request, logging).await;
+        timed(logging, self.context.clock, entered);
+        answered
     }
 
     async fn send_family(
@@ -218,7 +221,8 @@ impl RerankOperations for ProxyOperations<'_> {
             return self.send_vertex(request, logging).await;
         }
         if request.config == SelectedConfig::Watsonx {
-            return watsonx::send(
+            let entered = self.context.clock.monotonic();
+            let sent = watsonx::send(
                 &self.context.server.shared.live_secrets,
                 &self.client,
                 self.context.redactor,
@@ -226,6 +230,8 @@ impl RerankOperations for ProxyOperations<'_> {
                 logging,
             )
             .await;
+            timed(logging, self.context.clock, entered);
+            return sent;
         }
         match family_choice(request.config, provider) {
             FamilyChoice::Family(kind) => self.send_family(kind, request, logging).await,
