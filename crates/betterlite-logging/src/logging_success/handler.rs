@@ -264,23 +264,20 @@ fn event_payload(
     state: &LoggingState,
     plan: &DeliveryPlan,
 ) -> Option<StandardLoggingPayload> {
-    match standard_logging_object(state) {
-        Ok(Some(payload)) => Some(payload),
-        Ok(None) => {
-            let mut built = handler.payload_builder.build(
-                state,
-                plan.prepared.result.response(),
-                plan.prepared.start_time,
-                plan.prepared.end_time,
-            )?;
-            if plan.redaction.stored_payload_is_redacted() {
-                redact_payload(&mut built);
-            }
-            Some(built)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "the standard logging payload could not be read");
-            None
-        }
+    let stored = standard_logging_object(state)
+        .map_err(|error| tracing::warn!(%error, "the standard logging payload could not be read"))
+        .ok()?;
+    if stored.is_some() {
+        return stored;
     }
+    let prepared = &plan.prepared;
+    let response = prepared.result.response();
+    let mut built =
+        handler
+            .payload_builder
+            .build(state, response, prepared.start_time, prepared.end_time)?;
+    if plan.redaction.stored_payload_is_redacted() {
+        redact_payload(&mut built);
+    }
+    Some(built)
 }
