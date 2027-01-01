@@ -62,9 +62,11 @@ macro_rules! options {
             api_version: Option<String>,
             $($direct: Option<$shape>,)+
         }
-        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        #[serde_with::skip_serializing_none]
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
         pub struct DeploymentRequestParams {
-            $($(pub $chat: Option<$output>,)+)+
+            $($($(#[serde(rename = $key)])? pub $chat: Option<$output>,)+)+
+            #[serde(skip)]
             pub text: TextDefaults,
         }
         #[serde_with::skip_serializing_none]
@@ -151,6 +153,7 @@ parse_seed: i64 => [dimensions];
 parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
 number: Number => [max_time, repetition_penalty];
 }
+default_headers: HeaderDefaults,
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
 impl EmbeddingDefaults {

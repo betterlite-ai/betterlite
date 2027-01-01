@@ -63,9 +63,11 @@ impl AgentSend for A2aSend {
         let mut source = self.runtime.source;
         let trace = || (self.runtime.source.uuid)().to_string();
         let (native, mut bridge) = self.runtime.send_ports(&mut source, &trace);
-        let response = Box::pin(asend_message(call, Some(logging), &native, &mut bridge))
-            .await
-            .map_err(port_failure)?;
+        let pending = asend_message(call, Some(logging), &native, &mut bridge);
+        let response = match Box::pin(pending).await {
+            Ok(reply) => reply,
+            Err(error) => return Err(port_failure(&error)),
+        };
         self.runtime.park_reply(logging, &response);
         Ok(response)
     }
@@ -81,9 +83,9 @@ impl AgentSend for A2aSend {
 }
 
 #[must_use]
-pub fn port_failure(error: EntryError) -> PortFailure {
+pub fn port_failure(error: &EntryError) -> PortFailure {
     let message = error.to_string();
-    if is_bad_request(&error) {
+    if is_bad_request(error) {
         PortFailure::BadRequest { message }
     } else {
         PortFailure::Failed { message }
