@@ -1,0 +1,113 @@
+# Database lookups decide these answers: an unknown key, an internal user's write, missing lenses and workers, a second cancel with no active job, and an empty history page.
+name: lens-postgres-missing-records
+config: |
+  general_settings:
+    master_key: lens-validation-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: lens-validation-internal}]
+    keys:
+      - {token: sk-lens-validation-internal, user_id: lens-validation-internal, role: internal_user}
+steps:
+  # a key the database does not hold stops in the auth layer with its own error envelope
+  - request:
+      method: GET
+      path: /lens
+      headers: {authorization: Bearer sk-lens-validation-unknown, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  # /lens is a native route, so the internal user's valid body reaches the write branch of Lens's role check
+  - request:
+      method: POST
+      path: /lens
+      headers: {authorization: Bearer sk-lens-validation-internal, content-type: application/json}
+      body: {name: Support review, model: lens-review, context: Replies stay polite., enabled: false}
+    compare: &detail
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+  - request: {method: GET, path: /lens/missing, headers: &admin {authorization: Bearer lens-validation-master, content-type: application/json}, body: null}
+    compare: *detail
+  - request:
+      method: PUT
+      path: /lens/missing
+      headers: *admin
+      body: {name: Support review, model: lens-review, context: Replies stay polite., enabled: false}
+    compare: *detail
+  - request: {method: POST, path: /lens/missing/runs, headers: *admin, body: {}}
+    compare: *detail
+  - request: {method: POST, path: /lens/missing/cancel, headers: *admin, body: null}
+    compare: *detail
+  - request: {method: GET, path: "/lens/missing/runs?offset=0", headers: *admin, body: null}
+    compare: *detail
+  - request: {method: GET, path: /lens/missing/runs/missing, headers: *admin, body: null}
+    compare: *detail
+  - request: {method: PATCH, path: /lens/missing/findings/missing, headers: *admin, body: {status: resolved}}
+    compare: *detail
+  - request:
+      method: POST
+      path: /lens
+      headers: *admin
+      body: {name: Support review, model: lens-review, context: Replies stay polite., enabled: false}
+    captures:
+      - {name: lens-id, source: {body: {pointer: /id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /created_at, why: &clock each proxy stamps its own clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+  - request: {method: POST, path: "/lens/{{capture:lens-id:query}}/cancel", headers: *admin, body: null}
+    compare: &cancelled
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+        - {pointer: /jobs/0/finished_at, why: *clock}
+  # with no queued or running job the second cancel stores nothing and returns the same lens and version
+  - request: {method: POST, path: "/lens/{{capture:lens-id:query}}/cancel", headers: *admin, body: null}
+    compare: *cancelled
+  # the cancelled job is the only one, so the page after it is empty
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs?offset=1", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # both worker routes look the id up in the database before they touch the billing key
+  - request:
+      method: PUT
+      path: /lens/workers/missing/billing-key
+      headers: *admin
+      body: {analysis_key_id: "0000000000000000000000000000000000000000000000000000000000000000"}
+    compare: *detail
+  - request: {method: DELETE, path: /lens/workers/missing, headers: *admin, body: null}
+    compare: *detail
