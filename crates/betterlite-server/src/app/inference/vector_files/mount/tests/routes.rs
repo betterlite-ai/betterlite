@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, MatchedPath, OriginalUri, Path};
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode, Uri};
@@ -16,8 +17,10 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_server_base::auth_context::testing::master_caller;
+use futures_util::stream;
 use rstest::rstest;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -412,6 +415,32 @@ async fn a_configured_public_file_route_answers_a_caller_without_a_key(
     } else {
         assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_body_on_a_public_file_route_answers_the_408() {
+    let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
+    let settings = format!("{ADMIN}  public_routes:\n    - /v1/vector_stores/vs_a/files\n");
+    let state = server((mock.address, mock.address), "", &settings).await;
+    let app = with_key_auth(
+        vector_search_routes::routes(&state, ProcessorSettings::default()),
+        &state,
+    );
+    let body = Body::from_stream(stream::pending::<Result<Bytes, Infallible>>());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/vector_stores/vs_a/files")
+        .header("content-type", "application/json")
+        .body(body)
+        .unwrap();
+    let response = timeout(Duration::from_secs(31), app.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("request timed out"));
+    assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

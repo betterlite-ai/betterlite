@@ -1,6 +1,7 @@
 use std::mem::take;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, OriginalUri, Request, State};
@@ -16,6 +17,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::tables::ProviderEndpointTables;
@@ -24,7 +26,7 @@ use crate::api::vector_file_mutation_routes::state::VectorFileMutationRoutesStat
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_file_routes::state::VectorFileRoutesState;
 use crate::api::vector_search_routes::registry::{FileAccess, Stores};
-use crate::api::vector_search_routes::search_id;
+use crate::api::vector_search_routes::{search_id, timeout_response};
 use crate::api::vector_store_routes::vector_method_error;
 use crate::api::{vector_file_mutation_routes, vector_file_routes};
 use crate::app::inference::router_calls::router_calls;
@@ -111,6 +113,9 @@ fn file_store_id(path: &str) -> Option<&str> {
     let route = path.strip_prefix("/v1").unwrap_or(path);
     route.strip_prefix("/vector_stores/")?.split('/').next()
 }
+
+// the wildcard has no outer auth deadline, so a public route reading its body in authorize gets the inner router's 30 s
+const AUTH_DEADLINE: Duration = Duration::from_secs(30);
 
 pub(crate) struct FileGate {
     server: Arc<ServerState>,
@@ -207,9 +212,11 @@ pub(crate) async fn route_files(
     let admitted = if anonymous && check_configured_public_routes(&path, Ok(public_routes)) {
         let master = gate.server.config.general_settings.master_key.clone();
         let server = Arc::clone(&gate.server);
-        match Box::pin(authorize(server, master, request, stage_failure_response)).await {
-            Ok(authorized) => authorized,
-            Err(denied) => return *denied.response,
+        let authorizing = Box::pin(authorize(server, master, request, stage_failure_response));
+        match timeout(AUTH_DEADLINE, authorizing).await {
+            Ok(Ok(authorized)) => authorized,
+            Ok(Err(denied)) => return *denied.response,
+            Err(_elapsed) => return timeout_response(),
         }
     } else {
         request
@@ -217,9 +224,9 @@ pub(crate) async fn route_files(
     // axum appends every match to the path parameters, so the inner router matches from an empty map and restore puts the outer extensions back under its own
     let (mut parts, body) = admitted.into_parts();
     with_caller(&gate.server, &mut parts);
-    let outer = take(&mut parts.extensions);
-    if let Some(original) = outer.get::<OriginalUri>() {
-        let _routed_uri = parts.extensions.insert(original.clone());
+    let mut outer = take(&mut parts.extensions);
+    if let Some(original) = outer.remove::<OriginalUri>() {
+        let _routed_uri = parts.extensions.insert(original);
     }
     let _stashed = parts.extensions.insert(Outer(outer));
     let routed = gate.files.clone().oneshot(Request::from_parts(parts, body));

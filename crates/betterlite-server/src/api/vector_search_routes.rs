@@ -106,7 +106,7 @@ impl Routes {
     }
 }
 
-pub(super) fn timeout_response() -> Response {
+pub(crate) fn timeout_response() -> Response {
     json_error(
         StatusCode::REQUEST_TIMEOUT,
         TIMED_OUT,
