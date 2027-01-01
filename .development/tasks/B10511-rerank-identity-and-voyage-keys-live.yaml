@@ -91,6 +91,10 @@ description: >-
 scope:
   paths:
     - Cargo.lock
+    - crates/betterlite-server/src/app/inference/default_keys.rs
+    - crates/betterlite-openai/src/voyage_rerank/tests/voyage_credentials.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests/model_cost.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests/route_cases.rs
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-core/src/api/rerank_provider_plan/plan.rs
