@@ -12,6 +12,14 @@ const AGENT_ROUTE_TYPES: [&str; 5] = [
     "alist_agent_versions",
 ];
 
+// route_request's interaction list (route_llm_request.py L600-L605): the router answers these before it reads the model
+const INTERACTION_ROUTE_TYPES: [&str; 4] = [
+    "acreate_interaction",
+    "aget_interaction",
+    "adelete_interaction",
+    "acancel_interaction",
+];
+
 // route_request's no-model list (route_llm_request.py L616-L636), copied whole although the steps run only some of these
 const NO_MODEL_ROUTE_TYPES: [&str; 17] = [
     "avideo_list",
@@ -81,6 +89,7 @@ pub struct MessagesRouteInput {
     pub has_user_config: RouteFlag,
     pub has_override: RouteFlag,
     pub skips_model_routing: RouteFlag,
+    pub router_before_model: RouteFlag,
     pub direct_without_model: RouteFlag,
     pub model_optional: RouteFlag,
     pub agent_model: RouteFlag,
@@ -135,6 +144,7 @@ pub fn route_input(
         has_user_config: RouteFlag(data.contains_key("user_config")),
         has_override: RouteFlag(data.contains_key("router_settings_override")),
         skips_model_routing: RouteFlag(AGENT_ROUTE_TYPES.contains(&route_type)),
+        router_before_model: RouteFlag(INTERACTION_ROUTE_TYPES.contains(&route_type)),
         direct_without_model: RouteFlag(no_model && NO_MODEL_ROUTE_TYPES.contains(&route_type)),
         model_optional: RouteFlag(MODEL_OPTIONAL_ROUTE_TYPES.contains(&route_type)),
         agent_model: RouteFlag(
@@ -191,6 +201,11 @@ fn plan_with_router(input: &MessagesRouteInput, routing: &dyn MessagesRouting) -
         && routing.all_blocked(model, input.team_id.as_deref())
     {
         return MessagesRoute::Blocked;
+    }
+    if input.router_before_model.0 {
+        return MessagesRoute::Router {
+            specific_deployment: false,
+        };
     }
     if let Some(route) = unmodelled(input) {
         return route;
