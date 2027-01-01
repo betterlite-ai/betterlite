@@ -173,13 +173,14 @@ fn parts(
         }),
         single: Some(Arc::clone(&direct)),
     });
+    let user_config = user_config_router(state, direct.scope.caller.clone());
     Ok(MessagesCallParts {
         dispatch: direct,
         routing: (state.shared.router.get().is_some() || read_through.is_some()).then_some(routing),
         read_through,
         mock: state.config.sections.mock_testing_params,
         user_model: None,
-        user_config: user_config_router(state, direct.scope.caller.clone()),
+        user_config,
     })
 }
 

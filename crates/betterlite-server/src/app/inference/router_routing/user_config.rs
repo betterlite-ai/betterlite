@@ -17,13 +17,13 @@ use super::audio::Audio;
 use super::completion::completion_outcome;
 use super::failure::{class_failure, router_failure};
 use super::single::user_single;
-use super::{RouterRouting, RouterTarget, calls_routing};
+use super::{RouterRouting, RouterTarget, table_call_type};
 use crate::api::image_routes::provider::GENERATE;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::audio_executors::handoff::Registration;
 use crate::app::inference::router_calls::audio_executors::{MEDIA_KEY, SPEECH, TRANSCRIPTION};
-use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
+use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::user_router::{UserRouter, UserRouterSource};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::user_config::UserConfigRouting;
@@ -85,14 +85,7 @@ impl UserConfigRouting for UserConfigRouter {
             COMPLETION | EMBEDDING => {
                 user_single(&self.state, &user, route_type, data, scope).await
             }
-            GENERATE | SPEECH | TRANSCRIPTION => {
-                self.targeted(route_type, &user, data, &scope).await
-            }
-            _ => {
-                let state = scope.logging.map(|handle| handle.state);
-                let routing = calls_routing(route_type, Arc::clone(&user.router), &user.calls);
-                routing.route_call(data, false, state).await
-            }
+            _ => self.targeted(route_type, &user, data, &scope).await,
         }
     }
 }
@@ -111,7 +104,7 @@ impl UserConfigRouter {
         completion_outcome(answer, tasks, &self.state.redactor)
     }
 
-    // image generation and audio on the user router's single calls, under this request's caller
+    // every other call on the user router's own calls, under this request's caller and logging
     async fn targeted(
         &self,
         route_type: &'static str,
@@ -119,20 +112,12 @@ impl UserConfigRouter {
         data: JsonMap,
         scope: &AttemptScope,
     ) -> Routed {
-        let calls = &user.calls;
-        let single = Arc::clone(&calls.single);
-        let target = if route_type == GENERATE {
-            RouterTarget::Generation(single, Arc::clone(&calls.completion.settings))
-        } else {
-            let caller = self.caller.clone();
-            RouterTarget::Audio(Audio { single, caller })
-        };
         let routing = RouterRouting {
             route_type,
             views: RouterViews {
                 handle: Arc::clone(&user.router),
             },
-            target,
+            target: self.target(route_type, &user.calls),
             completion: None,
             agents: None,
             single: None,
@@ -140,6 +125,25 @@ impl UserConfigRouter {
         let _media = self.shared_media(route_type, &data, user);
         let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         routing.dispatch(request, scope).await
+    }
+
+    // the Router method each route type calls, on the user router's own calls
+    fn target(&self, route_type: &str, calls: &RouterCalls) -> RouterTarget {
+        let single = Arc::clone(&calls.single);
+        match route_type {
+            GENERATE => RouterTarget::Generation(single, Arc::clone(&calls.completion.settings)),
+            SPEECH | TRANSCRIPTION => {
+                let caller = self.caller.clone();
+                RouterTarget::Audio(Audio { single, caller })
+            }
+            _ => table_call_type(route_type).map_or_else(
+                || RouterTarget::Generic(Arc::clone(&calls.generic)),
+                |call_type| RouterTarget::Table {
+                    call_type,
+                    call_types: Arc::clone(&calls.call_types),
+                },
+            ),
+        }
     }
 
     // The audio route registered its media on the proxy router's handoff, and the user router's executor reads its own

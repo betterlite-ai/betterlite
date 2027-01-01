@@ -82,9 +82,20 @@ fn chat(model: &str, stream: bool) -> JsonMap {
     ))
 }
 
-fn team_key(team: &str) -> Arc<UserAPIKeyAuth> {
-    let fields = BTreeMap::from([(String::from("team_id"), JsonData::String(team.to_owned()))]);
+fn key(field: &str, value: JsonData) -> Arc<UserAPIKeyAuth> {
+    let fields = BTreeMap::from([(field.to_owned(), value)]);
     Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap())
+}
+
+fn team_key(team: &str) -> Arc<UserAPIKeyAuth> {
+    key("team_id", JsonData::String(team.to_owned()))
+}
+
+fn models_key(group: &str) -> Arc<UserAPIKeyAuth> {
+    key(
+        "models",
+        JsonData::Array(vec![JsonData::String(group.to_owned())]),
+    )
 }
 
 fn call_failure(answer: Result<MessagesOutcome, MessagesCallError>) -> (u16, String) {
@@ -244,6 +255,32 @@ async fn a_vector_file_create_reaches_the_users_vs_group_row() {
     let head = taken.head.to_lowercase();
     assert!(head.contains("authorization: bearer user-key"), "{head}");
     assert!(matches!(proxy_host.finish(), Err(FixtureError::NoRequest)));
+}
+
+// a table call selects on the user router under the caller: a team sees only its own row, and a key granted one access group only that group's row, so team-b and group-b reach the unreachable one
+#[rstest]
+#[case::team_owner(team_key("team-a"), true)]
+#[case::other_team(team_key("team-b"), false)]
+#[case::granted_group(models_key("group-a"), true)]
+#[case::other_group(models_key("group-b"), false)]
+#[tokio::test]
+async fn a_table_call_selects_the_user_rows_the_caller_may_use(
+    #[case] caller: Arc<UserAPIKeyAuth>,
+    #[case] served: bool,
+) {
+    let user_host = serving("application/json", r#"{"id":"file-1"}"#);
+    let state = proxy(UNREACHABLE);
+    let row = r#""litellm_params":{"model":"openai/text-embedding-3-small","api_key":"user-key","api_base":"http://"#;
+    let config = json(&format!(
+        r#"{{"num_retries":0,"model_list":[{{"model_name":"vs-group","model_info":{{"id":"user-one","team_id":"team-a","access_groups":["group-a"]}},{row}{}"}}}},{{"model_name":"vs-group","model_info":{{"id":"user-two","team_id":"team-b","access_groups":["group-b"]}},{row}{UNREACHABLE}"}}}}]}}"#,
+        user_host.address
+    ));
+    let data = map(r#"{"model":"vs-group","vector_store_id":"vs_a","file_id":"file-1"}"#);
+    let answer = user_config_router(&state, Some(caller))
+        .route("avector_store_file_create", config, data, None)
+        .await;
+    assert_eq!(answer.is_ok(), served);
+    assert_eq!(user_host.finish().is_ok(), served);
 }
 
 #[rstest]

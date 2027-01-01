@@ -327,6 +327,13 @@ async fn a_user_config_request_skips_the_proxy_rows_cache() {
     let first = ask(app.clone(), CHAT).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     state.shared.cache_writes.wait_idle().await;
+    // the same request without user_config answers from the warmed cache
+    let hit = ask(app.clone(), CHAT).await;
+    assert!(
+        header(&hit.headers, "x-litellm-cache-key").is_some(),
+        "{}",
+        hit.body
+    );
     let body = r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"user_config":{"model_list":[]}}"#;
     let second = ask(app, body).await;
     assert_eq!(second.status, StatusCode::BAD_REQUEST, "{}", second.body);
