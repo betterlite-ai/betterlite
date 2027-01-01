@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::ready;
+use std::future::{Future, ready};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -30,6 +30,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::DateTime;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -42,7 +43,9 @@ use super::call::{RerankCall, ReturnDocuments};
 use super::dispatch::{
     Headers, OptionsRequest, Params, RerankOperations, SendRequest, provider_failure, value_failure,
 };
-use super::plan::{CatalogIdentity, RerankException, RerankIdentity, RerankPlan, rerank};
+use super::plan::{
+    CatalogIdentity, IdentityError, RerankException, RerankIdentity, RerankPlan, rerank,
+};
 use super::selection::{SelectedConfig, selected_config};
 
 mod families;
@@ -289,12 +292,15 @@ impl FakeIdentity {
 }
 
 impl RerankIdentity for FakeIdentity {
-    fn resolve(&self, request: &ResolutionRequest<'_>) -> Result<ResolvedModel, ResolutionError> {
-        self.resolved
-            .clone()
-            .ok_or_else(|| ResolutionError::MissingProvider {
+    fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send {
+        ready(self.resolved.clone().ok_or_else(|| {
+            IdentityError::Rejected(ResolutionError::MissingProvider {
                 model: request.model.to_owned(),
             })
+        }))
     }
 }
 
@@ -856,6 +862,8 @@ fn the_catalog_identity_resolves_a_declared_provider() {
             api_base: None,
             api_key: None,
         })
+        .now_or_never()
+        .expect("the catalog identity answers at once")
         .expect("a declared provider resolves");
     assert_eq!(resolved.provider.slug(), "cohere");
     assert_eq!(resolved.model, "rerank-v1");

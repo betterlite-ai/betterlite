@@ -89,8 +89,9 @@ where
     Identity: RerankIdentity + Sync,
     Entry: RerankEntry + Sync,
 {
-    let provider =
-        attribution(plan.identity, &args).map_err(|failure| raised(plan.redactor, failure))?;
+    let provider = attribution(plan.identity, &args)
+        .await
+        .map_err(|failure| raised(plan.redactor, failure))?;
     let call = into_call(args, &provider).map_err(|failure| raised(plan.redactor, failure))?;
     match plan.entry.begin(call, logging) {
         Ok(RerankWork::Immediate(response)) => Ok(*response),
@@ -102,12 +103,12 @@ where
 }
 
 // declared_authenticating_provider runs first; get_llm_provider only ever feeds the error attribution
-fn attribution<Identity>(
+async fn attribution<Identity>(
     identity: &Identity,
     args: &AsyncRerankArgs,
 ) -> Result<String, Box<RawException>>
 where
-    Identity: RerankIdentity,
+    Identity: RerankIdentity + Sync,
 {
     if let Some(provider) =
         authenticating_provider(Some(&args.model), args.custom_llm_provider.as_deref())
@@ -122,6 +123,7 @@ where
             api_base,
             api_key: None,
         })
+        .await
         .map(|resolved| resolved.provider.slug().to_owned())
         // get_llm_provider raises BadRequestError with llm_provider "", so exception_type hands it back unchanged
         .map_err(|error| {

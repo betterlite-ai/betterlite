@@ -37,7 +37,9 @@ use crate::api::rerank_provider_plan::call::{RerankCall, ReturnDocuments};
 use crate::api::rerank_provider_plan::dispatch::{
     OptionsRequest, Params, RerankOperations, SendRequest, provider_failure,
 };
-use crate::api::rerank_provider_plan::plan::{RerankException, RerankIdentity, RerankPlan};
+use crate::api::rerank_provider_plan::plan::{
+    IdentityError, RerankException, RerankIdentity, RerankPlan,
+};
 
 const MODEL: &str = "cohere/rerank-english-v3.0";
 
@@ -91,7 +93,10 @@ impl FakeIdentity {
 }
 
 impl RerankIdentity for FakeIdentity {
-    fn resolve(&self, request: &ResolutionRequest<'_>) -> Result<ResolvedModel, ResolutionError> {
+    fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -100,11 +105,11 @@ impl RerankIdentity for FakeIdentity {
                 custom_llm_provider: request.custom_llm_provider.map(str::to_owned),
                 api_base: request.api_base.map(str::to_owned),
             });
-        self.resolved
-            .clone()
-            .ok_or_else(|| ResolutionError::MissingProvider {
+        ready(self.resolved.clone().ok_or_else(|| {
+            IdentityError::Rejected(ResolutionError::MissingProvider {
                 model: request.model.to_owned(),
             })
+        }))
     }
 }
 

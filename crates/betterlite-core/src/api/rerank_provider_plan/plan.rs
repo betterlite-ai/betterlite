@@ -13,6 +13,8 @@ use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use stages::{credentials, log, map_options, prepare};
+use std::future::{Future, ready};
+use tokio::task::JoinError;
 mod stages;
 // LiteLLM's `verbose_logger.error("Error in rerank: %s", e)`, the line every failed call starts with
 pub const DIAGNOSTIC_PREFIX: &str = "Error in rerank: ";
@@ -21,15 +23,34 @@ pub struct RerankException {
     pub class: ErrorClass,
     pub message: String,
 }
+#[derive(Debug, thiserror::Error)]
+pub enum IdentityError {
+    #[error(transparent)]
+    Rejected(#[from] ResolutionError),
+    #[error("the provider lookup stopped before it answered: {source}")]
+    Interrupted {
+        #[source]
+        source: JoinError,
+    },
+    #[error("the provider lookup never started")]
+    Unstarted,
+}
 pub trait RerankIdentity {
-    fn resolve(&self, request: &ResolutionRequest<'_>) -> Result<ResolvedModel, ResolutionError>;
+    fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send;
 }
 pub struct CatalogIdentity<'context, 'borrow> {
     pub context: &'borrow ResolutionContext<'context>,
 }
+// the Python binding and the oracle natives have no manager, so their startup map answers at once
 impl RerankIdentity for CatalogIdentity<'_, '_> {
-    fn resolve(&self, request: &ResolutionRequest<'_>) -> Result<ResolvedModel, ResolutionError> {
-        resolve(request, self.context)
+    fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send {
+        ready(resolve(request, self.context).map_err(IdentityError::from))
     }
 }
 pub struct RerankPlan<'plan, Identity, Operations> {
@@ -49,7 +70,7 @@ where
     Identity: RerankIdentity + Sync,
     Operations: RerankOperations + Sync,
 {
-    let prepared = prepare(plan.identity, plan.redactor, &mut call)?;
+    let prepared = prepare(plan.identity, plan.redactor, &mut call).await?;
     let mut mapped = map_options(
         plan.settings,
         plan.operations,
