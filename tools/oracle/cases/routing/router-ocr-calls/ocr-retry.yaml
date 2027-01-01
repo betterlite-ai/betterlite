@@ -6,10 +6,7 @@ config: |
   model_list:
     - model_name: scan
       model_info: {id: ocr-primary}
-      litellm_params:
-        model: mistral/mistral-ocr-latest
-        api_base: "{{upstream}}/v1"
-        api_key: sk-provider
+      litellm_params: {model: mistral/mistral-ocr-latest, api_base: "{{upstream}}/v1", api_key: sk-provider}
 env: {}
 steps:
   - name: retry-after-server-error
@@ -17,23 +14,8 @@ steps:
       method: POST
       path: /v1/ocr
       headers: {authorization: Bearer sk-test-master, content-type: application/json}
-      body:
-        model: scan
-        document: {type: document_url, document_url: "https://example.org/a.pdf"}
+      body: {model: scan, document: {type: document_url, document_url: "https://example.org/a.pdf"}}
     upstream:
-      - status: 500
-        headers: {content-type: application/json}
-        body: {error: {type: server_error, message: try again}}
-      - status: 200
-        headers: {content-type: application/json}
-        body:
-          pages: [{index: 0, markdown: Answer}]
-          model: mistral-ocr-latest
-          usage_info: {pages_processed: 1}
-    compare:
-      body: whole
-      headers: [content-type, x-litellm-attempted-retries]
-      headers_present: []
-      upstream_headers: [authorization]
-      ignore:
-        - {pointer: /model, why: the served model name is restamped from the request and differs between the gateways}
+      - {status: 500, headers: {content-type: application/json}, body: {error: {type: server_error, message: try again}}}
+      - {status: 200, headers: {content-type: application/json}, body: {pages: [{index: 0, markdown: Answer}], model: mistral-ocr-latest, usage_info: {pages_processed: 1}}}
+    compare: {body: whole, headers: [content-type, x-litellm-attempted-retries], headers_present: [], upstream_headers: [authorization], ignore: []}

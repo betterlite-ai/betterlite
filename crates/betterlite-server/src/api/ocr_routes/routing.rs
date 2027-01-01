@@ -17,7 +17,7 @@ use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::ocr_wiring::call::{Source, execute};
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::state::ServerState;
@@ -87,6 +87,7 @@ pub(super) async fn route(
     key: &UserAPIKeyAuth,
     mut data: Object,
     upload: Option<OcrDocumentInput>,
+    logging: &Arc<Mutex<LoggingState>>,
 ) -> Result<Routed, LlmApiFailure> {
     let calls = router_calls(server).map_err(|error| {
         LlmApiFailure::from(Raised {
@@ -106,32 +107,28 @@ pub(super) async fn route(
     {
         document.insert("file".to_owned(), JsonValue::String(guard.key.clone()));
     }
-    // the route never takes a caller's credentials, so the router alone chooses them
-    data.remove("api_key");
-    data.remove("api_base");
     let shared = &server.shared;
-    let routing = shared.router_views.current().is_some().then(|| {
-        router_routing(
-            ROUTE_TYPE,
-            Arc::clone(&shared.router),
-            Arc::clone(&calls.generic),
-        )
+    let dispatch: Arc<dyn MessagesDispatch> = Arc::new(Direct {
+        server: Arc::clone(server),
+        upload,
     });
+    let agents = AgentRoute {
+        services: server.jwt_team_authorization.agents.clone(),
+        key: Some(key.clone()),
+        bridge: Arc::clone(&dispatch),
+    };
     let steps = MessagesCallSteps::new(
         ROUTE_TYPE,
         MessagesCallParts {
-            dispatch: Arc::new(Direct {
-                server: Arc::clone(server),
-                upload,
-            }),
-            routing,
+            dispatch,
+            routing: agents.routing(shared, ROUTE_TYPE, Arc::clone(&calls.generic), None),
             read_through: server.model_read_through.read_through.clone(),
             mock: server.config.sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
         },
     );
     let outcome = steps
-        .call(data, auth_is_proxy_admin(key), None)
+        .call(data, auth_is_proxy_admin(key), Some(logging))
         .await
         .map_err(|error| {
             LlmApiFailure::from(RouteCallError {

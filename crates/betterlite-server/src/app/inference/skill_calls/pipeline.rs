@@ -1,7 +1,7 @@
 mod direct;
 mod tests;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -20,13 +20,15 @@ use self::direct::SkillDirect;
 use super::executors::BLOBS_KEY;
 use super::{Blobs, SkillArgs, SkillCalls};
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
-use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
+use crate::api::llm_api_exception::{
+    FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
+};
 use crate::app::inference::json_tail::{JsonAnswer, PipelineError, TailCall, finish_json};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
-use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::failure_hook::ports::RequestStatus;
-use crate::messages_call::outcome::MessagesOutcome;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
@@ -89,6 +91,7 @@ struct Routed<'step> {
 struct Held {
     data: JsonMap,
     call_id: Option<String>,
+    logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
 impl SkillProcessor {
@@ -108,6 +111,7 @@ impl SkillProcessor {
         let mut held = Held {
             data: JsonMap::new(),
             call_id: None,
+            logging: None,
         };
         match Box::pin(self.attempt(&call, &mut held)).await {
             Ok(answer) => Ok(answer),
@@ -123,33 +127,8 @@ impl SkillProcessor {
     where
         Body: DeserializeOwned,
     {
-        let mut body = serde_json::to_value(&call.data)
-            .and_then(serde_json::from_value::<JsonMap>)
-            .map_err(PipelineError::from)?;
-        // the route's base is for the SDK call alone: the router's deployment brings its own, and a base in the data would skip the route checks
-        let base = body.remove("api_base");
-        let model = body
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let input = PreCallInput {
-            data: body,
-            request: call.request,
-            key: call.key,
-            route_type: call.operation.route_type(),
-            version: Some(VERSION),
-            model: model.as_deref(),
-            skip_guardrails: false,
-        };
-        let PreCallOutput { data, logging } = self.step.pre_call(input).await.map_err(|error| {
-            held.call_id = error
-                .data
-                .get(CALL_ID)
-                .and_then(JsonValue::as_str)
-                .map(str::to_owned);
-            held.data = error.data;
-            LlmApiFailure::from(error.failure)
-        })?;
+        let (output, base) = self.prepared(call, held).await?;
+        let PreCallOutput { data, logging } = output;
         let call_id = logging.litellm_call_id.clone();
         held.data = data;
         held.call_id = Some(call_id.clone());
@@ -167,6 +146,7 @@ impl SkillProcessor {
                 .insert(BLOBS_KEY.to_owned(), JsonValue::String(guard.key.clone()));
         }
         let logging = Arc::new(Mutex::new(logging));
+        held.logging = Some(Arc::clone(&logging));
         let routed = Routed {
             base,
             logging: &logging,
@@ -175,23 +155,73 @@ impl SkillProcessor {
         let outcome = Box::pin(self.call_steps(call, &mut held.data, routed)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
-        let (answer, hidden) = match outcome {
-            MessagesOutcome::Message { body, hidden } => (body, hidden),
-            MessagesOutcome::Stream { .. } => {
-                return Err(LlmApiFailure::from(Raised {
-                    status: Some(NO_STREAM),
-                    message: "skill calls do not stream".to_owned(),
-                }));
-            }
+        self.finished(call, held, outcome).await
+    }
+
+    // the pre-call step over the route's data; the route's base waits for the direct branch, since a base in the data would skip the route checks
+    async fn prepared(
+        &self,
+        call: &SkillCall<'_>,
+        held: &mut Held,
+    ) -> Result<(PreCallOutput, Option<JsonValue>), LlmApiFailure> {
+        let mut body = serde_json::to_value(&call.data)
+            .and_then(serde_json::from_value::<JsonMap>)
+            .map_err(PipelineError::from)?;
+        if body.contains_key(BLOBS_KEY) {
+            return Err(LlmApiFailure::from(Raised {
+                status: Some(400),
+                message: format!("{BLOBS_KEY} is reserved for the route"),
+            }));
+        }
+        let base = body.remove("api_base");
+        let model = body
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+        let input = PreCallInput {
+            data: body,
+            request: call.request,
+            key: call.key,
+            route_type: call.operation.route_type(),
+            version: Some(VERSION),
+            model: model.as_deref(),
+            skip_guardrails: false,
+        };
+        let output = self.step.pre_call(input).await.map_err(|error| {
+            held.call_id = error
+                .data
+                .get(CALL_ID)
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned);
+            held.data = error.data;
+            LlmApiFailure::from(error.failure)
+        })?;
+        Ok((output, base))
+    }
+
+    async fn finished<Body>(
+        &self,
+        call: &SkillCall<'_>,
+        held: &mut Held,
+        outcome: MessagesOutcome,
+    ) -> Result<JsonAnswer<Body>, LlmApiFailure>
+    where
+        Body: DeserializeOwned,
+    {
+        let MessagesOutcome::Message { body, hidden } = outcome else {
+            return Err(LlmApiFailure::from(Raised {
+                status: Some(NO_STREAM),
+                message: "skill calls do not stream".to_owned(),
+            }));
         };
         let tail = TailCall {
             state: &self.state,
             key: call.key,
             request: call.request,
-            call_id: Some(&call_id),
+            call_id: held.call_id.as_deref(),
             version: VERSION,
         };
-        finish_json::<Body>(&tail, &mut held.data, answer, hidden).await
+        finish_json::<Body>(&tail, &mut held.data, body, hidden).await
     }
 
     // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
@@ -203,26 +233,24 @@ impl SkillProcessor {
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let shared = &self.state.shared;
         let route_type = <&'static str>::from(call.operation.route_type());
-        let calls = routed.calls;
-        // LiteLLM's llm_router is None until a router is installed
-        let routing = shared.router_views.current().is_some().then(|| {
-            router_routing(
-                route_type,
-                Arc::clone(&shared.router),
-                Arc::clone(&calls.generic),
-            )
+        let dispatch: Arc<dyn MessagesDispatch> = Arc::new(SkillDirect {
+            calls: Arc::clone(&self.calls),
+            state: Arc::clone(&self.state),
+            operation: call.operation,
+            base: routed.base,
+            uploads: Arc::clone(&routed.calls.uploads),
         });
+        let agents = AgentRoute {
+            services: self.state.jwt_team_authorization.agents.clone(),
+            key: Some(call.key.clone()),
+            bridge: Arc::clone(&dispatch),
+        };
+        let generic = Arc::clone(&routed.calls.generic);
         let steps = MessagesCallSteps::new(
             route_type,
             MessagesCallParts {
-                dispatch: Arc::new(SkillDirect {
-                    calls: Arc::clone(&self.calls),
-                    state: Arc::clone(&self.state),
-                    operation: call.operation,
-                    base: routed.base,
-                    blobs: call.blobs.clone(),
-                }),
-                routing,
+                dispatch,
+                routing: agents.routing(shared, route_type, generic, None),
                 read_through: self.state.model_read_through.read_through.clone(),
                 mock: self.state.config.sections.mock_testing_params,
                 user_model: shared.cli.user_model.clone(),
@@ -248,11 +276,15 @@ impl SkillProcessor {
 
     async fn failed(&self, failure: LlmApiFailure, key: &UserAPIKeyAuth, held: Held) -> Response {
         let state = &self.state;
+        let model_id = held
+            .logging
+            .as_ref()
+            .and_then(|lent| logged_model_id(&lent.lock().unwrap_or_else(PoisonError::into_inner)));
         let call = FailureCall {
             key,
             data: held.data,
             call_id: held.call_id.as_deref(),
-            model_id: None,
+            model_id: model_id.as_deref(),
             version: Some(VERSION),
             redactor: &state.executor.redactor,
             notices: &state.proxy_diagnostics.notices,

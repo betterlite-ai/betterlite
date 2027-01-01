@@ -78,8 +78,9 @@ fn sdk_request(
         .and_then(|index| aws.get(index))
         .and_then(|row| row.region_name.as_deref());
     let optional_params = options(model, data, region)?;
+    let provider = data.get("custom_llm_provider").and_then(JsonValue::as_str);
     let request =
-        LiteLLMOcrRequest::from_inputs(model, document, None, optional_params, connection)?;
+        LiteLLMOcrRequest::from_inputs(model, document, provider, optional_params, connection)?;
     Ok((request, slot))
 }
 
@@ -137,7 +138,8 @@ pub(crate) fn options(
     region: Option<&str>,
 ) -> Result<Options, OcrError> {
     let mut params = Options::new();
-    for field in consumed_optional_param_names(model, None)? {
+    let provider = data.get("custom_llm_provider").and_then(JsonValue::as_str);
+    for field in consumed_optional_param_names(model, provider)? {
         let value = match field {
             "aws_region_name" => region.map(|name| Json::Text(name.to_owned())),
             name if SERVER_AUTH_FIELDS.contains(&name) => None,

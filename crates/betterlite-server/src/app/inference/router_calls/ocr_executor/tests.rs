@@ -7,12 +7,15 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
+
+use tokio::task::JoinSet;
 
 use crate::app::inference::router_calls::router_calls;
 use crate::routes::tests::state_for;
@@ -65,6 +68,12 @@ fn document(fields: &[(&str, &str)]) -> Json {
     Json::Object(object.into_iter().collect())
 }
 
+async fn finished(serving: Serving) -> Request {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || serving.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap()
+}
+
 #[tokio::test]
 async fn ocr_executor_uses_the_api_key_and_api_base_of_the_merged_arguments() {
     let mock = serve(
@@ -89,7 +98,7 @@ async fn ocr_executor_uses_the_api_key_and_api_base_of_the_merged_arguments() {
         panic!("the answer carries its hidden params");
     };
     assert_eq!(hidden.get("api_base"), Some(&Json::Text(base)));
-    let sent = mock.finish().unwrap();
+    let sent = finished(mock).await;
     assert!(sent.line.starts_with("POST /v1/ocr "), "{}", sent.line);
     let head = sent.head.to_ascii_lowercase();
     assert!(
@@ -110,4 +119,28 @@ async fn ocr_executor_answers_the_handoffs_500_for_a_missing_upload() {
     let message = "missing upload for the requested file";
     assert!(error.to_string().contains(message), "{error}");
     assert_eq!(error.class().metadata().status_code, 500);
+}
+
+#[tokio::test]
+async fn ocr_executor_passes_the_explicit_provider_for_an_unprefixed_model() {
+    let mock = serve(
+        reply("200 OK", &[("content-type", "application/json")], OK),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let base = format!("http://{}/v1", mock.address);
+    let calls = router_calls(&state()).unwrap();
+    let executor = calls.call_types.executors.executor("aocr").unwrap();
+    let inline = document(&[
+        ("type", "document_url"),
+        ("document_url", "https://example.org/a.pdf"),
+    ]);
+    let credentials = [("api_key", "sk-picked"), ("api_base", base.as_str())];
+    let mut call = request(inline, &credentials);
+    let model = Json::Text("mistral-ocr-latest".to_owned());
+    call.args.insert("model".to_owned(), model);
+    let provider = Json::Text("mistral".to_owned());
+    call.args.insert("custom_llm_provider".to_owned(), provider);
+    executor.call(call).await.unwrap();
+    assert!(finished(mock).await.line.starts_with("POST /v1/ocr "));
 }

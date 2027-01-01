@@ -80,12 +80,10 @@ fn failed(server: &ServerState, model: &str, error: OcrError) -> GenericError {
         &server.executor.redactor,
     );
     let failure = GenericError::from(class);
-    match error {
-        OcrError::Provider { headers, .. } => {
-            failure.with_response_headers(headers.into_iter().collect())
-        }
-        _ => failure,
+    if let OcrError::Provider { headers, .. } = error {
+        return failure.with_response_headers(headers.into_iter().collect());
     }
+    failure
 }
 
 #[async_trait]

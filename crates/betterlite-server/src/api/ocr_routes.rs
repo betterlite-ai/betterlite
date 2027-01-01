@@ -105,7 +105,13 @@ impl Call<'_> {
         let (id, hooked) = hooks.attach(prepared);
         self.id = Some(id.clone());
         self.data = hooked.data;
-        let routed = routing::route(self.server, self.key, self.data.clone(), upload);
+        let routed = routing::route(
+            self.server,
+            self.key,
+            self.data.clone(),
+            upload,
+            &hooked.logging,
+        );
         let response = Box::pin(hooked.hooks.during(&mut self.data, &id, routed))
             .await
             .map_err(|error| match error {
@@ -157,6 +163,9 @@ impl Call<'_> {
 
     fn unpack(&mut self, parsed: ParsedOcrRequest) -> Result<Option<OcrDocumentInput>, RouteError> {
         self.data = serde_json::from_value(serde_json::to_value(parsed.fields)?)?;
+        // the route never takes a caller's credentials, so the router alone chooses them
+        self.data.remove("api_key");
+        self.data.remove("api_base");
         if let Some(format) = parsed.req_format {
             let value = match format {
                 RequestFormat::Native => "native",

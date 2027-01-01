@@ -177,6 +177,11 @@ impl GenericCallExecutor for SkillExecutor {
             if let Some(id) = model_info_id(&request.args) {
                 hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
             }
+            if let Some(model) = request.args.get("model") {
+                let extra =
+                    HiddenParams::from([("x-litellm-model-name".to_owned(), model.clone())]);
+                hidden.insert("additional_headers".to_owned(), Json::Object(extra));
+            }
             if let Some(base) = request.args.get("api_base") {
                 hidden.insert("api_base".to_owned(), base.clone());
             }

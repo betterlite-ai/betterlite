@@ -13,10 +13,11 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use crate::failure_hook::ports::RequestStatus;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::tests::{executor_and_shared, router};
 use crate::state::ServerState;
@@ -41,7 +42,7 @@ struct Harness {
 // claude-account-1 is a deployment with its own key on mock A, and the anthropic credentials are mock B's with sk-direct
 fn harness(direct: &Serving, account: &str, retries: u32) -> Harness {
     let yaml = format!(
-        "general_settings: {{master_key: sk-master}}\nmodel_list:\n  - model_name: claude-account-1\n    litellm_params: {{model: anthropic/claude-sonnet-4-5, api_key: sk-account-1, api_base: '{account}'}}\nrouter_settings: {{num_retries: {retries}, retry_after: 0}}\n"
+        "general_settings: {{master_key: sk-master}}\nmodel_list:\n  - model_name: claude-account-1\n    model_info: {{id: skill-account-1}}\n    litellm_params: {{model: anthropic/claude-sonnet-4-5, api_key: sk-account-1, api_base: '{account}'}}\nrouter_settings: {{num_retries: {retries}, retry_after: 0}}\n"
     );
     let environment = BTreeMap::from([
         (
@@ -102,8 +103,20 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, S
     (parts.status, parts.headers, text)
 }
 
-fn untouched(serving: Serving) {
-    assert!(matches!(serving.finish(), Err(FixtureError::NoRequest)));
+async fn finished<Answered>(serving: Serving<Answered>) -> Result<Answered, FixtureError>
+where
+    Answered: Send + 'static,
+{
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || serving.finish());
+    tasks.join_next().await.unwrap().unwrap()
+}
+
+async fn untouched(serving: Serving) {
+    assert!(matches!(
+        finished(serving).await,
+        Err(FixtureError::NoRequest)
+    ));
 }
 
 #[tokio::test]
@@ -114,14 +127,14 @@ async fn a_list_without_a_model_reaches_the_anthropic_credentials() {
     let request = call("GET", "/v1/skills", ("x-none", "1"), "");
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let sent = direct.finish().unwrap();
+    let sent = finished(direct).await.unwrap();
     assert!(sent.line.starts_with("GET /v1/skills"), "{}", sent.line);
     assert!(
         sent.head
             .to_ascii_lowercase()
             .contains("x-api-key: sk-direct")
     );
-    untouched(routed);
+    untouched(routed).await;
 }
 
 #[tokio::test]
@@ -135,16 +148,20 @@ async fn a_list_with_a_model_reaches_the_deployment_with_its_own_key() {
         ("x-none", "1"),
         "",
     );
-    let (status, _, text) = send(&harness.app, request).await;
+    let (status, headers, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let sent = routed.finish().unwrap();
+    assert_eq!(
+        headers["x-litellm-model-name"],
+        "anthropic/claude-sonnet-4-5"
+    );
+    let sent = finished(routed).await.unwrap();
     assert!(sent.line.starts_with("GET /v1/skills"), "{}", sent.line);
     assert!(
         sent.head
             .to_ascii_lowercase()
             .contains("x-api-key: sk-account-1")
     );
-    untouched(direct);
+    untouched(direct).await;
 }
 
 #[tokio::test]
@@ -160,10 +177,10 @@ async fn a_create_with_the_model_header_sends_the_files_to_the_deployment() {
     );
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let sent = routed.finish().unwrap();
+    let sent = finished(routed).await.unwrap();
     assert!(sent.body.contains("daily-data"), "{}", sent.body);
     assert!(sent.body.contains("weekly-data"), "{}", sent.body);
-    untouched(direct);
+    untouched(direct).await;
 }
 
 #[tokio::test]
@@ -188,8 +205,8 @@ async fn a_get_retries_the_deployment_after_a_500() {
     let (status, headers, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(headers["x-litellm-attempted-retries"], "1");
-    assert_eq!(routed.finish().unwrap().len(), 2);
-    untouched(direct);
+    assert_eq!(finished(routed).await.unwrap().len(), 2);
+    untouched(direct).await;
 }
 
 #[tokio::test]
@@ -206,8 +223,8 @@ async fn a_get_with_an_unknown_model_answers_not_found_and_reaches_no_mock() {
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
     assert!(text.contains("/skills/{skill_id}"), "{text}");
-    untouched(direct);
-    untouched(routed);
+    untouched(direct).await;
+    untouched(routed).await;
 }
 
 #[tokio::test]
@@ -222,8 +239,8 @@ async fn a_failing_during_hook_on_create_leaves_both_mocks_untouched() {
     let request = call("POST", "/v1/skills", ("x-none", "1"), FILES);
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-    untouched(direct);
-    untouched(routed);
+    untouched(direct).await;
+    untouched(routed).await;
 }
 
 #[tokio::test]
@@ -241,12 +258,54 @@ async fn a_delete_records_one_unlisted_during_hook_and_one_success_status() {
         panic!("one status write, got {}", statuses.len());
     };
     assert!(matches!(status, RequestStatus::Success));
-    assert!(
-        direct
-            .finish()
-            .unwrap()
-            .line
-            .starts_with("DELETE /v1/skills/skill_1")
+    let sent = finished(direct).await.unwrap();
+    assert!(sent.line.starts_with("DELETE /v1/skills/skill_1"));
+    untouched(routed).await;
+}
+
+#[tokio::test]
+async fn a_success_hook_rewrite_and_callback_headers_reach_the_answer() {
+    let direct = mock("200 OK", LIST);
+    let routed = mock("200 OK", LIST);
+    let harness = harness(&direct, &account(&routed), 0);
+    let rewritten = r#"{"data":[],"next_page":null,"has_more":true}"#;
+    let hooks = &harness.recorded.hooks;
+    hooks.set_success(Ok(serde_json::from_str(rewritten).unwrap()));
+    hooks.set_headers(BTreeMap::from([("x-callback".to_owned(), "1".to_owned())]));
+    let request = call("GET", "/v1/skills", ("x-none", "1"), "");
+    let (status, headers, text) = send(&harness.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(headers["x-callback"], "1");
+    assert!(text.contains("\"has_more\":true"), "{text}");
+}
+
+#[tokio::test]
+async fn the_failure_hook_answer_replaces_a_provider_failure() {
+    let direct = mock("500 Internal Server Error", r#"{"error":"down"}"#);
+    let routed = mock("200 OK", LIST);
+    let harness = harness(&direct, &account(&routed), 0);
+    harness.recorded.hooks.set_failure(Some(HttpException {
+        status: 418,
+        detail: "replaced".to_owned(),
+    }));
+    let request = call("GET", "/v1/skills", ("x-none", "1"), "");
+    let (status, _, text) = send(&harness.app, request).await;
+    assert_eq!(status.as_u16(), 418, "{text}");
+    assert!(text.contains("replaced"), "{text}");
+}
+
+#[tokio::test]
+async fn a_routed_failure_carries_the_deployment_id() {
+    let direct = mock("200 OK", SKILL);
+    let routed = mock("500 Internal Server Error", r#"{"error":"down"}"#);
+    let harness = harness(&direct, &account(&routed), 0);
+    let request = call(
+        "GET",
+        "/v1/skills/skill_1?model=claude-account-1",
+        ("x-none", "1"),
+        "",
     );
-    untouched(routed);
+    let (status, headers, text) = send(&harness.app, request).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert_eq!(headers["x-litellm-model-id"], "skill-account-1");
 }

@@ -12,6 +12,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
 use super::SkillOperation;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::upload_handoff::executors::Uploads;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
 use crate::app::inference::skill_calls::executors::{BLOBS_KEY, blank, swapped};
 use crate::app::inference::skill_calls::{Blobs, SkillArgs, SkillCalls};
@@ -24,7 +25,7 @@ pub(super) struct SkillDirect {
     pub(super) state: Arc<ServerState>,
     pub(super) operation: SkillOperation,
     pub(super) base: Option<JsonValue>,
-    pub(super) blobs: Blobs,
+    pub(super) uploads: Arc<Uploads>,
 }
 
 #[async_trait]
@@ -34,9 +35,14 @@ impl MessagesDispatch for SkillDirect {
         mut data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        data.remove(BLOBS_KEY);
+        let blobs = if let Some(JsonValue::String(key)) = data.remove(BLOBS_KEY) {
+            Blobs::clone(&self.uploads.skills.get(&key).map_err(generic_failure)?)
+        } else {
+            Blobs::new()
+        };
         if let Some(base) = &self.base {
-            data.insert("api_base".to_owned(), base.clone());
+            data.entry("api_base".to_owned())
+                .or_insert_with(|| base.clone());
         }
         let args: SkillArgs = converted(data).map_err(|class| class_failure(&class))?;
         let state = logging.ok_or_else(|| {
@@ -66,20 +72,16 @@ impl MessagesDispatch for SkillDirect {
         .map_err(generic_failure)?;
         let mut own = swapped(&handle, placeholder).map_err(generic_failure)?;
         let reply = match self.operation {
-            SkillOperation::Create => self.calls.create(args, &mut own, self.blobs.clone()).await,
+            SkillOperation::Create => self.calls.create(args, &mut own, blobs).await,
             SkillOperation::List => self.calls.list(args, &mut own).await,
             SkillOperation::Get => self.calls.get(args, &mut own).await,
             SkillOperation::Delete => self.calls.delete(args, &mut own).await,
         };
         let _placeholder = swapped(&handle, own).map_err(generic_failure)?;
         let answer = reply.map_err(|error| class_failure(&error.class))?;
-        let mut hidden = JsonMap::new();
-        if let Some(base) = &self.base {
-            hidden.insert("api_base".to_owned(), base.clone());
-        }
         Ok(MessagesOutcome::Message {
             body: converted(&answer).map_err(|class| class_failure(&class))?,
-            hidden,
+            hidden: JsonMap::new(),
         })
     }
 }

@@ -7,13 +7,15 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
 use rstest::rstest;
+use tokio::task::JoinSet;
 
 use super::BLOBS_KEY;
 use crate::app::inference::router_calls::router_calls;
@@ -49,6 +51,12 @@ fn request(call_type: &str, fields: &[(&str, &str)]) -> GenericRequest {
         logging: None,
         caller: None,
     }
+}
+
+async fn finished(serving: Serving) -> Request {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || serving.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap()
 }
 
 #[rstest]
@@ -87,7 +95,7 @@ async fn the_executor_uses_the_api_key_and_api_base_of_the_merged_arguments() {
         panic!("the answer carries its hidden params");
     };
     assert_eq!(hidden.get("api_base"), Some(&Json::Text(base)));
-    let sent = mock.finish().unwrap();
+    let sent = finished(mock).await;
     assert!(sent.line.starts_with("GET /v1/skills"), "{}", sent.line);
     let head = sent.head.to_ascii_lowercase();
     assert!(head.contains("x-api-key: sk-picked"), "{}", sent.head);
