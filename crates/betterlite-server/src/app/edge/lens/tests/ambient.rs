@@ -22,7 +22,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::refusals::StoredKey;
-use super::{ANALYSIS, COMPLETION, HASHED, analysis_request, identity};
+use super::{ANALYSIS, COMPLETION, PEER, analysis_request, identity};
 use crate::app::edge::lens::billing::{Identities, JobAuthorizer};
 use crate::app::edge::lens::chat::LoopbackChat;
 use crate::auth::auth_identity::StageFailure;
@@ -34,6 +34,8 @@ use crate::virtual_key_auth::ports::InternalAdmission;
 const ALLOWED_IPS: &str =
     "general_settings:\n  master_key: sk-lens-master\n  allowed_ips:\n    - 10.1.2.3\n";
 const STAMPED: &str = r#"{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","key_alias":"analysis-key","budget_reservation":{"reserved_cost":2.5,"entries":[],"finalized":false,"callback_bound":false,"input_cost":0}}"#;
+// the analysis key id the worker row names, which the stored key carries as its token
+const KEY_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const UNSTAMPED: &str = r#"{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","key_alias":"analysis-key"}"#;
 
 async fn inherited_chat(State(seen): State<Arc<Mutex<Option<bool>>>>) -> &'static str {
@@ -93,19 +95,26 @@ async fn lens_loopback_chat_binds_the_reservation_only_to_an_answered_call(
     assert_eq!(lock(&reservation.0).callback_bound, bound);
 }
 
-// the forced admission's answer, standing in for one that reserved budget and stamped the key
-struct StampedAdmission(UserAPIKeyAuth);
+// the forced admission's answer, standing in for one that reserved budget and stamped the key; a recovered key comes back, an applied one replaces the caller's
+struct StampedAdmission {
+    key: UserAPIKeyAuth,
+    recovered: bool,
+}
 
 #[async_trait]
 impl InternalAdmission for StampedAdmission {
     async fn admit(
         &self,
-        _auth: &mut UserAPIKeyAuth,
+        auth: &mut UserAPIKeyAuth,
         _state: &Arc<ServerState>,
         _route: &str,
         _request_data: &JsonObject,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
-        Ok(Some(self.0.clone()))
+        if self.recovered {
+            return Ok(Some(self.key.clone()));
+        }
+        *auth = self.key.clone();
+        Ok(None)
     }
 }
 
@@ -114,7 +123,7 @@ fn key(fields: &str) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(dict)).unwrap()
 }
 
-fn policy_server(admitted: &str) -> Arc<ServerState> {
+fn policy_server(admitted: &str, recovered: bool) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -125,7 +134,10 @@ fn policy_server(admitted: &str) -> Arc<ServerState> {
     slot.auth_key_validation.has_database = true;
     let resolver: Arc<dyn MasterKeyResolver> = Arc::new(StoredKey(Ok(key(UNSTAMPED))));
     *slot.master_database_auth.resolver.lock().unwrap() = Some(resolver);
-    let admission: Arc<dyn InternalAdmission> = Arc::new(StampedAdmission(key(admitted)));
+    let admission: Arc<dyn InternalAdmission> = Arc::new(StampedAdmission {
+        key: key(admitted),
+        recovered,
+    });
     slot.virtual_key_auth.internal_admission = Some(admission);
     server
 }
@@ -141,12 +153,12 @@ async fn lens_job_authorizer_checks_allowed_ips_against_the_worker_client(
 ) {
     let identities = Arc::new(Identities::default());
     let authorizer = JobAuthorizer {
-        server: policy_server(UNSTAMPED),
+        server: policy_server(UNSTAMPED, false),
         identities: Arc::clone(&identities),
     };
     let mut request = analysis_request();
     request.client = Some((address.to_owned(), 4000_u16));
-    let outcome = authorizer.authorize(HASHED, &request, &ANALYSIS).await;
+    let outcome = authorizer.authorize(KEY_HASH, &request, &ANALYSIS).await;
     match refused {
         None => {
             outcome.unwrap();
@@ -165,24 +177,34 @@ async fn lens_job_authorizer_checks_allowed_ips_against_the_worker_client(
 
 // request.state.budget_reservation: the handle the admission stamped goes on the request complete releases from
 #[rstest]
-#[case::stamped(STAMPED, Some(Decimal::new(25, 1)))]
-#[case::unstamped(UNSTAMPED, None)]
+#[case::recovered_stamped(STAMPED, true, Some(Decimal::new(25, 1)))]
+#[case::applied_stamped(STAMPED, false, Some(Decimal::new(25, 1)))]
+#[case::applied_unstamped(UNSTAMPED, false, None)]
+#[case::recovered_unstamped(UNSTAMPED, true, None)]
 #[tokio::test]
 async fn lens_job_authorizer_hands_the_stamped_reservation_to_the_request(
     #[case] admitted: &str,
+    #[case] recovered: bool,
     #[case] reserved: Option<Decimal>,
 ) {
     let identities = Arc::new(Identities::default());
     let authorizer = JobAuthorizer {
-        server: policy_server(admitted),
+        server: policy_server(admitted, recovered),
         identities: Arc::clone(&identities),
     };
     let request = analysis_request();
     authorizer
-        .authorize(HASHED, &request, &ANALYSIS)
+        .authorize(KEY_HASH, &request, &ANALYSIS)
         .await
         .unwrap();
     let parked = identities.take(&request).unwrap();
+    // an applied key is projected with the worker's client as its peer; a recovered one is projected later by the runner
+    let client = parked
+        .principal
+        .as_ref()
+        .map(|context| context.principal.network.client_ip.clone());
+    let expected = (!recovered).then(|| Some(PEER.ip().to_string()));
+    assert_eq!(client, expected);
     let held = parked.reservation.as_ref();
     assert_eq!(held.map(|handle| lock(&handle.0).reserved_cost), reserved);
     let cell = format!("{:?}", request.reservation);
