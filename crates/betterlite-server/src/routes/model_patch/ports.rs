@@ -1,23 +1,31 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::ConfigRepository;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::access_group_models::postgres::PostgresModelGrants;
+use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_allowlist_rename::postgres::PostgresAllowlists;
-use betterlite_server_management::model_create::checks::NoPatchRouter;
-use betterlite_server_management::model_patch::error::PatchFailure;
+use betterlite_server_management::model_patch::error::{HttpDetail, HttpFailure, PatchFailure};
+use betterlite_server_management::model_patch::ports::StoredGeneralSettings;
 use betterlite_server_management::model_patch::request::PatchRequest;
 use betterlite_server_management::model_patch::service::{Dependencies, patch_stored_model};
-use betterlite_server_management::model_patch::store::{PostgresPatchStore, StoredRow};
-use betterlite_server_management::model_team_assignment::types::{PatchSources, TeamAssignment};
+use betterlite_server_management::model_patch::store::{PatchStore, PostgresPatchStore, StoredRow};
+use betterlite_server_management::model_team_assignment::error::ModelTeamAssignmentError;
+use betterlite_server_management::model_team_assignment::types::{
+    PatchSources, PreparedUpdate, StoredDeployment, TeamAssignment, UpdateDeployment,
+};
 use betterlite_server_management::model_write_fields::access::ModelWriteAccess;
+use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
+use betterlite_server_management::model_write_fields::member::{MemberRouterWrite, MemberWrite};
 use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 use betterlite_server_management::team_models::store::PostgresTeamModels;
 use chrono::Utc;
@@ -26,6 +34,7 @@ use super::ModelPatchState;
 use super::audit::SinkAudit;
 use super::policy::RoutePolicy;
 use super::stores::{CostServiceCatalog, NoRenameCache, PostgresCredentials, PostgresRename};
+use crate::auth::route_match::member_write::{Approved, Members, Original};
 use crate::config_fields::records::GENERAL_SETTINGS;
 use crate::routes::model_create::reload::SyncReload;
 use crate::routes::model_create::{UnwiredModelCache, codec};
@@ -96,20 +105,19 @@ impl<'db> Ports<'db> {
         model_id: &str,
         request: &PatchRequest,
     ) -> Result<StoredRow, PatchFailure> {
-        let general_settings = self
-            .settings
-            .get_param(GENERAL_SETTINGS)
-            .await
-            .map(|row| row.map(|param| param.param_value));
+        let general = self.general_settings().await;
         let (mut reload, before) =
             SyncReload::prepare(&state.server.shared, Some(&self.repository));
-        let write_access = self.write_access(state);
-        let policy = self.policy(state);
-        let sources = self.sources(state);
-        let dependencies: Dependencies<'_, NoPatchRouter> = Dependencies {
+        let members = Members::bind(&state.server, &self.team_rows.stores, &self.cipher, caller);
+        let edit = Edit {
+            inputs: &members,
             store: &self.store,
+            original: Mutex::new(None),
+        };
+        let dependencies = Dependencies {
+            store: &edit,
             store_model_in_db: state.store_model_in_db,
-            general_settings: Some(&general_settings),
+            general_settings: Some(&general),
             config_model_ids: state.config_model_ids.as_ref(),
             teams: TeamAssignment {
                 store: Some(&self.team_store),
@@ -118,17 +126,28 @@ impl<'db> Ports<'db> {
                 cache: &self.cache,
                 caller,
             },
-            model_write: &write_access,
-            sources,
-            policy: &policy,
-            member_router: None::<&NoPatchRouter>,
+            model_write: &self.write_access(state),
+            sources: self.sources(state),
+            policy: &self.policy(state),
+            member_router: Some(&edit),
             rename: &self.rename,
             audit: &self.audit,
             catalog: before.as_ref(),
             environment: state.environment.as_deref(),
             now: Utc::now(),
         };
-        patch_stored_model(model_id, request, caller, &dependencies, &mut reload).await
+        let write = patch_stored_model(model_id, request, caller, &dependencies, &mut reload);
+        let result = Box::pin(write).await;
+        members
+            .rejection()
+            .map_or(result, |refusal| Err(member_failure(refusal)))
+    }
+
+    async fn general_settings(&self) -> StoredGeneralSettings {
+        self.settings
+            .get_param(GENERAL_SETTINGS)
+            .await
+            .map(|row| row.map(|param| param.param_value))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -177,4 +196,76 @@ fn row_stores<'db>(
             codec(settings),
         ),
     )
+}
+
+fn member_failure(refusal: Rejection) -> PatchFailure {
+    let detail = match refusal.detail {
+        Detail::Message(message) => HttpDetail::Message(message),
+        Detail::Error(message) => HttpDetail::Error(message),
+        Detail::Proxy(exception) => return PatchFailure::Proxy(exception),
+    };
+    PatchFailure::Http(HttpFailure {
+        status: refusal.status,
+        detail,
+    })
+}
+
+// B835 passes only the deployment to the authorization hook. Keep its original creator and revision from the same read.
+struct Edit<'request> {
+    inputs: &'request Members<'request>,
+    store: &'request dyn PatchStore,
+    original: Mutex<Option<Original>>,
+}
+
+#[async_trait]
+impl PatchStore for Edit<'_> {
+    fn connected(&self) -> bool {
+        self.store.connected()
+    }
+
+    async fn read(&self, model_id: &str) -> Result<Option<StoredRow>, ModelTeamAssignmentError> {
+        let row = self.store.read(model_id).await?;
+        if let Some(stored) = &row {
+            *self.original.lock().unwrap_or_else(PoisonError::into_inner) = Some(Original {
+                model_id: stored.deployment.model_id.clone(),
+                dump: stored.dump.clone(),
+            });
+        }
+        Ok(row)
+    }
+
+    async fn update(
+        &self,
+        model_id: &str,
+        update: &PreparedUpdate,
+        updated_by: &str,
+        updated_at: &str,
+    ) -> Result<StoredRow, ModelTeamAssignmentError> {
+        self.store
+            .update(model_id, update, updated_by, updated_at)
+            .await
+    }
+}
+
+#[async_trait]
+impl<'request> MemberRouterWrite for Edit<'request> {
+    type Patch = UpdateDeployment;
+    type Stored = StoredDeployment;
+    type Grant = Approved<'request>;
+    type Refusal = MemberRouterError;
+
+    async fn authorize(
+        &self,
+        caller: &TeamCaller,
+        team: &LiteLLMTeamTable,
+        _write: MemberWrite<'_, Self::Patch, Self::Stored>,
+    ) -> Result<Self::Grant, Self::Refusal> {
+        let original = self
+            .original
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or(MemberRouterError::NotOwner)?;
+        self.inputs.approve(caller, team, Some(original)).await
+    }
 }

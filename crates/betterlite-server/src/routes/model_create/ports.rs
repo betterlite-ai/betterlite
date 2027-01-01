@@ -1,9 +1,12 @@
+use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server_base::team_access::caller::TeamCaller;
-use betterlite_server_management::model_create::checks::NoMemberRouter;
+use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_create::error::CreateFailure;
 use betterlite_server_management::model_create::request::CreateModelRequest;
 use betterlite_server_management::model_create::service::{Dependencies, create_stored_model};
@@ -13,11 +16,15 @@ use betterlite_server_management::model_team_assignment::types::{
     ModelWriter, StoredDeployment, TeamAssignment,
 };
 use betterlite_server_management::model_write_fields::access::ModelWriteAccess;
+use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
+use betterlite_server_management::model_write_fields::fields::ModelPatch;
+use betterlite_server_management::model_write_fields::member::{MemberRouterWrite, MemberWrite};
 use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 use betterlite_server_management::team_models::store::PostgresTeamModels;
 
 use super::reload::SyncReload;
 use super::{ModelCreateState, RouteChecks, UnwiredModelCache, codec};
+use crate::auth::route_match::member_write::{Approved, Members};
 
 // The stores and checks one /model/new call reads; every borrow outlives the request's own locals.
 pub(super) struct Ports<'db> {
@@ -64,30 +71,30 @@ impl<'db> Ports<'db> {
         request: &CreateModelRequest,
     ) -> Result<StoredDeployment, CreateFailure> {
         let (mut reload, before) = SyncReload::prepare(&state.server.shared, None);
-        let writer = ModelWriter {
-            table: &self.table,
-            slot: None,
-            cipher: &self.writer_cipher,
-            new_master_key: None,
-            actor: caller.user_id.as_deref(),
-        };
-        let write_access = ModelWriteAccess {
-            teams: &self.team_rows,
-            team_access: state.access.as_ref(),
-        };
-        let teams = TeamAssignment {
-            store: Some(&self.team_store),
-            deployments: None,
-            access: Some(state.access.as_ref()),
-            cache: &self.cache,
-            caller,
-        };
-        let dependencies: Dependencies<'_, NoMemberRouter, PostgresTeamModels<'_>> = Dependencies {
-            writer: Some(writer),
+        let cipher = &self.writer_cipher;
+        let members = Members::bind(&state.server, &self.team_rows.stores, cipher, caller);
+        let create = Create(&members);
+        let dependencies = Dependencies {
+            writer: Some(ModelWriter {
+                table: &self.table,
+                slot: None,
+                cipher,
+                new_master_key: None,
+                actor: caller.user_id.as_deref(),
+            }),
             store_model_in_db: state.store_model_in_db,
-            access: &write_access,
-            member_router: None::<&NoMemberRouter>,
-            teams,
+            access: &ModelWriteAccess {
+                teams: &self.team_rows,
+                team_access: state.access.as_ref(),
+            },
+            member_router: Some(&create),
+            teams: TeamAssignment {
+                store: Some(&self.team_store),
+                deployments: None,
+                access: Some(state.access.as_ref()),
+                cache: &self.cache,
+                caller,
+            },
             checks: &self.checks,
             attribution: state.attribution.as_ref(),
             catalog: before.as_ref(),
@@ -95,6 +102,38 @@ impl<'db> Ports<'db> {
             alerting: &state.alerting,
             alerts: &self.alerts,
         };
-        create_stored_model(request, caller, &dependencies, &mut reload).await
+        let write = create_stored_model(request, caller, &dependencies, &mut reload);
+        let result = Box::pin(write).await;
+        members
+            .rejection()
+            .map_or(result, |refusal| Err(member_failure(refusal)))
+    }
+}
+
+fn member_failure(refusal: Rejection) -> CreateFailure {
+    match refusal.detail {
+        Detail::Message(message) | Detail::Error(message) => {
+            CreateFailure::http(i64::from(refusal.status.as_u16()), message)
+        }
+        Detail::Proxy(exception) => CreateFailure { exception },
+    }
+}
+
+struct Create<'request>(&'request Members<'request>);
+
+#[async_trait]
+impl<'request> MemberRouterWrite for Create<'request> {
+    type Patch = ModelPatch;
+    type Stored = DeploymentSpec;
+    type Grant = Approved<'request>;
+    type Refusal = MemberRouterError;
+
+    async fn authorize(
+        &self,
+        caller: &TeamCaller,
+        team: &LiteLLMTeamTable,
+        _write: MemberWrite<'_, Self::Patch, Self::Stored>,
+    ) -> Result<Self::Grant, Self::Refusal> {
+        self.0.approve(caller, team, None).await
     }
 }

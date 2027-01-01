@@ -1,9 +1,13 @@
 #![cfg(test)]
 
+use super::member_fixture::model_state;
+use super::member_write::Members;
+use super::models::Submission;
 use crate::routes;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
+use crate::state::shared::routed_stores;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
@@ -11,6 +15,14 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::openai::body::OpenaiErrorBody;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_management::member_router_writes::error::MemberRouterError;
+use betterlite_server_management::model_capability_slot::member::MemberPolicy as _;
+use betterlite_server_management::model_capability_slot::postgres::Pinned;
+use betterlite_server_management::model_write_fields::teams::{TeamRows as _, WriterTeamRows};
+use betterlite_server_ops::cache_settings_read::route::stored_cipher;
+use opentelemetry::Context;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -697,4 +709,207 @@ fn area_admission(#[case] area: Area, #[case] method: &str, #[case] route: &str)
 #[case::providers_child("/v1/agents/identity/providers/x")]
 fn agent_identity_admission_stops_at_the_two_paths(#[case] route: &str) {
     assert!(!Area::Agents.admits(route, "GET"));
+}
+
+const MEMBER_CREATE: &str = r#"{
+    "model_name":"advisor",
+    "model_info":{"team_id":"research"},
+    "litellm_params":{
+        "model":"auto_router/complexity_router",
+        "complexity_router_default_model":"small",
+        "complexity_router_config":{
+            "tiers":{"SIMPLE":["small"],"MEDIUM":["small"],"COMPLEX":["large"],"REASONING":["large"]},
+            "classifier_type":"heuristic","default_model":"small"
+        }
+    }
+}"#;
+const MEMBER_PATCH: &str = r#"{"litellm_params":{"complexity_router_default_model":"large"}}"#;
+const ANN: &str = r#"{"user_id":"ann","user_role":"internal_user","team_id":"research"}"#;
+
+async fn model_write(
+    app: &Router,
+    path: &str,
+    caller: &str,
+    body: &str,
+    expected: StatusCode,
+) -> Bytes {
+    let builder = if path == "/model/new" {
+        Request::post(path)
+    } else {
+        Request::patch(path)
+    };
+    let request = builder
+        .extension(caller_through_key_stage(caller))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, expected, "{bytes:?}");
+    bytes
+}
+
+#[derive(Deserialize)]
+struct RouterRow {
+    model_id: String,
+    model_info: RouterMarker,
+}
+
+#[derive(Deserialize)]
+struct RouterMarker {
+    member_auto_router: bool,
+}
+
+#[tokio::test]
+async fn member_creates_and_edits_only_their_own_router() {
+    let database = CatalogDatabase::open(6).await;
+    let state = model_state(&database).await;
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let created = model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::OK).await;
+    let row: RouterRow = serde_json::from_slice(&created).unwrap();
+    assert!(row.model_info.member_auto_router);
+    let path = format!("/model/{}/update", row.model_id);
+    let bob = r#"{"user_id":"bob","user_role":"internal_user","team_id":"research"}"#;
+    model_write(&app, &path, bob, MEMBER_PATCH, StatusCode::FORBIDDEN).await;
+    let blocked = r#"{"litellm_params":{"use_in_pass_through":false}}"#;
+    model_write(&app, &path, ANN, blocked, StatusCode::FORBIDDEN).await;
+    let limited =
+        r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","models":["small"]}"#;
+    model_write(&app, &path, limited, MEMBER_PATCH, StatusCode::FORBIDDEN).await;
+    let updated = model_write(&app, &path, ANN, MEMBER_PATCH, StatusCode::OK).await;
+    let saved: RouterRow = serde_json::from_slice(&updated).unwrap();
+    assert_eq!(saved.model_id, row.model_id);
+    assert!(saved.model_info.member_auto_router);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn member_writes_keep_team_key_and_catalog_restrictions() {
+    let database = CatalogDatabase::open(6).await;
+    let state = model_state(&database).await;
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let foreign = MEMBER_CREATE.replace("research", "foreign");
+    model_write(&app, "/model/new", ANN, &foreign, StatusCode::FORBIDDEN).await;
+    let restricted =
+        r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","models":["small"]}"#;
+    model_write(
+        &app,
+        "/model/new",
+        restricted,
+        MEMBER_CREATE,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let unknown = MEMBER_CREATE.replace("large", "absent");
+    model_write(&app, "/model/new", ANN, &unknown, StatusCode::BAD_REQUEST).await;
+    let collision = MEMBER_CREATE.replace("advisor", "small");
+    model_write(&app, "/model/new", ANN, &collision, StatusCode::CONFLICT).await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn member_cannot_route_around_project_or_organization_limits() {
+    let database = CatalogDatabase::open(6).await;
+    let state = model_state(&database).await;
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    database
+        .execute(
+            r#"
+INSERT INTO "LiteLLM_ProjectTable" (project_id,team_id,models,created_by,updated_by)
+VALUES ('budget','research',ARRAY['small'],'seed','seed');
+"#,
+        )
+        .await;
+    let project = r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","project_id":"budget"}"#;
+    model_write(
+        &app,
+        "/model/new",
+        project,
+        MEMBER_CREATE,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    database.execute(r#"
+INSERT INTO "LiteLLM_BudgetTable" (budget_id, max_budget, created_by, updated_by)
+VALUES ('budget-org',100,'seed','seed');
+INSERT INTO "LiteLLM_OrganizationTable" (organization_id,organization_alias,budget_id,models,created_by,updated_by)
+VALUES ('parent','Research Org','budget-org',ARRAY['small'],'seed','seed');
+UPDATE "LiteLLM_TeamTable" SET organization_id='parent' WHERE team_id='research';
+"#).await;
+    model_write(
+        &app,
+        "/model/new",
+        ANN,
+        MEMBER_CREATE,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
+    let database = CatalogDatabase::open(6).await;
+    let state = model_state(&database).await;
+    let stores = routed_stores(&state).unwrap();
+    let teams = WriterTeamRows { stores };
+    let cipher = stored_cipher(state.config.general_settings.cipher.clone());
+    let context = caller_through_key_stage(ANN);
+    let actor = context.principal.source_key.0.unwrap();
+    let caller = TeamCaller::try_from(&actor).unwrap();
+    let input = Arc::new(Submission {
+        actor,
+        body: Bytes::from_static(MEMBER_CREATE.as_bytes()),
+    });
+    let members = {
+        let _scope = Context::current_with_value(Arc::downgrade(&input)).attach();
+        Members::bind(&state, &teams.stores, &cipher, &caller)
+    };
+    assert!(Submission::current().is_none());
+    let mut team = teams.find_team("research").await.unwrap().unwrap();
+    let grant = members.approve(&caller, &team, None).await.unwrap();
+    grant.authorize_team(&team).await.unwrap();
+    let other = teams.find_team("foreign").await.unwrap().unwrap();
+    grant.authorize_team(&other).await.unwrap_err();
+    team.fields.base.blocked = true;
+    grant.authorize_team(&team).await.unwrap_err();
+    team.fields.base.blocked = false;
+    team.fields.base.team_member_permissions = None;
+    let mut connection = teams.stores.writer.session().await.unwrap();
+    let transaction = connection.transaction().await.unwrap();
+    let pinned = Pinned {
+        transaction: &transaction,
+    };
+    let checked = grant.authorize_dependencies(&pinned, &team).await;
+    checked.unwrap_err();
+    transaction.rollback().await.unwrap();
+    drop(connection);
+    assert_eq!(members.rejection().unwrap().status, StatusCode::FORBIDDEN);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn member_policy_cannot_reuse_another_callers_key() {
+    let database = CatalogDatabase::open(4).await;
+    let state = model_state(&database).await;
+    let stores = routed_stores(&state).unwrap();
+    let teams = WriterTeamRows { stores };
+    let team = teams.find_team("research").await.unwrap().unwrap();
+    let cipher = stored_cipher(state.config.general_settings.cipher.clone());
+    let context = caller_through_key_stage(ANN);
+    let input = Arc::new(Submission {
+        actor: context.principal.source_key.0.unwrap(),
+        body: Bytes::from_static(MEMBER_CREATE.as_bytes()),
+    });
+    let mut caller = TeamCaller::try_from(&input.actor).unwrap();
+    caller.user_id = Some("bob".to_owned());
+    let members = {
+        let _scope = Context::current_with_value(Arc::downgrade(&input)).attach();
+        Members::bind(&state, &teams.stores, &cipher, &caller)
+    };
+    let outcome = members.approve(&caller, &team, None).await;
+    assert!(matches!(outcome, Err(MemberRouterError::TeamDenied)));
+    assert_eq!(members.rejection().unwrap().status, StatusCode::FORBIDDEN);
+    database.close().await;
 }

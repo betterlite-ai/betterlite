@@ -35,6 +35,9 @@ mod credential_routes;
 pub(crate) mod file_paths;
 mod inference;
 mod management;
+mod member_fixture;
+mod member_rows;
+pub(crate) mod member_write;
 mod models;
 mod operations;
 mod spend;
@@ -218,16 +221,13 @@ async fn dispatch_admitted(
     retain_headers(&mut admitted, route);
     match (route, method) {
         _ if deadline => server_admin::with_auth_deadline(admitted, next).await,
-        (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
+        (CHAT_PATH, "POST") => match before_auth(admitted).await {
+            Ok(resolved) => next.run(resolved).await,
+            Err(response) => *response,
+        },
+        _ if models::is_write(&admitted) => models::capture(admitted, next, route).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
         _ => next.run(admitted).await,
-    }
-}
-
-async fn cursor_auth(request: Request, next: Next) -> Response {
-    match before_auth(request).await {
-        Ok(resolved) => next.run(resolved).await,
-        Err(response) => *response,
     }
 }
 
