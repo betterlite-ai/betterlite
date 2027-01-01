@@ -258,7 +258,10 @@ impl EmbeddingCall for Selected {
 }
 
 impl Selected {
-    async fn context<'a>(&'a self, auth: &'a Credentials) -> Result<Context<'a>, EmbeddingError> {
+    async fn context<'call>(
+        &'call self,
+        auth: &'call Credentials,
+    ) -> Result<Context<'call>, EmbeddingError> {
         let Self(state, server, settings) = self;
         let chat = &server.executor;
         let client = match settings.verify {
