@@ -1,0 +1,31 @@
+# model_info.health_check_model replaces the probed model in the copied litellm_params, so the healthy endpoint reports openai/gpt-4o.
+name: health-probe-health-check-model-shown
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id, health_check_model: openai/gpt-4o}
+env: {}
+request:
+  method: GET
+  path: /health
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-ratelimit-remaining-requests: "99", x-ratelimit-remaining-tokens: "9999"}
+    body:
+      id: chatcmpl-probe
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o
+      choices: [{index: 0, message: {role: assistant, content: ok}, finish_reason: stop}]
+      usage: {prompt_tokens: 5, completion_tokens: 1, total_tokens: 6}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /upstream/0/body, why: LiteLLM draws one of two probe messages at random}
