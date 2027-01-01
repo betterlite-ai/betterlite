@@ -9,6 +9,9 @@ use betterlite_logging::logging_failure::FailureClock as _;
 use super::CallExecutors;
 use crate::app::inference::attempt_logging::AttemptLogging;
 
+mod cooled_tests;
+pub(super) mod cooled_walks;
+
 // LiteLLM's read functions write only the metadata, the call id, the response id and the provider, never the deployment's model_info
 const READ_CALL_TYPES: [&str; 4] = [
     "aget_responses",

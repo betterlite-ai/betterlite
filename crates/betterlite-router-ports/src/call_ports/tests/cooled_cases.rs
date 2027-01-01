@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -8,11 +9,12 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks as _};
+use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
+use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use rstest::rstest;
 
 use super::support::{chat_request, fallback_run, lock, server_error};
-use crate::call_ports::cooled::{CooledFallbacks, GenericCooldowns};
+use crate::call_ports::cooled::{CooledFallbacks, GenericCooldowns, Handoff};
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::completion_ports::fallback_cooldown::LoggedFallbacks;
 use crate::completion_ports::fallback_cooldown::tests::{BACKUP, PRIMARY, handle, logged_walks};
@@ -56,6 +58,7 @@ fn cooled_over(walks: &LoggedFallbacks, cooling: bool) -> CooledFallbacks {
             service: Arc::clone(&walks.service),
             clock: walks.clock,
         }),
+        handoff: None,
     }
 }
 
@@ -91,6 +94,57 @@ async fn generic_cooldown_cools_only_a_logged_fallback_failure(
     let ids = [BACKUP.to_owned(), PRIMARY.to_owned()];
     let cooling_now = service.local_cooling_ids(&ids).unwrap();
     assert_eq!(cooling_now.len(), usize::try_from(failures).unwrap());
+}
+
+struct Marker(AtomicUsize);
+
+#[async_trait]
+impl GenericFallbacks for Marker {
+    fn update(&self, _: &str, _: &mut RequestMap, _: &str) -> Result<(), RouterError> {
+        Ok(())
+    }
+
+    async fn run(
+        &self,
+        _: Box<FallbackRun>,
+        _: Arc<dyn GenericAttempt>,
+    ) -> Result<GenericOutcome, GenericError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        failed_at("handed-off")
+    }
+}
+
+#[rstest]
+#[case::owned_walk(true, 1, 0)]
+#[case::ordinary_walk(false, 0, 2)]
+#[tokio::test]
+async fn generic_cooldown_hands_an_owned_walk_off_unchanged(
+    #[case] owned: bool,
+    #[case] handed: usize,
+    #[case] attempted: usize,
+) {
+    let walks = logged_walks();
+    let marker = Arc::new(Marker(AtomicUsize::new(0)));
+    let mut cooled = cooled_over(&walks, true);
+    cooled.handoff = Some(Handoff {
+        call_type: "owned_walk",
+        walks: Arc::<Marker>::clone(&marker),
+    });
+    let attempt = Arc::new(Handled {
+        outcomes: Mutex::new(VecDeque::from([failed_at(PRIMARY), failed_at(BACKUP)])),
+        seen: Mutex::new(Vec::new()),
+        handle: Some(handle(LoggingEvent::AsyncFailure, false)),
+    });
+    let mut request = chat_request("chat");
+    if owned {
+        let call = Json::Text("owned_walk".to_owned());
+        request.insert("original_generic_function".to_owned(), call);
+    }
+    let run = Box::new(fallback_run(request, CHAIN));
+    let targets = Arc::clone(&attempt);
+    cooled.run(run, targets).await.err().unwrap();
+    assert_eq!(marker.0.load(Ordering::SeqCst), handed);
+    assert_eq!(lock(&attempt.seen).len(), attempted);
 }
 
 #[test]

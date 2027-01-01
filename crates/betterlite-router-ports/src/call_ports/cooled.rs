@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
+use betterlite_models::decisions::Json;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_sdk::call_setup::RequestMap;
@@ -21,10 +22,17 @@ pub struct GenericCooldowns {
     pub clock: fn() -> DateTime<Utc>,
 }
 
+// a run of this original_generic_function owns its walk, as the Responses stream's continuation does, and goes to these walks as it was
+pub struct Handoff {
+    pub call_type: &'static str,
+    pub walks: Arc<dyn GenericFallbacks>,
+}
+
 // run_async_fallback cools a failed fallback target when the request's logging object logged an async failure, and the proxy's generic calls carry that object
 pub struct CooledFallbacks {
     pub adapter: GenericFallbacksAdapter,
     pub cooldowns: Option<GenericCooldowns>,
+    pub handoff: Option<Handoff>,
 }
 
 impl CooledFallbacks {
@@ -68,6 +76,14 @@ impl GenericFallbacks for CooledFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn GenericAttempt>,
     ) -> Result<GenericOutcome, GenericError> {
+        if let Some(handoff) = &self.handoff
+            && matches!(
+                run.request.get("original_generic_function"),
+                Some(Json::Text(name)) if name == handoff.call_type
+            )
+        {
+            return handoff.walks.run(run, attempt).await;
+        }
         self.walk(run, attempt, None).await
     }
 }
