@@ -107,28 +107,28 @@ impl McpToolListing for AppListing<'_> {
 
     async fn list_tools(
         &self,
-        input: &ToolListingRequest<'_, IgnoredAny>,
+        request: &ToolListingRequest<'_, IgnoredAny>,
     ) -> Result<Vec<McpTool>, ListingFailure> {
-        let raw: Vec<_> = input
+        let raw: Vec<_> = request
             .raw_headers
             .into_iter()
             .flatten()
             .map(|(key, value)| (key.clone(), SecretString::from(value.as_str())))
             .collect();
-        let key = self.scoped_key(input.permissions).await?;
-        let mut request = self.request(&key, input.servers);
-        request.headers.per_server = input.mcp_server_auth_headers;
-        request.headers.fallback = input.mcp_auth_header;
-        request.headers.raw = &raw;
-        let tags = tag_texts(input.request_tags);
+        let key = self.scoped_key(request.permissions).await?;
+        let mut listing = self.request(&key, request.servers);
+        listing.headers.per_server = request.mcp_server_auth_headers;
+        listing.headers.fallback = request.mcp_auth_header;
+        listing.headers.raw = &raw;
+        let tags = tag_texts(request.request_tags);
         let spend = SpendLog {
             sink: self.ports,
-            source: Some(input.list_tools_log_source),
-            trace_id: input.litellm_trace_id,
+            source: Some(request.list_tools_log_source),
+            trace_id: request.litellm_trace_id,
             tags: Some(&tags),
             header_policy: HeaderSanitizeContext::from(&self.gateway.scan),
         };
-        let tools = Box::pin(self.ports.model_tools(&request, spend))
+        let tools = Box::pin(self.ports.model_tools(&listing, spend))
             .await
             .map_err(McpLlmTools::listing)?;
         let encoded = serde_json::to_value(tools).map_err(ListingFailure::Json)?;
@@ -137,11 +137,11 @@ impl McpToolListing for AppListing<'_> {
 
     async fn allowed_servers(
         &self,
-        input: &AllowedServersRequest<'_, IgnoredAny>,
+        request: &AllowedServersRequest<'_, IgnoredAny>,
     ) -> Result<Vec<MCPServer>, ListingFailure> {
-        let key = self.scoped_key(input.permissions).await?;
+        let key = self.scoped_key(request.permissions).await?;
         LiveScope(self.ports)
-            .servers(&self.request(&key, input.servers))
+            .servers(&self.request(&key, request.servers))
             .await
             .map_err(|error| {
                 McpLlmTools::listing(ListingError::Operations(OperationsError::Scope(error)))

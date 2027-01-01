@@ -3,7 +3,7 @@ deviations:
   - what: The model cost map is the pinned text bundled in the wheel, so betterlite fetches nothing at import whatever LITELLM_LOCAL_MODEL_COST_MAP says.
     why: A network call during import is slow and breaks offline use, and register_model covers runtime changes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L380-L390
-  - what: CALLBACK_TYPES, in_memory_llm_clients_cache, _key_management_settings and vertexAITextEmbeddingConfig keep their names and hold None, where LiteLLM holds a type alias, an LLMClientCache instance, a KeyManagementSettings instance and a VertexAITextEmbeddingConfig instance.
+  - what: CALLBACK_TYPES, in_memory_llm_clients_cache and vertexAITextEmbeddingConfig keep their names and hold None, where LiteLLM holds a type alias, an LLMClientCache instance and a VertexAITextEmbeddingConfig instance.
     why: Those classes arrive with the tasks that build them, and the test names each placeholder with its reason.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L114
   - what: 'The callback lists hold a logger name or one of two typed callables, a one-argument input callback and a four-argument event callback, and the pre-call and post-call rules hold a callable of the response text, where LiteLLM''s CALLBACK_TYPES and rule lists are bare Callable. A bare Callable takes any arguments and returns Any, and the wheel''s types carry no Any or object, so a callback that annotates a parameter more narrowly than dict[str, JsonValue], ModelValue or datetime does not match.'

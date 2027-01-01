@@ -1,5 +1,5 @@
 use std::convert::Infallible;
-use std::error::Error as _;
+use std::error::Error as StdError;
 use std::future::ready;
 use std::io::Error as IoError;
 use std::iter::successors;
@@ -46,7 +46,7 @@ pub(super) struct DecodingError(#[source] BodyError);
 
 fn body_error(error: BodyError) -> IoError {
     // Tower preserves errors from the input body separately from errors raised by its decoder.
-    if successors(error.source(), |&cause| cause.source()).any(|cause| cause.is::<HttpError>()) {
+    if successors(error.source(), |&cause| cause.source()).any(<dyn StdError>::is::<HttpError>) {
         IoError::other(error)
     } else {
         IoError::other(DecodingError(error))

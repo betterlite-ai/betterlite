@@ -20,6 +20,7 @@ use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRe
 use futures_util::stream::{self, BoxStream, Stream, StreamExt as _};
 use uuid::Uuid;
 
+use crate::bedrock_dispatch::frames::projection::root_fields::StreamIdentity;
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, typed_frame};
 
 mod reasoning;
@@ -142,11 +143,8 @@ fn frame(frames: &Frames, chunk: &StreamChunk, stage: &str) -> Result<Option<Vec
         UsageDelivery::AsReported => chunk.extra.get("service_tier").and_then(JsonValue::as_str),
         UsageDelivery::ClosingTotal => None,
     };
-    let projected = chat_chunk(
-        counted.as_ref().unwrap_or(chunk),
-        &frames.model,
-        frames.include_usage,
-    );
+    let source = counted.as_ref().unwrap_or(chunk);
+    let projected = chat_chunk(source, &frames.model, frames.include_usage);
     let encoded = projected.and_then(|frame| match served {
         Some(tier) => {
             let fields = frame.map(serde_json::from_value).transpose()?;
@@ -252,11 +250,13 @@ pub(crate) struct Projected {
     pub(crate) chunk: Chunk,
     pub(crate) extensions: Vec<JsonObject>,
     pub(crate) provider_fields: Option<JsonObject>,
+    pub(crate) root: JsonObject,
+    pub(crate) identity: StreamIdentity,
 }
 
 impl Projected {
     pub(crate) fn render(&mut self, mode: UsageMode) -> Result<JsonObject, ChunkError> {
-        let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&self.chunk)?)?;
+        let mut reply = self.identity.render(&self.chunk)?;
         let Some(Json::List(choices)) = reply.get_mut("choices") else {
             return Ok(reply);
         };
@@ -280,7 +280,7 @@ impl Projected {
             }
             delta.extend(extension);
         }
-        reply.extend(trace);
+        reply.extend(trace.into_iter().chain(self.root.drain(..)));
         if let Some(fields) = metadata {
             reply.insert(provider.to_owned(), Json::Object(fields));
         }
