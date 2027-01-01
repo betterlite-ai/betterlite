@@ -77,6 +77,11 @@ description: >-
   field answers before routing; compare status, error.type, error.param and error.code).
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/search_routes/decisions/dispatch.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls/responses_read_executors/route.rs"
+    - "crates/betterlite-server/src/api/llm_api_exception/tests.rs"
+    - "crates/betterlite-server/src/api/llm_api_exception/convert.rs"
+    - "crates/betterlite-server/src/api/anthropic_messages_routes/pipeline.rs"
     - crates/betterlite-server/src/messages_call.rs
     - crates/betterlite-server/src/messages_call/user_config.rs
     - crates/betterlite-server/src/messages_call/plan.rs
