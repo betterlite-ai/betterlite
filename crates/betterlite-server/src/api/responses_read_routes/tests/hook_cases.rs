@@ -48,7 +48,7 @@ use crate::api::responses_read_routes::processor::{
     ProviderOperation, ProviderOutcome, ResponsesProcessor,
 };
 use crate::api::responses_read_routes::state::ResponsesReadState;
-use crate::app::inference::handler_hooks::tests::{SlowLogger, WritingHooks};
+use crate::app::inference::handler_hooks::tests::{PausedFailure, SlowLogger, WritingHooks};
 use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
@@ -499,31 +499,6 @@ pub(super) fn register_logger<Recorder: CallbackLogger + 'static>(
     );
     drop(registry);
     assert_eq!(registration, Registration::Registered);
-}
-
-#[derive(Default)]
-pub(super) struct PausedFailure {
-    pub(super) entered: Arc<Notify>,
-    pub(super) release: Notify,
-    success: Notify,
-}
-
-#[async_trait]
-impl CallbackLogger for PausedFailure {
-    fn callback_name(&self) -> &'static str {
-        "paused_failure"
-    }
-
-    async fn async_log_failure_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.entered.notify_one();
-        self.release.notified().await;
-        Ok(())
-    }
-
-    async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.success.notify_one();
-        Ok(())
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

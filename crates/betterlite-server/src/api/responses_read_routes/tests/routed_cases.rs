@@ -22,9 +22,9 @@ use super::harness::{
     Answer, CANCEL_BODY, DELETE_REJECTED, GET_BODY, PROVIDER_BUSY, config, error_member,
     no_cache_store, provider_request, read_state, routed_state, router_for, send,
 };
-use super::hook_cases::{PausedFailure, install_v3_limiter, refusal, register_logger};
+use super::hook_cases::{install_v3_limiter, refusal, register_logger};
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
-use crate::app::inference::handler_hooks::tests::WritingHooks;
+use crate::app::inference::handler_hooks::tests::{PausedFailure, WritingHooks};
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;

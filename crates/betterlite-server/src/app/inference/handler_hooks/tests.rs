@@ -289,6 +289,32 @@ impl CallbackLogger for SlowLogger {
     }
 }
 
+// a failure logger that holds the failure dispatch, and so the logging state, until the test releases it
+#[derive(Default)]
+pub(crate) struct PausedFailure {
+    pub(crate) entered: Arc<Notify>,
+    pub(crate) release: Notify,
+    pub(crate) success: Notify,
+}
+
+#[async_trait]
+impl CallbackLogger for PausedFailure {
+    fn callback_name(&self) -> &'static str {
+        "paused_failure"
+    }
+
+    async fn async_log_failure_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(())
+    }
+
+    async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.success.notify_one();
+        Ok(())
+    }
+}
+
 // the recording hooks, with a post-call hook that writes into the request's metadata bucket and, from the deployment id it was handed, a hidden response header
 pub(crate) struct WritingHooks {
     pub(crate) inner: Arc<RecordingProxyHooks>,
