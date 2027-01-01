@@ -1,13 +1,9 @@
-use std::sync::{Arc, Mutex};
-
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use tokio::sync::OnceCell;
@@ -20,19 +16,6 @@ use crate::api::vector_search_routes::sdk::Pending;
 use crate::api::vector_store_routes::executor::{Action, StoreRuntime, execute};
 use crate::messages_call::plan::route_input;
 use crate::pre_call::route_type::RouteType;
-
-impl StoreContext {
-    pub(in crate::api) fn new(caller: &UserAPIKeyAuth, logging: &Arc<Mutex<LoggingState>>) -> Self {
-        Self {
-            caller: Arc::new(caller.clone()),
-            logging: LoggingHandle {
-                state: Arc::clone(logging),
-                correlation: Arc::default(),
-                deferred: Arc::default(),
-            },
-        }
-    }
-}
 
 // the proxy router, or an update's user router, over the data the pre-call returned
 pub(in crate::api) async fn route_store(

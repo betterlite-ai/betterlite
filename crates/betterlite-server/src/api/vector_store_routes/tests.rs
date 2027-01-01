@@ -12,6 +12,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_error::envelope::WireField;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -70,6 +71,13 @@ pub(crate) async fn finish(server: Serving) -> Result<Captured, FixtureError> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     tasks.join_next().await.unwrap().unwrap()
+}
+
+// ConfigLoader::load joins its own thread, so it runs off the Tokio worker
+async fn loaded(source: String, lookup: BTreeMap<String, String>) -> Config {
+    let mut loading = JoinSet::new();
+    loading.spawn_blocking(move || ConfigLoader { lookup }.load(&source));
+    loading.join_next().await.unwrap().unwrap().unwrap()
 }
 
 fn request(method: Method, path: &str, payload: &str) -> Request<Body> {
@@ -684,11 +692,7 @@ vector_store_registry:
       {field}",
         mock.address
     );
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&source)
-    .unwrap();
+    let config = loaded(source, BTreeMap::new()).await;
     let app = routes(&state_for(&config), ProcessorSettings::default());
     let mut call = request(Method::GET, PATH, "");
     call.extensions_mut().insert(master_caller());

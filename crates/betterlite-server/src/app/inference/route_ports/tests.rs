@@ -748,7 +748,11 @@ async fn vector_attempt_uses_log(#[case] name: &str, #[case] args: &str, #[case]
 #[tokio::test]
 async fn vector_update_call_type() {
     let mock = serve(reply("200 OK", &JSON_HEADERS, CREATED), Duration::ZERO).unwrap();
-    let state = vector_server(&format!("http://{}", mock.address), UNUSED_BASE);
+    let deployed = format!("http://{}", mock.address);
+    // The setup loads its config on a joined thread, so it runs off the Tokio worker.
+    let mut loading = JoinSet::new();
+    loading.spawn_blocking(move || vector_server(&deployed, UNUSED_BASE));
+    let state = loading.join_next().await.unwrap().unwrap();
     let calls = router_calls(&state).unwrap();
     let args =
         serde_json::from_str(r#"{"vector_store_id":"vs_a","name":"notes","model":"vs-group"}"#)

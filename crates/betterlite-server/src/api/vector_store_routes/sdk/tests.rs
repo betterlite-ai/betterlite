@@ -4,6 +4,7 @@ use std::error::Error;
 use std::mem::discriminant;
 
 use betterlite_config::sections::settings::JsonValue;
+use tokio::task::JoinSet;
 
 use super::{Action, Arguments};
 use crate::api::vector_search_routes::registry::Stores;
@@ -17,7 +18,10 @@ fn assert_same<E: Error + 'static>(error: &(dyn Error + 'static), expected: &E) 
 
 #[tokio::test]
 async fn credential_error_keeps_source() {
-    let stores = Stores::new(&state_for(&empty_config()), None).unwrap();
+    let mut loading = JoinSet::new();
+    loading.spawn_blocking(empty_config);
+    let config = loading.join_next().await.unwrap().unwrap();
+    let stores = Stores::new(&state_for(&config), None).unwrap();
     let mut fields = serde_json::from_str(r#"{"litellm_credential_name":false}"#).unwrap();
     let expected = stores.credentials.fill_missing(&mut fields).unwrap_err();
     let arguments = JsonValue::Object(fields);

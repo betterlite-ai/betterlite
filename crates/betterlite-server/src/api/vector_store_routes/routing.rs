@@ -6,6 +6,7 @@ use betterlite_core::api::vector_store_http_write::service::{ClientSource, Write
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
 use super::Call;
 use super::executor::Action;
@@ -41,7 +42,14 @@ impl Call<'_> {
         let logging = Arc::new(Mutex::new(prepared.logging));
         let routed = match router {
             Some(router) => {
-                let context = StoreContext::new(self.key, &logging);
+                let context = StoreContext {
+                    caller: Arc::new(self.key.clone()),
+                    logging: LoggingHandle {
+                        state: Arc::clone(&logging),
+                        correlation: Arc::default(),
+                        deferred: Arc::default(),
+                    },
+                };
                 let call = route_store(router.as_ref(), action, context, &prepared.data, &fields);
                 Box::pin(call).await
             }
