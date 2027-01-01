@@ -19,7 +19,6 @@ pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
 mod vector;
-mod video;
 
 use self::assistants::AssistantAdapter;
 use crate::api::responses_routes::attempt::policy::Walks;
@@ -37,12 +36,15 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
+use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
 use self::attempt_executor::attempt_executors;
@@ -51,7 +53,6 @@ use self::ports::{CallPorts, call_ports};
 use self::realtime_executors::realtime_executors;
 use self::responses_executors::responses_executors;
 use self::responses_read_executors::responses_read_executors;
-use self::video::video_client;
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
@@ -274,6 +275,26 @@ fn single_and_table(
         engine: Arc::clone(&types.generic),
     });
     Ok((single, table))
+}
+
+fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
+    let sections = &state.config.sections;
+    let shared = &state.shared;
+    let mut catalog = CatalogTables::new(Arc::clone(&shared.model_cost));
+    catalog.environment.clone_from(&shared.environment);
+    let pool = Pool::new(&state.config, &shared.environment, &shared.client, None)
+        .map_err(RouterCallsError::Videos)?;
+    Ok(VideoClient {
+        pool,
+        clock: Box::new(SessionClock::start()),
+        ids: Box::new(SessionIds),
+        catalog,
+        redactor: Arc::clone(&state.redactor),
+        timeout_seconds: sections.routing_timeouts.global.seconds,
+        python_router: false,
+        drop_params: sections.drop_params.policy.global_drop_params,
+        settings: sections.resource_sdk_settings.clone(),
+    })
 }
 
 pub(super) fn call_source(executor: &Arc<ChatExecutor>) -> CallSource {
