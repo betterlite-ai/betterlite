@@ -1,6 +1,6 @@
 # The detail view's Test Connection posts {litellm_params: {custom_llm_provider, model}, model_info: {id, mode}, mode} (an unset litellm_credential_name drops out of the JSON), and a provider failure still answers 200 with status "error"; the table and the detail delete with POST /model/delete {id}, a config-only model keeps the server's refusal for both the pause PATCH and the delete, and a stored model's delete reads back as gone.
 name: ui-model-deployments-connection-test-and-delete
-# conn-broken points at a closed loopback port, so its probe fails without reaching the mock or the network.
+# The mock answers conn-config's probe and then refuses conn-broken's key with a 401, which no client retries.
 config: |
   general_settings:
     master_key: oracle-master
@@ -16,7 +16,7 @@ config: |
       litellm_params:
         model: openai/conn-broken-backend
         custom_llm_provider: openai
-        api_base: http://127.0.0.1:9/v1
+        api_base: "{{upstream}}"
         api_key: sk-conn-broken-1234abcd
         max_retries: 0
       model_info: {id: id-conn-broken, mode: chat}
@@ -39,6 +39,9 @@ upstream:
           logprobs: null
           finish_reason: stop
       usage: {prompt_tokens: 4, completion_tokens: 2, total_tokens: 6}
+  - status: 401
+    headers: {content-type: application/json}
+    body: {error: {message: Incorrect API key provided, type: invalid_request_error, param: null, code: invalid_api_key}}
 database:
   seed:
     users: [{user_id: ui-admin}]
@@ -53,7 +56,11 @@ steps:
         litellm_params: {custom_llm_provider: openai, model: openai/conn-config-backend}
         model_info: {id: id-conn-config, mode: chat}
         mode: chat
-    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: &probed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /upstream/0/body/messages, why: LiteLLM picks one of two probe messages at random}]
   # the page reads status "error" on a 200 as a failed test
   - request:
       method: POST
@@ -68,8 +75,9 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore:
-        - {pointer: /result/error, why: each gateway words the connection failure and its trace itself}
+        - {pointer: /result/error, why: each gateway words the provider failure and its trace itself}
         - {pointer: /result/raw_request_typed_dict, why: each gateway records its own raw request for the failed call}
+        - {pointer: /upstream/0/body/messages, why: LiteLLM picks one of two probe messages at random}
   # a config-only model keeps the server's refusal on the pause switch and on delete
   - request: {method: PATCH, path: /model/id-conn-config/update, headers: *session, body: {blocked: true}}
     compare: &refused
@@ -112,6 +120,6 @@ steps:
       ignore: [{pointer: /message, why: the message names the deployment id each gateway minted}]
   # the deleted row no longer reads back, and the table still lists both config deployments
   - request: {method: GET, path: *detail, headers: *session, body: null}
-    compare: *same
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50&exclude_auto_routers=true", headers: *session, body: null}
     compare: *same
