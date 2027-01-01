@@ -326,25 +326,26 @@ impl ImageHooks for RecordingHooks {
         lock(&self.events).push(String::from("post_success"));
         let behavior = lock(&self.behavior).clone();
         match behavior {
-            HookBehavior::Keep => Ok(body),
-            HookBehavior::Mutate => {
-                if let Json::Object(mut fields) = body {
-                    fields.insert(String::from("mutated"), Json::Bool(true));
-                    return Ok(Json::Object(fields));
-                }
-                Ok(body)
-            }
+            HookBehavior::Keep => return Ok(body),
+            HookBehavior::Mutate => {}
+            // a held hook also changes the answer it accepts, so a logged success shows which body it logged
             HookBehavior::Hold(held) => {
                 held.entered.notify_one();
                 held.release.notified().await;
-                Ok(body)
             }
-            HookBehavior::FailPostSuccess => Err(ImageRouteFailure::plain(
-                500,
-                Some("internal_server_error"),
-                "the post success hook refused",
-            )),
+            HookBehavior::FailPostSuccess => {
+                return Err(ImageRouteFailure::plain(
+                    500,
+                    Some("internal_server_error"),
+                    "the post success hook refused",
+                ));
+            }
         }
+        if let Json::Object(mut fields) = body {
+            fields.insert(String::from("mutated"), Json::Bool(true));
+            return Ok(Json::Object(fields));
+        }
+        Ok(body)
     }
 
     async fn response_headers(&self, _data: &JsonMap, _response: &Json) -> HeaderMap {

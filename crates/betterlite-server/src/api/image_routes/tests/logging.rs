@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Extension;
@@ -20,6 +21,7 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use tokio::sync::Notify;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{
@@ -252,16 +254,31 @@ async fn edit_log_a_guarded_edit_logs_its_success_only_after_the_hook_accepts() 
         held.release.notify_one();
         waiting
     };
-    let (response, waiting) = tokio::join!(request, watcher);
+    let joined = async { tokio::join!(request, watcher) };
+    let (response, waiting) = timeout(Duration::from_secs(30), joined).await.unwrap();
     let answered = answer(response.unwrap()).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
+    assert_eq!(
+        answered.body.as_ref().unwrap()["mutated"],
+        JsonValue::Bool(true)
+    );
     assert_eq!(waiting, 0);
     drain_tasks(&fixture.server).await;
     let logged = served.successes.lock().unwrap();
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id.as_deref(), Some(CALL_ID));
     let shown = serde_json::to_value(&logged[0].response).unwrap();
-    assert!(shown.get("_hidden_params").is_some(), "{shown}");
+    assert_eq!(
+        shown["data"][0]["b64_json"],
+        JsonValue::from("YQ=="),
+        "{shown}"
+    );
+    assert_eq!(
+        shown["_hidden_params"]["model_id"],
+        JsonValue::from("edited"),
+        "{shown}"
+    );
+    assert!(shown.get("mutated").is_none(), "{shown}");
 }
 
 #[tokio::test]
@@ -273,8 +290,22 @@ async fn edit_log_a_guarded_edit_the_hook_refuses_logs_no_success_and_reaches_th
     assert_eq!(answered.status, 500, "{:?}", answered.body);
     drain_tasks(&fixture.server).await;
     assert!(served.successes.lock().unwrap().is_empty());
-    assert_eq!(served.failures.lock().unwrap().len(), 1);
-    assert_eq!(hooks.handed_failures().len(), 1);
+    let refusals = hooks.handed_failures();
+    assert_eq!(refusals.len(), 1);
+    let refusal = refusals[0].error.to_string();
+    assert!(
+        refusal.contains("the post success hook refused"),
+        "{refusal}"
+    );
+    let handed = hooks.failure_logging();
+    assert_eq!(handed.len(), 1);
+    // a mark written on the state the post-success hook saw shows through the failure hook's object, so both are one state
+    let seen = fixture.hooks.logging.lock().unwrap().take().unwrap();
+    seen.lock().unwrap().model_call_details.insert(
+        String::from("model"),
+        Json::Text(String::from("refused-mark")),
+    );
+    assert_eq!(handed[0].details().model.as_deref(), Some("refused-mark"));
 }
 
 #[tokio::test]
@@ -297,7 +328,7 @@ async fn edit_log_a_direct_edit_logs_its_success_once_with_the_pre_call_id() {
             .contains("bearer sk-environment")
     );
     // the edit's own stamp keeps the caller's user, where the chat stamp would clear it
-    let state = fixture.hooks.logging.lock().unwrap().clone().unwrap();
+    let state = fixture.hooks.logging.lock().unwrap().take().unwrap();
     assert_eq!(state.lock().unwrap().user.as_deref(), Some("painter"));
 }
 
