@@ -245,6 +245,34 @@ fn lens_router_models_answer_empty_until_a_router_is_installed() {
 }
 
 #[test]
+fn lens_router_models_refuse_a_catalog_with_an_undecodable_deployment() {
+    let state = state_for(&empty_config());
+    let models = RouterModels {
+        router: Arc::clone(&state.shared.router),
+    };
+    let router = router_from_config(&load_config(), false);
+    let mut litellm_params = JsonObject::new();
+    litellm_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    litellm_params.insert(
+        "input_cost_per_token".to_owned(),
+        Json::Text("not-a-number".to_owned()),
+    );
+    let broken = DeploymentSpec {
+        model_name: "chat".to_owned(),
+        litellm_params,
+        model_info: JsonObject::new(),
+        extra: JsonObject::new(),
+    };
+    let mut catalog = (*router.catalog_snapshot()).clone();
+    catalog.index_patterns(&broken).unwrap();
+    catalog.push(broken);
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+    assert!(state.shared.router.install(router));
+    assert!(models.configured());
+    assert!(models.deployments("chat", None).is_empty());
+}
+
+#[test]
 fn lens_deployment_params_leave_out_a_deployment_without_a_model() {
     let mut litellm_params = JsonObject::new();
     litellm_params.insert(

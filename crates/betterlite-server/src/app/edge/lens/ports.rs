@@ -106,7 +106,12 @@ impl ModelCatalog for RouterModels {
         let indexes = router.indexes_snapshot();
         let queries = router.catalog_queries(&snapshot, &indexes);
         match queries.lookup.get_model_list(Some(model), team_id) {
-            Ok(specs) => specs.iter().filter_map(deployment).collect(),
+            // Deployment.model_validate raises on one bad entry, so an undecodable deployment empties the catalog instead of shrinking the quote
+            Ok(specs) => specs
+                .iter()
+                .map(deployment)
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
             Err(error) => {
                 tracing::error!(%error, model, "the Lens analysis deployments could not be read from the router");
                 Vec::new()
