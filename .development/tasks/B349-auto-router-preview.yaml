@@ -4,8 +4,8 @@ description: 'Implement POST /auto_router/test_routing over B379 dry-run authori
   pipeline. Accept saved or inline config with prompt or typed messages, construct an isolated immutable
   router, and bill only classifier/embedding calls under B070 and B8481''s budget settlement. Return the production decision without
   calling the chosen main model. Implement the owned native service in crates/betterlite-server-inference/src/auto_router_preview.rs.
-  B301 registers ProbeOperation::AutoRouterPreview and its Python entry as stubs, so fill only tools/oracle/src/router_probes/auto_router_preview.rs and tools/oracle/litellm/probes/auto_router_preview.py and leave mod.rs and registry.py as they are; the adapters only call production services. Budget allocation: at most 600 implementation lines, 220
-  behavior-test lines, 140 Rust/Python adapter lines and 80 parser/fuzz/integration lines (1040 total);
+  B301 registers ProbeOperation::AutoRouterPreview and its Python entry as stubs, so fill only tools/oracle/src/router_probes/auto_router_preview.rs and tools/oracle/litellm/probes/auto_router_preview.py and leave mod.rs and registry.py as they are; the adapters only call production services. Budget allocation: at most 600 implementation lines, 360
+  behavior-test lines, 140 Rust/Python adapter lines and 360 parser/fuzz/integration lines (1460 total);
   fixture/corpus files use only the existing checks.yaml exclusions. Reuse predecessor services instead
   of copying their algorithms. Function coverage in litellm/proxy/management_endpoints/auto_router_endpoints.py:
   _resolve_saved_routing_test (L438-L469), preview_auto_router_routing (L479-L615). Implement these behaviors
@@ -21,6 +21,11 @@ description: 'Implement POST /auto_router/test_routing over B379 dry-run authori
   Booted case from B9691: ui/model-forms/routing-test-saved-and-unsaved replays the auto-router form request POST /auto_router/test_routing against a saved and an unsaved config, with the request shape from the routing tester paragraph of the B9691 task file.'
 scope:
   paths:
+  - "crates/betterlite-server/src/app/inference/router_completion.rs"
+  - "crates/betterlite-server/src/app/inference/router_completion/assemble.rs"
+  - "crates/betterlite-server/src/routing/automatic_router_pipeline.rs"
+  - "crates/betterlite-server/src/routing/automatic_router_pipeline/complexity.rs"
+  - "crates/betterlite-server/src/routing/automatic_router_pipeline/complexity/**"
   - "crates/betterlite-server/src/routes/model_management.rs"
   - "crates/betterlite-server/src/routes/model_management/access.rs"
   - crates/betterlite-server-inference/src/auto_router_preview.rs
@@ -173,7 +178,7 @@ pitfalls:
 - A validation failure is the typed valid=false response, not necessarily an HTTP error.
 - Warnings preserve the pinned fallback path; an unavailable optional observation must not silently become
   a hard request error.
-- The 800-line budget includes Rust/Python adapters, behavior tests and fuzz targets; split source modules
+- The 1460-line allocation includes Rust/Python adapters, behavior tests and fuzz targets; split source modules
   at the repository 300-line limit.
 review_level: standard
 budget:
