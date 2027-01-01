@@ -1,6 +1,6 @@
 pub(crate) mod diagnostics;
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,6 +17,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::chat::{client_mock, deployment::ChatDeployment};
 use betterlite_openai::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
+use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::request::accepts;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
@@ -109,8 +110,8 @@ impl TextCompletionProbeCall for DirectProbes {
         if let Some(mock) = completion_mock(&provider)? {
             return Ok(mock);
         }
-        provider.fields = completion_fields(&provider.fields, &provider.row)?;
         let endpoint = execution.endpoint(&provider.row);
+        provider.fields = completion_fields(&provider.fields, &provider.row, endpoint)?;
         let slot = diagnostics::ChatHeaders::default();
         let context = diagnostics::context(&provider, Some(endpoint)).with_value(slot.clone());
         // An empty SDK option must not change the bridge's choice of model policy.
@@ -118,10 +119,9 @@ impl TextCompletionProbeCall for DirectProbes {
             key != "extra_body" || value.as_object().is_none_or(|body| !body.is_empty())
         });
         let mut result = Box::pin(provider.complete()).with_context(context).await;
-        if let Ok((_, hidden)) = &mut result
-            && let Some(headers) = slot.0.get()
-        {
-            hidden.insert("headers".to_owned(), headers.clone());
+        let captured = slot.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let (Ok((_, hidden)), Some(headers)) = (&mut result, captured) {
+            hidden.insert("headers".to_owned(), headers);
         }
         probe_reply(result)
     }
@@ -241,25 +241,32 @@ pub(super) fn probe_reply(
 }
 
 // A direct SDK call accepts provider extensions that the HTTP completion parser expects under extra_body.
-fn completion_fields(fields: &Object, row: &ChatDeployment) -> Result<Object, HealthProbeError> {
+fn completion_fields(
+    fields: &Object,
+    row: &ChatDeployment,
+    endpoint: CompletionEndpoint,
+) -> Result<Object, HealthProbeError> {
     let params: Params = transcode(fields).map_err(unclassified)?;
+    let provider = Provider::slug(row);
+    let bridge = endpoint == CompletionEndpoint::Chat && matches!(provider, "openai" | "azure");
     let (standard, extensions): (Params, Params) = params.into_iter().partition(|(name, _)| {
         let key = name.as_str();
-        if key == "extra_body" {
-            return false;
+        // Text-only options reach a chat model through the same provider extension merger.
+        if matches!(key, "best_of" | "echo" | "suffix") || EXTRA_BODY_PARAMS.contains(&key) {
+            return !bridge;
         }
-        matches!(
-            key,
-            "prompt" | "mock_response" | "api_version" | "mock_tool_calls" | "ttl"
-        ) || accepts(key)
-            || SUPPORTED_PARAMS.contains(&key)
-            || FIM_PARAMS.contains(&key)
-            || EXTRA_BODY_PARAMS.contains(&key)
-            || CUSTOM_PROMPT_PARAMS.contains(&key)
+        key != "extra_body"
+            && (matches!(
+                key,
+                "prompt" | "mock_response" | "api_version" | "mock_tool_calls" | "ttl"
+            ) || accepts(key)
+                || SUPPORTED_PARAMS.contains(&key)
+                || FIM_PARAMS.contains(&key)
+                || CUSTOM_PROMPT_PARAMS.contains(&key))
     });
     let options = ProviderSpecificRequest {
         passed_params: &extensions,
-        custom_llm_provider: Provider::slug(row),
+        custom_llm_provider: provider,
         openai_params: &[],
         additional_drop_params: &row.drop_policy.additional_drop_params,
     };

@@ -60,6 +60,16 @@ async fn background_loop_bridge_keeps_only_matching_provider_headers(#[case] def
 
 #[rstest]
 #[case::azure_bridge("azure/gpt-4o-mini", "completion", "")]
+#[case::drop_body(
+    "azure/gpt-4o-mini",
+    "completion",
+    "azure_ad_token: token-secret, additional_drop_params: [extra_body]"
+)]
+#[case::drop_token(
+    "azure/gpt-4o-mini",
+    "completion",
+    "azure_ad_token: token-secret, additional_drop_params: [azure_ad_token]"
+)]
 #[case::azure_v1("azure/text-embedding-3-small", "embedding", "api_version: v1")]
 #[tokio::test]
 async fn background_loop_azure_key_only_reports_no_ad_token(
@@ -80,6 +90,53 @@ async fn background_loop_azure_key_only_reports_no_ad_token(
     } else {
         assert_eq!(record["raw_request_api_base"], Json::Text(String::new()));
     }
+}
+
+#[tokio::test]
+async fn background_loop_bridge_logs_the_mapped_reasoning_limit() {
+    let (record, sent) = failed_probe("openai/o3-mini", "completion", "").await;
+    let body = object(&record, "raw_request_body");
+    assert_eq!(
+        sent["max_completion_tokens"],
+        Json::Number(Number::from(7_u32))
+    );
+    assert_eq!(body["max_completion_tokens"], sent["max_completion_tokens"]);
+    assert!(!body.contains_key("max_tokens"));
+}
+
+#[rstest]
+#[case::supplied("suffix: end", Some("end"))]
+#[case::dropped("suffix: end, additional_drop_params: [suffix]", None)]
+#[tokio::test]
+async fn background_loop_bridge_logs_sent_extensions_under_extra_body(
+    #[case] params: &str,
+    #[case] expected: Option<&str>,
+) {
+    let (record, sent) = failed_probe("openai/gpt-4o-mini", "completion", params).await;
+    let body = object(&record, "raw_request_body");
+    assert_eq!(
+        sent.get("suffix"),
+        expected.map(|text| Json::Text(text.to_owned())).as_ref()
+    );
+    assert_eq!(object(body, "extra_body").get("suffix"), sent.get("suffix"));
+    assert!(!body.contains_key("suffix"));
+}
+
+#[tokio::test]
+async fn background_loop_bridge_omits_explicit_default_stream() {
+    let (record, _) = failed_probe("openai/gpt-4o-mini", "completion", "stream: false").await;
+    assert!(!object(&record, "raw_request_body").contains_key("stream"));
+}
+
+#[rstest]
+#[case::lower("none")]
+#[case::mixed("NoNe")]
+#[tokio::test]
+async fn background_loop_embedding_omits_the_encoding_sentinel(#[case] format: &str) {
+    let params = format!("encoding_format: {format}");
+    let (record, sent) = failed_probe("openai/text-embedding-3-small", "embedding", &params).await;
+    assert!(!sent.contains_key("encoding_format"));
+    assert_eq!(object(&record, "raw_request_body"), &sent);
 }
 
 #[rstest]
@@ -174,6 +231,7 @@ async fn background_loop_records_native_arguments_before_sdk_overrides() {
 #[case::openai("openai/text-embedding-3-small", "embedding", "input", false)]
 #[case::azure("azure/text-embedding-3-small", "embedding", "input", false)]
 #[case::azure_token("azure/text-embedding-3-small", "embedding", "input", true)]
+#[case::azure_bridge_token("azure/gpt-4o-mini", "completion", "messages", true)]
 #[case::bridge("openai/gpt-4o-mini", "completion", "messages", false)]
 #[tokio::test]
 async fn background_loop_preserves_provider_pre_call_headers(
@@ -196,7 +254,9 @@ async fn background_loop_preserves_provider_pre_call_headers(
     );
     let headers = object(&record, "raw_request_headers");
     if model.starts_with("azure/") {
-        assert_eq!(record["raw_request_api_base"], Json::Text(String::new()));
+        if mode == "embedding" {
+            assert_eq!(record["raw_request_api_base"], Json::Text(String::new()));
+        }
         assert!(matches!(&headers["api_key"], Json::Text(key) if key.contains("****")));
         let token = &headers["azure_ad_token"];
         if token_given {

@@ -1,6 +1,7 @@
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::HeaderMap;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::operation::text_completion::{ChatCallAnswer, TextCompletionCallInput};
 use betterlite_http::proxy::handoff::RequestObserver;
@@ -21,6 +22,7 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_openai::text_completion_transport::logging::{
     CompletionLogger, PostCallRecord, PreCallRecord, StreamDefaults,
 };
+use betterlite_provider::provider::{Provider, embedding::Adapter};
 use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use betterlite_server_management::health_check_entry::RawRequestRecord;
 use opentelemetry::Context;
@@ -30,7 +32,7 @@ use url::Url;
 use super::{ProviderCall, ServerState};
 use crate::api::responses_routes::handler::retain_log_headers;
 
-mod arguments;
+mod headers;
 
 #[derive(Clone)]
 pub(crate) struct ProbeLog {
@@ -38,14 +40,15 @@ pub(crate) struct ProbeLog {
     base: String,
     headers: JsonObject,
     extra: JsonObject,
-    keep_extra_body: bool,
+    extra_body: Option<Vec<String>>,
     target: Option<Url>,
     body: Body,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Body {
-    Sdk(JsonObject),
+    Chat,
+    DefaultEncoding,
     Signed,
     Wire,
 }
@@ -70,29 +73,62 @@ pub(super) fn context(call: &ProviderCall<'_>, endpoint: Option<CompletionEndpoi
     let Some(log) = &call.request.logging else {
         return Context::current();
     };
+    let provider = Provider::slug(&call.row);
+    let native = endpoint == Some(CompletionEndpoint::Text);
+    let extra_body = call
+        .fields
+        .get("extra_body")
+        .and_then(JsonValue::as_object)
+        .filter(|_| native || matches!(provider, "openai" | "azure"))
+        .map(|extra| extra.keys().cloned().collect());
     let mut probe = ProbeLog {
         state: Arc::clone(&log.state),
         base: call.row.api_base.clone(),
         headers: JsonObject::new(),
         extra: JsonObject::new(),
-        keep_extra_body: endpoint.is_some() && call.fields.contains_key("extra_body"),
+        extra_body,
         target: Url::parse(&call.row.api_base).ok(),
         body: Body::Wire,
     };
-    if endpoint == Some(CompletionEndpoint::Text) {
+    if native {
         return Context::current_with_value(probe);
     }
-    let Ok(body) = arguments::resolve(&mut probe, call, endpoint.is_some()) else {
-        tracing::warn!("could not resolve health probe diagnostics");
+    let bridged = endpoint.is_some();
+    let Ok(extra) = headers::extra(call, provider, bridged) else {
+        tracing::warn!("could not resolve health probe headers");
         return Context::current();
     };
-    // Only publish the resolved arguments once the provider call reaches the transport.
-    probe.body = body;
+    probe.extra = extra;
+    probe.configure(call, provider, bridged);
     let observer: Arc<dyn RequestObserver> = Arc::new(probe);
     Context::current_with_value(observer)
 }
 
 impl ProbeLog {
+    fn configure(&mut self, call: &ProviderCall<'_>, provider: &str, bridged: bool) {
+        if provider == "azure" {
+            self.headers = headers::azure(call, bridged);
+        } else if bridged {
+            self.headers
+                .insert("Authorization".to_owned(), Json::Text(REDACTED.to_owned()));
+        }
+        if bridged && matches!(provider, "openai" | "azure") {
+            self.body = Body::Chat;
+        } else if !bridged && provider == "azure" {
+            self.base.clear();
+            // Azure inserts base64 only at the HTTP layer, after the SDK pre-call record.
+            let encoding = call.fields.get("encoding_format");
+            if encoding.is_none_or(JsonValue::is_null) {
+                self.body = Body::DefaultEncoding;
+            }
+        } else if !bridged
+            && let Some((Adapter::Bedrock, _)) =
+                Adapter::select(&call.row, &call.server.executor.model_cost)
+        {
+            self.body = Body::Signed;
+        }
+    }
+
     pub(crate) async fn send(
         mut self,
         execution: &CompletionExecutor,
@@ -123,9 +159,15 @@ impl ProbeLog {
         mut body: JsonObject,
         headers: &JsonObject,
     ) -> Result<(), ResponseRewriteError> {
-        if self.keep_extra_body {
-            body.entry("extra_body".to_owned())
-                .or_insert_with(|| Json::Object(JsonObject::new()));
+        // Native text already has SDK arguments. HTTP flattens extensions into the sent body.
+        if let Some(keys) = &self.extra_body
+            && !body.contains_key("extra_body")
+        {
+            let extra = keys
+                .iter()
+                .filter_map(|name| body.shift_remove_entry(name))
+                .collect();
+            body.insert("extra_body".to_owned(), Json::Object(extra));
         }
         let names = body.keys().cloned().collect::<Vec<_>>();
         mask_extra_fields(&mut body, &names)?;
@@ -183,15 +225,18 @@ impl RequestObserver for ProbeLog {
         {
             return;
         }
-        let body = match &self.body {
-            Body::Sdk(args) => args.clone(),
-            Body::Signed | Body::Wire => {
-                let Ok(fields) = serde_json::from_slice(bytes) else {
-                    return;
-                };
-                fields
-            }
+        let Ok(mut body) = serde_json::from_slice::<JsonObject>(bytes) else {
+            return;
         };
+        match self.body {
+            Body::Chat if body.get("stream") == Some(&Json::Bool(false)) => {
+                body.shift_remove("stream");
+            }
+            Body::DefaultEncoding => {
+                body.shift_remove("encoding_format");
+            }
+            Body::Chat | Body::Signed | Body::Wire => {}
+        }
         let result = if matches!(self.body, Body::Signed) {
             let signed = headers
                 .iter()
@@ -209,20 +254,19 @@ impl RequestObserver for ProbeLog {
 
 // A direct completion has no HTTP TextStep to keep the chat reply's original headers.
 #[derive(Clone, Default)]
-pub(super) struct ChatHeaders(pub(super) Arc<OnceLock<Json>>);
+pub(super) struct ChatHeaders(pub(super) Arc<Mutex<Option<Json>>>);
 
 pub(crate) fn capture_chat(answer: &ChatCallAnswer) {
     let context = Context::current();
     if let Some(slot) = context.get::<ChatHeaders>()
         && let ChatCallAnswer::Buffered(result) = answer
     {
-        slot.0.get_or_init(|| {
-            let mut raw = flatten_headers(&result.upstream_headers);
-            retain_log_headers(&mut raw);
-            let entries = raw
-                .into_iter()
-                .map(|(name, value)| (name, Json::Text(value)));
-            Json::Object(entries.collect())
-        });
+        let mut raw = flatten_headers(&result.upstream_headers);
+        retain_log_headers(&mut raw);
+        let entries = raw
+            .into_iter()
+            .map(|(name, value)| (name, Json::Text(value)));
+        *slot.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Json::Object(entries.collect()));
     }
 }
