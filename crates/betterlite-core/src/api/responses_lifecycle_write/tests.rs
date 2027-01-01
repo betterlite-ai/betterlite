@@ -636,8 +636,8 @@ fn update_call_logging_keeps_the_callers_metadata_beside_the_routers() {
     let mut call = configured_call(LifecycleOperation::Delete, "resp_a");
     call.custom_llm_provider = Some(String::from("openai"));
     call.params.metadata = Some(serde_json::from_str(r#"{"tag":"caller"}"#).unwrap());
-    let router = r#"{"model_group":"dep-b","model_info":{"id":"dep-b"}}"#;
-    call.params.litellm_metadata = Some(serde_json::from_str(router).unwrap());
+    let written = r#"{"model_group":"dep-b","model_info":{"id":"dep-b"}}"#;
+    call.params.litellm_metadata = Some(serde_json::from_str(written).unwrap());
     let mut state = logging_state("gpt-5", "call-1");
     service
         .update_call_logging(&call, &mut state)
