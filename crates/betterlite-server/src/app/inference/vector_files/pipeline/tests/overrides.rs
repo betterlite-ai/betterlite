@@ -217,8 +217,7 @@ async fn a_request_router_override_without_a_router_reaches_the_sdk() {
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }
 
-// the --api_base override and the completion_model default both land on the request, and the authorized hint still passes
-// with its credentials: only the flag's endpoint is called, with the deployment's key
+// the flag's api_base and the default model both land on the request; only the flag's endpoint is called, with the hint's key
 #[tokio::test]
 async fn a_cli_api_base_and_completion_model_win_over_the_hint_deployment() {
     let deployed = upstream("200 OK", OK);
