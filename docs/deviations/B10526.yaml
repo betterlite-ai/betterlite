@@ -1,0 +1,6 @@
+task: B10526
+deviations:
+  - what: The OCR executor keeps the captured native payload in the hidden params but not the provider's response headers, since the OCR client returns none on success.
+    why: OCR responses carry no provider headers in betterlite, so the native answer takes the route's custom headers as it does without a router.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ocr_endpoints/endpoints.py#L250-L348
+kept_bugs: []

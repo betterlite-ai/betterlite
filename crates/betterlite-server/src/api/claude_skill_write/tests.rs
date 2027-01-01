@@ -14,6 +14,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::{Extension, Router};
 use betterlite_anthropic::skills::wire::{DeleteSkillResponse, Skill};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::skills::search::{SkillSearchHit, SkillSearchOutcome};
 use betterlite_core::skills::store::StoreError;
@@ -70,13 +71,26 @@ fn server(url: Option<&SecretString>, settings: &str) -> Arc<ServerState> {
         ("EMBED".to_owned(), "rank".to_owned()),
         ("ANTHROPIC_API_KEY".to_owned(), "config-key".to_owned()),
     ]);
+    // route_request answers a skill call without a model only while a router is installed
+    let models = if settings.contains("model_list") {
+        ""
+    } else {
+        "model_list: [{model_name: unused, litellm_params: {model: openai/gpt-4o, api_key: sk-unused}}]\n"
+    };
     let mut config = ConfigLoader { lookup }
         .load(&format!(
-            "general_settings:\n  master_key: sk-test-master\n{settings}"
+            "{models}general_settings:\n  master_key: sk-test-master\n{settings}"
         ))
         .unwrap();
     config.sections.database_urls.config_url = url.cloned();
-    state_for(&config)
+    let state = state_for(&config);
+    let construction = RouterConstruction::default();
+    state
+        .shared
+        .router
+        .install_from_config(&state.config, false, construction)
+        .unwrap();
+    state
 }
 
 async fn database(settings: &str) -> (PostgresFixture, Pool, Arc<ServerState>) {
