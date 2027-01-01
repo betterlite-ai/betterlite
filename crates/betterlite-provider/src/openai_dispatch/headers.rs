@@ -204,28 +204,26 @@ impl Transport {
 }
 
 // The self-hosted gateway excludes extra_headers from its options and constructs the shared handler only at send time.
-impl Provider {
-    pub async fn execute_embedding(
-        &self,
-        client: &ProxiedClient,
-        prepared: &PreparedRequest,
-        deployment: &Deployment,
-        operation: &OperationRequest,
-    ) -> Result<Upstream, OperationError> {
-        if let PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(shared)) = prepared
-            && let OperationRequest::Embedding(embedding) = operation
-        {
-            let headers = passthrough_headers(&embedding.request.passthrough, None, [None, None])
-                .map_err(supplied_error)?;
-            let format = embedding
-                .request
-                .passthrough
-                .get("encoding_format")
-                .and_then(|v| v.as_str());
-            return Box::pin(shared.send_with_headers(client, deployment, &headers, format)).await;
-        }
-        self.execute(client, prepared, deployment).await
+pub async fn execute_embedding(
+    provider: &Provider,
+    client: &ProxiedClient,
+    prepared: &PreparedRequest,
+    deployment: &Deployment,
+    operation: &OperationRequest,
+) -> Result<Upstream, OperationError> {
+    if let PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(shared)) = prepared
+        && let OperationRequest::Embedding(embedding) = operation
+    {
+        let headers = passthrough_headers(&embedding.request.passthrough, None, [None, None])
+            .map_err(supplied_error)?;
+        let format = embedding
+            .request
+            .passthrough
+            .get("encoding_format")
+            .and_then(|value| value.as_str());
+        return Box::pin(shared.send_with_headers(client, deployment, &headers, format)).await;
     }
+    provider.execute(client, prepared, deployment).await
 }
 
 pub fn checked_input(

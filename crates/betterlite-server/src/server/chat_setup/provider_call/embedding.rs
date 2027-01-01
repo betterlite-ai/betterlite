@@ -21,7 +21,7 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::openai_dispatch::OpenAi;
 use betterlite_provider::openai_dispatch::headers::{
-    Transport, checked_input, is_row_option, merged_request,
+    Transport, checked_input, execute_embedding, is_row_option, merged_request,
 };
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
@@ -156,8 +156,7 @@ pub(crate) async fn provider_embedding_with(
         .await
         .map_err(embedding_error)?;
     let started = Instant::now();
-    let upstream = provider
-        .execute_embedding(client, &prepared, &inputs, &operation)
+    let upstream = execute_embedding(&provider, client, &prepared, &inputs, &operation)
         .await
         .map_err(embedding_error)?;
     let upstream_time = started.elapsed();
