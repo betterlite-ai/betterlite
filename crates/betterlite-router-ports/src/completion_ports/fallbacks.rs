@@ -12,6 +12,7 @@ use betterlite_router::fallback_attempts::engine::{
 use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
+use betterlite_router::fallback_observations::observer::FallbackObserver;
 use betterlite_router::fallback_plans::chains::ProviderNames;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
@@ -36,12 +37,12 @@ use super::fallback_support::{
     NameTables, answer_from_response, fallback_error, into_async, into_sync, routing_timeout,
 };
 use super::routing_helpers::stamped_attempts;
+use super::stream_wrapper::walk_options;
 use super::successors::Successors;
 use crate::call_ports::chains::chain_json;
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::router_source::{CallSource, RouterSource};
 
-// B310's retry and fallback walk settings, the access and budget gates, and the router timeouts.
 pub struct FallbacksConfig {
     pub calls: CallSource,
     pub policies: RetryPolicies,
@@ -52,6 +53,7 @@ pub struct FallbacksConfig {
     pub access: Option<Arc<dyn FallbackAccessCheck>>,
     pub budget: Option<Arc<dyn FallbackBudgetCheck>>,
     pub services: Arc<dyn RouteServices>,
+    pub observers: Vec<Arc<dyn FallbackObserver>>,
 }
 
 pub struct FallbacksAdapter {
@@ -133,7 +135,7 @@ impl FallbacksAdapter {
             access: self.config.access.as_deref(),
             budget: self.config.budget.as_deref(),
             caller: None,
-            observers: &[],
+            observers: &self.config.observers,
             cooldown: None,
         }
     }
@@ -219,16 +221,13 @@ async fn walk_hops(
     engine_run: &EngineRun<'_>,
     start: WalkStart,
 ) -> Result<Response, RouterError> {
-    let WalkStart {
-        mut random,
-        resumed,
-    } = start;
-    let mut state = attempt_state(request, resumed.is_some());
+    let mut random = start.random;
+    let mut state = attempt_state(request, start.resumed.is_some());
     let mut walk = Walk {
         state: &mut state,
         run: engine_run,
     };
-    let Some(known) = resumed else {
+    let Some(known) = start.resumed else {
         let outcome =
             async_function_with_fallbacks(dispatch, successors, request, &mut walk, &mut random);
         return outcome
@@ -259,8 +258,7 @@ impl FallbackRuns for FallbacksAdapter {
     }
 
     async fn run(&self, run: BoxedRun, attempt: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {
-        self.run_async(run, attempt, AsyncWalkOptions::default())
-            .await
+        self.run_async(run, attempt, walk_options()).await
     }
 
     async fn run_sync(

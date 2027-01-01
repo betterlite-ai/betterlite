@@ -14,6 +14,7 @@ pub enum VideoConfigTag {
     RunwayMl,
     FalAi,
     HostedVllm(Option<String>),
+    EdenAi,
 }
 
 impl VideoConfigTag {
@@ -27,11 +28,12 @@ impl VideoConfigTag {
             Self::RunwayMl => "RunwayMLVideoConfig",
             Self::FalAi => "FalAIVideoConfig",
             Self::HostedVllm(_) => "HostedVLLMVideoConfig",
+            Self::EdenAi => "EdenAIVideoConfig",
         }
     }
 }
 
-// The arms LiteLLM builds with no argument; hosted vLLM and Eden AI take their own check below
+// The arms LiteLLM builds with no argument; only hosted vLLM takes a model
 const PROVIDER_TAGS: &[(ProviderId, VideoConfigTag)] = &[
     (ProviderId::Openai, VideoConfigTag::OpenAi),
     (ProviderId::Azure, VideoConfigTag::Azure),
@@ -39,6 +41,7 @@ const PROVIDER_TAGS: &[(ProviderId, VideoConfigTag)] = &[
     (ProviderId::VertexAi, VideoConfigTag::VertexAi),
     (ProviderId::Runwayml, VideoConfigTag::RunwayMl),
     (ProviderId::FalAi, VideoConfigTag::FalAi),
+    (ProviderId::Edenai, VideoConfigTag::EdenAi),
 ];
 
 // LiteLLM's ProviderConfigManager.get_provider_video_config: a provider with no video config at this pin is None, a known one whose config is not built yet is an error
@@ -49,12 +52,6 @@ pub fn get_provider_video_config(
     // LiteLLM forwards the model only to get_hosted_vllm_video_config, which keeps it and builds the same config for every model
     if provider == ProviderId::HostedVllm {
         return Ok(Some(VideoConfigTag::HostedVllm(model.map(str::to_owned))));
-    }
-    // B5838 installs the Eden AI config; until then a provider that has one in LiteLLM never falls through to None
-    if provider == ProviderId::Edenai {
-        return Err(VideoSelectionError::Unavailable {
-            provider: "edenai".to_owned(),
-        });
     }
     Ok(PROVIDER_TAGS
         .iter()

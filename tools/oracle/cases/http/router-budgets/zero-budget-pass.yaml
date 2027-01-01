@@ -1,0 +1,34 @@
+name: router-budgets-zero-budget-pass
+config: |
+  general_settings:
+    master_key: sk-oracle-master
+  model_list:
+    - model_name: budgeted
+      model_info: {id: budgeted-openai}
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key, timeout: 30}
+  router_settings:
+    num_retries: 0
+    retry_after: 0
+    provider_budget_config:
+      openai: {budget_limit: 0, time_period: 1d}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer sk-oracle-master, x-litellm-call-id: oracle-call-zero-budget}
+  body: {model: budgeted, messages: [{role: user, content: hi}]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-zero
+      object: chat.completion
+      created: 1700000007
+      model: gpt-4o
+      choices: [{index: 0, message: {role: assistant, content: a zero limit never blocks}, finish_reason: stop}]
+      usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

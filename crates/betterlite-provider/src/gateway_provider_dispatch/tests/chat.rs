@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use betterlite_config::loader::ConfigLoader;
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
@@ -11,42 +10,50 @@ use rstest::rstest;
 
 use crate::gateway_provider_dispatch::call::CompletionCall;
 use crate::gateway_provider_dispatch::chat::{
-    OPENROUTER_DEFAULT_API_BASE, OPENROUTER_PROVIDER, VERCEL_PROVIDER, dispatch,
+    OPENROUTER_DEFAULT_API_BASE, OPENROUTER_PROVIDER, VERCEL_PROVIDER, dispatch, resolve,
 };
 use crate::gateway_provider_dispatch::context::{DispatchContext, DispatchSettings};
 use crate::gateway_provider_dispatch::error::DispatchError;
 use crate::gateway_provider_dispatch::handler::HandlerError;
 
-use super::support::{Fixture, Recorder, logging, object, redactor, secret, secret_text};
+use super::support::{Fixture, Recorder, logging, object, redactor, runtime, secret, secret_text};
 
-fn run(
+impl<'request> From<&'request Fixture> for DispatchContext<'request> {
+    fn from(fixture: &'request Fixture) -> Self {
+        Self {
+            secrets: &fixture.secrets,
+            acompletion: false,
+            api_base: fixture.api_base.as_deref(),
+            api_key: fixture.api_key.as_ref(),
+            custom_llm_provider: &fixture.provider,
+            class_config: &fixture.class_config,
+            headers: fixture.headers.as_ref(),
+            litellm_params: &fixture.litellm_params,
+            messages: &fixture.messages,
+            model: &fixture.model,
+            optional_params: &fixture.optional_params,
+            stream: fixture.stream,
+            timeout: fixture.timeout,
+            settings: DispatchSettings::from(&fixture.settings),
+        }
+    }
+}
+
+pub(super) fn run(
     tag: ChatConfigTag,
     fixture: &Fixture,
     handler: &Recorder,
 ) -> (Option<Result<String, DispatchError>>, LoggingState) {
     let redactor = redactor();
     let (mut state, env) = logging(&redactor);
-    let context = DispatchContext {
-        acompletion: false,
-        api_base: fixture.api_base.as_deref(),
-        api_key: fixture.api_key.as_ref(),
-        custom_llm_provider: &fixture.provider,
-        class_config: &fixture.class_config,
-        headers: fixture.headers.as_ref(),
-        litellm_params: &fixture.litellm_params,
-        messages: &fixture.messages,
-        model: &fixture.model,
-        optional_params: &fixture.optional_params,
-        stream: fixture.stream,
-        timeout: fixture.timeout,
-        settings: DispatchSettings::from(&fixture.settings),
-    };
+    let context = DispatchContext::from(fixture);
+    let resolved = runtime().block_on(resolve(tag, &context));
     let outcome = {
         let mut log = LogContext {
             state: &mut state,
             env: &env,
         };
-        dispatch(tag, &context, handler, &mut log)
+        resolved.map(|result| dispatch(&result?, handler, &mut log))
     };
     (outcome, state)
 }
@@ -63,7 +70,7 @@ fn only_call(handler: &Recorder) -> CompletionCall {
     calls.remove(0)
 }
 
-fn arm_call(tag: ChatConfigTag, fixture: &Fixture) -> CompletionCall {
+pub(super) fn arm_call(tag: ChatConfigTag, fixture: &Fixture) -> CompletionCall {
     let handler = Recorder::succeeding();
     let (outcome, _state) = run(tag, fixture, &handler);
     succeeded(outcome);
@@ -122,7 +129,7 @@ fn openrouter_base_falls_from_the_passed_value_to_the_global_then_the_environmen
     let mut fixture = Fixture::new();
     fixture.api_base = Some(String::from("http://passed"));
     fixture.settings.api_base = Some(String::from("http://global"));
-    fixture.settings.environment.openrouter_api_base = Some(String::from("http://env"));
+    fixture.set("OPENROUTER_API_BASE", "http://env");
     assert_eq!(
         openrouter(&fixture).api_base.as_deref(),
         Some("http://passed")
@@ -137,7 +144,7 @@ fn openrouter_base_falls_from_the_passed_value_to_the_global_then_the_environmen
     fixture.settings.api_base = Some(String::new());
     assert_eq!(openrouter(&fixture).api_base.as_deref(), Some("http://env"));
 
-    fixture.settings.environment.openrouter_api_base = None;
+    fixture.set("OPENROUTER_API_BASE", "");
     assert_eq!(
         openrouter(&fixture).api_base.as_deref(),
         Some(OPENROUTER_DEFAULT_API_BASE)
@@ -150,7 +157,7 @@ fn vercel_base_falls_from_the_passed_value_to_the_global_then_the_environment_th
     fixture.provider = String::from(VERCEL_PROVIDER);
     fixture.api_base = Some(String::from("http://passed"));
     fixture.settings.api_base = Some(String::from("http://global"));
-    fixture.settings.environment.vercel_ai_gateway_api_base = Some(String::from("http://env"));
+    fixture.set("VERCEL_AI_GATEWAY_API_BASE", "http://env");
     assert_eq!(vercel(&fixture).api_base.as_deref(), Some("http://passed"));
 
     fixture.api_base = Some(String::new());
@@ -159,7 +166,7 @@ fn vercel_base_falls_from_the_passed_value_to_the_global_then_the_environment_th
     fixture.settings.api_base = None;
     assert_eq!(vercel(&fixture).api_base.as_deref(), Some("http://env"));
 
-    fixture.settings.environment.vercel_ai_gateway_api_base = None;
+    fixture.set("VERCEL_AI_GATEWAY_API_BASE", "");
     assert_eq!(
         vercel(&fixture).api_base.as_deref(),
         Some("https://ai-gateway.vercel.sh/v1")
@@ -172,8 +179,8 @@ fn openrouter_key_follows_the_passed_global_openrouter_and_two_environment_value
     fixture.api_key = Some(secret("sk-passed"));
     fixture.settings.api_key = Some(secret("sk-global"));
     fixture.settings.openrouter_key = Some(secret("sk-openrouter"));
-    fixture.settings.environment.openrouter_api_key = Some(secret("sk-openrouter-env"));
-    fixture.settings.environment.or_api_key = Some(secret("sk-or"));
+    fixture.set("OPENROUTER_API_KEY", "sk-openrouter-env");
+    fixture.set("OR_API_KEY", "sk-or");
     assert_eq!(openrouter_key(&fixture), Some(String::from("sk-passed")));
 
     fixture.api_key = Some(secret(""));
@@ -195,10 +202,10 @@ fn openrouter_key_follows_the_passed_global_openrouter_and_two_environment_value
         Some(String::from("sk-openrouter-env"))
     );
 
-    fixture.settings.environment.openrouter_api_key = None;
+    fixture.set("OPENROUTER_API_KEY", "");
     assert_eq!(openrouter_key(&fixture), Some(String::from("sk-or")));
 
-    fixture.settings.environment.or_api_key = None;
+    fixture.set("OR_API_KEY", "");
     assert_eq!(openrouter_key(&fixture), None);
 }
 
@@ -206,14 +213,14 @@ fn openrouter_key_follows_the_passed_global_openrouter_and_two_environment_value
 fn vercel_key_stops_at_the_gateway_key_and_never_reads_the_oidc_token() {
     let mut fixture = Fixture::new();
     fixture.provider = String::from(VERCEL_PROVIDER);
-    fixture.settings.environment.vercel_oidc_token = Some(secret("oidc"));
+    fixture.set("VERCEL_OIDC_TOKEN", "oidc");
     assert_eq!(
         secret_text(vercel(&fixture).api_key.as_ref()),
         None,
         "the chat arm stops before VERCEL_OIDC_TOKEN"
     );
 
-    fixture.settings.environment.vercel_ai_gateway_api_key = Some(secret("sk-vercel"));
+    fixture.set("VERCEL_AI_GATEWAY_API_KEY", "sk-vercel");
     assert_eq!(
         secret_text(vercel(&fixture).api_key.as_ref()),
         Some(String::from("sk-vercel"))
@@ -227,7 +234,7 @@ fn vercel_key_stops_at_the_gateway_key_and_never_reads_the_oidc_token() {
          get_llm_provider's pre-resolved key wins over both in a public call"
     );
 
-    fixture.settings.environment.vercel_ai_gateway_api_key = Some(secret(""));
+    fixture.set("VERCEL_AI_GATEWAY_API_KEY", "");
     assert_eq!(
         secret_text(vercel(&fixture).api_key.as_ref()),
         Some(String::from("sk-global"))
@@ -236,15 +243,9 @@ fn vercel_key_stops_at_the_gateway_key_and_never_reads_the_oidc_token() {
 
 #[test]
 fn the_vercel_chat_arm_never_falls_back_to_an_openai_key() {
-    let lookup: BTreeMap<String, String> =
-        BTreeMap::from([(String::from("OPENAI_API_KEY"), String::from("sk-openai"))]);
     let mut fixture = Fixture::new();
     fixture.provider = String::from(VERCEL_PROVIDER);
-    fixture.settings = ConfigLoader { lookup }
-        .load("")
-        .expect("the fixture config loads")
-        .sections
-        .gateway_provider_keys;
+    fixture.set("OPENAI_API_KEY", "sk-openai");
     assert_eq!(
         secret_text(vercel(&fixture).api_key.as_ref()),
         None,
@@ -269,9 +270,9 @@ fn openrouter_headers_start_with_the_referer_defaults_in_their_exact_case() {
 
 #[test]
 fn openrouter_headers_read_the_site_and_app_from_the_environment() {
-    let mut fixture = Fixture::new();
-    fixture.settings.environment.or_site_url = Some(String::from("https://or.example"));
-    fixture.settings.environment.or_app_name = Some(String::from("or-app"));
+    let fixture = Fixture::new();
+    fixture.set("OR_SITE_URL", "https://or.example");
+    fixture.set("OR_APP_NAME", "or-app");
     assert_eq!(
         headers(&openrouter(&fixture)),
         BTreeMap::from([
@@ -287,8 +288,8 @@ fn openrouter_headers_read_the_site_and_app_from_the_environment() {
 #[test]
 fn vercel_headers_use_the_request_or_the_global_map_and_never_a_referer_pair() {
     let mut fixture = Fixture::new();
-    fixture.settings.environment.vercel_site_url = Some(String::from("https://vercel.example"));
-    fixture.settings.environment.vercel_app_name = Some(String::from("vercel-app"));
+    fixture.set("VERCEL_SITE_URL", "https://vercel.example");
+    fixture.set("VERCEL_APP_NAME", "vercel-app");
     assert_eq!(
         vercel(&fixture).headers,
         None,
@@ -516,15 +517,18 @@ fn a_successful_call_logs_post_call_with_the_messages() {
     assert_eq!(input.len(), 1);
 }
 
-#[test]
-fn both_arms_hand_the_request_fields_through_unchanged() {
+#[rstest]
+#[case::openrouter(ChatConfigTag::Openrouter)]
+#[case::vercel(ChatConfigTag::VercelAiGateway)]
+#[case::edenai(ChatConfigTag::EdenAiChat)]
+fn chat_preserves_request_fields(#[case] tag: ChatConfigTag) {
     let mut fixture = Fixture::new();
     fixture.model = String::from("anthropic/claude-3.5-sonnet");
     fixture.stream = Some(true);
     fixture.timeout = Some(Duration::from_secs(30));
     fixture.litellm_params = object(r#"{"custom": "value"}"#);
     fixture.optional_params = object(r#"{"top_p": 1}"#);
-    let call = openrouter(&fixture);
+    let call = arm_call(tag, &fixture);
     assert_eq!(call.model, "anthropic/claude-3.5-sonnet");
     assert_eq!(call.stream, Some(true));
     assert_eq!(call.timeout, Some(Duration::from_secs(30)));
@@ -543,4 +547,48 @@ fn the_arm_forces_its_own_provider_string() {
         OPENROUTER_PROVIDER
     );
     assert_eq!(vercel(&fixture).custom_llm_provider, VERCEL_PROVIDER);
+}
+
+#[test]
+fn edenai_chat_resolves_the_key_and_logs_the_handler_response() {
+    let mut fixture = Fixture::new();
+    fixture.settings.api_base = Some("https://unused".to_owned());
+    fixture.settings.api_key = Some(secret("global"));
+    fixture.set("EDENAI_API_BASE", "https://eden/v3");
+    fixture.set("EDENAI_API_KEY", "env");
+    fixture.settings.headers = Some(BTreeMap::from([(
+        "x-global".to_owned(),
+        "value".to_owned(),
+    )]));
+    fixture.class_config = object(r#"{"temperature":0}"#);
+    let handler = Recorder::succeeding();
+    let (outcome, state) = run(ChatConfigTag::EdenAiChat, &fixture, &handler);
+    assert_eq!(succeeded(outcome), "reply");
+    let resolved = only_call(&handler);
+    assert_eq!(resolved.api_base.as_deref(), Some("https://eden/v3"));
+    assert_eq!(resolved.custom_llm_provider, "edenai");
+    assert_eq!(
+        secret_text(resolved.api_key.as_ref()).as_deref(),
+        Some("global")
+    );
+    assert_eq!(resolved.headers, fixture.settings.headers);
+    assert_eq!(resolved.optional_params, fixture.optional_params);
+    assert_eq!(
+        state.model_call_details.get("original_response"),
+        Some(&LogJson::Text("reply".to_owned()))
+    );
+    fixture.api_key = Some(secret("passed"));
+    fixture.api_base = Some("https://passed".to_owned());
+    fixture.headers = Some(BTreeMap::from([("x-extra".to_owned(), "own".to_owned())]));
+    let passed = arm_call(ChatConfigTag::EdenAiChat, &fixture);
+    assert_eq!(passed.headers, fixture.headers);
+    assert_eq!(passed.api_base, fixture.api_base);
+    assert_eq!(
+        secret_text(passed.api_key.as_ref()).as_deref(),
+        Some("passed")
+    );
+    fixture.api_key = None;
+    fixture.settings.api_key = None;
+    let env = arm_call(ChatConfigTag::EdenAiChat, &fixture);
+    assert_eq!(secret_text(env.api_key.as_ref()).as_deref(), Some("env"));
 }

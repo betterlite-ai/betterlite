@@ -3,6 +3,7 @@ use betterlite_env::flag as env_flag;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::provider_defaults_a::policies::MODEL_SET_RENAMES;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::provider::Provider;
@@ -61,12 +62,12 @@ fn reusable(row: &ChatDeployment, slug: &str, qualified: bool) -> bool {
     }
 }
 
-fn arguments(request: &JsonObject, slug: &str, startup: Option<&ChatDeployment>) -> JsonObject {
-    let mut args = startup.map_or_else(|| request.clone(), |_| JsonObject::new());
-    args.insert(
-        "custom_llm_provider".to_owned(),
-        Json::Text(slug.to_owned()),
-    );
+fn arguments(request: &JsonObject, slug: Option<&str>, row: Option<&ChatDeployment>) -> JsonObject {
+    let mut args = row.map_or_else(|| request.clone(), |_| JsonObject::new());
+    if let Some(provider) = slug {
+        let value = Json::Text(provider.to_owned());
+        args.insert("custom_llm_provider".to_owned(), value);
+    }
     let given = match request.get("use_xai_oauth") {
         Some(Json::Bool(set)) => Some(*set),
         Some(Json::Text(value)) => env_flag("use_xai_oauth", value).ok().flatten(),
@@ -78,44 +79,79 @@ fn arguments(request: &JsonObject, slug: &str, startup: Option<&ChatDeployment>)
     args
 }
 
-impl ChatTarget {
-    // The expanded model can change the adapter even when the caller names the startup provider.
-    pub(in crate::app::inference::router_completion) fn resolution_override(
-        &self,
-        request: &JsonObject,
-        startup: Option<&ChatDeployment>,
-    ) -> Option<(String, JsonObject)> {
-        let deployment = text(request, "deployment_id");
-        let explicit = text(request, "custom_llm_provider");
-        let provider =
-            if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
-                "azure"
-            } else {
-                explicit?
-            };
-        if startup.is_some_and(|row| !wildcard(row, request)) {
-            return None;
-        }
-        let model = deployment.or_else(|| text(request, "model"))?;
-        let asked = ResolutionRequest {
-            model,
-            custom_llm_provider: Some(provider),
-            api_base: text(request, "api_base"),
-            api_key: None,
+// Only azure_ai and ai21 can change on a fixed row after a model set reload.
+fn override_request<'call>(
+    request: &'call JsonObject,
+    startup: Option<&'call ChatDeployment>,
+    declared: Option<&'call str>,
+    deployment: Option<&'call str>,
+) -> Option<ResolutionRequest<'call>> {
+    let model = deployment.or_else(|| text(request, "model"))?;
+    let custom_llm_provider =
+        if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
+            Some("azure")
+        } else {
+            let explicit = text(request, "custom_llm_provider");
+            let expanded = model.split_once('/').map(|(slug, _)| slug);
+            let sources = [declared, expanded, explicit];
+            let names = MODEL_SET_RENAMES.map(|(from, _)| <&str>::from(from));
+            let renaming = sources.into_iter().flatten().find(|id| names.contains(id));
+            let fixed = startup.is_some_and(|row| !wildcard(row, request));
+            let fallback = if fixed { Some(renaming?) } else { None };
+            explicit.or(renaming)?;
+            // Excess captures can replace the whole backend, so only a fixed row supplies a fallback.
+            explicit.or(fallback)
         };
-        let outcome = self.rows.with_context(|context| resolve(&asked, context));
-        let found = outcome.as_ref().ok();
-        let slug = found.map_or(provider, |known| known.provider.slug());
-        let normalized = found.map_or(model, |known| known.model.as_str());
-        // Keep a qualified model intact when the adapter itself removes the prefix.
-        let qualified = model.split_once('/') == Some((slug, normalized));
-        let name = if qualified { model } else { normalized };
-        let same = startup.map_or(explicit == Some(slug), |row| reusable(row, slug, qualified));
-        if deployment.is_none() && name == model && same {
-            return None;
-        }
-        Some((name.to_owned(), arguments(request, slug, startup)))
+    Some(ResolutionRequest {
+        model,
+        custom_llm_provider,
+        api_base: text(request, "api_base"),
+        api_key: None,
+    })
+}
+
+// The expanded model can change the adapter even when the caller names the startup provider.
+pub(in crate::app::inference::router_completion) fn resolution_override(
+    target: &ChatTarget,
+    request: &JsonObject,
+    startup: Option<&ChatDeployment>,
+    configured: Option<&str>,
+) -> Option<(String, JsonObject)> {
+    let deployment = text(request, "deployment_id");
+    let declared =
+        configured.or_else(|| startup?.litellm_model.split_once('/').map(|(slug, _)| slug));
+    let asked = override_request(request, startup, declared, deployment)?;
+    let model = asked.model;
+    let provider = asked.custom_llm_provider;
+    let outcome = target.rows.with_context(|context| resolve(&asked, context));
+    let found = outcome.as_ref().ok();
+    let rebuild = || Some((model.to_owned(), arguments(request, provider, startup)));
+    let Some(slug) = found.map(|known| known.provider.slug()).or(provider) else {
+        return rebuild();
+    };
+    // Replaying the original pair keeps the declaration's credentials and strips its prefix only once.
+    let renamed = MODEL_SET_RENAMES
+        .iter()
+        .any(|(from, to)| (provider, slug) == (Some(<&str>::from(*from)), <&str>::from(*to)));
+    if renamed {
+        return rebuild();
     }
+    let normalized = found.map_or(model, |known| known.model.as_str());
+    // Keep a qualified model intact when the adapter itself removes the prefix.
+    let qualified = model.split_once('/') == Some((slug, normalized));
+    let name = if qualified { model } else { normalized };
+    let same = startup.map_or_else(
+        || text(request, "custom_llm_provider") == Some(slug),
+        |row| declared.is_none_or(|origin| origin == slug) && reusable(row, slug, qualified),
+    );
+    if deployment.is_none() && name == model && same {
+        return None;
+    }
+    // A bare expansion needs the inferred slug because dispatch cannot read it from the model.
+    if provider.is_none() && normalized != model {
+        return rebuild();
+    }
+    Some((name.to_owned(), arguments(request, Some(slug), startup)))
 }
 
 // The SDK sends named chat options separately. Keep the remaining kwargs literal, outside the config environment resolver.

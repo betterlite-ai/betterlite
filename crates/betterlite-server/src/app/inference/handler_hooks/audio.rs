@@ -104,12 +104,8 @@ fn raised(error: &ProxyHookError) -> AudioFailure {
         })),
         ProxyHookError::GuardrailRaised {
             message, status, ..
-        } => AudioFailure::Http(Box::new(HttpFailure {
-            status: *status,
-            detail: message.clone(),
-            headers: HeaderMap::new(),
-        })),
-        ProxyHookError::Provider { status, message } => AudioFailure::Other(generic_failure(
+        }
+        | ProxyHookError::Provider { status, message } => AudioFailure::Other(generic_failure(
             message.clone(),
             None,
             None,

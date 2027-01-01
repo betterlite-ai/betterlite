@@ -9,3 +9,6 @@ asend = "asend"
 frequence = "frequence"
 # LiteLLM logs "Exception occured" (common_request_processing.py, proxy_server.py), and the server tests match that text
 occured = "occured"
+
+[default.extend-identifiers]
+HashiCorp = "HashiCorp"

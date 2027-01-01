@@ -53,7 +53,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct ErrorEnvelope {
     error: ErrorFields,
 }
-fn installed(list: &str, admitted: &str) -> Arc<ServerState> {
+pub(super) fn installed(list: &str, admitted: &str) -> Arc<ServerState> {
     let lookup = [
         ("EMBED_KEY", "loader"),
         ("MODEL", "openai/embed"),
@@ -980,6 +980,7 @@ async fn post(router: Router, body: &str, expected: StatusCode) -> Vec<u8> {
     bytes
 }
 mod call_hooks;
+mod credentials;
 mod custom_providers;
 mod deployment_defaults;
 mod expansion;
@@ -988,6 +989,7 @@ mod responses;
 mod routing;
 mod subscription;
 mod success_log;
+mod wildcards;
 
 // The handler fills this response in place, without importing the SDK's native extension.
 const HANDLER_RESPONSE: &CStr = c"class EmbeddingResponse:

@@ -1,0 +1,38 @@
+kind: http_scenario
+name: gigachat-user-router
+config: |
+  general_settings: {master_key: sk-test, allow_client_side_credentials: true}
+  model_list:
+    - model_name: gigachat-oracle
+      litellm_params: {model: gigachat/GigaChat-2, api_base: "{{upstream}}/config"}
+  environment_variables:
+    GIGACHAT_API_BASE: "{{upstream}}/env"
+    GIGACHAT_ACCESS_TOKEN: oracle-gigachat-token
+env: {}
+steps:
+  - name: gigachat-user-deployment
+    request:
+      method: POST
+      path: /gigachat/chat/completions
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: gigachat-oracle
+        messages:
+          - {role: user, content: Say hello.}
+        user_config:
+          model_list:
+            - model_name: gigachat-oracle
+              litellm_params: {model: gigachat/GigaChat-2}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          choices:
+            - index: 0
+              message: {role: assistant, content: Hello from the user router!}
+              finish_reason: stop
+          created: 1700000000
+          model: GigaChat-2
+          object: chat.completion
+          usage: {prompt_tokens: 3, completion_tokens: 6, total_tokens: 9}
+    compare: {headers: [content-type], upstream_headers: [authorization], body: whole}

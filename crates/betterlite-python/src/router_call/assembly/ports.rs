@@ -80,6 +80,7 @@ impl Wiring {
             scheduler,
             clock,
             runtime,
+            ..
         } = input;
         let RouterConfig {
             config,

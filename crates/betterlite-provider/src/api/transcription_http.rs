@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_core::api::vector_store_http_write::error::handle_error;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -25,7 +26,7 @@ use crate::api::transcription_contract::AudioFile;
 use self::config::{ClientSource, Headers, TranscriptionHttpConfig, UrlInput, Validation};
 use self::error::{TranscriptionHttpError, send_failure_facts, status_facts};
 use self::reply::TranscriptionReply;
-use self::wire::TranscriptionTransport as _;
+use self::wire::{TranscriptionRequest, TranscriptionTransport};
 
 // The arguments llm_http_handler.py's audio_transcriptions hands its two helpers
 pub struct TranscriptionCall<'call> {
@@ -110,16 +111,29 @@ where
     let prepared = prepare(config, call, log)?;
     let request = wire::wire_request(prepared, call.timeout)?;
     let client = wire::select_client(deps, mode, call.litellm_params, call.shared_session)?;
+    let answer = send_request(client.get(), request, mode).await?;
+    reply::transform_response(config, call.optional_params, &answer)
+}
+
+pub async fn send_request<Client>(
+    client: &Client,
+    request: TranscriptionRequest,
+    mode: ClientKind,
+) -> Result<UpstreamResponse, TranscriptionHttpError>
+where
+    Client: TranscriptionTransport,
+{
+    let timeout = request.timeout;
     let started = Instant::now();
-    let reply = client.get().send(request).await;
+    let reply = client.send(request).await;
     let answer = reply.map_err(|error| {
         TranscriptionHttpError::Provider(handle_error(
-            &send_failure_facts(&error, mode, call.timeout, started.elapsed()),
+            &send_failure_facts(&error, mode, timeout, started.elapsed()),
             None,
         ))
     })?;
     if (200..300).contains(&answer.status) {
-        return reply::transform_response(config, call.optional_params, &answer);
+        return Ok(answer);
     }
     Err(TranscriptionHttpError::Provider(handle_error(
         &status_facts(&answer),
@@ -235,6 +249,30 @@ fn logged_object(fields: &Object) -> Result<IndexMap<String, Json>, serde_json::
         logged.insert(name.clone(), converted);
     }
     Ok(logged)
+}
+
+// Unlike JSON objects, multipart fields are visited in the caller's insertion order.
+pub fn ordered_request(
+    url: Url,
+    mut headers: Headers,
+    request: AudioTranscriptionRequestData<IndexMap<String, Json>>,
+    timeout: Option<Duration>,
+) -> Result<TranscriptionRequest, TranscriptionHttpError> {
+    if let Some(content_type) = request.content_type {
+        headers.insert(String::from("Content-Type"), content_type);
+    }
+    let files = request.files.unwrap_or_default();
+    let body = if files.is_empty() {
+        wire::form(request.data)?
+    } else {
+        wire::multipart(&headers, request.data, &files)?
+    };
+    Ok(TranscriptionRequest {
+        url,
+        headers: wire::validated_headers(&headers)?,
+        body,
+        timeout,
+    })
 }
 
 mod tests;

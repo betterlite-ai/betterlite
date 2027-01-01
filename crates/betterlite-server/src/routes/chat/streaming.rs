@@ -1,5 +1,4 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
-use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -33,12 +32,16 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
+use crate::routes::completions::streaming::system_first::system_messages_first;
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
-use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
+use crate::server::chat_setup::provider_call::{
+    CallAttempt, Runtimes, answer_chat, control_options,
+};
 use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
 
@@ -51,7 +54,7 @@ pub(crate) struct ChatCalls {
     pub(crate) counter: Arc<Counter>,
     pub(crate) anthropic: Arc<AnthropicRuntime>,
     pub(crate) owns_bedrock: bool,
-    pub(crate) bedrock_key: Option<String>,
+    pub(crate) attempt: CallAttempt,
     pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
@@ -59,8 +62,9 @@ pub(crate) struct ChatCalls {
     // the one text executor bridged chat calls send through, so its completion sets are built once per map
     pub(crate) completion: CompletionExecutor,
     pub(crate) legacy: Arc<LegacyProviders>,
-    // litellm_settings.openai_system_messages_first, the value every call through this port reads
-    pub(crate) system_messages_first: bool,
+    // litellm_settings.openai_system_messages_first at startup; a stored row in overrides replaces it per call
+    pub(crate) system_first: bool,
+    pub(crate) overrides: Arc<RuntimeOverrides>,
 }
 
 impl ChatCalls {
@@ -74,11 +78,12 @@ impl ChatCalls {
             &Arc::new(executor.client.clone()),
             &executor.model_cost.load().catalog,
         )?;
+        let content = &config.sections.openai_chat_content;
         let completion =
             CompletionExecutor::new(executor.client.clone(), Arc::clone(&executor.model_cost));
         Ok(Self {
             owns_bedrock: Arc::ptr_eq(&state.executor, &executor),
-            bedrock_key: None,
+            attempt: CallAttempt::default(),
             executor,
             counter: Arc::new(counter),
             anthropic: state.anthropic_runtime.runtime.clone()?,
@@ -88,21 +93,19 @@ impl ChatCalls {
             azure: Arc::clone(&state.azure_runtime.composition),
             completion,
             legacy: Arc::clone(&state.shared.legacy_providers),
-            system_messages_first: config
-                .sections
-                .openai_chat_content
-                .openai_system_messages_first,
+            system_first: content.openai_system_messages_first,
+            overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
         })
     }
 
     fn apply_bedrock_key(&self, deployment: &mut ChatDeployment) {
-        if let Some(key) = &self.bedrock_key {
+        if let Some((key, _)) = &self.attempt.bedrock {
             deployment.model_id.clone_from(key);
         }
     }
 
     // every runtime a call through this port reaches, with the request's logging state an xAI failure posts on
-    const fn runtimes<'call>(
+    fn runtimes<'call>(
         &'call self,
         logging: Option<&'call Mutex<LoggingState>>,
     ) -> Runtimes<'call> {
@@ -114,7 +117,7 @@ impl ChatCalls {
             azure: &self.azure,
             logging,
             legacy: Some(&self.legacy),
-            system_messages_first: self.system_messages_first,
+            system_messages_first: system_messages_first(&self.overrides, self.system_first),
         }
     }
 }
@@ -172,8 +175,9 @@ impl ChatCall for ChatCalls {
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
         self.apply_bedrock_key(&mut call.deployment);
+        let handoff = |answer| live::capture(answer, &self.executor);
         if let Some(answered) = resolved_stream(&self.executor, &call)? {
-            return Ok(answered);
+            return Ok(handoff(answered));
         }
         let started = Instant::now();
         let (result, upstream_headers) = provider_stream(
@@ -184,6 +188,7 @@ impl ChatCall for ChatCalls {
             StreamRoute {
                 usage: StreamUsage::Chat,
                 runtimes: self.runtimes(call.logging),
+                attempt: Some(&self.attempt),
             },
         )
         .await
@@ -195,16 +200,16 @@ impl ChatCall for ChatCalls {
             else {
                 return Err(ChatFailure::Mismatched);
             };
-            return Ok(answer);
+            return Ok(handoff(answer));
         }
         if let OperationResult::OutputLimit { sent } = &result {
-            return recovery::stream(self, sent, upstream_headers, upstream_time).await;
+            let recovered = recovery::stream(self, sent, upstream_headers, upstream_time);
+            return recovered.await.map(handoff);
         }
-        #[rustfmt::skip]
-        let body = if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result { frame_bytes(stream) } else { relayed_stream(result)? };
+        let body = relayed_stream(result)?;
         #[rustfmt::skip]
         let answer=ChatStreamAnswer { body, upstream_headers, upstream_time };
-        Ok(answer)
+        Ok(handoff(answer))
     }
 
     // main.py sends a text-completion deployment's chat request through the text endpoint
@@ -290,8 +295,9 @@ fn completion_failure(failure: CompletionFailure) -> ChatFailure {
 }
 
 pub(crate) mod items;
+mod live;
 mod mock;
 pub(crate) mod recovery;
-mod relay;
+pub(in crate::routes) mod relay;
 pub(super) mod render;
 mod tests;

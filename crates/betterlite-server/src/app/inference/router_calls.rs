@@ -1,4 +1,5 @@
 mod assistants;
+mod attempt_executor;
 mod batch_calls;
 pub mod batch_cancel;
 pub mod batch_create;
@@ -10,6 +11,8 @@ pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
 mod ports;
+pub(crate) mod realtime_executors;
+pub(crate) mod responses_read_executors;
 pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
@@ -33,14 +36,14 @@ use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_container::container_executors;
-use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
+use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
+use self::attempt_executor::attempt_executors;
 use self::batch_calls::batch_calls;
 use self::containers::container_sdk;
 use self::decisions::executors::decisions_executors;
@@ -48,23 +51,25 @@ use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::{CallPorts, call_ports};
+use self::realtime_executors::realtime_executors;
+use self::responses_read_executors::responses_read_executors;
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
 use crate::app::inference::route_ports::rerank_executor;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
-use crate::shared_ports::cache::embedding::CacheEmbedding;
-use crate::shared_ports::cache::embedding::direct::DirectEmbedding;
+use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order.
@@ -84,6 +89,7 @@ pub struct RouterCalls {
     pub genai: Arc<GoogleSdkCall>,
     pub generic: Arc<RouterGeneric>,
     pub call_types: Arc<RouterCallTypes>,
+    pub(crate) realtime_failure: Arc<FailureExit>,
     pub single: Arc<RouterSingleCalls>,
     // The cache has a single-text executor and shares the live router's clients and limits.
     pub semantic: Arc<dyn RoutedEmbeddings>,
@@ -125,6 +131,7 @@ pub(crate) fn calls_over(
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
+    executors.extend(responses_read_executors(state, seam)?);
     assemble(state, seam, assembled, executors, sdk_call)
 }
 
@@ -135,66 +142,74 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let AssembledCompletion {
-        completion,
-        summary,
-    } = assembled;
-    let ports = call_ports(state, seam, &completion)?;
+    let ports = call_ports(state, seam, &assembled.completion)?;
     let containers = container_sdk(state);
-    let mut listed = container_executors(&containers);
-    listed.extend(video_executors(video_client(state)?.entries()));
+    let mut unwrapped = container_executors(&containers);
+    unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    listed.extend(decisions_executors(&decisions));
-    listed.extend(executors);
+    unwrapped.extend(decisions_executors(&decisions));
+    let attempts = attempt_logging(state, seam)?;
+    let mut listed = attempt_executors(unwrapped, executors, &attempts);
+    listed.extend(realtime_executors(state, &attempts));
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), listed.clone())
-            .map_err(RouterCallsError::Executors)?,
-    );
-    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    summary.bind_generic(&generic);
+    let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
-    let semantic = single_calls(
-        &ports,
-        vec![(String::from("aembedding"), Arc::clone(&embedding))],
-    )?;
+    let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
+    let semantic = single_calls(&ports, cache)?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
-        completion: Arc::new(completion),
+        completion: Arc::new(assembled.completion),
         containers,
         agents: Arc::new(agents),
         decisions,
         genai,
         generic,
         call_types: table,
+        realtime_failure: Arc::clone(&attempts.exit),
         single,
         semantic,
         embedding,
     })
 }
 
-fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
-    let executor = &seam.calls.executor;
+fn bind_generic(
+    assembled: &AssembledCompletion,
+    ports: &CallPorts,
+    listed: CallExecutors,
+) -> Result<Arc<RouterGeneric>, RouterCallsError> {
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed).map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    assembled.summary.bind_generic(&generic);
+    Ok(generic)
+}
+
+// the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows
+fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
     let runtimes = state.embedding_runtimes();
-    let rows = Arc::new(RowInputs::new(
-        seam.config,
-        state.shared.environment.clone(),
-        Arc::clone(&executor.model_cost),
-        Arc::clone(runtimes.azure),
-    ));
-    let direct = DirectEmbedding::new(state, Arc::clone(&rows));
-    let deployments = Arc::new(ChatTarget {
+    ChatTarget {
         client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
-        rows,
+        rows: Arc::new(RowInputs::new(
+            seam.config,
+            state.shared.environment.clone(),
+            Arc::clone(&seam.calls.executor.model_cost),
+            Arc::clone(runtimes.azure),
+        )),
         leg: Leg::Async,
-    });
+    }
+}
+
+fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
+    let deployments = Arc::new(chat_target(state, seam));
+    let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
-        Arc::clone(executor),
+        Arc::clone(&seam.calls.executor),
         state.shared.cache_reinit.deps.vertex.clone(),
-        runtimes,
+        state.embedding_runtimes(),
     );
     Arc::new(CacheEmbedding {
         gateway: calls,

@@ -96,6 +96,15 @@ pub(crate) fn with_runtime(
 ) -> Arc<ServerState> {
     let stores =
         connected.then(|| RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })));
+    runtime_over(config, environment, stores)
+}
+
+// the same installed runtime over stores the test opened, such as a fixture database
+pub(crate) fn runtime_over(
+    config: &Config,
+    environment: BTreeMap<String, String>,
+    stores: Option<RoutedStores>,
+) -> Arc<ServerState> {
     let (executor, shared) = executor_and_shared(config, environment, stores);
     seed_storage(&shared, config);
     let settings =

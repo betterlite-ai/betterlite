@@ -1,3 +1,4 @@
+use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -21,7 +22,6 @@ use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
 use betterlite_provider::prepared::PreparedRequest;
-use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
@@ -45,28 +45,17 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) logging: Option<&'runtime Mutex<LoggingState>>,
     // the custom_provider_map handlers and the legacy settings, None where a caller has no Shared
     pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
-    // litellm.openai_system_messages_first as this call reads it; an embedding has no messages to reorder
+    // litellm.openai_system_messages_first as this call reads it; inputs passes it on only for openai and azure
     pub(crate) system_messages_first: bool,
 }
 
-impl Runtimes<'_> {
-    #[must_use]
-    pub(crate) fn inputs(self, deployment: &ChatDeployment) -> Deployment {
-        let mut inputs = Deployment::from_chat(deployment);
-        // The shared xAI and Mistral adapter selects its API from the qualified name.
-        if let DeploymentProvider::Unsupported { model } = &deployment.provider
-            && matches!(Provider::slug(deployment), "xai" | "mistral" | "codestral")
-        {
-            inputs.model.clone_from(model);
-        }
-        inputs.anthropic = self.anthropic.cloned();
-        inputs.regional = self.regional.cloned();
-        inputs.self_hosted = self.self_hosted.cloned();
-        inputs.subscription = self.subscription.cloned();
-        inputs.legacy = self.legacy.and_then(|all| all.inputs(deployment));
-        inputs.openai_system_messages_first = self.system_messages_first;
-        inputs
-    }
+// what one router attempt pins on its chat calls
+#[derive(Default)]
+pub(crate) struct CallAttempt {
+    // the selected row's Bedrock runtime key and its AWS keys, which reach the signer on the call's deployment and never in the request
+    pub(crate) bedrock: Option<(String, AttemptKeys)>,
+    // a test's record of each merged request, since Bedrock preparation can strip a leaked credential before the upstream body shows it
+    pub(crate) handoff: Option<Arc<Mutex<Vec<ChatRequest>>>>,
 }
 
 pub(crate) fn control_options(
@@ -297,4 +286,5 @@ pub(crate) fn chat_error(error: OperationError) -> CallError<ChatError> {
 }
 
 pub(crate) mod embedding;
+mod inputs;
 mod tests;
