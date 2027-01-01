@@ -5,6 +5,7 @@ pub mod pipeline;
 mod tests;
 use self::binding::{CreateArguments, ListArguments, SkillArguments, bind};
 use self::error::SkillCallError;
+use self::pipeline::SkillOperation;
 use crate::proxy_logging::adapters::skills::repository::OwnedSkillRepository;
 use crate::server::chat_setup::vertex_embedding::media_clock;
 use crate::state::ServerState;
@@ -17,6 +18,7 @@ use betterlite_core::api::skills::create::service::CreateSkillService;
 use betterlite_core::api::skills::get_delete::call::{
     LITELLM_PROXY_PROVIDER, SkillCall, SkillRequest,
 };
+use betterlite_core::api::skills::get_delete::handler::SkillResponseHeaders;
 use betterlite_core::api::skills::get_delete::hosted::HostedSkillsHandlers;
 use betterlite_core::api::skills::get_delete::service::SkillsService;
 use betterlite_core::api::skills::list::call::{ListSkillsCall, SkillListing};
@@ -39,6 +41,21 @@ pub type SkillArgs = IndexMap<String, Json>;
 pub type Blobs = Vec<Vec<u8>>;
 pub type SkillLog<'log> = &'log mut LoggingState;
 pub type SkillResult = Result<Json, SkillCallError>;
+pub type SkillOutcome = Result<Json, SkillFailure>;
+// the provider's response headers sit beside the error so a Set-Cookie value stays out of SkillCallError's derived Debug
+#[derive(Debug)]
+pub struct SkillFailure {
+    pub error: SkillCallError,
+    pub headers: SkillResponseHeaders,
+}
+impl From<SkillCallError> for SkillFailure {
+    fn from(error: SkillCallError) -> Self {
+        Self {
+            error,
+            headers: SkillResponseHeaders::default(),
+        }
+    }
+}
 type Hosted = HostedSkillsHandlers<HostedSkillHandler<OwnedSkillRepository>>;
 macro_rules! invoke {
     ($calls:ident, $kind:ident, $http:expr, $method:ident, $request:ident) => {{
@@ -49,19 +66,19 @@ macro_rules! invoke {
             core: &$calls.core,
             redactor: &$calls.executor.redactor,
         };
-        let answer = service.$method($request).await.map_err(|failure| {
-            let mut error = SkillCallError::from_class(failure.class);
-            if !failure.response_headers.0.is_empty() {
-                error.headers = failure.response_headers.0;
-            }
-            error
-        })?;
-        to_json(&answer)
+        let answer = service
+            .$method($request)
+            .await
+            .map_err(|failure| SkillFailure {
+                error: SkillCallError::from_class(failure.class),
+                headers: failure.response_headers,
+            })?;
+        to_json(&answer).map_err(SkillFailure::from)
     }};
 }
 macro_rules! skill_action {
     ($name:ident, $operation:ident) => {
-        pub async fn $name(&self, args: SkillArgs, log: SkillLog<'_>) -> SkillResult {
+        async fn $name(&self, args: SkillArgs, log: SkillLog<'_>) -> SkillOutcome {
             let bound: SkillArguments = bind(args)?;
             let skill_id = bound
                 .skill_id
@@ -131,7 +148,43 @@ impl SkillCalls {
             SkillCallError::internal("the hosted skills store could not be built".to_owned())
         })
     }
+    // the call the router and the direct branch make, so a failure keeps the provider's headers
+    pub async fn call(
+        &self,
+        operation: SkillOperation,
+        args: SkillArgs,
+        log: SkillLog<'_>,
+        blobs: Blobs,
+    ) -> SkillOutcome {
+        match operation {
+            SkillOperation::Create => self.created(args, log, blobs).await,
+            SkillOperation::List => self.listed(args, log).await,
+            SkillOperation::Get => self.fetched(args, log).await,
+            SkillOperation::Delete => self.removed(args, log).await,
+        }
+    }
+    // litellm's four skill functions raise the error alone
     pub async fn create(&self, args: SkillArgs, log: SkillLog<'_>, blobs: Blobs) -> SkillResult {
+        self.created(args, log, blobs)
+            .await
+            .map_err(|failure| failure.error)
+    }
+    pub async fn list(&self, args: SkillArgs, log: SkillLog<'_>) -> SkillResult {
+        self.listed(args, log)
+            .await
+            .map_err(|failure| failure.error)
+    }
+    pub async fn get(&self, args: SkillArgs, log: SkillLog<'_>) -> SkillResult {
+        self.fetched(args, log)
+            .await
+            .map_err(|failure| failure.error)
+    }
+    pub async fn delete(&self, args: SkillArgs, log: SkillLog<'_>) -> SkillResult {
+        self.removed(args, log)
+            .await
+            .map_err(|failure| failure.error)
+    }
+    async fn created(&self, args: SkillArgs, log: SkillLog<'_>, blobs: Blobs) -> SkillOutcome {
         let bound: CreateArguments = bind(args)?;
         let source = SkillFiles::new(blobs);
         let hosted = bound
@@ -155,7 +208,7 @@ impl SkillCalls {
         };
         invoke!(self, CreateSkillService, &transport, create_skill, request)
     }
-    pub async fn list(&self, args: SkillArgs, log: SkillLog<'_>) -> SkillResult {
+    async fn listed(&self, args: SkillArgs, log: SkillLog<'_>) -> SkillOutcome {
         let ListArguments {
             params,
             limit,
@@ -182,8 +235,8 @@ impl SkillCalls {
         };
         invoke!(self, ListSkillsService, &self.http, list_skills, listing)
     }
-    skill_action!(get, get_skill);
-    skill_action!(delete, delete_skill);
+    skill_action!(fetched, get_skill);
+    skill_action!(removed, delete_skill);
 }
 fn hosted_files(source: &SkillFiles, items: &[Json]) -> Result<Vec<Json>, SkillCallError> {
     let files = source

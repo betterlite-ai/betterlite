@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -15,12 +15,15 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use rstest::rstest;
 use tokio::task::JoinSet;
 
-use super::BLOBS_KEY;
+use super::{BLOBS_KEY, blank};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::skill_calls::error::SkillCallError;
+use crate::app::inference::skill_calls::pipeline::SkillOperation;
+use crate::app::inference::skill_calls::{Blobs, SkillArgs, SkillCalls};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -145,5 +148,44 @@ async fn a_provider_failure_keeps_the_response_headers_it_answered_with() {
     };
     let kept = failure.response_headers.as_ref().unwrap();
     assert_eq!(kept.get("retry-after"), Some("42"));
+    finished(mock).await;
+}
+
+#[tokio::test]
+async fn a_failure_keeps_a_set_cookie_beside_the_error_and_its_debug_hides_the_value() {
+    let headers = [
+        ("content-type", "application/json"),
+        ("set-cookie", "session=sk-cookie-secret"),
+    ];
+    let mock = serve(
+        reply("401 Unauthorized", &headers, r#"{"error":"no"}"#),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let base = format!("http://{}", mock.address);
+    let state = state();
+    let runtime = Runtime {
+        start: Instant::now(),
+    };
+    let mut log = blank(&runtime, &state.redactor, "alist_skills", None).unwrap();
+    let mut args = SkillArgs::new();
+    let fields = [
+        ("api_key", "sk-picked"),
+        ("api_base", base.as_str()),
+        ("custom_llm_provider", "anthropic"),
+    ];
+    for (name, value) in fields {
+        args.insert(name.to_owned(), Json::Text(value.to_owned()));
+    }
+    let calls = SkillCalls::new(&state);
+    let listed = calls.call(SkillOperation::List, args, &mut log, Blobs::new());
+    let Err(failure) = listed.await else {
+        panic!("a 401 fails the call");
+    };
+    let shown = format!("{failure:?}");
+    assert!(!shown.contains("sk-cookie-secret"), "{shown}");
+    assert!(shown.contains("set-cookie"), "{shown}");
+    assert_eq!(failure.headers.0["set-cookie"], "session=sk-cookie-secret");
+    assert_eq!(failure.error.status, 401);
     finished(mock).await;
 }

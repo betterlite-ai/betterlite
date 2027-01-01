@@ -22,8 +22,8 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_sdk::router_container::stack::init;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
-use super::error::SkillCallError;
-use super::{Blobs, SkillArgs, SkillCalls, SkillResult};
+use super::pipeline::SkillOperation;
+use super::{Blobs, SkillArgs, SkillCalls, SkillFailure, SkillOutcome};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
@@ -34,19 +34,11 @@ use crate::state::ServerState;
 const HIDDEN_PARAMS: &str = "_hidden_params";
 pub(crate) const BLOBS_KEY: &str = "_litellm_skill_blobs";
 
-#[derive(Clone, Copy)]
-enum Operation {
-    Create,
-    List,
-    Get,
-    Delete,
-}
-
-const OPERATIONS: [(&str, Operation); 4] = [
-    ("acreate_skill", Operation::Create),
-    ("alist_skills", Operation::List),
-    ("aget_skill", Operation::Get),
-    ("adelete_skill", Operation::Delete),
+const OPERATIONS: [(&str, SkillOperation); 4] = [
+    ("acreate_skill", SkillOperation::Create),
+    ("alist_skills", SkillOperation::List),
+    ("aget_skill", SkillOperation::Get),
+    ("adelete_skill", SkillOperation::Delete),
 ];
 
 struct Parts {
@@ -58,7 +50,7 @@ struct Parts {
 }
 
 struct SkillExecutor {
-    operation: Operation,
+    operation: SkillOperation,
     parts: Arc<Parts>,
 }
 
@@ -120,13 +112,13 @@ pub(crate) fn swapped(
     Ok(mem::replace(&mut *held, state))
 }
 
-fn failed(error: SkillCallError) -> GenericError {
-    let headers: ResponseHeaders = error.headers.into_iter().collect();
-    let failure = GenericError::from(error.class);
+fn failed(failure: SkillFailure) -> GenericError {
+    let headers: ResponseHeaders = failure.headers.0.into_iter().collect();
+    let error = GenericError::from(failure.error.class);
     if headers.0.is_empty() {
-        return failure;
+        return error;
     }
-    failure.with_response_headers(headers)
+    error.with_response_headers(headers)
 }
 
 fn hidden_params(args: &SkillArgs) -> HiddenParams {
@@ -154,7 +146,7 @@ impl SkillExecutor {
         request: &GenericRequest,
         args: SkillArgs,
         blobs: Blobs,
-    ) -> Result<SkillResult, GenericError> {
+    ) -> Result<SkillOutcome, GenericError> {
         let parts = &self.parts;
         let call_id = request
             .args
@@ -164,21 +156,14 @@ impl SkillExecutor {
         if let Some(handle) = &request.logging {
             logging = swapped(handle, logging)?;
         }
-        let reply = self.run(args, &mut logging, blobs).await;
+        let reply = parts
+            .calls
+            .call(self.operation, args, &mut logging, blobs)
+            .await;
         if let Some(handle) = &request.logging {
             let _placeholder = swapped(handle, logging)?;
         }
         Ok(reply)
-    }
-
-    async fn run(&self, args: SkillArgs, log: &mut LoggingState, blobs: Blobs) -> SkillResult {
-        let calls = &self.parts.calls;
-        match self.operation {
-            Operation::Create => calls.create(args, log, blobs).await,
-            Operation::List => calls.list(args, log).await,
-            Operation::Get => calls.get(args, log).await,
-            Operation::Delete => calls.delete(args, log).await,
-        }
     }
 }
 

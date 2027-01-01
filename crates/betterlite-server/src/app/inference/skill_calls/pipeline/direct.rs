@@ -17,9 +17,10 @@ use super::{SkillMetadata, SkillOperation};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::upload_handoff::executors::Uploads;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
-use crate::app::inference::skill_calls::error::SkillCallError;
 use crate::app::inference::skill_calls::executors::{BLOBS_KEY, blank, swapped};
-use crate::app::inference::skill_calls::{Blobs, SkillArgs, SkillCalls, SkillResult};
+use crate::app::inference::skill_calls::{
+    Blobs, SkillArgs, SkillCalls, SkillFailure, SkillOutcome,
+};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::state::ServerState;
@@ -34,10 +35,11 @@ pub(super) struct SkillDirect {
     pub(super) metadata: SkillMetadata,
 }
 
-fn provider_failure(error: SkillCallError) -> MessagesCallError {
-    match class_failure(&error.class) {
-        MessagesCallError::Call(mut call) if !error.headers.is_empty() => {
-            call.provider_headers = Some(Box::new(error.headers.into_iter().collect()));
+fn provider_failure(failure: SkillFailure) -> MessagesCallError {
+    let headers = failure.headers.0;
+    match class_failure(&failure.error.class) {
+        MessagesCallError::Call(mut call) if !headers.is_empty() => {
+            call.provider_headers = Some(Box::new(headers.into_iter().collect()));
             MessagesCallError::Call(call)
         }
         other => other,
@@ -59,22 +61,13 @@ impl SkillDirect {
         Ok((args, blobs))
     }
 
-    async fn run(&self, args: SkillArgs, blobs: Blobs, log: &mut LoggingState) -> SkillResult {
-        match self.operation {
-            SkillOperation::Create => self.calls.create(args, log, blobs).await,
-            SkillOperation::List => self.calls.list(args, log).await,
-            SkillOperation::Get => self.calls.get(args, log).await,
-            SkillOperation::Delete => self.calls.delete(args, log).await,
-        }
-    }
-
     async fn logged(
         &self,
         runtime: &Runtime,
         handle: &LoggingHandle,
         args: SkillArgs,
         blobs: Blobs,
-    ) -> Result<SkillResult, MessagesCallError> {
+    ) -> Result<SkillOutcome, MessagesCallError> {
         let call_id = args
             .get("litellm_call_id")
             .and_then(Json::optional_str)
@@ -83,7 +76,7 @@ impl SkillDirect {
         let placeholder = blank(runtime, &self.state.redactor, call_type, call_id.as_deref())
             .map_err(generic_failure)?;
         let mut own = swapped(handle, placeholder).map_err(generic_failure)?;
-        let reply = self.run(args, blobs, &mut own).await;
+        let reply = self.calls.call(self.operation, args, &mut own, blobs).await;
         let _placeholder = swapped(handle, own).map_err(generic_failure)?;
         Ok(reply)
     }
