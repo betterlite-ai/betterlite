@@ -773,20 +773,25 @@ fn cohere_answer_fields(#[case] answer: Answer) {
 #[case::voyage("voyage/voyage-3", "VOYAGE_API_KEY", "voyage-env", true)]
 #[case::jina("jina_ai/jina-embeddings-v3", "JINA_AI_API_KEY", "jina-env", true)]
 #[case::infinity("infinity/bge-small", "INFINITY_API_KEY", "infinity-env", true)]
-#[test]
-fn family_key_chains(
+#[tokio::test]
+async fn family_key_chains(
     #[case] litellm_model: &str,
     #[case] name: &str,
     #[case] value: &str,
     #[case] embedding: bool,
 ) {
     let environment = [("OPENAI_API_KEY", "openai-env"), (name, value)];
-    let (provider, deployed) = routed(litellm_model, "https://host", None, &environment);
+    let (provider, mut deployed) = routed(litellm_model, "https://host", None, &environment);
     let request = if embedding {
         embedding_request(&deployed.model)
     } else {
         chat_request(&deployed.model, CLIENT_CHAT.as_bytes(), false)
     };
+    // prepare_with_secrets runs the credentials stage first, where the Voyage key chain is read
+    provider
+        .credentials(&request, &mut deployed)
+        .await
+        .expect("the family credentials");
     let prepared = prepared_call(
         provider
             .prepare(&request, &deployed, &catalog())
