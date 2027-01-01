@@ -820,8 +820,10 @@ async fn shared_embedding_transports_omit_headers_for_fireworks_and_mistral(
 #[tokio::test]
 async fn volcengine_drops_the_invalid_format_under_the_calls_policy() {
     let provider = Provider::Regional(Regional::Volcengine);
-    let input = br#"{"input":"hi","encoding_format":"int8","drop_params":true}"#;
+    let input = br#"{"input":"hi","encoding_format":"int8","drop_params":true,"extra_headers":{"x-api-key":"regional-value"}}"#;
     let sent = recorded_embedding(&provider, "volcengine", "doubao-embedding", input).await;
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("x-api-key: regional-value"));
     assert!(!sent.body.contains("encoding_format"), "{}", sent.body);
     assert!(!sent.body.contains("drop_params"), "{}", sent.body);
 }
@@ -977,4 +979,21 @@ fn prepared_embeddings_hide_all_header_values(#[case] provider: Provider, #[case
     assert!(printed.contains("x-trace"));
     assert!(!printed.contains("sensitive-key"));
     assert!(!printed.contains("sensitive-trace"));
+}
+
+#[test]
+fn openai_like_debug_omits_the_encoded_header_map() {
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("embed"),
+        request: EmbeddingRequest::parse(br#"{"input":"hi","headers":{"x-trace":"private"}}"#)
+            .unwrap(),
+    }));
+    let prepared = Compatible::from_slug("openai_like")
+        .unwrap()
+        .prepare(&operation, &deployment(), &catalog())
+        .unwrap();
+    let printed = format!("{prepared:?}");
+    assert!(printed.contains("provider"));
+    assert!(!printed.contains("private"));
+    assert!(!printed.contains("body"));
 }

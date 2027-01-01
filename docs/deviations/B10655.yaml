@@ -15,4 +15,7 @@ deviations:
   - what: Studio, Vertex and regional embedding calls mask every supplied header value in Debug output while forwarding the selected headers to the provider.
     why: The merged maps may include credentials such as x-api-key or a private token under an arbitrary name. Diagnostics must never expose those values.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6362-L6367
+  - what: Shared embedding requests send extra_headers in the JSON body but omit that map from pre-call and post-call logs.
+    why: The full request data can contain secret header values. The shared handler only needs them while sending the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/embedding/handler.py#L110-L114
 kept_bugs: []

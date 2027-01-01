@@ -1,19 +1,29 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_config::{proxy::ProxyPolicy, types::ProxyTrust};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
+use betterlite_openai::compatible_embedding::{EmbeddingCall, Mode};
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::EmbeddingRow;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use chrono::Utc;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
 use super::{Supported, checked_request};
+use crate::anthropic_dispatch::gateway::logging::{self, TracingSink};
+use crate::compatible_embedding_call::{SharedEmbedding, send_shared};
 use crate::openai_dispatch::headers::{is_row_option, merged_request};
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::deployment::Deployment;
@@ -750,4 +760,54 @@ fn the_operation_debug_names_the_model_and_the_passthrough_keys_alone() {
     assert!(printed.contains("embed-up"), "{printed}");
     assert!(printed.contains("headers"), "{printed}");
     assert!(!printed.contains("caller-secret"), "{printed}");
+}
+
+#[tokio::test]
+async fn shared_headers_reach_the_post_but_neither_logging_callback() {
+    let reply_body = r#"{"object":"list","data":[],"model":"embed","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+    let upstream = serve(reply("200 OK", &[], reply_body), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let call = shared_call(&base);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let records = Mutex::new(Vec::new());
+    let record = |details: &Json| {
+        records.lock().unwrap().push(format!("{details:?}"));
+        Ok(())
+    };
+    let now = Utc::now().fixed_offset();
+    let (mut state, mut env) =
+        logging::state(&TracingSink, &redactor, "embed", "call", now).unwrap();
+    env.logger_fn = Some(&record);
+    send_shared(call, &client, &mut state, &env).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.body
+            .contains(r#""extra_headers":{"x-trace":"hidden-value"}"#)
+    );
+    assert!(!sent.head.to_lowercase().contains("x-trace"));
+    let logs = records.lock().unwrap();
+    assert_eq!(logs.len(), 2);
+    let text = logs.join("");
+    assert!(text.contains("pre_api_call"));
+    assert!(text.contains("post_api_call"));
+    assert!(!text.contains("extra_headers"));
+    assert!(!text.contains("hidden-value"));
+}
+
+fn shared_call(base: &str) -> EmbeddingCall {
+    let headers = Headers::from([(String::from("x-trace"), String::from("hidden-value"))]);
+    SharedEmbedding {
+        model: "embed",
+        input: &Json::Text(String::from("abc")),
+        api_base: Some(base),
+        api_key: Some(&SecretString::from("own-key")),
+        optional_params: &IndexMap::new(),
+        headers: Some(&headers),
+        custom_endpoint: false,
+        timeout: Duration::from_secs(5),
+        mode: Mode::Async,
+    }
+    .handler_call()
 }

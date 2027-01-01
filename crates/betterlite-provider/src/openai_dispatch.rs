@@ -43,7 +43,7 @@ pub mod text;
 pub mod transport;
 
 // the executor's embedding path caps a provider answer at 32 MiB
-const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
+pub(crate) const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAi;

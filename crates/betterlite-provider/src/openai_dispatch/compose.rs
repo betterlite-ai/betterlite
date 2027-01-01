@@ -10,8 +10,7 @@ use serde_json::Number;
 
 use crate::operation::OperationError;
 use crate::prepared::body::{chat_fields, encode, request_fields};
-use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
+use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, deployment::Deployment};
 use crate::transform_retry::TransformRetry;
 
 use super::call::{ChatCall, Composition, Credentials, EmbeddingCall, Resolved};
@@ -21,7 +20,8 @@ use super::metadata::requester_metadata;
 use super::system_first::instructions_first;
 use super::{EMBEDDING_BODY_LIMIT, EmbeddingBody, requested_encoding_format};
 
-const NEVER_SENT: &str = "mock_response mock_tool_calls headers extra_headers default_headers";
+pub(crate) const NEVER_SENT: &str =
+    "mock_response mock_tool_calls headers extra_headers default_headers";
 
 // What a prepared chat call keeps for the failure log.
 pub struct ChatPlan {

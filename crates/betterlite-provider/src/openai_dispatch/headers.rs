@@ -1,4 +1,5 @@
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::request::{EmbeddingRow, passthrough_headers};
@@ -11,13 +12,14 @@ use crate::azure_dispatch::{
 };
 use crate::operation::embedding::EXCLUDED;
 use crate::operation::{OperationError, OperationRequest};
-use crate::prepared::PreparedRequest;
 use crate::prepared::body::authorization_value;
 use crate::prepared::body::convert;
 use crate::prepared::body::headers::supplied_error;
 use crate::prepared::body::headers::{deployment_source_headers, insert_headers, merged_sources};
 use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Provider;
+use crate::self_hosted_dispatch::SelfHostedPrepared;
 
 use super::call::Composition;
 use super::error::OpenAiProviderError;
@@ -194,5 +196,25 @@ impl Transport {
             call.apply_headers(&self.headers)?;
         }
         Ok(prepared)
+    }
+}
+
+// The self-hosted gateway excludes extra_headers from its options and constructs the shared handler only at send time.
+impl Provider {
+    pub async fn execute_embedding(
+        &self,
+        client: &ProxiedClient,
+        prepared: &PreparedRequest,
+        deployment: &Deployment,
+        operation: &OperationRequest,
+    ) -> Result<Upstream, OperationError> {
+        if let PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(shared)) = prepared
+            && let OperationRequest::Embedding(embedding) = operation
+        {
+            let headers = passthrough_headers(&embedding.request.passthrough, None, [None, None])
+                .map_err(supplied_error)?;
+            return Box::pin(shared.send_with_headers(client, deployment, &headers)).await;
+        }
+        self.execute(client, prepared, deployment).await
     }
 }

@@ -225,12 +225,16 @@ async fn gemini_maps_the_selected_dimensions(
         "- model_name: emb\n  litellm_params: {{model: gemini/text-embedding-004, api_base: 'http://{}', api_key: own, dimensions: 8}}\n",
         upstream.address
     );
-    let body = format!(r#"{{"model":"emb","input":"a"{options}}}"#);
+    let body = format!(
+        r#"{{"model":"emb","input":"a","extra_headers":{{"x-api-key":"studio-value"}}{options}}}"#
+    );
     assert_eq!(posted(&list, routed, &body).await.status(), StatusCode::OK);
-    let sent = upstream.finish().unwrap().body;
+    let sent = upstream.finish().unwrap();
+    assert!(sent.head.to_lowercase().contains("x-api-key: studio-value"));
+    assert!(!sent.body.contains("studio-value"));
     assert!(
-        sent.contains(&format!(r#""outputDimensionality":{expected}"#)),
-        "{sent}"
+        sent.body
+            .contains(&format!(r#""outputDimensionality":{expected}"#))
     );
 }
 
@@ -931,4 +935,47 @@ async fn sent_under_a_base64_default(params: &str, body: &str) -> (String, Strin
     assert_eq!(response.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap();
     (sent.head.to_lowercase(), sent.body)
+}
+
+#[derive(Deserialize)]
+struct SharedBody {
+    model: String,
+    input: String,
+    extra_headers: BTreeMap<String, String>,
+}
+
+#[rstest]
+#[case::openai_like("openai_like")]
+#[case::llamafile("llamafile")]
+#[case::lm_studio("lm_studio")]
+#[tokio::test]
+async fn shared_embeddings_put_merged_headers_only_in_the_body(
+    #[case] slug: &str,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = json_server(AZURE_ANSWER);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: {slug}/embed-up, api_base: 'http://{}/v1', api_key: own, default_headers: {{x-default: omit}}, headers: {{x-base: row, x-shared: row}}, extra_headers: {{x-old: omit}}}}\n",
+        upstream.address
+    );
+    let body = r#"{"model":"emb","input":"hello","extra_headers":{"x-api-key":"caller-key","x-shared":"extra"}}"#;
+    let response = posted(&list, routed, body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let head = sent.head.to_lowercase();
+    assert!(head.starts_with("post /v1/embeddings "));
+    assert!(head.contains("authorization: bearer own"));
+    assert!(!head.contains("x-api-key"));
+    assert!(!head.contains("x-shared"));
+    assert!(!head.contains("x-base"));
+    assert!(!head.contains("x-default"));
+    assert!(!sent.body.contains(r#""headers":"#));
+    assert!(!sent.body.contains("default_headers"));
+    let data: SharedBody = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(data.model, "embed-up");
+    assert_eq!(data.input, "hello");
+    assert_eq!(data.extra_headers.len(), 3);
+    assert_eq!(data.extra_headers["x-shared"], "extra");
+    assert_eq!(data.extra_headers["x-base"], "row");
+    assert_eq!(data.extra_headers["x-api-key"], "caller-key");
 }

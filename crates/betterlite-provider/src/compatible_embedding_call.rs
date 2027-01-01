@@ -10,19 +10,24 @@ use betterlite_openai::cometapi_wire::embed::{
 };
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_openai::compatible_embedding::{
-    EmbeddingCall, Mode, finish_embedding, plan_embedding, send_embedding,
+    EmbeddingCall, Mode, finish_embedding, plan_embedding, request_body, send_embedding,
 };
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::request::passthrough_headers;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use http::Method;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use url::Url;
 
-use crate::operation::OperationError;
-use crate::prepared::body::parse;
+use crate::openai_dispatch::{
+    EMBEDDING_BODY_LIMIT, compose::NEVER_SENT, headers::embedding_headers,
+};
+use crate::operation::{EmbeddingOperation, OperationError};
+use crate::prepared::body::{convert, headers::supplied_error, parse};
+use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
 
@@ -81,15 +86,58 @@ impl SharedEmbedding<'_> {
     }
 }
 
+pub(crate) fn openai_like_embedding(
+    operation: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<PreparedRequest, OperationError> {
+    let request = &operation.request;
+    let headers =
+        passthrough_headers(&request.passthrough, None, [None, None]).map_err(supplied_error)?;
+    let mut options: IndexMap<String, Json> = convert(request)?;
+    for name in NEVER_SENT.split(' ').chain(["model", "input"]) {
+        options.shift_remove(name);
+    }
+    let call = SharedEmbedding {
+        model: &operation.model,
+        input: &convert(&request.input)?,
+        api_base: Some(&deployment.api_base),
+        api_key: deployment.api_key.as_ref(),
+        optional_params: &options,
+        headers: Some(&headers),
+        custom_endpoint: false,
+        timeout: deployment.timeout,
+        mode: Mode::Async,
+    }
+    .handler_call();
+    let data = request_body(call.model, &call.input, call.options);
+    let http = PreparedHttp {
+        method: Method::POST,
+        url: deployment.endpoint_for("embeddings"),
+        headers: embedding_headers(deployment, None)?,
+        body: serde_json::to_vec(&data).map_err(|source| OperationError::Encode { source })?,
+        deadline: call.timeout,
+        body_limit: Some(EMBEDDING_BODY_LIMIT),
+    };
+    Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
+        http,
+        retry: TransformRetry::DISABLED,
+        client_model: request.model.clone(),
+    })))
+}
+
 // The ready call's own pre-call log, send and post-call log, which the self-hosted shared arm sends after its dispatch.
 pub async fn send_shared<'source>(
-    call: EmbeddingCall,
+    mut call: EmbeddingCall,
     client: &'source ProxiedClient,
     state: &'source mut LoggingState,
     env: &'source PrePostEnv<'_>,
 ) -> Result<EmbeddingResponse, EmbeddingError> {
-    let plan = plan_embedding(call, state, env)?;
+    // The shared handler logs the whole options map before and after the POST.
+    let extra = call.options.shift_remove_entry("extra_headers");
+    let mut plan = plan_embedding(call, state, env)?;
+    plan.data.extend(extra);
     let sent = send_embedding(client, &plan).await;
+    plan.data.shift_remove("extra_headers");
     finish_embedding(&plan, sent, state, env)
 }
 

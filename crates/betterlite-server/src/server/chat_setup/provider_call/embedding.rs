@@ -156,7 +156,7 @@ pub(crate) async fn provider_embedding_with(
         .map_err(embedding_error)?;
     let started = Instant::now();
     let upstream = provider
-        .execute(client, &prepared, &inputs)
+        .execute_embedding(client, &prepared, &inputs, &operation)
         .await
         .map_err(embedding_error)?;
     let upstream_time = started.elapsed();

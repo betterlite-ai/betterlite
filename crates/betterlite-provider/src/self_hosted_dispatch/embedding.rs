@@ -1,17 +1,22 @@
 use std::collections::BTreeMap;
 
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json as DecisionsJson;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::compatible_embedding::Mode;
 use betterlite_openai::embedding::EmbeddingInput;
+use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use crate::compatible_embedding_call::SharedEmbedding;
+use crate::compatible_embedding_call::{SharedEmbedding, send_shared};
+use crate::operation::OperationError;
+use crate::prepared::{Upstream, deployment::Deployment};
 
 use super::call::{EmbeddingCall, EmbeddingProvider, EmbeddingRequest, OllamaRequest};
 use super::context::{EmbeddingContext, first_nonempty, first_secret, ollama_api_base};
 use super::error::DispatchError;
+use super::gateway::{SharedCall, call_logging, dispatch_error, raised, runtime_for};
 use super::logging;
 
 const XINFERENCE_API_BASE: &str = "XINFERENCE_API_BASE";
@@ -232,5 +237,30 @@ fn shared_view<'source>(
         } else {
             Mode::Sync
         },
+    }
+}
+
+// The gateway validates the optional parameters separately, so only the handler sees the merged headers.
+impl SharedCall {
+    pub(crate) async fn send_with_headers(
+        &self,
+        client: &ProxiedClient,
+        deployment: &Deployment,
+        headers: &BTreeMap<String, String>,
+    ) -> Result<Upstream, OperationError> {
+        let runtime = runtime_for(self.member, deployment)?;
+        let inputs = SharedInputs::convert(&self.call).map_err(dispatch_error)?;
+        let mut view = shared_view(&self.call, &inputs.input, &inputs.optional_params);
+        view.headers = Some(headers);
+        let (mut state, env) = call_logging(runtime, view.model)?;
+        let response = send_shared(view.handler_call(), client, &mut state, &env)
+            .await
+            .map_err(|error| raised(error.status_code(), error.to_string()))?;
+        Ok(Upstream::Buffered(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: serde_json::to_vec(&response)
+                .map_err(|source| OperationError::Encode { source })?,
+        }))
     }
 }
