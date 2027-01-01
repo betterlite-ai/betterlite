@@ -27,7 +27,7 @@ use opentelemetry::{Context, context::FutureExt as _};
 use super::completion::completion_outcome;
 use super::failure::{class_failure, generic_failure};
 use super::{RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, converted, routed};
-use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
+use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING, intake_fields};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -86,7 +86,7 @@ pub(crate) async fn invoke(
     let steps = MessagesCallSteps::new(route, ports);
     let context = Context::current_with_value(Intake {
         id: id.to_owned(),
-        data: step.data.clone(),
+        data: intake_fields(&step.data, route),
         logging: Arc::clone(&step.logging),
     });
     let call = steps.call(

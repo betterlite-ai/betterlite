@@ -138,7 +138,7 @@ impl ProviderCall<'_> {
 
     fn bind(&mut self, state: &mut EmbeddingState) -> Result<Option<String>, GenericError> {
         let mut settings = match self.settings()? {
-            Some(selected) => selected,
+            Some(selected) => selected.routed(&self.request.args)?,
             None => Settings::direct(&self.request.args, &self.server.shared.environment)?,
         };
         state.dispatch = self.attempt_dispatch();
