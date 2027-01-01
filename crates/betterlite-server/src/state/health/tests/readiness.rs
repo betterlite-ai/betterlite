@@ -29,6 +29,7 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_models::model_registration::JsonObject;
+use deadpool_postgres::Client;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -151,31 +152,108 @@ enum Lookup {
     Project,
     Team,
     Membership,
-    Jwt(JwtLookup),
-    JwtMapping,
     ProxyBudget,
     PermissionReader,
     PermissionWriter,
-    Access(AccessLookup),
 }
 
-enum JwtLookup {
-    Membership,
-    User,
-    EndUser,
+enum FixtureMode {
+    Ordinary,
+    JwtMapping,
+    EndUserValidation,
 }
 
-enum AccessLookup {
-    EntityMembership,
-    VectorPermission,
-    RagPermission,
-    KeyValidationUser,
-    EndUserValidation(ValidationLookup),
+struct LockedReadiness {
+    database: CatalogDatabase,
+    held: Client,
+    state: Arc<ServerState>,
+    ports: Arc<CentralPorts>,
+    app: Router,
 }
 
-enum ValidationLookup {
-    User,
-    EndUser,
+impl LockedReadiness {
+    async fn start(mode: FixtureMode, allowed: bool) -> Self {
+        let database = CatalogDatabase::open(3).await;
+        let settings = lookup_settings(&database, &mode, allowed);
+        let state = database.state(&settings);
+        if matches!(mode, FixtureMode::JwtMapping) {
+            state.jwt_auth.install(&state).await.unwrap();
+        }
+        let app = readiness::routes(&state);
+        let ports = state
+            .virtual_key_auth
+            .central_ports
+            .install(
+                &state,
+                || shared_stores(&state.shared),
+                &state.shared.http.tracker,
+            )
+            .unwrap();
+        let held = database.pool.session().await.unwrap();
+        held.batch_execute(
+            r#"BEGIN; LOCK TABLE "LiteLLM_UserTable", "LiteLLM_EndUserTable", "LiteLLM_ProjectTable",
+            "LiteLLM_TeamTable", "LiteLLM_TeamMembership", "LiteLLM_JWTKeyMapping", "LiteLLM_ObjectPermissionTable" IN ACCESS EXCLUSIVE MODE"#,
+        )
+        .await
+        .unwrap();
+        Self {
+            database,
+            held,
+            state,
+            ports,
+            app,
+        }
+    }
+
+    async fn assert_stalled(self, expected: StatusCode) {
+        let Self {
+            database,
+            held,
+            state,
+            ports,
+            app,
+        } = self;
+        held.batch_execute("ROLLBACK").await.unwrap();
+        drop(held);
+        let request = Request::get("/health/readiness")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        let body = to_bytes(response.into_body(), 8192_usize).await.unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        assert!(text.contains("\"db\":\"stalled\""), "{text}");
+        drop(ports);
+        drop(state);
+        database.close().await;
+    }
+}
+
+fn lookup_settings(fixture: &CatalogDatabase, mode: &FixtureMode, allowed: bool) -> Config {
+    let mut settings = ConfigLoader {
+        lookup: BTreeMap::from([("PROXY_DB_LOOKUP_DEADLINE_SECONDS".to_owned(), "0.1".to_owned())]),
+    }
+    .load(&format!("general_settings:\n  allow_requests_on_db_unavailable: {allowed}\nlitellm_settings:\n  max_budget: 100.0\n"))
+    .unwrap();
+    match mode {
+        FixtureMode::Ordinary => {}
+        FixtureMode::JwtMapping => {
+            settings.sections.jwt_verification.issuer = Some("https://issuer.example".to_owned());
+            settings
+                .sections
+                .jwt_settings
+                .virtual_keys
+                .virtual_key_claim_field = Some("sub".to_owned());
+        }
+        FixtureMode::EndUserValidation => {
+            settings.sections.database_urls.config_url = Some(SecretString::from(fixture.url()));
+            settings
+                .sections
+                .end_user_registry
+                .validate_end_user_id_in_db = true;
+        }
+    }
+    settings
 }
 
 async fn stall_permission(ports: &CentralPorts, writer: bool) {
@@ -227,11 +305,137 @@ fn permission_key() -> UserAPIKeyAuth {
     .unwrap()
 }
 
-async fn stall_entity_membership(state: &Arc<ServerState>) {
+async fn stall_central_end_user(ports: &CentralPorts) {
+    let request = EndUserFetch {
+        end_user_id: "stalled-end-user",
+        token_end_user_max_budget: Some(Decimal::ONE),
+        key_end_user_budget_id: None,
+    };
+    // The end-user lookup catches the read error and treats the row as absent.
+    assert!(ports.fetches.end_user(request).await.unwrap().is_none());
+}
+
+#[rstest]
+#[case::user(Lookup::User, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::end_user(Lookup::EndUser, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::project(Lookup::Project, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::membership(Lookup::Membership, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::membership_allowed(Lookup::Membership, true, StatusCode::OK)]
+#[case::team(Lookup::Team, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::team_allowed(Lookup::Team, true, StatusCode::OK)]
+#[case::proxy_budget(Lookup::ProxyBudget, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::proxy_budget_allowed(Lookup::ProxyBudget, true, StatusCode::OK)]
+#[case::permission_reader(Lookup::PermissionReader, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::permission_writer(Lookup::PermissionWriter, true, StatusCode::OK)]
+#[tokio::test]
+async fn readiness_reports_central_lookup_deadlines_after_a_successful_ping(
+    #[case] lookup: Lookup,
+    #[case] allowed: bool,
+    #[case] expected: StatusCode,
+) {
+    let fixture = LockedReadiness::start(FixtureMode::Ordinary, allowed).await;
+    let ports = &fixture.ports;
+    match lookup {
+        Lookup::PermissionReader => stall_permission(ports, false).await,
+        Lookup::PermissionWriter => stall_permission(ports, true).await,
+        Lookup::Membership => {
+            stall_membership(ports.member_checks.memberships.as_deref().unwrap()).await;
+        }
+        Lookup::Team => assert!(matches!(
+            ports.fetches.team("stalled-team").await,
+            Err(TeamSlotFailure::Lookup(_))
+        )),
+        Lookup::ProxyBudget => assert!(matches!(
+            ports.fetches.global_spend("sk-readiness").await,
+            Err(SlotFailure::Swallowed(_))
+        )),
+        Lookup::User => {
+            let request = UserFetch {
+                user_id: "stalled-user",
+                upsert: false,
+            };
+            let result = ports.fetches.user(request).await;
+            assert!(matches!(result, Err(SlotFailure::Swallowed(_))));
+        }
+        Lookup::EndUser => stall_central_end_user(ports).await,
+        Lookup::Project => assert!(matches!(
+            ports.fetches.project("stalled-project").await,
+            Err(SlotFailure::Swallowed(_) | SlotFailure::Http(_))
+        )),
+    }
+    fixture.assert_stalled(expected).await;
+}
+
+enum JwtLookup {
+    Membership,
+    User,
+    EndUser,
+}
+
+#[rstest]
+#[case::membership(JwtLookup::Membership)]
+#[case::user(JwtLookup::User)]
+#[case::end_user(JwtLookup::EndUser)]
+#[tokio::test]
+async fn readiness_reports_jwt_provisioning_deadlines(#[case] lookup: JwtLookup) {
+    let fixture = LockedReadiness::start(FixtureMode::Ordinary, false).await;
+    let built = jwt_services(&fixture.state).unwrap();
+    match lookup {
+        JwtLookup::Membership => stall_membership(built.memberships.as_ref()).await,
+        JwtLookup::User => {
+            let query = UserQuery {
+                user_id: Some("stalled-user".to_owned()),
+                user_email: None,
+                sso_user_id: None,
+                upsert: false,
+            };
+            let result = built.services.identity.read_identity(&query, None).await;
+            assert!(matches!(result, Err(IdentityLoadError::User(_))));
+        }
+        JwtLookup::EndUser => {
+            let request = EndUserRequest {
+                end_user_id: Some("stalled-end-user"),
+                token_end_user_max_budget: Some(Decimal::ONE),
+                key_end_user_budget_id: None,
+            };
+            let result = built.services.end_users.get_end_user_object(&request).await;
+            assert!(result.unwrap().is_none());
+        }
+    }
+    drop(built);
+    fixture
+        .assert_stalled(StatusCode::SERVICE_UNAVAILABLE)
+        .await;
+}
+
+#[tokio::test]
+async fn readiness_reports_jwt_mapping_deadline() {
+    let fixture = LockedReadiness::start(FixtureMode::JwtMapping, false).await;
+    let services = fixture
+        .state
+        .jwt_key_resolution
+        .services
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    let mappings = services.source.as_deref().unwrap();
+    let result = get_jwt_key_mapping_object("sub", "stalled-user", None, mappings).await;
+    assert!(matches!(result, Err(JwtError::Read(source))
+        if matches!(source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_)))));
+    drop(services);
+    fixture
+        .assert_stalled(StatusCode::SERVICE_UNAVAILABLE)
+        .await;
+}
+
+#[tokio::test]
+async fn readiness_reports_entity_membership_deadline() {
+    let fixture = LockedReadiness::start(FixtureMode::Ordinary, false).await;
     let rule = production_rule(
-        state,
+        &fixture.state,
         &permission_key(),
-        &state.shared.http.tracker,
+        &fixture.state.shared.http.tracker,
         None::<&ConfigCatalog>,
     )
     .unwrap();
@@ -241,24 +445,81 @@ async fn stall_entity_membership(state: &Arc<ServerState>) {
         .await
         .unwrap_err();
     assert_membership_deadline(&error);
-}
-
-async fn stall_rag_permission(ports: &CentralPorts) {
-    let body: JsonObject =
-        serde_json::from_str(r#"{"retrieval_config":{"vector_store_id":"vs-1"}}"#).unwrap();
-    let result = ports
-        .collaborators
-        .resources
-        .check_vector_stores(&body, Some(&permission_key()), None)
+    drop(rule);
+    fixture
+        .assert_stalled(StatusCode::SERVICE_UNAVAILABLE)
         .await;
-    assert!(matches!(result, Err(VectorStoreCheckError::Lookup(failure))
-        if matches!(failure.source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_)))));
 }
 
-async fn stall_validation_reader(state: &Arc<ServerState>, lookup: ValidationLookup) {
-    let resolver = state
+enum PermissionLookup {
+    VectorRegistry,
+    Rag,
+}
+
+#[rstest]
+#[case::vector_registry(PermissionLookup::VectorRegistry)]
+#[case::rag(PermissionLookup::Rag)]
+#[tokio::test]
+async fn readiness_reports_vector_permission_deadlines(#[case] lookup: PermissionLookup) {
+    let fixture = LockedReadiness::start(FixtureMode::Ordinary, false).await;
+    match lookup {
+        PermissionLookup::VectorRegistry => {
+            let registry = Stores::new(&fixture.state, routed_stores(&fixture.state)).unwrap();
+            let permission = registry
+                .load_permission("stalled-permission")
+                .await
+                .unwrap();
+            assert!(permission.is_none());
+        }
+        PermissionLookup::Rag => {
+            let body: JsonObject =
+                serde_json::from_str(r#"{"retrieval_config":{"vector_store_id":"vs-1"}}"#).unwrap();
+            let result = fixture
+                .ports
+                .collaborators
+                .resources
+                .check_vector_stores(&body, Some(&permission_key()), None)
+                .await;
+            assert!(matches!(result, Err(VectorStoreCheckError::Lookup(failure))
+                if matches!(failure.source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_)))));
+        }
+    }
+    fixture
+        .assert_stalled(StatusCode::SERVICE_UNAVAILABLE)
+        .await;
+}
+
+#[tokio::test]
+async fn readiness_reports_key_validation_user_deadline() {
+    let fixture = LockedReadiness::start(FixtureMode::Ordinary, false).await;
+    let users = fixture
+        .state
+        .auth_key_validation
+        .user_lookup(&fixture.state, None)
+        .unwrap();
+    let result = users.get_user_by_id("stalled-user").await;
+    assert!(matches!(result, Err(UserLookupError::Unavailable(_))));
+    drop(users);
+    fixture
+        .assert_stalled(StatusCode::SERVICE_UNAVAILABLE)
+        .await;
+}
+
+enum ValidationLookup {
+    User,
+    EndUser,
+}
+
+#[rstest]
+#[case::user(ValidationLookup::User)]
+#[case::end_user(ValidationLookup::EndUser)]
+#[tokio::test]
+async fn readiness_reports_end_user_validation_deadlines(#[case] lookup: ValidationLookup) {
+    let fixture = LockedReadiness::start(FixtureMode::EndUserValidation, false).await;
+    let resolver = fixture
+        .state
         .end_user_identity
-        .resolver(state, &state.shared.http.tracker)
+        .resolver(&fixture.state, &fixture.state.shared.http.tracker)
         .unwrap();
     let lookups = resolver.lookups.as_ref().unwrap();
     match lookup {
@@ -284,233 +545,8 @@ async fn stall_validation_reader(state: &Arc<ServerState>, lookup: ValidationLoo
             assert!(!exists);
         }
     }
-}
-
-async fn stall_access(state: &Arc<ServerState>, ports: &CentralPorts, lookup: AccessLookup) {
-    match lookup {
-        AccessLookup::EntityMembership => stall_entity_membership(state).await,
-        AccessLookup::RagPermission => stall_rag_permission(ports).await,
-        AccessLookup::VectorPermission => {
-            let registry = Stores::new(state, routed_stores(state)).unwrap();
-            let permission = registry
-                .load_permission("stalled-permission")
-                .await
-                .unwrap();
-            assert!(permission.is_none());
-        }
-        AccessLookup::KeyValidationUser => {
-            let users = state.auth_key_validation.user_lookup(state, None).unwrap();
-            let result = users.get_user_by_id("stalled-user").await;
-            assert!(matches!(result, Err(UserLookupError::Unavailable(_))));
-        }
-        AccessLookup::EndUserValidation(reader) => stall_validation_reader(state, reader).await,
-    }
-}
-
-async fn stall_jwt_lookup(state: &Arc<ServerState>, lookup: JwtLookup) {
-    let built = jwt_services(state).unwrap();
-    match lookup {
-        JwtLookup::Membership => stall_membership(built.memberships.as_ref()).await,
-        JwtLookup::User => {
-            let query = UserQuery {
-                user_id: Some("stalled-user".to_owned()),
-                user_email: None,
-                sso_user_id: None,
-                upsert: false,
-            };
-            let result = built.services.identity.read_identity(&query, None).await;
-            assert!(matches!(result, Err(IdentityLoadError::User(_))));
-        }
-        JwtLookup::EndUser => {
-            let request = EndUserRequest {
-                end_user_id: Some("stalled-end-user"),
-                token_end_user_max_budget: Some(Decimal::ONE),
-                key_end_user_budget_id: None,
-            };
-            let result = built.services.end_users.get_end_user_object(&request).await;
-            assert!(result.unwrap().is_none());
-        }
-    }
-}
-
-async fn stall_jwt_mapping(state: &ServerState) {
-    let services = state
-        .jwt_key_resolution
-        .services
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap();
-    let mappings = services.source.as_deref().unwrap();
-    let result = get_jwt_key_mapping_object("sub", "stalled-user", None, mappings).await;
-    assert!(
-        matches!(result, Err(JwtError::Read(source)) if matches!(source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_))))
-    );
-}
-
-async fn stall_central_end_user(ports: &CentralPorts) {
-    let request = EndUserFetch {
-        end_user_id: "stalled-end-user",
-        token_end_user_max_budget: Some(Decimal::ONE),
-        key_end_user_budget_id: None,
-    };
-    // The end-user lookup catches the read error and treats the row as absent.
-    assert!(ports.fetches.end_user(request).await.unwrap().is_none());
-}
-
-async fn stall_lookup(state: &Arc<ServerState>, ports: &CentralPorts, lookup: Lookup) {
-    match lookup {
-        Lookup::Access(source) => stall_access(state, ports, source).await,
-        Lookup::PermissionReader => stall_permission(ports, false).await,
-        Lookup::PermissionWriter => stall_permission(ports, true).await,
-        Lookup::Membership => {
-            stall_membership(ports.member_checks.memberships.as_deref().unwrap()).await;
-        }
-        Lookup::Jwt(source) => stall_jwt_lookup(state, source).await,
-        Lookup::JwtMapping => stall_jwt_mapping(state).await,
-        Lookup::Team => assert!(matches!(
-            ports.fetches.team("stalled-team").await,
-            Err(TeamSlotFailure::Lookup(_))
-        )),
-        Lookup::ProxyBudget => assert!(matches!(
-            ports.fetches.global_spend("sk-readiness").await,
-            Err(SlotFailure::Swallowed(_))
-        )),
-        Lookup::User => {
-            let request = UserFetch {
-                user_id: "stalled-user",
-                upsert: false,
-            };
-            let result = ports.fetches.user(request).await;
-            assert!(matches!(result, Err(SlotFailure::Swallowed(_))));
-        }
-        Lookup::EndUser => stall_central_end_user(ports).await,
-        Lookup::Project => assert!(matches!(
-            ports.fetches.project("stalled-project").await,
-            Err(SlotFailure::Swallowed(_) | SlotFailure::Http(_))
-        )),
-    }
-}
-
-#[rstest]
-#[case::user(Lookup::User, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::end_user(Lookup::EndUser, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::project(Lookup::Project, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::jwt_mapping(Lookup::JwtMapping, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::jwt_membership(
-    Lookup::Jwt(JwtLookup::Membership),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::jwt_user(Lookup::Jwt(JwtLookup::User), false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::jwt_end_user(
-    Lookup::Jwt(JwtLookup::EndUser),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::membership(Lookup::Membership, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::membership_allowed(Lookup::Membership, true, StatusCode::OK)]
-#[case::team(Lookup::Team, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::team_allowed(Lookup::Team, true, StatusCode::OK)]
-#[case::proxy_budget(Lookup::ProxyBudget, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::proxy_budget_allowed(Lookup::ProxyBudget, true, StatusCode::OK)]
-#[case::permission_reader(Lookup::PermissionReader, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::permission_writer(Lookup::PermissionWriter, true, StatusCode::OK)]
-#[case::entity_membership(
-    Lookup::Access(AccessLookup::EntityMembership),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::vector_permission(
-    Lookup::Access(AccessLookup::VectorPermission),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::rag_permission(
-    Lookup::Access(AccessLookup::RagPermission),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::key_validation_user(
-    Lookup::Access(AccessLookup::KeyValidationUser),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::end_user_validation_user(
-    Lookup::Access(AccessLookup::EndUserValidation(ValidationLookup::User)),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::end_user_validation_end_user(
-    Lookup::Access(AccessLookup::EndUserValidation(ValidationLookup::EndUser)),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[tokio::test]
-async fn readiness_reports_central_lookup_deadlines_after_a_successful_ping(
-    #[case] lookup: Lookup,
-    #[case] allowed: bool,
-    #[case] expected: StatusCode,
-) {
-    let fixture = CatalogDatabase::open(3).await;
-    let settings = lookup_settings(&fixture, &lookup, allowed);
-    let state = fixture.state(&settings);
-    if matches!(lookup, Lookup::JwtMapping) {
-        state.jwt_auth.install(&state).await.unwrap();
-    }
-    let app = readiness::routes(&state);
-    let ports = state
-        .virtual_key_auth
-        .central_ports
-        .install(
-            &state,
-            || shared_stores(&state.shared),
-            &state.shared.http.tracker,
-        )
-        .unwrap();
-    let held = fixture.pool.session().await.unwrap();
-    held.batch_execute(
-        r#"BEGIN; LOCK TABLE "LiteLLM_UserTable", "LiteLLM_EndUserTable", "LiteLLM_ProjectTable",
-        "LiteLLM_TeamTable", "LiteLLM_TeamMembership", "LiteLLM_JWTKeyMapping", "LiteLLM_ObjectPermissionTable" IN ACCESS EXCLUSIVE MODE"#,
-    )
-    .await
-    .unwrap();
-    stall_lookup(&state, &ports, lookup).await;
-    held.batch_execute("ROLLBACK").await.unwrap();
-    drop(held);
-    let request = Request::get("/health/readiness")
-        .body(Body::empty())
-        .unwrap();
-    let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), expected);
-    let body = to_bytes(response.into_body(), 8192_usize).await.unwrap();
-    let text = std::str::from_utf8(&body).unwrap();
-    assert!(text.contains("\"db\":\"stalled\""), "{text}");
-    drop(ports);
-    drop(state);
-    fixture.close().await;
-}
-
-fn lookup_settings(fixture: &CatalogDatabase, lookup: &Lookup, allowed: bool) -> Config {
-    let mut settings = ConfigLoader {
-        lookup: BTreeMap::from([("PROXY_DB_LOOKUP_DEADLINE_SECONDS".to_owned(), "0.1".to_owned())]),
-    }
-    .load(&format!("general_settings:\n  allow_requests_on_db_unavailable: {allowed}\nlitellm_settings:\n  max_budget: 100.0\n"))
-    .unwrap();
-    if matches!(lookup, Lookup::JwtMapping) {
-        settings.sections.jwt_verification.issuer = Some("https://issuer.example".to_owned());
-        settings
-            .sections
-            .jwt_settings
-            .virtual_keys
-            .virtual_key_claim_field = Some("sub".to_owned());
-    }
-    if matches!(lookup, Lookup::Access(AccessLookup::EndUserValidation(_))) {
-        settings.sections.database_urls.config_url = Some(SecretString::from(fixture.url()));
-        settings
-            .sections
-            .end_user_registry
-            .validate_end_user_id_in_db = true;
-    }
-    settings
+    drop(resolver);
+    fixture
+        .assert_stalled(StatusCode::SERVICE_UNAVAILABLE)
+        .await;
 }
