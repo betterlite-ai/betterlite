@@ -41,7 +41,6 @@ pub fn common_deps(ps: &PassThroughState) -> CommonRoutesDeps {
     }
 }
 
-// _operator_configured_caller_key_header_names reads litellm_key_header_name and each pass-through endpoint's headers
 #[must_use]
 pub fn caller_headers(config: &Config) -> CallerHeaderSettings {
     let auth = &config.sections.auth_headers;
@@ -78,7 +77,6 @@ pub fn openai_deps(ps: &PassThroughState, common: &CommonRoutesDeps) -> OpenAiRo
     }
 }
 
-// llm_router is None while no router is installed, and then every NVIDIA NIM call answers the 400 rejection
 #[must_use]
 pub fn nvidia_deps(ps: &PassThroughState) -> NvidiaRouteDeps {
     let live = LiveModelAdapter {

@@ -101,7 +101,7 @@ async fn attempt(
 ) -> Result<UpstreamAnswer, Raised> {
     let rule = request.extensions().get::<Arc<EntityModelRule>>().cloned();
     let body = super::body::read_json(&call.state.request_body, request).await?;
-    match call.route {
+    let (model, session_type) = match call.route {
         Route::ClientSecret => {
             let RealtimeContract::ClientSecretRequest(record) =
                 decoded(&body, RealtimeContractKind::ClientSecretRequest)?
@@ -110,9 +110,7 @@ async fn attempt(
             };
             let prepared = prepare(call, rule.as_deref(), &record).boxed().await?;
             *data = client_secret::data(&record, &prepared);
-            exchange(call, data, prepared.model, prepared.session_type)
-                .boxed()
-                .await
+            (prepared.model, prepared.session_type)
         }
         Route::Transcription => {
             let RealtimeContract::TranscriptionRequest(record) =
@@ -130,17 +128,13 @@ async fn attempt(
                 token: call.auth.principal.source_key.0.as_ref(),
                 max_recurse_depth: call.state.max_recurse_depth,
             };
-            grants
-                .authorize_model(&model)
-                .boxed()
-                .await
-                .map_err(Raised::Proxy)?;
+            let authorized = grants.authorize_model(&model).boxed();
+            authorized.await.map_err(Raised::Proxy)?;
             *data = transcription::data(&body, &model);
-            exchange(call, data, model, RealtimeSessionType::Transcription)
-                .boxed()
-                .await
+            (model, RealtimeSessionType::Transcription)
         }
-    }
+    };
+    exchange(call, data, model, session_type).boxed().await
 }
 
 // B1103's enrichment, the pre-call hook, route_request, then the answer's identity

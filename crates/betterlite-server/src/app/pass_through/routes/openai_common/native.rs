@@ -87,7 +87,6 @@ pub const KEYED: [Provider; 8] = [
 
 pub const GEMINI: [Provider; 1] = [Provider::Gemini];
 
-// the /openai and /nvidia_nim pass-through routes that read their endpoint from the path, so a request already matched on a path with a parameter of its own can reach them
 pub struct Fallthroughs {
     pub openai: Arc<Router>,
     pub nvidia: Arc<Router>,
@@ -173,7 +172,6 @@ where
     paths
 }
 
-// the native create, upload and list handlers read the provider as the one path parameter, so the forwarded request matches the native router again
 fn native_paths(provider: Provider) -> [NativePath; 4] {
     let prefix = provider.prefix();
     let owned = provider.owner().is_some();
