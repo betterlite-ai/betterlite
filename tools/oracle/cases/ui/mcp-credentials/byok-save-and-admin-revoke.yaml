@@ -27,7 +27,7 @@ steps:
       headers: {authorization: Bearer sk-byok-master, content-type: application/json}
       body: {server_id: oracle-byok, server_name: oracle_byok, url: "https://mcp.example.test/byok/mcp", transport: http, is_byok: true, allow_all_keys: true}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -39,7 +39,7 @@ steps:
       headers: {authorization: Bearer sk-byok-member-a, content-type: application/json}
       body: {credential: member-a-once-key, save: false}
     compare: &plain
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore: []
@@ -71,7 +71,7 @@ steps:
       - {name: both-a-updated, source: {body: {pointer: /0/updated_at}}}
       - {name: both-b-updated, source: {body: {pointer: /1/updated_at}}}
     compare: &both_rows
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -110,7 +110,7 @@ steps:
     captures:
       - {name: left-b-updated, source: {body: {pointer: /0/updated_at}}}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:

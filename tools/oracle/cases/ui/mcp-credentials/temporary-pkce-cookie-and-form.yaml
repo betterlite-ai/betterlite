@@ -53,7 +53,7 @@ steps:
     captures:
       - {name: session, source: {cookie: {name: token}}, secret: true}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: [set-cookie]
       upstream_headers: []
       ignore:
@@ -65,7 +65,7 @@ steps:
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-master}
       body: null
     captures: [{name: mock, source: {body: {pointer: /data/0/litellm_params/api_base}}}]
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}
   # the session route takes normal key auth only: the dashboard cookie alone is the 401 auth_error
   - request:
       method: POST
@@ -107,9 +107,12 @@ steps:
       path: /v1/mcp/server/oauth/session
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin, content-type: application/json}
       body: *draft
-    captures: [{name: server, source: {body: {pointer: /server_id}}}]
+    captures:
+      - {name: server, source: {body: {pointer: /server_id}}}
+      - {name: draft-created, source: {body: {pointer: /created_at}}}
+      - {name: draft-updated, source: {body: {pointer: /updated_at}}}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -137,7 +140,7 @@ steps:
       - {name: registered-client, source: {body: {pointer: /client_id}}}
       - {name: registered-secret, source: {body: {pointer: /client_secret}}, secret: true}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: &upstream_credentials [accept, authorization, content-type, cookie, x-litellm-api-key]
       ignore: []
@@ -185,7 +188,7 @@ steps:
       body_kind: bytes
       body: {fixture: mcp-credentials/temporary-token.form, content_type: application/x-www-form-urlencoded}
     compare:
-      headers: [content-type, cache-control, pragma]
+      headers: [content-type, cache-control, pragma, www-authenticate]
       headers_present: []
       upstream_headers: *upstream_credentials
       ignore: []

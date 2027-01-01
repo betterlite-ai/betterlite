@@ -3,7 +3,8 @@
 # terminated_sessions counts member a's one session, a member cannot terminate anyone, and the reread keeps member b's
 # session alone. Only the worker PID, the idle time and the generated session ids are ignored. The server is B9943's
 # MCP fixture: the first gateway initialize probes it once for instructions (initialize, then notifications/initialized)
-# and the probe cooldown keeps the second from probing again; a spare pair stays scripted in case a peer probes twice.
+# and the ten-second per-server probe cooldown keeps the second from probing again.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2343-L2349
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4931-L4960
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1449-L1506
 name: ui-mcp-credentials-terminate-user-sessions
@@ -33,8 +34,7 @@ database:
       - {token: sk-session-member-a, user_id: session-member-a, role: internal_user, team_id: ledger-team}
       - {token: sk-session-member-b, user_id: session-member-b, role: internal_user}
 upstream:
-  - &initialize
-    status: 200
+  - status: 200
     headers: {content-type: application/json}
     body:
       jsonrpc: "2.0"
@@ -43,9 +43,7 @@ upstream:
         protocolVersion: "2025-03-26"
         capabilities: {tools: {}, prompts: {}, resources: {}}
         serverInfo: {name: ledger-upstream, version: "1"}
-  - &initialized {status: 202, headers: {}, events: []}
-  - *initialize
-  - *initialized
+  - {status: 202, headers: {}, events: []}
 steps:
   - request:
       method: POST
@@ -66,7 +64,6 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /upstream/0/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
-        - {pointer: /upstream/2/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
   - request:
       method: POST
       path: /mcp/

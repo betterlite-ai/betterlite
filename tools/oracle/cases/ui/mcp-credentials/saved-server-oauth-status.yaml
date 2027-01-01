@@ -47,7 +47,7 @@ steps:
     captures:
       - {name: session, source: {cookie: {name: token}}, secret: true}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: [set-cookie]
       upstream_headers: []
       ignore:
@@ -59,7 +59,7 @@ steps:
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-master}
       body: null
     captures: [{name: mock, source: {body: {pointer: /data/0/litellm_params/api_base}}}]
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}
   # setup: the saved server with its own client id, reachable by every key
   - request:
       method: POST
@@ -77,7 +77,7 @@ steps:
         credentials: {client_id: oracle-ledger-client, scopes: [ledger.read, ledger.write]}
         allow_all_keys: true
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -126,7 +126,7 @@ steps:
       - {name: access, source: {body: {pointer: /access_token}}, secret: true}
       - {name: refresh, source: {body: {pointer: /refresh_token}}, secret: true}
     compare:
-      headers: [content-type, cache-control, pragma]
+      headers: [content-type, cache-control, pragma, www-authenticate]
       headers_present: []
       upstream_headers: [accept, authorization, content-type, cookie, x-litellm-api-key]
       ignore: []
@@ -138,7 +138,7 @@ steps:
       body: {access_token: "{{capture:access:raw}}", refresh_token: "{{capture:refresh:raw}}", expires_in: 3600, scopes: [ledger.read, ledger.write]}
     captures: [{name: stored-expiry, source: {body: {pointer: /expires_at}}}]
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -152,7 +152,7 @@ steps:
       - {name: status-expiry, source: {body: {pointer: /expires_at}}}
       - {name: status-connected, source: {body: {pointer: /connected_at}}}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -165,7 +165,7 @@ steps:
       headers: {host: proxy.example.test, authorization: Bearer sk-ledger-member}
       body: null
     compare: &plain
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore: []
@@ -196,7 +196,7 @@ steps:
       - {name: both-member-connected, source: {body: {pointer: /1/connected_at}}}
       - {name: both-member-updated, source: {body: {pointer: /1/updated_at}}}
     compare: &both_rows
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -241,7 +241,7 @@ steps:
       - {name: left-admin-connected, source: {body: {pointer: /0/connected_at}}}
       - {name: left-admin-updated, source: {body: {pointer: /0/updated_at}}}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:

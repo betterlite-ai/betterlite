@@ -41,7 +41,7 @@ steps:
           x-ledger-account: "${LEDGER_ACCOUNT}"
           x-ledger-region: "${LEDGER_REGION}"
     compare: &setup
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -69,7 +69,7 @@ steps:
       headers: {authorization: Bearer sk-env-member-a}
       body: null
     compare: &plain
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore: []
