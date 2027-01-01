@@ -39,6 +39,7 @@ use thiserror::Error;
 use super::ServerError;
 use crate::cost_service::success_cost::ProxySuccessCost;
 use crate::proxy_logging::startup::register_callback_loggers;
+use crate::proxy_logging::state::alerts::attach_alert_registry;
 use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
 use crate::routing::router_core::strategy_state::switch::LiveSelectors;
 use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
@@ -144,6 +145,7 @@ pub fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerE
     logging.register_limiter_loggers(&mut registry);
     logging.register_builtin_loggers(&mut registry);
     drop(registry);
+    attach_alert_registry(logging, Arc::clone(&state.shared.callbacks));
     Ok(())
 }
 

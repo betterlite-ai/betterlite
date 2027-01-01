@@ -1,8 +1,13 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
+use indexmap::IndexMap;
 
 use crate::proxy_logging::state::ProxyLogging;
 
@@ -16,6 +21,7 @@ pub(crate) struct AlertLoggers {
     pub metrics: Option<Arc<dyn CallbackLogger>>,
     pub latency: Option<Arc<dyn CallbackLogger>>,
     pub refill: Option<Arc<dyn FailureAlertsRefill>>,
+    pub registry: Option<Arc<RwLock<CallbackRegistry>>>,
 }
 
 pub fn install_alert_loggers(
@@ -27,11 +33,11 @@ pub fn install_alert_loggers(
         .alert_logger_handles
         .write()
         .unwrap_or_else(PoisonError::into_inner);
-    let refill = stored.as_ref().and_then(|handles| handles.refill.clone());
+    let kept = stored.clone().unwrap_or_default();
     *stored = Some(AlertLoggers {
         metrics: Some(metrics),
         latency: Some(latency),
-        refill,
+        ..kept
     });
     drop(stored);
     register_alert_loggers(logging);
@@ -53,6 +59,17 @@ pub fn install_failure_refill(
     }
     drop(stored);
     first
+}
+
+// fill_registry runs before install builds the loggers, so the live registry waits here for each logger register_alert_loggers admits
+pub fn attach_alert_registry(logging: &ProxyLogging, registry: Arc<RwLock<CallbackRegistry>>) {
+    let mut stored = logging
+        .alert_logger_handles
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    stored.get_or_insert_with(AlertLoggers::default).registry = Some(registry);
+    drop(stored);
+    register_alert_loggers(logging);
 }
 
 pub fn refill_failure_alerts(logging: &ProxyLogging) {
@@ -104,5 +121,26 @@ pub fn register_alert_loggers(logging: &ProxyLogging) {
     }
     if registered.latency.is_none() {
         registered.latency = handles.latency;
+    }
+    let admitted = [
+        (registered.metrics.clone(), CallbackList::Callbacks),
+        (registered.latency.clone(), CallbackList::Success),
+    ];
+    drop(registered);
+    let Some(live) = handles.registry else {
+        return;
+    };
+    // update_values adds SlackAlerting to litellm.callbacks and the latency method to success_callback; a repeat finds it already there
+    let mut registry = live.write().unwrap_or_else(PoisonError::into_inner);
+    for (logger, list) in admitted {
+        let Some(admitted_logger) = logger else {
+            continue;
+        };
+        let identity = CallbackIdentity {
+            class_name: admitted_logger.callback_name().to_owned(),
+            attributes: IndexMap::new(),
+        };
+        let registration = registry.register(identity, CallbackSink::Logger(admitted_logger), list);
+        tracing::debug!(?registration, "alert callback registration");
     }
 }
