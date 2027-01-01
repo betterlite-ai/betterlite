@@ -28,8 +28,10 @@ use super::{refused, user_config_router};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::response_cache::tests::memory_cache;
 use crate::app::inference::router_calls::audio_executors::{MEDIA_KEY, SPEECH, TRANSCRIPTION};
+use crate::app::inference::router_calls::responses_read_executors::route::route_request;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::state_from;
+use crate::app::inference::router_routing::realtime;
 use crate::cache_routes::live::LiveCache;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -148,6 +150,57 @@ async fn the_callers_team_picks_the_user_routers_rows(#[case] team: &str, #[case
     let answer = user_config_router(&state, Some(key(&format!(r#"{{"team_id":"{team}"}}"#))))
         .route("acompletion", config, chat("client-model", false), None)
         .await;
+    assert_eq!(answer.is_ok(), served);
+    assert_eq!(upstream.finish().is_ok(), served);
+}
+
+#[rstest]
+#[case::read_owner("team-a", true)]
+#[case::read_other("team-b", false)]
+#[tokio::test]
+async fn a_responses_read_selects_with_the_callers_team(#[case] team: &str, #[case] served: bool) {
+    let response = r#"{"id":"resp_read","model":"read-model","object":"response","created_at":1,"status":"completed","output":[]}"#;
+    let upstream = serving("application/json", response);
+    let state = proxy(UNREACHABLE);
+    let data = map(&format!(
+        r#"{{"model":"client-model","response_id":"resp_read","litellm_call_id":"read-call","user_config":{{"num_retries":0,"model_list":[{{"model_name":"client-model","model_info":{{"id":"user-one","team_id":"team-a"}},"litellm_params":{{"model":"openai/read-model","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}}}"#,
+        upstream.address
+    ));
+    let caller = key(&format!(r#"{{"team_id":"{team}"}}"#));
+    let answer = Box::pin(route_request(
+        &state,
+        "aget_responses",
+        data,
+        caller.as_ref(),
+        None,
+    ))
+    .await;
+    assert_eq!(answer.is_ok(), served);
+    assert_eq!(upstream.finish().is_ok(), served);
+}
+
+#[rstest]
+#[case::session_owner("team-a", true)]
+#[case::session_other("team-b", false)]
+#[tokio::test]
+async fn a_realtime_session_selects_with_the_callers_team(
+    #[case] team: &str,
+    #[case] served: bool,
+) {
+    let upstream = serving("application/json", r#"{"value":"temporary"}"#);
+    let state = proxy(UNREACHABLE);
+    let fields = serde_json::from_str(&format!(
+        r#"{{"model":"voice","session":{{}},"user_config":{{"num_retries":0,"model_list":[{{"model_name":"voice","model_info":{{"id":"user-one","team_id":"team-a"}},"litellm_params":{{"model":"openai/gpt-realtime","api_base":"http://{}","api_key":"user-key"}}}}]}}}}"#,
+        upstream.address
+    )).unwrap();
+    let caller = key(&format!(r#"{{"team_id":"{team}"}}"#));
+    let answer = Box::pin(realtime::send(
+        &state,
+        "acreate_realtime_client_secret",
+        &fields,
+        Some(&caller),
+    ))
+    .await;
     assert_eq!(answer.is_ok(), served);
     assert_eq!(upstream.finish().is_ok(), served);
 }

@@ -90,6 +90,7 @@ impl MessagesDispatch for Direct {
 async fn steps(
     state: &Arc<ServerState>,
     route_type: &'static str,
+    caller: Arc<UserAPIKeyAuth>,
 ) -> Result<MessagesCallSteps, MessagesCallError> {
     let calls = request_calls(state)
         .await
@@ -113,7 +114,7 @@ async fn steps(
         read_through: None,
         mock: state.config.sections.mock_testing_params,
         user_model: state.shared.cli.user_model.clone(),
-        user_config: user_config_router(state, None),
+        user_config: user_config_router(state, Some(caller)),
     };
     Ok(MessagesCallSteps::new(route_type, parts))
 }
@@ -142,14 +143,15 @@ pub(crate) async fn send(
     let reader = state.model_read_through.read_through.as_deref();
     let server = Arc::clone(state);
     let request = data.clone();
-    let proxy_admin = auth_is_proxy_admin(auth);
+    let caller = Arc::new(auth.clone());
     let shared_log = Arc::clone(&logging);
     // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
     let retry = move || {
         let routed_server = Arc::clone(&server);
         let body = request.clone();
         let attempt_log = Arc::clone(&shared_log);
-        async move { attempt(&routed_server, route_type, &body, proxy_admin, &attempt_log).await }
+        let attempt_key = Arc::clone(&caller);
+        async move { attempt(&routed_server, route_type, &body, attempt_key, &attempt_log).await }
     };
     // A read-through can install the first router, so rebuild the steps on the retry.
     let error = match route_with_read_through(model, reader, retry).boxed().await {
@@ -202,10 +204,11 @@ async fn attempt(
     state: &Arc<ServerState>,
     route_type: &'static str,
     data: &JsonMap,
-    proxy_admin: bool,
+    caller: Arc<UserAPIKeyAuth>,
     logging: &Arc<Mutex<LoggingState>>,
 ) -> Result<UpstreamAnswer, MessagesCallError> {
-    let steps = steps(state, route_type).await?;
+    let proxy_admin = auth_is_proxy_admin(&caller);
+    let steps = steps(state, route_type, caller).await?;
     let outcome = steps.call(data.clone(), proxy_admin, Some(logging)).await?;
     let MessagesOutcome::Message { body, .. } = outcome else {
         return Err(class_failure(&plain_error(
