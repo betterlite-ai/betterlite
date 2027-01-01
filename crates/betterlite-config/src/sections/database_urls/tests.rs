@@ -10,6 +10,7 @@ use betterlite_db::database_url_policy::query::{
 use betterlite_db::database_urls::error::DatabaseUrlError;
 use betterlite_db::database_urls::scheme::validate_cli_urls;
 use betterlite_db::database_urls::settings::idle_lifetime_params;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -25,16 +26,21 @@ use crate::loader::{ConfigError, ConfigLoader};
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "no network in tests".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "no network in tests".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -345,9 +351,8 @@ fn invalid_idle_integer_stops_loading() {
     assert_eq!(loaded.endpoints.max_idle_connection_lifetime, Some(45));
 }
 
-#[test]
-fn config_url_and_secret_precedence() {
-    let no_secrets = secrets();
+#[tokio::test]
+async fn literal_config_url_beats_env() {
     let env_url = variables_map(&[("DATABASE_URL", "postgresql://env/db")]);
     let with_config_url = load(
         "general_settings:\n  database_url: postgresql://config/db\n",
@@ -357,15 +362,15 @@ fn config_url_and_secret_precedence() {
         shown(with_config_url.config_url.as_ref()),
         Some("postgresql://config/db")
     );
-    assert_eq!(
-        shown(
-            with_config_url
-                .cli_writer_url(&env_url, &no_secrets)
-                .unwrap()
-                .as_ref()
-        ),
-        Some("postgresql://config/db")
-    );
+    let configured = with_config_url
+        .cli_writer_url(&env_url, &secrets())
+        .await
+        .unwrap();
+    assert_eq!(shown(configured.as_ref()), Some("postgresql://config/db"));
+}
+
+#[tokio::test]
+async fn config_url_and_secret_precedence() {
     let reference = load(
         "general_settings:\n  database_url: os.environ/SET_URL\n",
         &[("SET_URL", "postgresql://reference/db")],
@@ -378,19 +383,15 @@ fn config_url_and_secret_precedence() {
         ("DATABASE_URL", "postgresql://env/db"),
         ("SET_URL", "postgresql://reference/db"),
     ]);
-    assert_eq!(
-        shown(
-            reference
-                .cli_writer_url(&reference_env, &no_secrets)
-                .unwrap()
-                .as_ref()
-        ),
-        Some("postgresql://reference/db")
-    );
+    let resolved = reference
+        .cli_writer_url(&reference_env, &secrets())
+        .await
+        .unwrap();
+    assert_eq!(shown(resolved.as_ref()), Some("postgresql://reference/db"));
 }
 
-#[test]
-fn reference_resolving_to_bool_text_stays_absent() {
+#[tokio::test]
+async fn reference_resolving_to_bool_text_stays_absent() {
     let no_secrets = secrets();
     let settings = load(
         "general_settings:\n  database_url: os.environ/FLAG\n",
@@ -400,13 +401,14 @@ fn reference_resolving_to_bool_text_stays_absent() {
     assert!(
         settings
             .cli_writer_url(&environment, &no_secrets)
+            .await
             .unwrap()
             .is_none()
     );
 }
 
-#[test]
-fn missing_reference_skips_discrete_fields() {
+#[tokio::test]
+async fn missing_reference_skips_discrete_fields() {
     let no_secrets = secrets();
     let missing_reference = load(
         "general_settings:\n  database_url: os.environ/MISSING_URL\n",
@@ -420,13 +422,14 @@ fn missing_reference_skips_discrete_fields() {
     assert!(
         missing_reference
             .cli_writer_url(&discrete, &no_secrets)
+            .await
             .unwrap()
             .is_none()
     );
 }
 
-#[test]
-fn environment_url_wins_when_config_is_absent() {
+#[tokio::test]
+async fn environment_url_wins_when_config_is_absent() {
     let no_secrets = secrets();
     let env_url = variables_map(&[("DATABASE_URL", "postgresql://env/db")]);
     let env_settings = load(
@@ -437,6 +440,7 @@ fn environment_url_wins_when_config_is_absent() {
         shown(
             env_settings
                 .cli_writer_url(&env_url, &no_secrets)
+                .await
                 .unwrap()
                 .as_ref()
         ),
@@ -444,8 +448,8 @@ fn environment_url_wins_when_config_is_absent() {
     );
 }
 
-#[test]
-fn explicit_empty_config_url() {
+#[tokio::test]
+async fn explicit_empty_config_url() {
     let no_secrets = secrets();
     let settings = load(
         "general_settings:\n  database_url: \"\"\n",
@@ -457,6 +461,7 @@ fn explicit_empty_config_url() {
         shown(
             settings
                 .cli_writer_url(&env_url, &no_secrets)
+                .await
                 .unwrap()
                 .as_ref()
         ),
@@ -464,14 +469,15 @@ fn explicit_empty_config_url() {
     );
 }
 
-#[test]
-fn cli_exact_environment_names() {
+#[tokio::test]
+async fn cli_exact_environment_names() {
     let no_secrets = secrets();
     let settings = load("model_list: []\n", &[]);
     let lowercase_url = variables_map(&[("database_url", "mysql://lower/db")]);
     assert!(
         settings
             .cli_writer_url(&lowercase_url, &no_secrets)
+            .await
             .unwrap()
             .is_none()
     );
@@ -485,6 +491,7 @@ fn cli_exact_environment_names() {
         shown(
             settings
                 .cli_writer_url(&mixed, &no_secrets)
+                .await
                 .unwrap()
                 .as_ref()
         ),
@@ -691,8 +698,8 @@ fn direct_no_added_statement_timeout() {
     );
 }
 
-#[test]
-fn present_empty_cli_url_rejected() {
+#[tokio::test]
+async fn present_empty_cli_url_rejected() {
     let no_secrets = secrets();
     let empty_environment = variables_map(&[("DATABASE_URL", "")]);
     let env_settings = load("model_list: []\n", &[("DATABASE_URL", "")]);
@@ -700,6 +707,7 @@ fn present_empty_cli_url_rejected() {
         shown(
             env_settings
                 .cli_writer_url(&empty_environment, &no_secrets)
+                .await
                 .unwrap()
                 .as_ref()
         ),
@@ -719,6 +727,7 @@ fn present_empty_cli_url_rejected() {
     let mut composed = variables_map(&[("DATABASE_URL", "postgresql://h/db")]);
     let selected = config_settings
         .cli_writer_url(&composed, &no_secrets)
+        .await
         .unwrap()
         .expect("the explicit empty config URL wins");
     composed.insert(

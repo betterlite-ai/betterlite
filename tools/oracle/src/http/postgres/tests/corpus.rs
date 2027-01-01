@@ -69,6 +69,7 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         "vault-config-probe.yaml" => assert_vault_seed(result.unwrap()),
         "user-banner-corrupt-row.yaml" => assert_banner_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
+        "mcp-auth-parity-session-bearer-forged.yaml" => assert_mcp_auth_seed(result.unwrap()),
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
 }
@@ -88,6 +89,19 @@ fn assert_vault_seed(case: HttpCase) {
     assert_eq!(
         steps[1].request.path,
         "/config_overrides/hashicorp_vault/test_connection"
+    );
+}
+
+fn assert_mcp_auth_seed(case: HttpCase) {
+    assert_eq!(case.upstream.len(), 1);
+    let steps = case.steps.unwrap();
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0].request.path, "/mcp/");
+    assert_eq!(steps[0].compare.headers_present, ["www-authenticate"]);
+    assert!(steps[2].compare.headers_present.is_empty());
+    assert_eq!(
+        steps[2].request.headers.get("x-litellm-api-key"),
+        Some(&String::from("sk-not-a-key"))
     );
 }
 

@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 use std::time::Instant;
 
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_provider::api::file_contracts::config::{FileParams, FileResponse, Headers};
 use betterlite_provider::manus_files::ManusFilesConfig;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -18,18 +20,18 @@ use super::Sdk;
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(ready(Err(OidcHttpError::Request {
             message: String::from("the oracle has no OIDC network"),
-        })
+        })))
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Err(AzureOidcError::Provider {
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Err(AzureOidcError::Provider {
             message: String::from("the oracle has no Azure token provider"),
-        })
+        })))
     }
 }
 

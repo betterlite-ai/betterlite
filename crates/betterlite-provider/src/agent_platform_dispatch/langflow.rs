@@ -8,7 +8,7 @@ use super::error::DispatchError;
 use super::handler::ChatCompletionHandler;
 
 // LiteLLM's _complete_langflow: the provider info pair, the headers fallback and no provider_config
-pub fn complete_langflow<R>(
+pub async fn complete_langflow<R>(
     context: &DispatchContext<'_>,
     handler: &dyn ChatCompletionHandler<Reply = R>,
 ) -> Result<R, DispatchError> {
@@ -20,7 +20,7 @@ pub fn complete_langflow<R>(
         .api_key
         .filter(|key| !key.expose_secret().is_empty())
         .or(context.globals.api_key);
-    let info = config::provider_info(base, key, context.secrets, context.environment)?;
+    let info = config::provider_info(base, key, context.secrets, context.environment).await?;
     Ok(handler.complete(&CompletionCall {
         model: context.model.to_owned(),
         stream: context.stream,

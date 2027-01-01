@@ -7,7 +7,7 @@ use super::SecretManagerClient;
 use super::base64_codec;
 use super::error::SecretDispatchError;
 
-pub(super) fn read(
+pub(super) async fn read(
     client: &SecretManagerClient,
     secret_name: &str,
     environment: &BTreeMap<String, String>,
@@ -26,6 +26,7 @@ pub(super) fn read(
     };
     let plaintext = handle
         .decrypt(&ciphertext_blob)
+        .await
         .map_err(SecretDispatchError::AwsKms)?;
     let text = from_utf8(&plaintext).map_err(SecretDispatchError::AwsKmsUtf8)?;
     // Python's str.strip() also drops the file-separator whitespace below U+0020

@@ -87,7 +87,7 @@ async fn cache_true_resolves_os_environ_password_and_returned_redis_wins() {
         redis_params(port, Some("os.environ/REDIS_PASSWORD")),
     );
     let env = BootEnv::new(environment(&[("REDIS_PASSWORD", "resolved-password")]));
-    let boot = env.boot(&config).expect("the cache boots");
+    let boot = env.boot(&config).await.expect("the cache boots");
     let slot = boot.runtime.slot.get().expect("the response cache is set");
     let Backend::Redis(redis) = &slot.backend else {
         panic!("a redis response cache");
@@ -128,7 +128,7 @@ async fn cache_true_resolves_password_through_the_secret_lookup() {
     );
     let env = BootEnv::new(environment(&[]))
         .with_secrets(secret_lookup(Some(managed_state(Some("managed-password")))));
-    let boot = env.boot(&config).expect("the cache boots");
+    let boot = env.boot(&config).await.expect("the cache boots");
     let slot = boot.runtime.slot.get().expect("the response cache is set");
     let Backend::Redis(redis) = &slot.backend else {
         panic!("a redis response cache");
@@ -146,7 +146,7 @@ async fn cache_true_with_auth_cache_attaches_the_auth_target() {
     let mut config = config_from("{}");
     enable_cache_with_auth(&mut config, redis_params(port, None));
     let env = BootEnv::new(environment(&[]));
-    let boot = env.boot(&config).expect("the cache boots");
+    let boot = env.boot(&config).await.expect("the cache boots");
     assert!(captured.contents().contains("Set Cache on LiteLLM Proxy"));
     let usage = boot.usage_redis.as_ref().expect("the usage redis is set");
     assert_redis_settings(usage, port, None);
@@ -169,7 +169,7 @@ async fn startup_usage_redis_wins_over_the_response_cache_backend() {
         redis_params(port_guard.address.port(), Some("response-password")),
     );
     let env = BootEnv::new(environment(&[])).with_usage(Arc::clone(&initial));
-    let boot = env.boot(&config).expect("the cache boots");
+    let boot = env.boot(&config).await.expect("the cache boots");
     assert!(boot.runtime.slot.get().is_some());
     let usage = boot
         .usage_redis
@@ -193,7 +193,7 @@ async fn cache_true_with_empty_params_uses_redis_environment_defaults() {
         ("REDIS_PORT", port_text.as_str()),
         ("REDIS_PASSWORD", "env-password"),
     ]));
-    let boot = env.boot(&config).expect("the cache boots");
+    let boot = env.boot(&config).await.expect("the cache boots");
     let slot = boot.runtime.slot.get().expect("the response cache is set");
     let Backend::Redis(redis) = &slot.backend else {
         panic!("a redis response cache");
@@ -201,8 +201,8 @@ async fn cache_true_with_empty_params_uses_redis_environment_defaults() {
     assert_redis_settings(redis, port, Some("env-password"));
 }
 
-#[test]
-fn cache_params_default_to_redis_environment_values_when_empty_or_absent() {
+#[tokio::test]
+async fn cache_params_default_to_redis_environment_values_when_empty_or_absent() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[
         ("REDIS_HOST", "127.0.0.1"),
@@ -213,24 +213,34 @@ fn cache_params_default_to_redis_environment_values_when_empty_or_absent() {
     let null_params = config_object(vec![("cache_params", ConfigValue::Null)]);
     let empty_params = config_object(vec![("cache_params", object(vec![]))]);
     assert_redis_defaults(
-        &cache::params(None, &secrets, &vars, &vars).expect("missing settings default"),
+        &cache::params(None, &secrets, &vars, &vars)
+            .await
+            .expect("missing settings default"),
     );
     assert_redis_defaults(
-        &cache::params(Some(&missing), &secrets, &vars, &vars).expect("missing params default"),
+        &cache::params(Some(&missing), &secrets, &vars, &vars)
+            .await
+            .expect("missing params default"),
     );
     assert_redis_defaults(
-        &cache::params(Some(&null_params), &secrets, &vars, &vars).expect("null params default"),
+        &cache::params(Some(&null_params), &secrets, &vars, &vars)
+            .await
+            .expect("null params default"),
     );
     assert_redis_defaults(
-        &cache::params(Some(&empty_params), &secrets, &vars, &vars).expect("empty params default"),
+        &cache::params(Some(&empty_params), &secrets, &vars, &vars)
+            .await
+            .expect("empty params default"),
     );
 }
 
-#[test]
-fn cache_params_defaults_omit_an_unset_password() {
+#[tokio::test]
+async fn cache_params_defaults_omit_an_unset_password() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[]);
-    let params = cache::params(None, &secrets, &vars, &vars).expect("the empty defaults resolve");
+    let params = cache::params(None, &secrets, &vars, &vars)
+        .await
+        .expect("the empty defaults resolve");
     assert_eq!(params.get("type"), Some(&Json::Text("redis".to_owned())));
     assert_eq!(params.get("host"), Some(&Json::Null));
     assert_eq!(params.get("port"), Some(&Json::Null));
@@ -242,7 +252,7 @@ async fn cache_true_with_redis_without_a_target_stops_startup() {
     let mut config = config_from("{}");
     enable_cache(&mut config, object(vec![("type", text("redis"))]));
     let env = BootEnv::new(environment(&[]));
-    let Err(error) = env.boot(&config) else {
+    let Err(error) = env.boot(&config).await else {
         panic!("the startup must stop");
     };
     assert!(matches!(
@@ -262,16 +272,17 @@ async fn cache_true_with_redis_without_a_target_stops_startup() {
     assert!(env.caches.config.target.calls().is_empty());
 }
 
-#[test]
-fn cache_params_and_litellm_settings_shape_errors_stop_startup() {
+#[tokio::test]
+async fn cache_params_and_litellm_settings_shape_errors_stop_startup() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[]);
     let bad_params = config_object(vec![
         ("cache", boolean(true)),
         ("cache_params", text("redis")),
     ]);
-    let params_error =
-        cache::params(Some(&bad_params), &secrets, &vars, &vars).expect_err("text params fail");
+    let params_error = cache::params(Some(&bad_params), &secrets, &vars, &vars)
+        .await
+        .expect_err("text params fail");
     assert!(matches!(params_error, RouterBootError::CacheParamsShape));
     assert_eq!(
         params_error.to_string(),
@@ -280,15 +291,15 @@ fn cache_params_and_litellm_settings_shape_errors_stop_startup() {
     let mut config = config_from("{}");
     inject(&mut config, "litellm_settings", text("invalid"));
     let env = BootEnv::new(vars);
-    let Err(boot_error) = env.boot(&config) else {
+    let Err(boot_error) = env.boot(&config).await else {
         panic!("a non-object litellm_settings stops startup");
     };
     assert!(matches!(boot_error, RouterBootError::LitellmSettingsShape));
     assert_eq!(boot_error.to_string(), "litellm_settings must be an object");
 }
 
-#[test]
-fn resolve_params_resolves_environment_references() {
+#[tokio::test]
+async fn resolve_params_resolves_environment_references() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[("REDIS_PASSWORD", "resolved"), ("FLAG", "true")]);
     let entries = config_object(vec![
@@ -298,6 +309,7 @@ fn resolve_params_resolves_environment_references() {
         ("plain", text("literal")),
     ]);
     let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .await
         .expect("params resolve")
         .into_params();
     assert_eq!(
@@ -309,8 +321,8 @@ fn resolve_params_resolves_environment_references() {
     assert_eq!(params.get("plain"), Some(&Json::Text("literal".to_owned())));
 }
 
-#[test]
-fn resolve_params_converts_non_string_values_without_resolving_them() {
+#[tokio::test]
+async fn resolve_params_converts_non_string_values_without_resolving_them() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[]);
     let nested = object(vec![("key", text("os.environ/UNTOUCHED"))]);
@@ -322,6 +334,7 @@ fn resolve_params_converts_non_string_values_without_resolving_them() {
         ("nested", nested),
     ]);
     let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .await
         .expect("params resolve")
         .into_params();
     assert_eq!(
@@ -346,11 +359,12 @@ fn resolve_params_converts_non_string_values_without_resolving_them() {
     );
 }
 
-#[test]
-fn secret_lookup_errors_surface_as_router_boot_errors() {
+#[tokio::test]
+async fn secret_lookup_errors_surface_as_router_boot_errors() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[]);
     let error = raw::resolve_text("os.environ/oidc/env/MISSING", false, &secrets, &vars)
+        .await
         .expect_err("the oidc secret fails");
     assert!(matches!(
         &error,
@@ -402,8 +416,8 @@ fn cache_flags_only_accept_true() {
     assert!(!cache::flag(Some(&auth), cache::CACHE_KEY));
 }
 
-#[test]
-fn cache_false_does_not_initialize_and_ignores_params_shape() {
+#[tokio::test]
+async fn cache_false_does_not_initialize_and_ignores_params_shape() {
     let mut config = config_from("{}");
     let settings = object(vec![
         ("cache", boolean(false)),
@@ -412,7 +426,7 @@ fn cache_false_does_not_initialize_and_ignores_params_shape() {
     ]);
     inject(&mut config, "litellm_settings", settings);
     let env = BootEnv::new(environment(&[]));
-    let boot = env.boot(&config).expect("a disabled cache boots");
+    let boot = env.boot(&config).await.expect("a disabled cache boots");
     assert!(boot.runtime.slot.get().is_none());
     assert_eq!(Arc::strong_count(&boot.cache_writes), 1);
     assert!(boot.usage_redis.is_none());
@@ -425,11 +439,12 @@ async fn router_is_installed_after_cache_with_cache_responses_enabled() {
     let mut config = config_from("{}");
     enable_cache(&mut config, object(vec![("type", text("local"))]));
     let env = BootEnv::new(environment(&[]));
-    let cache = env.boot(&config).expect("the local cache boots");
+    let cache = env.boot(&config).await.expect("the local cache boots");
     assert!(cache.runtime.slot.get().is_some());
     assert!(cache.usage_redis.is_none());
     assert!(env.router().is_none());
     env.run(&mut config, &cache, BootPlugins::default())
+        .await
         .expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(router.cache_responses.load(Ordering::Relaxed));
@@ -437,19 +452,21 @@ async fn router_is_installed_after_cache_with_cache_responses_enabled() {
     assert!(router.search_tools.entries().is_empty());
 }
 
-#[test]
-fn router_installs_with_cache_responses_false_without_a_cache() {
+#[tokio::test]
+async fn router_installs_with_cache_responses_false_without_a_cache() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(!router.cache_responses.load(Ordering::Relaxed));
     assert!(router.redis_cache().is_none());
     assert!(router.search_tools.entries().is_empty());
 }
 
-#[test]
-fn failing_deployment_check_stops_before_router_install() {
+#[tokio::test]
+async fn failing_deployment_check_stops_before_router_install() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
     let params = object(vec![
@@ -457,7 +474,9 @@ fn failing_deployment_check_stops_before_router_install() {
         ("max_agentic_loops", number(0)),
     ]);
     inject_models(&mut config, vec![model("loops", params)]);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::BelowMinimum { value: got, .. })
@@ -470,8 +489,8 @@ fn failing_deployment_check_stops_before_router_install() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn model_environment_values_resolve_before_deployment_checks() {
+#[tokio::test]
+async fn model_environment_values_resolve_before_deployment_checks() {
     let env = BootEnv::new(environment(&[("MAX_LOOPS", "0")]));
     let mut config = config_from("{}");
     let params = object(vec![
@@ -479,7 +498,9 @@ fn model_environment_values_resolve_before_deployment_checks() {
         ("max_agentic_loops", text("os.environ/MAX_LOOPS")),
     ]);
     inject_models(&mut config, vec![model("loops", params)]);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::BelowMinimum { value: got, .. })
@@ -492,8 +513,8 @@ fn model_environment_values_resolve_before_deployment_checks() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn complexity_placement_check_stops_startup() {
+#[tokio::test]
+async fn complexity_placement_check_stops_startup() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
     let params = object(vec![
@@ -501,7 +522,9 @@ fn complexity_placement_check_stops_startup() {
         ("tiers", list(vec![text("fast")])),
     ]);
     inject_models(&mut config, vec![model("complexity", params)]);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::Misplaced { .. })
@@ -516,14 +539,16 @@ fn complexity_placement_check_stops_startup() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn access_window_check_stops_startup() {
+#[tokio::test]
+async fn access_window_check_stops_startup() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
     let params = object(vec![("model", text("openai/gpt-4o"))]);
     let info = object(vec![("access_windows", text("nine"))]);
     inject_models(&mut config, vec![model_with_info("windows", params, info)]);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::AccessWindows { .. })
@@ -536,8 +561,8 @@ fn access_window_check_stops_startup() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn max_agentic_loops_is_checked_before_complexity_placement_and_access_windows() {
+#[tokio::test]
+async fn max_agentic_loops_is_checked_before_complexity_placement_and_access_windows() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
     let params = object(vec![
@@ -547,7 +572,9 @@ fn max_agentic_loops_is_checked_before_complexity_placement_and_access_windows()
     ]);
     let info = object(vec![("access_windows", text("nine"))]);
     inject_models(&mut config, vec![model_with_info("broken", params, info)]);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::BelowMinimum { value: got, .. })
@@ -556,8 +583,8 @@ fn max_agentic_loops_is_checked_before_complexity_placement_and_access_windows()
     assert!(env.router().is_none());
 }
 
-#[test]
-fn complexity_placement_is_checked_before_access_windows() {
+#[tokio::test]
+async fn complexity_placement_is_checked_before_access_windows() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
     let params = object(vec![
@@ -566,7 +593,9 @@ fn complexity_placement_is_checked_before_access_windows() {
     ]);
     let info = object(vec![("access_windows", text("nine"))]);
     inject_models(&mut config, vec![model_with_info("broken", params, info)]);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::Misplaced { .. })
@@ -574,15 +603,17 @@ fn complexity_placement_is_checked_before_access_windows() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn capability_limit_is_checked_before_per_model_checks() {
+#[tokio::test]
+async fn capability_limit_is_checked_before_per_model_checks() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
     inject_models(
         &mut config,
         vec![heuristic_v2_model("first"), heuristic_v2_model("second")],
     );
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::CapabilityLimits { .. })
@@ -591,12 +622,14 @@ fn capability_limit_is_checked_before_per_model_checks() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn a_single_heuristic_v2_router_fits_the_unlicensed_limit() {
+#[tokio::test]
+async fn a_single_heuristic_v2_router_fits_the_unlicensed_limit() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
     inject_models(&mut config, vec![heuristic_v2_model("only")]);
-    let error = run_without_cache(&env, &mut config).expect_err("the loop check still fails");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("the loop check still fails");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::BelowMinimum { value: got, .. })
@@ -605,12 +638,14 @@ fn a_single_heuristic_v2_router_fits_the_unlicensed_limit() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn pin_complexity_model_id_stamps_raw_and_typed_configs() {
+#[tokio::test]
+async fn pin_complexity_model_id_stamps_raw_and_typed_configs() {
     let source = "model_list:\n  - model_name: typed\n    litellm_params:\n      model: openai/gpt-4o\n      complexity_router_config:\n        classifier_type: heuristic\n";
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from(source);
-    run_without_cache(&env, &mut config).expect("the pinned router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the pinned router installs");
     let mut router_config = JsonObject::new();
     router_config.insert(
         "classifier_type".to_owned(),
@@ -631,8 +666,8 @@ fn pin_complexity_model_id_stamps_raw_and_typed_configs() {
     assert!(env.router().is_some());
 }
 
-#[test]
-fn pin_complexity_model_id_keeps_an_existing_id() {
+#[tokio::test]
+async fn pin_complexity_model_id_keeps_an_existing_id() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("{}");
     let router_config = object(vec![("classifier_type", text("heuristic"))]);
@@ -642,7 +677,9 @@ fn pin_complexity_model_id_keeps_an_existing_id() {
     ]);
     let info = object(vec![("id", text("existing-id")), ("extra", text("kept"))]);
     inject_models(&mut config, vec![model_with_info("typed", params, info)]);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     assert_eq!(raw_model_id(&config).as_deref(), Some("existing-id"));
     let raw_info = raw_model_info(&config).expect("the raw model info stays");
     assert_eq!(
@@ -657,11 +694,13 @@ fn config_with_search_tool() -> Config {
     config_with_lookup(source, &[("TAVILY_KEY", "resolved-key")])
 }
 
-#[test]
-fn config_search_tools_reach_the_router_without_a_database() {
+#[tokio::test]
+async fn config_search_tools_reach_the_router_without_a_database() {
     let env = BootEnv::new(environment(&[("TAVILY_KEY", "resolved-key")]));
     let mut config = config_with_search_tool();
-    run_without_cache(&env, &mut config).expect("the router installs with configured search tools");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs with configured search tools");
     let router = env.router().expect("the router is installed");
     let entries = router.search_tools.entries();
     assert_eq!(entries.len(), 1);
@@ -697,20 +736,24 @@ fn config_search_tools_reach_the_router_without_a_database() {
     );
 }
 
-#[test]
-fn empty_search_tools_leave_the_router_empty() {
+#[tokio::test]
+async fn empty_search_tools_leave_the_router_empty() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("search_tools: []\n");
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(router.search_tools.entries().is_empty());
 }
 
-#[test]
-fn invalid_search_tools_shape_stops_before_router_install() {
+#[tokio::test]
+async fn invalid_search_tools_shape_stops_before_router_install() {
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from("search_tools: invalid\n");
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &error,
         RouterBootError::SearchTools(SearchToolsError::NotAList { field })
@@ -726,8 +769,9 @@ async fn boot_router_attaches_the_response_cache_usage_redis() {
     let mut config = config_from("{}");
     enable_cache(&mut config, redis_params(port_guard.address.port(), None));
     let env = BootEnv::new(environment(&[]));
-    let cache = env.boot(&config).expect("the cache boots");
+    let cache = env.boot(&config).await.expect("the cache boots");
     env.run(&mut config, &cache, BootPlugins::default())
+        .await
         .expect("the router installs");
     let usage = cache
         .usage_redis
@@ -746,7 +790,7 @@ async fn boot_router_attaches_a_startup_usage_redis() {
     let (initial, _initial_refused) = standalone_cache().await;
     let env = BootEnv::new(environment(&[])).with_usage(Arc::clone(&initial));
     let mut config = config_from("{}");
-    let cache = env.boot(&config).expect("the disabled cache boots");
+    let cache = env.boot(&config).await.expect("the disabled cache boots");
     assert!(cache.runtime.slot.get().is_none());
     let usage = cache
         .usage_redis
@@ -754,6 +798,7 @@ async fn boot_router_attaches_a_startup_usage_redis() {
         .expect("the startup usage redis is held");
     assert!(Arc::ptr_eq(usage, &initial));
     env.run(&mut config, &cache, BootPlugins::default())
+        .await
         .expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(!router.cache_responses.load(Ordering::Relaxed));
@@ -772,8 +817,9 @@ async fn existing_router_is_kept_and_still_receives_the_usage_redis() {
     let mut env = BootEnv::new(environment(&[])).with_usage(Arc::clone(&initial));
     env.router = handle;
     let mut config = config_from("{}");
-    let cache = env.boot(&config).expect("the disabled cache boots");
+    let cache = env.boot(&config).await.expect("the disabled cache boots");
     env.run(&mut config, &cache, BootPlugins::default())
+        .await
         .expect("startup finishes");
     let after = env.router().expect("the existing router stays");
     assert!(Arc::ptr_eq(&before, &after));
@@ -798,8 +844,9 @@ async fn existing_router_keeps_its_own_redis_cache() {
     let mut env = BootEnv::new(environment(&[])).with_usage(Arc::clone(&second));
     env.router = handle;
     let mut config = config_from("{}");
-    let cache = env.boot(&config).expect("the disabled cache boots");
+    let cache = env.boot(&config).await.expect("the disabled cache boots");
     env.run(&mut config, &cache, BootPlugins::default())
+        .await
         .expect("startup finishes");
     let router = env.router().expect("the existing router stays");
     let attached = router.redis_cache().expect("the router keeps its redis");
@@ -812,18 +859,22 @@ async fn existing_router_keeps_its_own_redis_cache() {
     );
 }
 
-#[test]
-fn model_list_shape_errors_stop_startup() {
+#[tokio::test]
+async fn model_list_shape_errors_stop_startup() {
     let env = BootEnv::new(environment(&[]));
     let mut not_list = config_from("{}");
     inject(&mut not_list, "model_list", text("invalid"));
-    let list_error = run_without_cache(&env, &mut not_list).expect_err("startup stops");
+    let list_error = run_without_cache(&env, &mut not_list)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(list_error, RouterBootError::ModelListShape));
     assert_eq!(list_error.to_string(), "model_list must be a list");
     assert!(env.router().is_none());
     let mut bad_entry = config_from("{}");
     inject(&mut bad_entry, "model_list", list(vec![text("invalid")]));
-    let entry_error = run_without_cache(&env, &mut bad_entry).expect_err("startup stops");
+    let entry_error = run_without_cache(&env, &mut bad_entry)
+        .await
+        .expect_err("startup stops");
     assert!(matches!(
         &entry_error,
         RouterBootError::ModelEntryShape { index: 0 }
@@ -832,7 +883,9 @@ fn model_list_shape_errors_stop_startup() {
     assert!(env.router().is_none());
     let mut null_list = config_from("{}");
     inject(&mut null_list, "model_list", ConfigValue::Null);
-    run_without_cache(&env, &mut null_list).expect("a null model list is empty");
+    run_without_cache(&env, &mut null_list)
+        .await
+        .expect("a null model list is empty");
     assert!(env.router().is_some());
 }
 

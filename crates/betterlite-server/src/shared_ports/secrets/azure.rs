@@ -31,10 +31,11 @@ use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::ports::{AzureOidcError, AzureOidcTokens};
 use secrecy::SecretString;
 use tokio::runtime::{Builder, Handle};
-use tokio::task::block_in_place;
+use tokio::task::{JoinSet, block_in_place};
 
 use crate::redis_cloud_auth::azure_http::AzureHttp;
 use crate::redis_cloud_auth::azure_runtime::{ProductionClock, ProductionHost, ThreadScheduler};
@@ -52,9 +53,9 @@ pub struct EntraTokens {
 
 impl CallableTokenProvider for EntraTokens {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        match self.tokens.token(&self.scope) {
-            Ok(Some(token)) => Ok(TokenReply::Text(token)),
-            Ok(None) | Err(_) => Err(ProviderFailure {
+        match with_runtime(|handle| self.tokens.fetch(handle, &self.scope)) {
+            Ok(Ok(token)) => Ok(TokenReply::Text(token)),
+            Ok(Err(_)) | Err(_) => Err(ProviderFailure {
                 class: "ClientAuthenticationError".to_owned(),
                 message: "Azure token unavailable".to_owned(),
             }),
@@ -204,21 +205,30 @@ impl ProductionAzureTokens {
 }
 
 impl AzureOidcTokens for ProductionAzureTokens {
-    fn token(&self, scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        let fetched = with_runtime(|handle| self.fetch(handle, scope));
-        let token = match fetched {
-            Ok(Ok(token)) => token,
-            Ok(Err(error)) | Err(error) => {
-                return Err(AzureOidcError::Provider {
-                    message: error.to_string(),
-                });
-            }
+    fn token<'borrowed>(
+        &'borrowed self,
+        scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        let tokens = Self {
+            environment: self.environment.clone(),
         };
-        Ok(Some(token))
+        let owned_scope = scope.to_owned();
+        Box::pin(async move {
+            let handle = Handle::current();
+            let mut tasks = JoinSet::new();
+            tasks.spawn_blocking(move || tokens.fetch(handle, &owned_scope));
+            let fetched = tasks
+                .join_next()
+                .await
+                .ok_or(AzureOidcError::TaskMissing)??;
+            fetched
+                .map(Some)
+                .map_err(|error| AzureOidcError::Credentials(IoError::other(error)))
+        })
     }
 }
 
-// the SDK transports block, so the whole provider runs off the async threads; without a runtime it gets its own
+// the SDK transports block, so the sync provider EntraTokens hands the SDK runs off the async threads; without a runtime it gets its own
 fn with_runtime<T, W>(work: W) -> Result<T, AzureProviderError>
 where
     W: FnOnce(Handle) -> T,

@@ -53,6 +53,4 @@ pub trait ConjurTransport: Send + Sync {
         &'borrowed self,
         request: ConjurRequest<'borrowed>,
     ) -> impl Future<Output = Result<ConjurResponse, Self::Error>> + Send;
-
-    fn send_blocking(&self, request: ConjurRequest<'_>) -> Result<ConjurResponse, Self::Error>;
 }

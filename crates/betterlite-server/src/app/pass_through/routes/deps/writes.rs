@@ -15,7 +15,6 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redact::setting_redaction::redact_setting_value;
 use deadpool_postgres::Client;
 use serde::Deserialize as _;
-use tokio::runtime::Handle;
 use tokio::sync::{OnceCell, Semaphore};
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -211,8 +210,8 @@ impl Writer {
             changed: OnceCell::new(),
             connected: self.database.is_some(),
         });
-        resolve(self, move |secrets, environment| {
-            check_header_files(&request, &edit.original, &environment)?;
+        resolve(self, move |secrets, environment| async move {
+            check_header_files(&request, &edit.original, &environment).await?;
             let staging = PassThroughWriteState {
                 settings: Arc::clone(&edit),
                 routes: Arc::default(),
@@ -220,7 +219,7 @@ impl Writer {
                 environment,
             };
             let router = writes(staging).layer(DefaultBodyLimit::disable());
-            let Ok(response) = Handle::current().block_on(router.oneshot(request.map(Body::from)));
+            let Ok(response) = router.oneshot(request.map(Body::from)).await;
             Ok((response, edit))
         })
         .await

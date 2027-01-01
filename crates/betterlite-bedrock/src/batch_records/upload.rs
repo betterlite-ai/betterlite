@@ -145,7 +145,8 @@ where
             secrets: request.secrets,
             environment: request.environment,
         },
-    )?;
+    )
+    .await?;
     let encoded_params = raw_params(&request_params).map_err(BatchRecordsError::Wire)?;
     sign_s3_request(
         S3PutRequest {

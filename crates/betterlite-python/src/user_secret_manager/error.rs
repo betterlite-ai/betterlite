@@ -1,5 +1,6 @@
 use betterlite_pyhost::call_error::PythonError;
 use serde::de::value::Error as NameError;
+use tokio::task::JoinError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum UserManagerError {
@@ -37,4 +38,11 @@ pub(crate) enum UserManagerError {
         type_name: String,
         expected: &'static str,
     },
+    #[error("the secret manager's read task failed")]
+    Task {
+        #[source]
+        source: JoinError,
+    },
+    #[error("the secret manager's read task did not start")]
+    TaskMissing,
 }

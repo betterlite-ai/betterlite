@@ -56,8 +56,9 @@ async fn text(live: &LiveSecrets, name: &str) -> String {
 #[tokio::test]
 async fn live_set_name_answers_its_text() {
     let live = environment_only(&[("ORACLE_TEXT", "value")]);
+    let snapshot = live.environment.lock().await.clone();
     assert!(matches!(
-        live.secret("ORACLE_TEXT").await.unwrap(),
+        live.lookup.get_secret(&snapshot, "ORACLE_TEXT", None).await.unwrap(),
         Some(SecretValue::Text(found)) if found.expose_secret() == "value"
     ));
     assert_eq!(text(&live, "ORACLE_TEXT").await, "value");
@@ -79,8 +80,12 @@ async fn live_empty_text_is_unset_except_for_the_text_check() {
 #[tokio::test]
 async fn live_boolean_text_reads_per_reader() {
     let live = environment_only(&[("ORACLE_FLAG", "true")]);
+    let snapshot = live.environment.lock().await.clone();
     assert!(matches!(
-        live.secret("ORACLE_FLAG").await.unwrap(),
+        live.lookup
+            .get_secret(&snapshot, "ORACLE_FLAG", None)
+            .await
+            .unwrap(),
         Some(SecretValue::Bool(true))
     ));
     assert!(live.secret_str("ORACLE_FLAG").await.unwrap().is_none());
@@ -93,7 +98,14 @@ async fn live_boolean_text_reads_per_reader() {
 #[tokio::test]
 async fn live_unset_name_is_none_for_every_reader() {
     let live = environment_only(&[]);
-    assert!(live.secret("ORACLE_UNSET").await.unwrap().is_none());
+    let snapshot = live.environment.lock().await.clone();
+    assert!(
+        live.lookup
+            .get_secret(&snapshot, "ORACLE_UNSET", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(live.secret_str("ORACLE_UNSET").await.unwrap().is_none());
     assert!(live.secret_bool("ORACLE_UNSET").await.unwrap().is_none());
     assert!(live.secret_text("ORACLE_UNSET").await.unwrap().is_none());
