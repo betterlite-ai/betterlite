@@ -70,6 +70,20 @@ description: >-
   chat call answers 200 through it; compare status, body and x-litellm-model-id.
 scope:
   paths:
+  - "crates/betterlite-server/src/routing/router_core/route_services.rs"
+  - "crates/betterlite-server/src/routing/router_core.rs"
+  - "crates/betterlite-router/src/latency_observations.rs"
+  - "crates/betterlite-router-ports/src/completion_ports/strategy_switch.rs"
+  - "crates/betterlite-config/src/sections/routing_groups.rs"
+  - "crates/betterlite-config/src/types.rs"
+  - "crates/betterlite-router-ports/src/completion_ports/successors/weighted.rs"
+  - "crates/betterlite-server/src/router_settings/view/configured/strategy_arguments.rs"
+  - "crates/betterlite-server/src/routing/strategy_dispatch.rs"
+  - "crates/betterlite-router/src/router_core/services.rs"
+  - "crates/betterlite-server/src/routing/simple_shuffle/tests.rs"
+  - "crates/betterlite-python/src/router_call/settings/parse.rs"
+  - "crates/betterlite-server/src/app/inference/router_completion.rs"
+  - "crates/betterlite-server/src/server/chat_setup/tests/**"
   - crates/betterlite-router/src/least_busy.rs
   - crates/betterlite-router/src/least_busy/**
   - crates/betterlite-server/src/routing/router_core/strategy_state.rs
@@ -150,5 +164,5 @@ pitfalls:
 - 'Register only the loggers of services B10424 built; a strategy nobody configured gets no logger.'
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0

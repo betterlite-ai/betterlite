@@ -12,6 +12,7 @@ use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
+use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::compaction::CompactionAdapter;
@@ -37,6 +38,7 @@ use crate::routing::retry_policy;
 use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::model_rate_limit_check::ModelRateLimitPreCall;
 use crate::routing::router_core::startup::startup_services;
+use crate::routing::router_core::strategy_state::StrategyState;
 use crate::routing::routing_timeouts as timeouts;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::ServerState;
@@ -130,10 +132,12 @@ impl Inputs {
         let cooldown_policy = Arc::clone(&runtime.cooldowns);
         let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
         // the pre-call checks in the order Router.__init__ registers them: the v2 strategy's rpm check, then the model rate limits
-        let mut checks = runtime.strategies.pre_call_checks();
-        checks.push(Arc::new(ModelRateLimitPreCall {
-            services: Arc::clone(&self.router_services),
-        }));
+        let checks: Vec<Arc<dyn DeploymentPreCallCheck>> = vec![
+            Arc::<StrategyState>::clone(&runtime.strategies),
+            Arc::new(ModelRateLimitPreCall {
+                services: Arc::clone(&self.router_services),
+            }),
+        ];
         let seconds = self.clock;
         Ok(RoutingConfig {
             clock: Box::new(move || {
