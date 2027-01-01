@@ -23,15 +23,16 @@ request:
     accept: "application/json, text/event-stream"
     mcp-protocol-version: "2025-03-26"
   body: {jsonrpc: "2.0", id: 1, method: initialize, params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: oracle-client, version: "1"}}}
-# the first answer goes to the startup tool listing, which has no client token, and the second to the request's probe
+# A separate startup challenge catches a cached header being returned in place of the probe's challenge.
 upstream:
-  - &challenge
-    status: 401
+  - status: 401
+    headers: {content-type: application/json, www-authenticate: 'Bearer realm="startup"'}
+    body: {error: invalid_token}
+  - status: 401
     headers:
       content-type: application/json
       www-authenticate: 'Bearer resource_metadata="https://upstream.example.test/.well-known/oauth-protected-resource/mcp"'
     body: {error: invalid_token}
-  - *challenge
 compare:
   headers: [content-type, www-authenticate]
   headers_present: [www-authenticate]

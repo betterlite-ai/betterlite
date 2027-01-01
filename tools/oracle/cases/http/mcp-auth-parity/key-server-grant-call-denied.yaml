@@ -6,7 +6,7 @@ config: |-
   mcp_servers:
     alpha: {server_id: test-alpha, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json", access_groups: [group-a]}
     beta: {server_id: test-beta, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json"}
-env: {ORACLE_CASE_GROUP: mcp-auth-parity-key-server-grant-call-denied}
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-key-server-grant-call-denied, PROXY_BASE_URL: "https://gateway.example.test"}
 database: {seed: {}}
 # both gateways read each server's spec, fixtures/openapi.json, from disk at startup
 upstream: []
