@@ -270,7 +270,10 @@ fn an_error_joins_repeated_headers_and_debug_hides_their_values() {
     let mut headers = HeaderMap::new();
     headers.append("set-cookie", HeaderValue::from_static("a=first-secret"));
     headers.append("set-cookie", HeaderValue::from_static("b=second-secret"));
-    headers.insert("x-request-id", HeaderValue::from_bytes(b"req-\xe9").unwrap());
+    headers.insert(
+        "x-request-id",
+        HeaderValue::from_bytes(b"req-\xe9").unwrap(),
+    );
     let response = UpstreamResponse {
         status: 429,
         headers,
