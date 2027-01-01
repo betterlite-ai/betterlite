@@ -7,15 +7,16 @@ use crate::app::inference::router_routing::single::unrouted;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::embedding::{
     self, EmbeddingCall, EmbeddingCallInput as Input, WireResponse,
 };
 use betterlite_openai::chat::{deployment::ChatDeployment, provider_error::rendered};
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::router_observations::logged::request_facts;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -35,7 +36,8 @@ use crate::app::inference::router_calls::text_executors::{
 };
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::CallFailure;
-use crate::state::ServerState;
+use crate::server::chat_setup::legacy_providers::Configured;
+use crate::server::chat_setup::provider_call::embedding::{RowSource, credentials::Credentials};
 
 pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
 
@@ -49,12 +51,11 @@ impl ProviderCall<'_> {
         let context = Context::current();
         let http = self.intake.and_then(|_| context.get::<EmbeddingStep>());
         let mut state = http.map_or_else(|| state_for_server(server), |step| step.state.clone());
-        let data = &self.data;
         state.dispatch = self.attempt_dispatch();
-        let task = bind(&mut state, server, &self.row, settings, data)?;
+        let task = self.bind(&mut state, settings)?;
         let route = (self.row.clone(), task);
         let attempt = if http.is_some() {
-            embedding_attempt(&state, server, &route, data).await
+            embedding_attempt(&state, server, &route, &self.data).await
         } else {
             None
         };
@@ -157,36 +158,48 @@ impl ProviderCall<'_> {
         self.row.litellm_model = deployment.litellm_model;
         Ok(Some(settings))
     }
-}
 
-fn bind(
-    state: &mut EmbeddingState,
-    server: &Arc<ServerState>,
-    row: &ChatDeployment,
-    settings: Option<Settings>,
-    data: &JsonMap,
-) -> Result<Option<String>, GenericError> {
-    let Some(mut settings) = settings else {
-        return Ok(None);
-    };
-    let value = data.get("mock_response").cloned().unwrap_or_default();
-    let client = serde_json::from_value::<Option<_>>(value)
-        .map_err(|_| failed(400, "Invalid mock_response"))?;
-    settings.mock = client.or(settings.mock);
-    let conflicts = Adapter::select(row, &state.executor.model_cost)
-        .filter(|(adapter, _)| matches!(adapter, Adapter::Bedrock))
-        .map(|(_, backend)| {
-            settings.defaults.bedrock_overrides(backend, &|name| {
-                data.get(name).is_some_and(|item| !item.is_null())
-            })
+    fn bind(
+        &self,
+        state: &mut EmbeddingState,
+        registration: Option<Settings>,
+    ) -> Result<Option<String>, GenericError> {
+        let (row, data) = (&self.row, &self.data);
+        // A direct model ID can collide with a startup mock or deployment-specific client.
+        let mut settings = registration.unwrap_or_else(|| {
+            let supplied =
+                |name| text(&self.request.args, name).is_some_and(|value| !value.is_empty());
+            Settings {
+                verify: None,
+                configured: Configured {
+                    base: supplied("api_base"),
+                    key: supplied("api_key"),
+                },
+                mock: None,
+                credentials: Credentials::default(),
+                defaults: EmbeddingDefaults::default(),
+                row: RowSource::default(),
+            }
         });
-    let input_type = selected_input_type(row, &settings.defaults);
-    let selected = Selected(state.clone(), Arc::clone(server), settings);
-    state.calls = match conflicts {
-        None | Some((false, false)) => Arc::new(selected),
-        Some(other) => Arc::new(Bedrock(selected, other)),
-    };
-    Ok(input_type)
+        let value = data.get("mock_response").cloned().unwrap_or_default();
+        let client = serde_json::from_value::<Option<_>>(value)
+            .map_err(|_| failed(400, "Invalid mock_response"))?;
+        settings.mock = client.or(settings.mock);
+        let conflicts = Adapter::select(row, &state.executor.model_cost)
+            .filter(|(adapter, _)| matches!(adapter, Adapter::Bedrock))
+            .map(|(_, backend)| {
+                settings.defaults.bedrock_overrides(backend, &|name| {
+                    data.get(name).is_some_and(|item| !item.is_null())
+                })
+            });
+        let input_type = selected_input_type(row, &settings.defaults);
+        let selected = Selected(state.clone(), Arc::clone(&self.server), settings);
+        state.calls = match conflicts {
+            None | Some((false, false)) => Arc::new(selected),
+            Some(other) => Arc::new(Bedrock(selected, other)),
+        };
+        Ok(input_type)
+    }
 }
 
 pub(super) async fn direct<'state>(
