@@ -19,10 +19,16 @@ use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::{operation::responses::ResponsesResult, routes::CallType};
+use betterlite_logging::logging_pre_post::masking::mask_api_base;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::spend_bodies::redaction::should_redact_message_logging;
+use betterlite_models::decisions::Json;
 use betterlite_models::{controls::json_value::JsonValue, model_registration::JsonObject};
+use betterlite_openai::request::is_credential_header;
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
+use indexmap::IndexMap;
 
 use super::attempt::Attempts;
 use crate::api::responses_read_routes::error::{denial_response, internal};
@@ -223,6 +229,36 @@ pub(super) fn placed(
     call.api_key.clone_from(&deployment.api_key);
     call.timeout = Some(deployment.timeout_seconds);
     call
+}
+
+pub(crate) fn redact_messages(state: &LoggingState, exit: &SuccessExit) -> bool {
+    should_redact_message_logging(
+        Some(&state.litellm_params),
+        Some(&state.callback_dynamic_params),
+        exit.handler.privacy.current().turn_off_message_logging,
+    )
+}
+
+pub(crate) fn retain_log_headers<Value>(headers: &mut IndexMap<String, Value>) {
+    headers.retain(|name, _| {
+        let lower = name.to_ascii_lowercase();
+        !is_credential_header(lower.trim_start_matches("llm_provider-"))
+    });
+}
+
+// Only the logged copy changes, since the route also uses the router's hidden params to serve the reply.
+pub(super) fn protect_hidden(hidden: &mut JsonObject, redact: bool) {
+    if let Some(Json::Text(base)) = hidden.get_mut("api_base") {
+        *base = mask_api_base(base);
+    }
+    for key in ["headers", "additional_headers"] {
+        if let Some(Json::Object(headers)) = hidden.get_mut(key) {
+            retain_log_headers(headers);
+        }
+    }
+    if redact {
+        hidden.shift_remove("original_response");
+    }
 }
 
 fn authorize(

@@ -31,9 +31,8 @@ struct ApiStart {
 }
 
 impl fmt::Debug for ApiStart {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ApiStart")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiStart")
             .field("first", &self.first)
             .field("vertex", &self.vertex)
             .finish_non_exhaustive()

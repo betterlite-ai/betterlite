@@ -79,7 +79,7 @@ struct Request {
     stream: bool,
 }
 trait GrantHttp: Transport + PasswordTransport + ExchangeTransport {}
-impl<Client: Transport + PasswordTransport + ExchangeTransport> GrantHttp for Client {}
+impl<Client> GrantHttp for Client where Client: Transport + PasswordTransport + ExchangeTransport {}
 struct Authorized {
     agent: RegisteredA2aAgent,
     server: Arc<ServerState>,
@@ -117,12 +117,12 @@ impl TokenCounter for AgentRoute {
         let count = counter
             .count_tokens(model, None, Some(&rows), false)
             .await?;
-        u64::try_from(count).map_err(|_| CountError::Overflow)
+        u64::try_from(count).map_err(|_error| CountError::Overflow)
     }
     async fn count_response_tokens(&self, model: &str, text: &str) -> Result<u64, CountError> {
         let counter = self.counter.as_ref().ok_or(CountError::MissingInput)?;
         let count = counter.count_tokens(model, Some(text), None, true).await?;
-        u64::try_from(count).map_err(|_| CountError::Overflow)
+        u64::try_from(count).map_err(|_error| CountError::Overflow)
     }
 }
 pub(super) async fn complete(

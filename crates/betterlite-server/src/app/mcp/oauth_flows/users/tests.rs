@@ -4,9 +4,10 @@ use super::{Bridge, JsonValue, Keys, Users};
 use crate::app::mcp::oauth_flows::tests::Refuse;
 use crate::app::mcp::state::McpState;
 use crate::app::mcp::tokens::McpTokens;
-use crate::routes::tests::{empty_config, state_for, state_over};
-use crate::shared_ports::tests::support::AgentDatabase;
+use crate::routes::tests::{auth_state, empty_config, state_for, state_over};
+use crate::shared_ports::tests::support::{AgentDatabase, dead_store};
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::tests::database;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 use async_trait::async_trait;
 use aws_lc_rs::hmac;
@@ -150,12 +151,15 @@ async fn empty_authorization_reaches_custom_auth_before_oauth_validation(
 
 #[tokio::test]
 async fn revoked_cookie_key_blocks_a_signed_unexpired_session() {
-    let db = AgentDatabase::start().await;
-    let hash = safe_hash_api_key("sk-session");
-    db.run(&format!(r#"INSERT INTO "LiteLLM_UserTable" (user_id) VALUES ('amy');
-        INSERT INTO "LiteLLM_VerificationToken" (token,user_id,models) VALUES ('{hash}','amy','{{}}')"#)).await;
+    let fixture = database().await;
     let mut config = empty_config();
+    config.sections.database_urls.config_url = Some(fixture.options.url.clone());
     config.general_settings.master_key = Some(SecretString::from("master"));
+    let live = auth_state(&config);
+    let client = live.shared.db.as_ref().unwrap().session().await.unwrap();
+    let hash = safe_hash_api_key("sk-session");
+    client.batch_execute(&format!(r#"INSERT INTO "LiteLLM_UserTable" (user_id) VALUES ('amy');
+        INSERT INTO "LiteLLM_VerificationToken" (token,user_id,models) VALUES ('{hash}','amy','{{}}')"#)).await.unwrap();
     let cookie = signed_cookie(
         r#"{"login_method":"sso","user_id":"amy","exp":4102444800,"key":"sk-session"}"#,
     );
@@ -165,15 +169,17 @@ async fn revoked_cookie_key_blocks_a_signed_unexpired_session() {
         headers: HeaderMap::from_iter([(header::COOKIE, cookie)]),
         client_ip: None,
     };
-    let stores = RoutedStores::writer_only(Arc::new(db.store()));
-    let live = state_over(&config, Some(stores.clone()));
     let before = McpState::shared(&live);
     let users = &before.oauth.flows.0.auth.users;
     assert_eq!(users.session_user_id(&req).await.as_deref(), Some("amy"));
+    client
+        .batch_execute(r#"DELETE FROM "LiteLLM_VerificationToken""#)
+        .await
+        .unwrap();
+    drop(client);
     drop(before);
     drop(live);
-    db.run(r#"DELETE FROM "LiteLLM_VerificationToken""#).await;
-    let revoked = state_over(&config, Some(stores));
+    let revoked = auth_state(&config);
     let after = McpState::shared(&revoked);
     assert_eq!(
         after.oauth.flows.0.auth.users.session_user_id(&req).await,
@@ -181,7 +187,33 @@ async fn revoked_cookie_key_blocks_a_signed_unexpired_session() {
     );
     drop(after);
     drop(revoked);
-    db.close().await;
+    fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::database_key("sk-session", None)]
+#[case::local_token("blob", Some("amy"))]
+#[tokio::test]
+async fn missing_reader_only_rejects_database_session_keys(
+    #[case] key: &str,
+    #[case] expected: Option<&str>,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("master"));
+    let stores = RoutedStores::writer_only(Arc::new(dead_store()));
+    let state = state_over(&config, Some(stores));
+    let mcp = McpState::shared(&state);
+    let users = &mcp.oauth.flows.0.auth.users;
+    let cookie = signed_cookie(&format!(
+        r#"{{"login_method":"sso","user_id":"amy","exp":4102444800,"key":"{key}"}}"#
+    ));
+    let request = RequestParts {
+        method: "GET".to_owned(),
+        uri: "/authorize".parse().unwrap(),
+        headers: HeaderMap::from_iter([(header::COOKIE, cookie)]),
+        client_ip: None,
+    };
+    assert_eq!(users.session_user_id(&request).await.as_deref(), expected);
 }
 
 #[tokio::test]
