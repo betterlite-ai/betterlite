@@ -247,7 +247,11 @@ async fn acompletion_over_the_adapters(#[case] streaming: bool) {
     let hidden = match gateway.acompletion(request, None, None).await.unwrap() {
         AsyncAnswer::Response(body) => hidden_of(&body),
         AsyncAnswer::Stream(mut stream) => {
-            assert!(stream.next_chunk().await.unwrap().is_some());
+            let Some(Json::Object(item)) = stream.next_chunk().await.unwrap() else {
+                panic!("missing primary stream chunk");
+            };
+            assert_eq!(item.get("id"), Some(&text("chunk-1")));
+            assert!(!item.contains_key("_hidden_params"));
             assert_eq!(stream.next_chunk().await.unwrap(), None);
             stream.hidden_params()
         }
