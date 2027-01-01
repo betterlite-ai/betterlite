@@ -6,16 +6,14 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_ocr::ocr_error::OcrError;
 use betterlite_ocr::ocr_input::OcrDocumentInput;
 use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
 use super::failure::RouteError;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
-use crate::api::ocr_routes::dispatch::{Source, execute};
+use crate::api::ocr_routes::dispatch::{Source, execute, provider_headers};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
@@ -53,17 +51,11 @@ impl MessagesDispatch for Direct {
                 headers: BTreeMap::new(),
                 timeout: None,
                 cooldown: None,
-                provider_headers: provider_headers(&error),
+                provider_headers: provider_headers(&error)
+                    .map(|headers| Box::new(headers.iter().cloned().collect())),
             }))),
         }
     }
-}
-
-fn provider_headers(error: &OcrError) -> Option<Box<ResponseHeaders>> {
-    let OcrError::Provider { headers, .. } = error else {
-        return None;
-    };
-    Some(Box::new(headers.iter().cloned().collect()))
 }
 
 // the answer in the shape the steps carry, with the native payload in the hidden params as the router's executor keeps it

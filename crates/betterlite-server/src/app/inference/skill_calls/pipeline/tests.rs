@@ -277,6 +277,8 @@ async fn a_success_hook_rewrite_and_callback_headers_reach_the_answer() {
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(headers["x-callback"], "1");
     assert!(text.contains("\"has_more\":true"), "{text}");
+    finished(direct).await.unwrap();
+    untouched(routed).await;
 }
 
 #[tokio::test]
@@ -292,6 +294,8 @@ async fn the_failure_hook_answer_replaces_a_provider_failure() {
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status.as_u16(), 418, "{text}");
     assert!(text.contains("replaced"), "{text}");
+    finished(direct).await.unwrap();
+    untouched(routed).await;
 }
 
 #[tokio::test]
@@ -308,4 +312,6 @@ async fn a_routed_failure_carries_the_deployment_id() {
     let (status, headers, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert_eq!(headers["x-litellm-model-id"], "skill-account-1");
+    finished(routed).await.unwrap();
+    untouched(direct).await;
 }

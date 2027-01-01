@@ -66,12 +66,10 @@ fn sdk_request(
     let params = deployment.map(|(_, row)| &row.litellm_params);
     let model = params.and_then(|row| row.model.as_deref()).unwrap_or(name);
     let mut connection = connection_inputs(params, data)?;
+    routed_connection(data, &mut connection);
     let slot = match source {
         Source::Config => deployment.map(|(index, _)| index),
-        Source::Routed => {
-            routed_connection(data, &mut connection);
-            routed_slot(server, data)
-        }
+        Source::Routed => routed_slot(server, data),
     };
     let aws = &server.config.sections.bedrock_settings.deployments;
     let region = slot
@@ -84,13 +82,63 @@ fn sdk_request(
     Ok((request, slot))
 }
 
-// the picked deployment's api_key and api_base, which the router merged into the arguments
+// the api_key and api_base the pre-call step or the router's pick wrote into the arguments, since a caller's own were removed before
 fn routed_connection(data: &Object, connection: &mut OcrConnectionInputs) {
     if let Some(key) = data.get("api_key").and_then(JsonValue::as_str) {
         connection.api_key = Some(SecretString::from(key.to_owned()));
     }
     if let Some(base) = data.get("api_base").and_then(JsonValue::as_str) {
         connection.api_base = Some(base.to_owned());
+    }
+}
+
+// the headers a provider answered a failed call with, and none for a failure that no provider answered
+pub(crate) fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> {
+    match error {
+        OcrError::Provider { headers, .. } => Some(headers),
+        OcrError::FileRead { .. }
+        | OcrError::RequestField { .. }
+        | OcrError::TooLarge { .. }
+        | OcrError::ResponseField { .. }
+        | OcrError::InvalidModel { .. }
+        | OcrError::DocumentTask(_)
+        | OcrError::InvalidMimeType(_)
+        | OcrError::MissingField(_)
+        | OcrError::Pages(_)
+        | OcrError::OperationStatus(_)
+        | OcrError::NumericRange(_)
+        | OcrError::Unsupported(_)
+        | OcrError::InvalidProvider(_)
+        | OcrError::InvalidRequest(_)
+        | OcrError::InvalidResponse(_)
+        | OcrError::Secret(_)
+        | OcrError::Auth(_)
+        | OcrError::Transport(_)
+        | OcrError::Params(_)
+        | OcrError::Headers(_)
+        | OcrError::Http(_)
+        | OcrError::EmptyFile
+        | OcrError::CohereImageOnly
+        | OcrError::RequestFormat
+        | OcrError::MissingDocumentUrl
+        | OcrError::InvalidDataUri
+        | OcrError::ReductoSource
+        | OcrError::InlineDocumentTooLarge
+        | OcrError::BlockedDocumentUrl
+        | OcrError::DownloadDisabled
+        | OcrError::DownloadTooLarge
+        | OcrError::TooManyRedirects
+        | OcrError::Features
+        | OcrError::DotModel
+        | OcrError::EmptyContent
+        | OcrError::MissingRedirectLocation
+        | OcrError::InvalidRedirect
+        | OcrError::PollLocation
+        | OcrError::PollOrigin
+        | OcrError::PollTimeout
+        | OcrError::MissingAzureAiCredentials
+        | OcrError::MissingDocIntelCredentials
+        | OcrError::MissingReductoApiKey => None,
     }
 }
 

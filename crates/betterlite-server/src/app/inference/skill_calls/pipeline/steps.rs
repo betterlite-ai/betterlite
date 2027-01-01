@@ -1,0 +1,76 @@
+use std::sync::{Arc, Mutex};
+
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::TryFutureExt as _;
+use futures_util::future::try_join;
+
+use super::direct::SkillDirect;
+use super::{SkillCall, SkillProcessor};
+use crate::api::llm_api_exception::LlmApiFailure;
+use crate::api::llm_api_exception::convert::RouteCallError;
+use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::router_routing::agents::AgentRoute;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
+use crate::proxy_logging::state::route_hooks::during_call_hook;
+
+pub(super) struct Routed<'step> {
+    pub(super) base: Option<JsonValue>,
+    pub(super) logging: &'step Arc<Mutex<LoggingState>>,
+    pub(super) calls: &'step RouterCalls,
+}
+
+impl SkillProcessor {
+    // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
+    pub(super) async fn call_steps(
+        &self,
+        call: &SkillCall<'_>,
+        data: &mut JsonMap,
+        routed: Routed<'_>,
+    ) -> Result<MessagesOutcome, LlmApiFailure> {
+        let shared = &self.state.shared;
+        let route_type = <&'static str>::from(call.operation.route_type());
+        let dispatch: Arc<dyn MessagesDispatch> = Arc::new(SkillDirect {
+            calls: Arc::clone(&self.calls),
+            state: Arc::clone(&self.state),
+            operation: call.operation,
+            base: routed.base,
+            uploads: Arc::clone(&routed.calls.uploads),
+        });
+        let agents = AgentRoute {
+            services: self.state.jwt_team_authorization.agents.clone(),
+            key: Some(call.key.clone()),
+            bridge: Arc::clone(&dispatch),
+        };
+        let generic = Arc::clone(&routed.calls.generic);
+        let steps = MessagesCallSteps::new(
+            route_type,
+            MessagesCallParts {
+                dispatch,
+                routing: agents.routing(shared, route_type, generic, None),
+                read_through: self.state.model_read_through.read_through.clone(),
+                mock: self.state.config.sections.mock_testing_params,
+                user_model: shared.cli.user_model.clone(),
+            },
+        );
+        let stepped = steps
+            .call(
+                data.clone(),
+                auth_is_proxy_admin(call.key),
+                Some(routed.logging),
+            )
+            .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
+        let during = during_call_hook(
+            &shared.proxy_logging,
+            data,
+            call.key,
+            call.operation.hook_call_type(),
+        )
+        .map_err(LlmApiFailure::from);
+        let ((), outcome) = try_join(Box::pin(during), Box::pin(stepped)).await?;
+        Ok(outcome)
+    }
+}

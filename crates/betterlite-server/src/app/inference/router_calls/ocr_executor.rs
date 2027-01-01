@@ -8,8 +8,10 @@ use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_ocr::ocr_error::OcrError;
 use betterlite_ocr::ocr_input::OcrDocumentInput;
+use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock as _};
@@ -19,7 +21,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
 use super::upload_handoff::UploadHandoff;
 use super::{CallExecutors, RouterCallsError};
-use crate::api::ocr_routes::dispatch::{Source, execute};
+use crate::api::ocr_routes::dispatch::{Source, execute, provider_headers};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::route_ports::router_metadata;
@@ -71,19 +73,37 @@ impl OcrExecutor {
     }
 }
 
-fn failed(server: &ServerState, model: &str, error: OcrError) -> GenericError {
+fn failed(server: &ServerState, target: (&str, Option<&str>), error: OcrError) -> GenericError {
+    let (model, explicit) = target;
     let status = error.http_status_code().unwrap_or(500);
-    let provider = model.split_once('/').map_or(model, |(name, _)| name);
+    let provider =
+        explicit.unwrap_or_else(|| model.split_once('/').map_or(model, |(name, _)| name));
     let raw = provider_failure(status, &error.to_string(), model, provider, "Exception");
     let class = dispatch(
         &DispatchInput::Raw(Box::new(raw)),
         &server.executor.redactor,
     );
     let failure = GenericError::from(class);
-    if let OcrError::Provider { headers, .. } = error {
-        return failure.with_response_headers(headers.into_iter().collect());
+    match provider_headers(&error) {
+        Some(headers) => failure.with_response_headers(headers.iter().cloned().collect()),
+        None => failure,
     }
-    failure
+}
+
+// the picked deployment and the native payload the route's native-format answer reads
+fn hidden_params(args: &RequestMap, response: &OCRResponse) -> Result<HiddenParams, GenericError> {
+    let mut hidden = HiddenParams::new();
+    if let Some(id) = model_info_id(args) {
+        hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
+    }
+    if let Some(base) = args.get("api_base") {
+        hidden.insert("api_base".to_owned(), base.clone());
+    }
+    if let Some(native) = &response.provider_native_response {
+        let kept = converted(native).map_err(GenericError::from)?;
+        hidden.insert(NATIVE.to_owned(), kept);
+    }
+    Ok(hidden)
 }
 
 #[async_trait]
@@ -101,23 +121,15 @@ impl GenericCallExecutor for OcrExecutor {
             .and_then(JsonValue::as_str)
             .unwrap_or_default()
             .to_owned();
+        let provider = data
+            .get("custom_llm_provider")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
         let response = execute(&server, data, upload, Source::Routed)
             .await
-            .map_err(|error| failed(&server, &model, error))?;
+            .map_err(|error| failed(&server, (&model, provider.as_deref()), error))?;
         let mut body: Json = converted(&response).map_err(GenericError::from)?;
-        let mut hidden = HiddenParams::new();
-        if let Some(id) = model_info_id(&request.args) {
-            hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
-        }
-        if let Some(base) = request.args.get("api_base") {
-            hidden.insert("api_base".to_owned(), base.clone());
-        }
-        if let Some(native) = &response.provider_native_response {
-            hidden.insert(
-                NATIVE.to_owned(),
-                converted(native).map_err(GenericError::from)?,
-            );
-        }
+        let hidden = hidden_params(&request.args, &response)?;
         if let Json::Object(fields) = &mut body {
             fields.insert(HIDDEN_PARAMS.to_owned(), Json::Object(hidden));
         }

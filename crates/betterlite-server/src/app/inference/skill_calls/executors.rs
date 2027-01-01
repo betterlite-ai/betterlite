@@ -132,6 +132,22 @@ fn failed(error: SkillCallError) -> GenericError {
     failure.with_response_headers(headers)
 }
 
+// the model name header only names a deployment the router picked
+fn hidden_params(args: &SkillArgs) -> HiddenParams {
+    let mut hidden = HiddenParams::new();
+    if let Some(id) = model_info_id(args) {
+        hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
+        if let Some(model) = args.get("model") {
+            let extra = HiddenParams::from([("x-litellm-model-name".to_owned(), model.clone())]);
+            hidden.insert("additional_headers".to_owned(), Json::Object(extra));
+        }
+    }
+    if let Some(base) = args.get("api_base") {
+        hidden.insert("api_base".to_owned(), base.clone());
+    }
+    hidden
+}
+
 impl SkillExecutor {
     fn blobs(&self, args: &mut SkillArgs) -> Result<Blobs, GenericError> {
         let Some(Json::Text(key)) = args.shift_remove(BLOBS_KEY) else {
@@ -139,6 +155,29 @@ impl SkillExecutor {
         };
         let held = self.parts.uploads.get(&key)?;
         Ok(Blobs::clone(&held))
+    }
+
+    // the provider call runs on the handle's state; nothing fails between the two swaps
+    async fn logged(
+        &self,
+        request: &GenericRequest,
+        args: SkillArgs,
+        blobs: Blobs,
+    ) -> Result<SkillResult, GenericError> {
+        let parts = &self.parts;
+        let call_id = request
+            .args
+            .get("litellm_call_id")
+            .and_then(Json::optional_str);
+        let mut logging = blank(&parts.runtime, &parts.redactor, &request.call_type, call_id)?;
+        if let Some(handle) = &request.logging {
+            logging = swapped(handle, logging)?;
+        }
+        let reply = self.run(args, &mut logging, blobs).await;
+        if let Some(handle) = &request.logging {
+            let _placeholder = swapped(handle, logging)?;
+        }
+        Ok(reply)
     }
 
     async fn run(&self, args: SkillArgs, log: &mut LoggingState, blobs: Blobs) -> SkillResult {
@@ -159,32 +198,10 @@ impl GenericCallExecutor for SkillExecutor {
         let start = parts.runtime.now();
         let mut args = request.args.clone();
         let blobs = self.blobs(&mut args)?;
-        let call_id = request
-            .args
-            .get("litellm_call_id")
-            .and_then(Json::optional_str);
-        let mut logging = blank(&parts.runtime, &parts.redactor, &request.call_type, call_id)?;
-        if let Some(handle) = &request.logging {
-            logging = swapped(handle, logging)?;
-        }
-        let reply = self.run(args, &mut logging, blobs).await;
-        if let Some(handle) = &request.logging {
-            let _placeholder = swapped(handle, logging)?;
-        }
+        let reply = self.logged(&request, args, blobs).await?;
         let mut body = reply.map_err(failed)?;
         if let Json::Object(fields) = &mut body {
-            let mut hidden = HiddenParams::new();
-            if let Some(id) = model_info_id(&request.args) {
-                hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
-            }
-            if let Some(model) = request.args.get("model") {
-                let extra =
-                    HiddenParams::from([("x-litellm-model-name".to_owned(), model.clone())]);
-                hidden.insert("additional_headers".to_owned(), Json::Object(extra));
-            }
-            if let Some(base) = request.args.get("api_base") {
-                hidden.insert("api_base".to_owned(), base.clone());
-            }
+            let hidden = hidden_params(&request.args);
             fields.insert(HIDDEN_PARAMS.to_owned(), Json::Object(hidden));
         }
         let update = MetadataUpdate {

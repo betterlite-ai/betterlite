@@ -121,26 +121,29 @@ async fn ocr_executor_answers_the_handoffs_500_for_a_missing_upload() {
     assert_eq!(error.class().metadata().status_code, 500);
 }
 
+const COHERE: &str =
+    r#"{"pages":[{"index":0,"markdown":{"content":"hello"}}],"meta":{"billed_units":{"pages":1}}}"#;
+
 #[tokio::test]
 async fn ocr_executor_passes_the_explicit_provider_for_an_unprefixed_model() {
     let mock = serve(
-        reply("200 OK", &[("content-type", "application/json")], OK),
+        reply("200 OK", &[("content-type", "application/json")], COHERE),
         Duration::ZERO,
     )
     .unwrap();
-    let base = format!("http://{}/v1", mock.address);
+    let base = format!("http://{}", mock.address);
     let calls = router_calls(&state()).unwrap();
     let executor = calls.call_types.executors.executor("aocr").unwrap();
-    let inline = document(&[
-        ("type", "document_url"),
-        ("document_url", "https://example.org/a.pdf"),
+    let image = document(&[
+        ("type", "image_url"),
+        ("image_url", "data:image/png;base64,YWJj"),
     ]);
     let credentials = [("api_key", "sk-picked"), ("api_base", base.as_str())];
-    let mut call = request(inline, &credentials);
-    let model = Json::Text("mistral-ocr-latest".to_owned());
-    call.args.insert("model".to_owned(), model);
-    let provider = Json::Text("mistral".to_owned());
+    let mut call = request(image, &credentials);
+    call.args
+        .insert("model".to_owned(), Json::Text("parse".to_owned()));
+    let provider = Json::Text("cohere".to_owned());
     call.args.insert("custom_llm_provider".to_owned(), provider);
     executor.call(call).await.unwrap();
-    assert!(finished(mock).await.line.starts_with("POST /v1/ocr "));
+    assert!(finished(mock).await.line.starts_with("POST /v2/parse "));
 }

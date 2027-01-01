@@ -6,7 +6,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
@@ -15,7 +14,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::upload_handoff::executors::Uploads;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
 use crate::app::inference::skill_calls::executors::{BLOBS_KEY, blank, swapped};
-use crate::app::inference::skill_calls::{Blobs, SkillArgs, SkillCalls};
+use crate::app::inference::skill_calls::{Blobs, SkillArgs, SkillCalls, SkillResult};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::state::ServerState;
@@ -28,13 +27,9 @@ pub(super) struct SkillDirect {
     pub(super) uploads: Arc<Uploads>,
 }
 
-#[async_trait]
-impl MessagesDispatch for SkillDirect {
-    async fn dispatch(
-        &self,
-        mut data: JsonMap,
-        logging: Option<Arc<Mutex<LoggingState>>>,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
+impl SkillDirect {
+    // the SDK arguments: the route's base fills in only when the pre-call step wrote none, and a create's files come out of the handoff
+    fn arguments(&self, mut data: JsonMap) -> Result<(SkillArgs, Blobs), MessagesCallError> {
         let blobs = if let Some(JsonValue::String(key)) = data.remove(BLOBS_KEY) {
             Blobs::clone(&self.uploads.skills.get(&key).map_err(generic_failure)?)
         } else {
@@ -44,17 +39,28 @@ impl MessagesDispatch for SkillDirect {
             data.entry("api_base".to_owned())
                 .or_insert_with(|| base.clone());
         }
-        let args: SkillArgs = converted(data).map_err(|class| class_failure(&class))?;
-        let state = logging.ok_or_else(|| {
-            class_failure(&plain_error(
-                "the skill call has no logging state to run on",
-            ))
-        })?;
-        let handle = LoggingHandle {
-            state,
-            correlation: Arc::default(),
-            deferred: Arc::default(),
-        };
+        let args = converted(data).map_err(|class| class_failure(&class))?;
+        Ok((args, blobs))
+    }
+
+    async fn run(&self, args: SkillArgs, blobs: Blobs, log: &mut LoggingState) -> SkillResult {
+        match self.operation {
+            SkillOperation::Create => self.calls.create(args, log, blobs).await,
+            SkillOperation::List => self.calls.list(args, log).await,
+            SkillOperation::Get => self.calls.get(args, log).await,
+            SkillOperation::Delete => self.calls.delete(args, log).await,
+        }
+    }
+}
+
+#[async_trait]
+impl MessagesDispatch for SkillDirect {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        let (args, blobs) = self.arguments(data)?;
         let runtime = Runtime {
             start: Instant::now(),
         };
@@ -70,14 +76,20 @@ impl MessagesDispatch for SkillDirect {
             call_id.as_deref(),
         )
         .map_err(generic_failure)?;
-        let mut own = swapped(&handle, placeholder).map_err(generic_failure)?;
-        let reply = match self.operation {
-            SkillOperation::Create => self.calls.create(args, &mut own, blobs).await,
-            SkillOperation::List => self.calls.list(args, &mut own).await,
-            SkillOperation::Get => self.calls.get(args, &mut own).await,
-            SkillOperation::Delete => self.calls.delete(args, &mut own).await,
+        // an agent route calls without the request's logging state, so the call keeps a state of its own
+        let handle = logging.map(|state| LoggingHandle {
+            state,
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        });
+        let mut own = match &handle {
+            Some(shared) => swapped(shared, placeholder).map_err(generic_failure)?,
+            None => placeholder,
         };
-        let _placeholder = swapped(&handle, own).map_err(generic_failure)?;
+        let reply = self.run(args, blobs, &mut own).await;
+        if let Some(shared) = &handle {
+            let _placeholder = swapped(shared, own).map_err(generic_failure)?;
+        }
         let answer = reply.map_err(|error| class_failure(&error.class))?;
         Ok(MessagesOutcome::Message {
             body: converted(&answer).map_err(|class| class_failure(&class))?,

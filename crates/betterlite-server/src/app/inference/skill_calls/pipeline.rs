@@ -1,38 +1,35 @@
 mod direct;
+mod steps;
 mod tests;
 
+use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use futures_util::TryFutureExt as _;
-use futures_util::future::try_join;
 use serde::de::DeserializeOwned;
 
-use self::direct::SkillDirect;
+use self::steps::Routed;
 use super::executors::BLOBS_KEY;
 use super::{Blobs, SkillArgs, SkillCalls};
-use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
+use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
 use crate::app::inference::json_tail::{JsonAnswer, PipelineError, TailCall, finish_json};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::router_calls::{RouterCalls, router_calls};
-use crate::app::inference::router_routing::agents::AgentRoute;
+use crate::app::inference::router_calls::router_calls;
 use crate::failure_hook::ports::RequestStatus;
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
-use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
+use crate::messages_call::outcome::MessagesOutcome;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
-use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
+use crate::proxy_logging::state::route_hooks::update_request_status;
 use crate::state::ServerState;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -82,12 +79,6 @@ pub struct SkillProcessor {
     calls: Arc<SkillCalls>,
 }
 
-struct Routed<'step> {
-    base: Option<JsonValue>,
-    logging: &'step Arc<Mutex<LoggingState>>,
-    calls: &'step RouterCalls,
-}
-
 struct Held {
     data: JsonMap,
     call_id: Option<String>,
@@ -104,7 +95,7 @@ impl SkillProcessor {
         }
     }
 
-    pub async fn run<Body>(&self, call: SkillCall<'_>) -> Result<JsonAnswer<Body>, Response>
+    pub async fn run<Body>(&self, mut call: SkillCall<'_>) -> Result<JsonAnswer<Body>, Response>
     where
         Body: DeserializeOwned,
     {
@@ -113,7 +104,8 @@ impl SkillProcessor {
             call_id: None,
             logging: None,
         };
-        match Box::pin(self.attempt(&call, &mut held)).await {
+        let blobs = mem::take(&mut call.blobs);
+        match Box::pin(self.attempt(&call, blobs, &mut held)).await {
             Ok(answer) => Ok(answer),
             Err(failure) => Err(Box::pin(self.failed(failure, call.key, held)).await),
         }
@@ -122,6 +114,7 @@ impl SkillProcessor {
     async fn attempt<Body>(
         &self,
         call: &SkillCall<'_>,
+        blobs: Blobs,
         held: &mut Held,
     ) -> Result<JsonAnswer<Body>, LlmApiFailure>
     where
@@ -139,8 +132,8 @@ impl SkillProcessor {
             })
         })?;
         // a create's files wait in the router's handoff until the call ends, so every attempt sends the same bytes
-        let held_files = (!call.blobs.is_empty() && call.operation == SkillOperation::Create)
-            .then(|| calls.uploads.skills.insert(&call_id, call.blobs.clone()));
+        let held_files = (!blobs.is_empty() && call.operation == SkillOperation::Create)
+            .then(|| calls.uploads.skills.insert(&call_id, blobs));
         if let Some(guard) = &held_files {
             held.data
                 .insert(BLOBS_KEY.to_owned(), JsonValue::String(guard.key.clone()));
@@ -222,56 +215,6 @@ impl SkillProcessor {
             version: VERSION,
         };
         finish_json::<Body>(&tail, &mut held.data, body, hidden).await
-    }
-
-    // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
-    async fn call_steps(
-        &self,
-        call: &SkillCall<'_>,
-        data: &mut JsonMap,
-        routed: Routed<'_>,
-    ) -> Result<MessagesOutcome, LlmApiFailure> {
-        let shared = &self.state.shared;
-        let route_type = <&'static str>::from(call.operation.route_type());
-        let dispatch: Arc<dyn MessagesDispatch> = Arc::new(SkillDirect {
-            calls: Arc::clone(&self.calls),
-            state: Arc::clone(&self.state),
-            operation: call.operation,
-            base: routed.base,
-            uploads: Arc::clone(&routed.calls.uploads),
-        });
-        let agents = AgentRoute {
-            services: self.state.jwt_team_authorization.agents.clone(),
-            key: Some(call.key.clone()),
-            bridge: Arc::clone(&dispatch),
-        };
-        let generic = Arc::clone(&routed.calls.generic);
-        let steps = MessagesCallSteps::new(
-            route_type,
-            MessagesCallParts {
-                dispatch,
-                routing: agents.routing(shared, route_type, generic, None),
-                read_through: self.state.model_read_through.read_through.clone(),
-                mock: self.state.config.sections.mock_testing_params,
-                user_model: shared.cli.user_model.clone(),
-            },
-        );
-        let stepped = steps
-            .call(
-                data.clone(),
-                auth_is_proxy_admin(call.key),
-                Some(routed.logging),
-            )
-            .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
-        let during = during_call_hook(
-            &shared.proxy_logging,
-            data,
-            call.key,
-            call.operation.hook_call_type(),
-        )
-        .map_err(LlmApiFailure::from);
-        let ((), outcome) = try_join(Box::pin(during), Box::pin(stepped)).await?;
-        Ok(outcome)
     }
 
     async fn failed(&self, failure: LlmApiFailure, key: &UserAPIKeyAuth, held: Held) -> Response {
