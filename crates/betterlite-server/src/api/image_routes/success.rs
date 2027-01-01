@@ -1,10 +1,11 @@
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use axum::Json as AxumJson;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
@@ -14,9 +15,9 @@ use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::operation::{CallResult, Entry, Operation};
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
@@ -26,11 +27,12 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
 use indexmap::IndexMap;
 use serde::Serialize;
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::edit::Uploads;
+use super::failure::{edit_failed, hook_failed};
 use super::provider::{EDIT, GENERATE, ImageProvider, RAW_PROMPT};
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::response_tail::{header_cost, header_input, header_view};
 use crate::api::vector_file_routes::failure::detail_response;
@@ -40,37 +42,13 @@ use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::router_routing::images::steps;
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
-use crate::messages_call::outcome::MessagesOutcome::{Message, Stream};
+use crate::messages_call::MessagesCallError;
+use crate::messages_call::outcome::MessagesOutcome::{self, Message, Stream};
+use crate::proxy_logging::state::ProxyLogging;
+use crate::routes::chat::call_hooks::{CallFailure, during_call};
 use crate::state::ServerState;
 
 use super::{ImageState, Incoming, error};
-
-// B8399 owns the proxy's hook and status services; the route keeps their four effects behind this port
-#[async_trait]
-pub(crate) trait ImageHooks: Send + Sync {
-    fn success_status(&self, _call_id: &str, tasks: Option<&TaskTracker>) {
-        if let Some(tracker) = tasks {
-            tracker.spawn(async {});
-        }
-    }
-    async fn post_success(
-        &self,
-        _data: &JsonMap,
-        body: Json,
-        _logging: Option<&Logging>,
-    ) -> Result<Json, ImageRouteFailure> {
-        Ok(body)
-    }
-    #[cfg_attr(test, mutants::skip)]
-    async fn response_headers(&self, _data: &JsonMap, _response: &Json) -> HeaderMap {
-        HeaderMap::new()
-    }
-    async fn failure(&self, _data: &JsonMap, _failure: &ImageRouteFailure) {}
-}
-
-pub(crate) struct PassthroughHooks;
-
-impl ImageHooks for PassthroughHooks {}
 
 pub(crate) type Logging = Arc<Mutex<LoggingState>>;
 
@@ -111,7 +89,9 @@ pub(super) async fn execute(
     };
     let pipeline = steps(state, server, &calls, &incoming.auth, route_type);
     let admin = auth_is_proxy_admin(&incoming.auth);
-    let outcome = pipeline.call(data.clone(), admin, logging.as_ref()).await;
+    let call = pipeline.call(data.clone(), admin, logging.as_ref());
+    let during = (route_type == EDIT).then_some(&*server.shared.proxy_logging);
+    let outcome = called(during, &incoming.auth, &mut data, call).await;
     drop(guard);
     let answer = Answer {
         incoming,
@@ -121,11 +101,31 @@ pub(super) async fn execute(
     match outcome {
         Ok(Message { body, hidden }) => complete(state, &answer, body, hidden).await,
         Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
-        Err(error) => {
+        Err(CallFailure::Call(error)) => {
             let failure = RouteCallError { route_type, error };
-            Box::pin(error::failed(state, server, &calls, answer, failure)).await
+            Box::pin(error::failed(state, server, &answer, failure)).await
+        }
+        Err(CallFailure::Hook(error)) => {
+            Box::pin(edit_failed(state, &answer, LlmApiFailure::from(error))).await
         }
     }
+}
+
+// only the edit runs base_process_llm_request, whose during_call_hook starts beside the routed call
+async fn called<F>(
+    during: Option<&ProxyLogging>,
+    key: &UserAPIKeyAuth,
+    data: &mut JsonMap,
+    call: F,
+) -> Result<MessagesOutcome, CallFailure<MessagesCallError>>
+where
+    F: Future<Output = Result<MessagesOutcome, MessagesCallError>>,
+{
+    let Some(logging) = during else {
+        return call.await.map_err(CallFailure::Call);
+    };
+    let call_type = HookCallType::Known(CallType::AimageEdit);
+    during_call(logging, key, call_type, data, call).await
 }
 
 pub(super) async fn dispatch_image(
@@ -156,34 +156,25 @@ async fn complete(
 ) -> Response {
     let hooks = state.hooks.as_ref();
     let incoming = answer.incoming;
-    hooks.success_status(&incoming.call_id, Some(&incoming.tasks));
+    let key = &incoming.auth;
+    hooks.success_status(&incoming.call_id);
     let reply = match converted(body) {
         Ok(content) => content,
         Err(error) => return detail_response(500, &class_failure(&error).to_string()),
     };
-    let success = hooks.post_success(&answer.data, reply, answer.logging.as_ref());
+    let success = hooks.post_call_hook(&answer.data, key, reply, answer.logging.as_ref());
     let final_body = match success.await {
         Ok(processed) => processed,
-        Err(failure) => {
-            return failure_response(state, &answer.data, &failure, &incoming.call_id).await;
-        }
+        Err(error) => return Box::pin(hook_failed(state, answer, error)).await,
     };
     let mut response_headers = match route_headers(state, answer, &hidden) {
         Ok(values) => values,
         Err(error) => return detail_response(500, &error.to_string()),
     };
-    response_headers.extend(hooks.response_headers(&answer.data, &final_body).await);
+    let request_headers = &incoming.parts.headers;
+    let added = hooks.headers_hook(&answer.data, key, &final_body, request_headers);
+    response_headers.extend(added.await);
     (StatusCode::OK, response_headers, AxumJson(final_body)).into_response()
-}
-
-pub(super) async fn failure_response(
-    state: &ImageState,
-    data: &JsonMap,
-    failure: &ImageRouteFailure,
-    call_id: &str,
-) -> Response {
-    state.hooks.failure(data, failure).await;
-    error::render(failure, call_id, state.include_call_id)
 }
 
 pub(super) async fn deployment_cost(

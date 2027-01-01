@@ -1,14 +1,12 @@
 use std::collections::BTreeMap;
 
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use tokio_util::task::TaskTracker;
 
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 
 use super::super::error::pre_call_failure;
-use super::super::success::{ImageHooks as _, PassthroughHooks, now_seconds};
+use super::super::success::now_seconds;
 use super::super::{ImageOperation, operation};
 
 #[test]
@@ -48,19 +46,6 @@ fn operation_names_only_a_real_model() {
 fn now_seconds_is_the_wall_clock() {
     let now = now_seconds();
     assert!(now > 1_700_000_000, "now_seconds returned {now}");
-}
-
-#[tokio::test]
-async fn passthrough_hooks_schedule_success_and_keep_the_body() {
-    let tracker = TaskTracker::new();
-    PassthroughHooks.success_status("call", Some(&tracker));
-    assert_eq!(tracker.len(), 1);
-    let body = Json::Bool(true);
-    let kept = PassthroughHooks
-        .post_success(&JsonMap::new(), body.clone(), None)
-        .await
-        .expect("the passthrough hook keeps the body");
-    assert_eq!(kept, body);
 }
 
 #[test]

@@ -13,9 +13,9 @@ use secrecy::ExposeSecret as _;
 
 use crate::api::image_routes;
 use crate::api::image_routes::operations::GenerationSetup;
-use crate::api::image_routes::success::PassthroughHooks;
 use crate::api::image_routes::{ImageCalls, ImageState};
 use crate::api::rerank_routes::direct::environment;
+use crate::app::inference::handler_hooks::HandlerHooks;
 use crate::app::inference::pre_call::{pre_call_step, step_over, step_settings};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
@@ -66,7 +66,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         // image edits run base_process_llm_request, which reads the CLI model and the user_* overrides
         pre_call_edit: pre_call_step(state),
         model_defaults: ModelDefaults::from(&config.sections.moderation_model),
-        hooks: Arc::new(PassthroughHooks),
+        hooks: HandlerHooks::from_server(state),
         include_call_id: config
             .sections
             .error_body_call_id

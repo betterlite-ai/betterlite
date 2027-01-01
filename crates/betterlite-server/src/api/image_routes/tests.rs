@@ -55,6 +55,7 @@ use tower::ServiceExt as _;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::auth::auth_identity::AuthContext;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
@@ -63,14 +64,15 @@ use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::request_form::decode_request_form;
 use crate::server::chat_setup::chat_executor;
 
+use super::hooks::ImageHooks;
 use super::operations::tests::offline_setup;
-use super::success::ImageHooks;
 use super::{ImageCalls, ImageState, mount};
 
 mod aliases;
 mod auth;
 mod edit;
 mod model;
+mod proxy_hooks;
 mod router_calls;
 mod wiring;
 
@@ -303,16 +305,17 @@ impl RecordingHooks {
 
 #[async_trait]
 impl ImageHooks for RecordingHooks {
-    fn success_status(&self, _call_id: &str, _tasks: Option<&TaskTracker>) {
+    fn success_status(&self, _call_id: &str) {
         lock(&self.events).push(String::from("success_status"));
     }
 
-    async fn post_success(
+    async fn post_call_hook(
         &self,
         _data: &JsonMap,
+        _key: &UserAPIKeyAuth,
         body: Json,
         logging: Option<&Logging>,
-    ) -> Result<Json, ImageRouteFailure> {
+    ) -> Result<Json, ProxyHookError> {
         *lock(&self.logging) = logging.map(Arc::clone);
         lock(&self.events).push(String::from("post_success"));
         let behavior = lock(&self.behavior).clone();
@@ -325,15 +328,19 @@ impl ImageHooks for RecordingHooks {
                 }
                 Ok(body)
             }
-            HookBehavior::FailPostSuccess => Err(ImageRouteFailure::plain(
-                500,
-                Some("internal_server_error"),
+            HookBehavior::FailPostSuccess => Err(ProxyHookError::Other(String::from(
                 "the post success hook refused",
-            )),
+            ))),
         }
     }
 
-    async fn response_headers(&self, _data: &JsonMap, _response: &Json) -> HeaderMap {
+    async fn headers_hook(
+        &self,
+        _data: &JsonMap,
+        _key: &UserAPIKeyAuth,
+        _response: &Json,
+        _request_headers: &HeaderMap,
+    ) -> HeaderMap {
         lock(&self.events).push(String::from("response_headers"));
         let mut headers = HeaderMap::new();
         if !matches!(*lock(&self.behavior), HookBehavior::Mutate) {
@@ -346,7 +353,7 @@ impl ImageHooks for RecordingHooks {
         headers
     }
 
-    async fn failure(&self, _data: &JsonMap, _failure: &ImageRouteFailure) {
+    async fn failure(&self, _data: &JsonMap, _key: &UserAPIKeyAuth, _error: &ProxyHookError) {
         lock(&self.events).push(String::from("failure"));
     }
 }
@@ -847,7 +854,11 @@ async fn provider_limit(fixture: &Fixture, listener: &TcpListener) {
     // litellm.RateLimitError carries its own throttling type and the "429" code
     assert_envelope(&answered, (429, "throttling_error"));
     assert!(served.is_some());
-    assert_eq!(fixture.events().last().map(String::as_str), Some("failure"));
+    // a failed call runs the failure hook once, through hook_step, so the port's failure stays out of it
+    assert_eq!(
+        fixture.events().last().map(String::as_str),
+        Some("pre_call")
+    );
 }
 
 fn replay_corpus(directory: &Path) -> usize {

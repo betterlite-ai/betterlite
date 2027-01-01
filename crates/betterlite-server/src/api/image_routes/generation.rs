@@ -24,24 +24,23 @@ use betterlite_prompts::message_content::{Message, get_str_from_messages};
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::studio_dispatch::media;
 use indexmap::IndexMap;
-use tokio_util::task::TaskTracker;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::state::ServerState;
 
-use super::success::{execute, failure_response, now_seconds};
+use super::failure::failure_response;
+use super::success::{execute, now_seconds};
 use super::{ImageCalls, ImageState, Incoming, error, operations, read};
 
 pub(super) async fn handle(
     state: &ImageState,
     caller: Option<Extension<AuthContext>>,
-    tasks: Extension<TaskTracker>,
     request: Request,
     path_model: Option<String>,
 ) -> Response {
-    let incoming = match Box::pin(read(caller, tasks, request, state.limits.max_json_bytes)).await {
+    let incoming = match Box::pin(read(caller, request, state.limits.max_json_bytes)).await {
         Ok(incoming) => incoming,
         Err(response) => return *response,
     };
@@ -54,7 +53,7 @@ pub(super) async fn handle(
         Err(response) => return *response,
     };
     if let Err(failure) = prompt_after_messages(&mut resolved) {
-        return failure_response(state, &resolved, &failure, &incoming.call_id).await;
+        return failure_response(state, &incoming, &resolved, &failure).await;
     }
     execute(state, resolved, &incoming, None).await
 }
@@ -70,7 +69,7 @@ async fn payload(
         Err(source) => {
             let failure = error::body_failure(&source);
             let empty = JsonMap::new();
-            let response = failure_response(state, &empty, &failure, &incoming.call_id);
+            let response = failure_response(state, incoming, &empty, &failure);
             return Err(Box::new(response.await));
         }
     };
@@ -83,7 +82,7 @@ async fn payload(
         && let Err(source) = reject_url_valued_destination(DestinationField::Model, model, &[])
     {
         let failure = error::destination_failure(&source);
-        let response = failure_response(state, &payload, &failure, &incoming.call_id);
+        let response = failure_response(state, incoming, &payload, &failure);
         return Err(Box::new(response.await));
     }
     let resolved = resolve_inference_model(
@@ -144,7 +143,7 @@ async fn run_pre_call(
         Ok(output) => Ok(output.data),
         Err(source) => {
             let failure = error::pre_call_failure(&source);
-            let response = failure_response(state, &source.data, &failure, &incoming.call_id);
+            let response = failure_response(state, incoming, &source.data, &failure);
             Err(Box::new(response.await))
         }
     }

@@ -157,7 +157,7 @@ impl RouteHooks {
         (id, step)
     }
 
-    // LiteLLM starts the hook task before the call task and gathers both; the call still reaches the provider when the hook refuses
+    // the during-call step, then the success status once both the hook and the call answered
     pub(crate) async fn during<T, E, F>(
         &self,
         data: &mut JsonMap,
@@ -168,21 +168,7 @@ impl RouteHooks {
         F: Future<Output = Result<T, E>>,
     {
         let call_type = HookCallType::Known(self.call_type);
-        let hook = pin!(during_call_hook(&self.logging, data, &self.key, call_type));
-        let dispatched = pin!(call);
-        let answer = match select(hook, dispatched).await {
-            Either::Left((Ok(()), pending)) => pending.await.map_err(CallFailure::Call)?,
-            Either::Left((Err(error), pending)) => {
-                // An immediate refusal still gives dispatch its first poll, but never waits on the provider.
-                drop(pending.now_or_never());
-                return Err(CallFailure::Hook(error));
-            }
-            Either::Right((Ok(answer), pending)) => {
-                pending.await.map_err(CallFailure::Hook)?;
-                answer
-            }
-            Either::Right((Err(error), _hook)) => return Err(CallFailure::Call(error)),
-        };
+        let answer = during_call(&self.logging, &self.key, call_type, data, call).await?;
         self.succeeded(call_id);
         Ok(answer)
     }
@@ -230,6 +216,34 @@ impl RouteHooks {
         let added = headers_hook(&self.logging, data, &self.key, &answered, request_headers);
         overlay(headers, added.await);
         Ok(answered)
+    }
+}
+
+// LiteLLM starts the hook task before the call task and gathers both; the call still reaches the provider when the hook refuses
+pub(crate) async fn during_call<T, E, F>(
+    logging: &ProxyLogging,
+    key: &UserAPIKeyAuth,
+    call_type: HookCallType,
+    data: &mut JsonMap,
+    call: F,
+) -> Result<T, CallFailure<E>>
+where
+    F: Future<Output = Result<T, E>>,
+{
+    let hook = pin!(during_call_hook(logging, data, key, call_type));
+    let dispatched = pin!(call);
+    match select(hook, dispatched).await {
+        Either::Left((Ok(()), pending)) => pending.await.map_err(CallFailure::Call),
+        Either::Left((Err(error), pending)) => {
+            // An immediate refusal still gives dispatch its first poll, but never waits on the provider.
+            drop(pending.now_or_never());
+            Err(CallFailure::Hook(error))
+        }
+        Either::Right((Ok(answer), pending)) => {
+            pending.await.map_err(CallFailure::Hook)?;
+            Ok(answer)
+        }
+        Either::Right((Err(error), _hook)) => Err(CallFailure::Call(error)),
     }
 }
 

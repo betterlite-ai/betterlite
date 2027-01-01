@@ -9,11 +9,13 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::operation::moderation::ModerationFailure;
 use betterlite_core::routes::CallType;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use tokio_util::task::TaskTracker;
 
 use super::HandlerHooks;
 use super::moderation::ModerationHooks;
+use crate::api::image_routes::hooks::ImageHooks;
 use crate::api::rerank_routes::{RerankHooks as _, failure::RerankFailure, success::object_of};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -246,6 +248,80 @@ async fn rerank_forwards_a_proxy_failure_with_the_trusted_call_id() {
         test.hooks.handed_failures()[0].error,
         ProxyHookError::from(failure.to_proxy_exception("rank-409"))
     );
+}
+
+fn image_json(text: &str) -> Json {
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn image_post_call_hook_answers_the_hooks_body() {
+    let test = proxy_logging().unwrap();
+    let replaced: JsonValue = serde_json::from_str(r#"{"created": 2, "data": []}"#).unwrap();
+    test.hooks.set_success(Ok(replaced));
+    let adapter = hooks(&test, &TaskTracker::new());
+    let port: &dyn ImageHooks = &adapter;
+    let key = default_management_auth(None).unwrap();
+    let data = object(r#"{"model": "dall-e-2"}"#);
+    let sent = image_json(r#"{"created": 1, "data": []}"#);
+    let answered = port.post_call_hook(&data, &key, sent, None).await;
+    assert_eq!(answered, Ok(image_json(r#"{"created": 2, "data": []}"#)));
+    assert_eq!(test.hooks.calls().successes, 1);
+    assert_eq!(data, object(r#"{"model": "dall-e-2"}"#));
+}
+
+#[tokio::test]
+async fn image_post_call_refusal_is_the_answer() {
+    let test = proxy_logging().unwrap();
+    let refusal = ProxyHookError::Http {
+        status: 400,
+        detail: String::from("blocked"),
+    };
+    test.hooks.set_success(Err(refusal.clone()));
+    let adapter = hooks(&test, &TaskTracker::new());
+    let port: &dyn ImageHooks = &adapter;
+    let key = default_management_auth(None).unwrap();
+    let sent = image_json(r#"{"data": []}"#);
+    let answered = port.post_call_hook(&JsonMap::new(), &key, sent, None).await;
+    assert_eq!(answered, Err(refusal));
+}
+
+#[tokio::test]
+async fn image_headers_hook_answers_the_hooks_headers() {
+    let test = proxy_logging().unwrap();
+    test.hooks.set_headers(BTreeMap::from([(
+        String::from("x-image-hook"),
+        String::from("set"),
+    )]));
+    let adapter = hooks(&test, &TaskTracker::new());
+    let port: &dyn ImageHooks = &adapter;
+    let key = default_management_auth(None).unwrap();
+    let response = image_json(r#"{"data": []}"#);
+    let headers = port
+        .headers_hook(&JsonMap::new(), &key, &response, &HeaderMap::new())
+        .await;
+    assert_eq!(headers["x-image-hook"].to_str().unwrap(), "set");
+    assert_eq!(test.hooks.calls().headers, 1);
+}
+
+#[tokio::test]
+async fn image_success_status_and_failure_reach_the_proxy_logging_once() {
+    let test = proxy_logging().unwrap();
+    let tasks = TaskTracker::new();
+    let adapter = hooks(&test, &tasks);
+    let port: &dyn ImageHooks = &adapter;
+    port.success_status("image-call");
+    tasks.close();
+    tasks.wait().await;
+    assert_eq!(
+        test.statuses.statuses(),
+        [(String::from("image-call"), RequestStatus::Success)]
+    );
+    let key = default_management_auth(None).unwrap();
+    let error = ProxyHookError::Other(String::from("image refused"));
+    port.failure(&JsonMap::new(), &key, &error).await;
+    assert_eq!(test.hooks.calls().failures, 1);
+    assert_eq!(test.hooks.handed_failures()[0].error, error);
 }
 
 #[tokio::test]

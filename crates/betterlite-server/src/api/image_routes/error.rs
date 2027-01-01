@@ -12,16 +12,13 @@ use betterlite_error::proxy_exception::{
 use betterlite_openai::image_edits::error::ImageEditError;
 use betterlite_openai::image_generation::reply::ImageReplyError;
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
 
 use super::ImageState;
-use super::success::{Answer, failure_response};
+use super::failure::edit_failed;
+use super::success::Answer;
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
-use crate::api::llm_api_exception::{
-    FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
-};
 use crate::app::inference::failure_logging::{HookStep, hook_step};
-use crate::app::inference::router_calls::RouterCalls;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
@@ -128,29 +125,13 @@ pub(super) fn destination_failure(error: &RequestDestinationError) -> ImageRoute
 pub(super) async fn failed(
     state: &ImageState,
     server: &ServerState,
-    calls: &RouterCalls,
-    answer: Answer<'_>,
+    answer: &Answer<'_>,
     failure: RouteCallError,
 ) -> Response {
-    let incoming = answer.incoming;
-    let call_id = &incoming.call_id;
-    if let Some(logging) = &answer.logging {
-        let model_id = logged_model_id(&logging.lock().unwrap_or_else(PoisonError::into_inner));
-        let call = FailureCall {
-            key: &incoming.auth,
-            data: answer.data,
-            call_id: Some(call_id),
-            model_id: model_id.as_deref(),
-            version: Some(env!("CARGO_PKG_VERSION")),
-            redactor: &server.redactor,
-            notices: &server.proxy_diagnostics.notices,
-            timing: state.detailed_timing,
-            logging: Some(calls.images.attempts.exit.logging(logging)),
-        };
-        let caught = LlmApiFailure::from(failure);
-        let result = handle_llm_api_exception(caught, call, &server.shared.proxy_logging).await;
-        return result.response(state.include_call_id);
+    if answer.logging.is_some() {
+        return edit_failed(state, answer, LlmApiFailure::from(failure)).await;
     }
+    let incoming = answer.incoming;
     let image = generation_failure(&failure.error);
     let error = ProxyHookError::from(&LlmApiFailure::from(failure));
     let hook = HookStep {
@@ -159,8 +140,50 @@ pub(super) async fn failed(
         key: &incoming.auth,
         route: Some(incoming.parts.uri.path()),
     };
+    // this is the generation's one failure hook, so the answer skips the port's
     let _replacement = hook_step(&server.shared.proxy_logging, hook, None).await;
-    failure_response(state, &answer.data, &image, call_id).await
+    render(&image, &incoming.call_id, state.include_call_id)
+}
+
+// the generation handler re-raises a hook's error as a ProxyException with the error's own status, else 500
+pub(super) fn hook_failure(error: &ProxyHookError) -> ImageRouteFailure {
+    match error {
+        ProxyHookError::Proxy(exception) => proxy_failure(exception),
+        ProxyHookError::Http { status, detail } => http_failure(*status, detail),
+        ProxyHookError::GuardrailRaised {
+            message, status, ..
+        }
+        | ProxyHookError::Provider { status, message } => {
+            provider_failure(*status, message.clone())
+        }
+        ProxyHookError::RejectedRequest { message, .. } => provider_failure(400, message.clone()),
+        other @ (ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::ModifyResponse(_)
+        | ProxyHookError::Other(_)) => provider_failure(500, other.to_string()),
+    }
+}
+
+fn http_failure(status: u16, message: &str) -> ImageRouteFailure {
+    let bounded_status = bounded(status);
+    let error_type = openai_error_type_for(bounded_status);
+    ImageRouteFailure::plain(bounded_status, Some(error_type), message)
+}
+
+fn proxy_failure(exception: &ProxyException) -> ImageRouteFailure {
+    let status = exception.code.parse::<u16>().ok().map_or(500, bounded);
+    let carried = exception.error_type.as_str();
+    let error_type = if carried.is_empty() || carried == "None" {
+        openai_error_type_for(status)
+    } else {
+        carried
+    };
+    ImageRouteFailure {
+        status,
+        error_type: Some(error_type.to_owned()),
+        param: exception.param.clone(),
+        code: Some(status.to_string()),
+        message: exception.message.clone(),
+    }
 }
 
 fn generation_failure(error: &MessagesCallError) -> ImageRouteFailure {
@@ -195,32 +218,12 @@ pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {
 pub(super) fn pre_call_failure(error: &PreCallError) -> ImageRouteFailure {
     match &error.failure {
         PreCallFailure::Http { status, detail } => {
-            let bounded_status = bounded(*status);
             let message = detail
                 .as_str()
                 .map_or_else(|| detail.to_string(), str::to_owned);
-            ImageRouteFailure::plain(
-                bounded_status,
-                Some(openai_error_type_for(bounded_status)),
-                &message,
-            )
+            http_failure(*status, &message)
         }
-        PreCallFailure::Proxy(exception) => {
-            let status = exception.code.parse::<u16>().ok().map_or(500, bounded);
-            let carried = exception.error_type.as_str();
-            let error_type = if carried.is_empty() || carried == "None" {
-                openai_error_type_for(status)
-            } else {
-                carried
-            };
-            ImageRouteFailure {
-                status,
-                error_type: Some(error_type.to_owned()),
-                param: exception.param.clone(),
-                code: Some(status.to_string()),
-                message: exception.message.clone(),
-            }
-        }
+        PreCallFailure::Proxy(exception) => proxy_failure(exception),
         PreCallFailure::RateLimited(limit) => provider_failure(429, limit.message.clone()),
     }
 }

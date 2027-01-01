@@ -11,15 +11,16 @@ use betterlite_openai::api::image_contracts::records::ImageFile;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
-use tokio_util::task::TaskTracker;
 
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::request_form::decode_request_form;
 
-use super::success::{execute, failure_response};
+use super::failure::edit_failed;
+use super::success::{Answer, execute};
 use super::{ImageState, Incoming, error, read};
 
 const IMAGE_FIELD: &str = "image";
@@ -37,11 +38,10 @@ pub(crate) struct Uploads {
 pub(super) async fn handle(
     state: &ImageState,
     caller: Option<Extension<AuthContext>>,
-    tasks: Extension<TaskTracker>,
     request: Request,
     path_model: Option<String>,
 ) -> Response {
-    let incoming = match Box::pin(read(caller, tasks, request, state.limits.max_json_bytes)).await {
+    let incoming = match Box::pin(read(caller, request, state.limits.max_json_bytes)).await {
         Ok(incoming) => incoming,
         Err(response) => return *response,
     };
@@ -78,9 +78,9 @@ async fn decode_form(
         Err(source) => {
             let message = source.to_string();
             let failure = ImageRouteFailure::plain(400, Some("invalid_request_error"), &message);
-            let empty = JsonMap::new();
-            let response = failure_response(state, &empty, &failure, &incoming.call_id);
-            Err(Box::new(response.await))
+            // the form is read before base_process_llm_request, so no failure hook sees it
+            let response = error::render(&failure, &incoming.call_id, state.include_call_id);
+            Err(Box::new(response))
         }
     }
 }
@@ -103,9 +103,14 @@ async fn run_pre_call(
     match state.pre_call_edit.pre_call(input).await {
         Ok(output) => Ok(output),
         Err(source) => {
-            let failure = error::pre_call_failure(&source);
-            let response = failure_response(state, &source.data, &failure, &incoming.call_id);
-            Err(Box::new(response.await))
+            // a refusal before the call has no logging object in the route step, B10353's rule
+            let answer = Answer {
+                incoming,
+                data: source.data,
+                logging: None,
+            };
+            let caught = LlmApiFailure::from(source.failure);
+            Err(Box::new(edit_failed(state, &answer, caught).await))
         }
     }
 }

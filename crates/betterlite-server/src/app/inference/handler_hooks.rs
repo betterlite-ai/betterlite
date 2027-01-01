@@ -1,26 +1,31 @@
 mod audio;
+mod image;
 pub(crate) mod moderation;
 mod rerank;
 pub(crate) mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use tokio_util::task::TaskTracker;
 
 use crate::app::inference::failure_logging::{HookStep, hook_step};
+use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::ProxyLogging;
 // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as headers_hook;
-use crate::proxy_logging::state::route_hooks::{pre_call_hook, update_request_status};
+use crate::proxy_logging::state::route_hooks::{
+    post_call_success_hook, pre_call_hook, update_request_status,
+};
 use crate::routes::chat::call_hooks::{header_texts, overlay};
 use crate::state::ServerState;
 
@@ -62,6 +67,22 @@ impl HandlerHooks {
         drop(self.tasks.spawn(async move {
             update_request_status(&logging, &id, RequestStatus::Success).await;
         }));
+    }
+
+    // post_call_success_hook's answer is the body the route sends; a deferred log needs the metadata the hooks wrote
+    pub(crate) async fn post_success(
+        &self,
+        data: &mut JsonMap,
+        key: &UserAPIKeyAuth,
+        body: JsonValue,
+        logging: Option<&Mutex<LoggingState>>,
+    ) -> Result<JsonValue, ProxyHookError> {
+        let before = metadata_snapshot(data);
+        let answered = post_call_success_hook(&self.logging, data, key, body).await;
+        if let Some(state) = logging {
+            write_back_edits(state, &before, data);
+        }
+        answered
     }
 
     // the hook reads dict(request.headers) and answers the headers the route lays over its own
