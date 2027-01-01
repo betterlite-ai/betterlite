@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_models::decisions::Json;
 use betterlite_router::usage_routing::record::{SuccessUse, record_success};
 use betterlite_router::usage_routing::window::UsageWindows;
@@ -25,12 +25,12 @@ pub struct UsageLogger {
 
 impl UsageLogger {
     // log_success_event and async_log_success_event run the same read-modify-write
-    fn record(&self, event: &LoggerEvent) {
+    fn record(&self, event: &LoggerEvent, total_tokens: Option<i64>) {
         let params = litellm_params(event);
         let success = SuccessUse {
             call_type: Some(event.payload.call_type.as_str()),
             litellm_params: &params,
-            total_tokens: reported_tokens(event),
+            total_tokens,
         };
         record_success(
             self.windows.as_ref(),
@@ -41,23 +41,17 @@ impl UsageLogger {
     }
 }
 
-// response_obj["usage"]["total_tokens"]: a logged reply without usage raises there, so the handler writes nothing
-fn reported_tokens(event: &LoggerEvent) -> Option<i64> {
-    let Some(Json::Object(response)) = &event.payload.response else {
-        return Some(event.payload.total_tokens);
+// response_obj["usage"]["total_tokens"]: a reply without a whole number there raises, so the handler writes nothing
+fn reported_tokens(response: &Json) -> Option<i64> {
+    let Json::Object(reply) = response else {
+        return None;
     };
-    match response.get("usage") {
-        Some(Json::Object(usage)) if usage.contains_key("total_tokens") => {
-            Some(event.payload.total_tokens)
-        }
-        Some(
-            Json::Object(_)
-            | Json::Null
-            | Json::Bool(_)
-            | Json::Number(_)
-            | Json::Text(_)
-            | Json::List(_),
-        )
+    let Some(Json::Object(usage)) = reply.get("usage") else {
+        return None;
+    };
+    match usage.get("total_tokens") {
+        Some(Json::Number(total)) => total.as_i64(),
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
         | None => None,
     }
 }
@@ -68,13 +62,39 @@ impl CallbackLogger for UsageLogger {
         USAGE_NAME
     }
 
+    // the sync hook gets no SuccessCall, so a payload whose response was excluded falls back to its logged total
     fn log_success_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.record(event);
+        let payload = &event.payload;
+        let logged = Some(payload.total_tokens);
+        self.record(
+            event,
+            payload.response.as_ref().map_or(logged, reported_tokens),
+        );
         Ok(())
     }
 
+    // a delivery without call details takes the same reading as the sync hook
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.record(&event);
+        let payload = &event.payload;
+        let logged = Some(payload.total_tokens);
+        self.record(
+            &event,
+            payload.response.as_ref().map_or(logged, reported_tokens),
+        );
+        Ok(())
+    }
+
+    // the handler reads response_obj itself, so standard_logging_payload_excluded_fields never hides the usage from it
+    fn reads_call_details(&self) -> bool {
+        true
+    }
+
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        self.record(&event, reported_tokens(&call.response));
         Ok(())
     }
 }

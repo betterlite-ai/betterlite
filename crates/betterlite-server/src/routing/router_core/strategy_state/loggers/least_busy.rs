@@ -10,6 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::least_busy::error::LeastBusyWarning;
 use betterlite_router::least_busy::identity::{AttemptFacts, deployment_ref, request_count_key};
+use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_observations::logged::{model_info_id, request_facts};
 use betterlite_router::routing_value_store::RouteKey;
 use indexmap::IndexMap;

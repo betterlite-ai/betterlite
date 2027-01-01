@@ -14,6 +14,7 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
+use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;

@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger as _;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
@@ -354,10 +354,12 @@ async fn usage_success_counts_the_tokens_and_the_request(#[case] sync: bool) {
 
 // response_obj["usage"]["total_tokens"] raises on a reply without it, so that reply counts neither window
 #[rstest]
-#[case::with_total(r#"{"usage": {"total_tokens": 5}}"#, (Some(5_i64), Some(1_i64)))]
+#[case::with_total(r#"{"usage": {"total_tokens": 3}}"#, (Some(3_i64), Some(1_i64)))]
 #[case::no_usage(r#"{"id": "chatcmpl-1"}"#, (None, None))]
 #[case::null_usage(r#"{"usage": null}"#, (None, None))]
 #[case::no_total(r#"{"usage": {"prompt_tokens": 2}}"#, (None, None))]
+#[case::text_total(r#"{"usage": {"total_tokens": "3"}}"#, (None, None))]
+#[case::not_an_object(r#"["chatcmpl-1"]"#, (None, None))]
 #[tokio::test]
 async fn usage_success_reads_the_reply_usage(
     #[case] response: &str,
@@ -372,6 +374,29 @@ async fn usage_success_reads_the_reply_usage(
         .async_log_success_event(Arc::new(event))
         .await
         .unwrap();
+    assert_eq!(usage_counts(&windows), expected);
+}
+
+// the proxy's delivery hands the handler the reply itself, so an excluded payload response still decides the count
+#[rstest]
+#[case::missing_usage(r#"{"id": "chatcmpl-1"}"#, (None, None))]
+#[case::zero_tokens(r#"{"usage": {"total_tokens": 0}}"#, (Some(0_i64), Some(1_i64)))]
+#[tokio::test]
+async fn usage_success_call_reads_the_reply_an_excluded_payload_hides(
+    #[case] response: &str,
+    #[case] expected: (Option<i64>, Option<i64>),
+) {
+    let (logger, windows) = usage();
+    assert!(logger.reads_call_details());
+    let event = logged("acompletion", DEPLOYMENT, 1_i64);
+    assert_eq!(event.payload.response, None);
+    let call = Arc::new(SuccessCall {
+        call_details: IndexMap::new(),
+        response: serde_json::from_str(response).unwrap(),
+        message_logging_redacted: false,
+        upstream: None,
+    });
+    logger.async_log_success_call(event, call).await.unwrap();
     assert_eq!(usage_counts(&windows), expected);
 }
 

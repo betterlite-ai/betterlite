@@ -4,6 +4,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_router::least_busy::identity::request_count_key;
+use betterlite_router::router_core::services::RouteServices as _;
 use futures_util::future::join;
 use tokio::time::sleep;
 
