@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_logging::logging_state::LoggingState;
 use scopeguard::{ScopeGuard, guard};
+use tokio_util::task::TaskTracker;
 
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 
@@ -32,5 +33,30 @@ fn log_pending(pending: Pending) {
         && let Some(reply) = pending.reply.into_inner()
     {
         pending.exit.log_full_reply(&pending.logging, reply);
+    }
+}
+
+// wrapper_async logged the answer before the hook raised, so a refusal waits for that log before the failure handler writes the state
+pub(super) async fn log_before_failure(pending: &mut Pending) {
+    if !pending.armed {
+        return;
+    }
+    let Some(reply) = pending.reply.take() else {
+        return;
+    };
+    let own = TaskTracker::new();
+    let first = SuccessExit {
+        handler: Arc::clone(&pending.exit.handler),
+        tracker: own.clone(),
+        proxy_logging: Arc::clone(&pending.exit.proxy_logging),
+    };
+    first.log_full_reply(&pending.logging, reply);
+    // the server's tracker still holds the log on shutdown when the client goes away meanwhile
+    let settled = pending.exit.tracker.spawn(async move {
+        own.close();
+        own.wait().await;
+    });
+    if let Err(error) = settled.await {
+        tracing::error!(%error, "the success log before the failure answer stopped");
     }
 }

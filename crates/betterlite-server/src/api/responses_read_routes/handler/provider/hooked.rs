@@ -13,7 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 
-use super::pending::{Pending, PendingLog, pending_log};
+use super::pending::{Pending, PendingLog, log_before_failure, pending_log};
 use super::{BodyResponse, ProviderCompletion, authorize, body_response};
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::responses_read_routes::error::{denial_response, internal};
@@ -39,7 +39,6 @@ pub(super) async fn finish_provider(
     };
     let outcome = match served(&mut read, operation, &call_id).await {
         Ok(outcome) => outcome,
-        // the pending log goes out once the failure answer is built
         Err(response) => return *response,
     };
     let response = Box::pin(body_response(&BodyResponse {
@@ -157,8 +156,9 @@ where
     Ok(outcome)
 }
 
-// the failure answer; an answer the provider gave logs after it, unless a post_call guardrail deferred the log
-async fn refused(read: &ReadCall<'_>, failure: LlmApiFailure) -> Box<Response> {
+// the failure answer; an answer the provider gave logs before it, unless a post_call guardrail deferred the log
+async fn refused(read: &mut ReadCall<'_>, failure: LlmApiFailure) -> Box<Response> {
+    log_before_failure(&mut read.pending).await;
     let data = read.data.clone();
     let response = read_failed(read.state, failure, data, read.auth, &read.logging).await;
     Box::new(response)
