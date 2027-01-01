@@ -1,5 +1,5 @@
-# message/stream to a completion bridge agent streams one chat completion and relays it as A2A events: the task,
-# its working status, the text as artifact updates and the final completed status.
+# The task history preserves the caller's part metadata. The bridge combines both chat deltas into one
+# artifact between the working and completed updates.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L412-L563
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/litellm_completion_bridge/handler.py#L113-L181
 name: a2a-sends-bridge-openai-stream
@@ -44,7 +44,7 @@ request:
       message:
         role: user
         messageId: msg-1
-        parts: [{kind: text, text: Count to two.}]
+        parts: [{kind: text, text: Count to two., metadata: {language: en}}]
 upstream:
   - status: 200
     headers: {content-type: text/event-stream}
