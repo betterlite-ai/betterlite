@@ -199,7 +199,7 @@ fn pick_client(
     };
     let reader = |resource| {
         Arc::new(PythonClient {
-            object: object.clone_ref(py),
+            object: Arc::new(object.clone_ref(py)),
             kms_resource_name: resource,
         })
     };

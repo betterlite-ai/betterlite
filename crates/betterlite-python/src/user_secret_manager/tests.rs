@@ -542,19 +542,17 @@ async fn user_manager_no_client_reads_the_environment() {
 #[rstest]
 #[case::answers_bytes(Answer::Bytes(b"sk-from-manager"), "bytes")]
 #[case::raises(Answer::Raises("NAME is not in the vault"), "NAME is not in the vault")]
-fn user_manager_errors_name_the_failure_and_never_the_value(
+#[tokio::test]
+async fn user_manager_errors_name_the_failure_and_never_the_value(
     #[case] answer: Answer,
     #[case] named: &str,
 ) {
     Python::initialize();
-    let error = Python::attach(|py| {
-        let client = client_object(&fakes(py), "SecretClient", answer);
-        let reader = PythonClient {
-            object: client.unbind(),
-            kms_resource_name: None,
-        };
-        reader.get_secret("NAME").unwrap_err()
+    let reader = Python::attach(|py| PythonClient {
+        object: Arc::new(client_object(&fakes(py), "SecretClient", answer).unbind()),
+        kms_resource_name: None,
     });
+    let error = reader.get_secret("NAME").await.unwrap_err();
     let source = error.source().unwrap().to_string();
     assert!(source.contains(named), "{source}");
     assert!(!source.contains("sk-from-manager"), "{source}");
@@ -564,7 +562,7 @@ fn user_manager_errors_name_the_failure_and_never_the_value(
 fn user_manager_kms_resource_name_is_empty_when_unset() {
     Python::initialize();
     let reader = Python::attach(|py| PythonClient {
-        object: py.None(),
+        object: Arc::new(py.None()),
         kms_resource_name: None,
     });
     assert_eq!(reader.resource_name(), "");
