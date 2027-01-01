@@ -4,15 +4,19 @@ mod tests;
 use std::sync::Weak;
 
 use async_trait::async_trait;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_router_ports::classifier_ports::ClassifierRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
+use chrono::Utc;
 
 use self::error::ClassifierRouterError;
 use super::{RouterCalls, router_calls};
+use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
 // the router a complexity router belongs to; weak, because the strategies that hold it live under ServerState
@@ -21,28 +25,57 @@ pub struct SlotClassifierRouter {
 }
 
 impl SlotClassifierRouter {
-    fn calls(&self) -> Result<RouterCalls, ClassifierRouterError> {
-        self.state.upgrade().map_or_else(
-            || Err(ClassifierRouterError::StateGone),
-            |state| router_calls(&state).map_err(ClassifierRouterError::Calls),
-        )
+    // the exits are built over the live state on each call, since only a weak reference is held
+    fn calls(&self) -> Result<(RouterCalls, OwnCallLogging), ClassifierRouterError> {
+        let state = self
+            .state
+            .upgrade()
+            .ok_or(ClassifierRouterError::StateGone)?;
+        let calls = router_calls(&state).map_err(ClassifierRouterError::Calls)?;
+        let logging = OwnCallLogging::for_server(&state).map_err(ClassifierRouterError::Logging)?;
+        Ok((calls, logging))
     }
 }
 
 #[async_trait]
 impl ClassifierRouter for SlotClassifierRouter {
+    // LiteLLM passes no litellm_logging_obj and no litellm_call_id, so function_setup opens a fresh object under a uuid
     async fn acompletion(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let calls = self
-            .calls()
-            .map_err(|error| RouterError::from(error.to_string()))?;
-        // LiteLLM passes no litellm_logging_obj and no caller, so the classifier call opens its own logging
-        calls.completion.acompletion(request, None, None).await
+        let refused = |error: ClassifierRouterError| RouterError::from(error.to_string());
+        let (calls, logging) = self.calls().map_err(refused)?;
+        let handle = logging
+            .start(&request)
+            .map_err(|error| refused(ClassifierRouterError::Logging(error)))?;
+        let answer = calls
+            .completion
+            .acompletion(request, Some(&handle), None)
+            .await?;
+        if let AsyncAnswer::Response(body) = &answer {
+            let result = SuccessResult::Chat((**body).clone());
+            logging.served(&handle, result, Utc::now().fixed_offset());
+        }
+        Ok(answer)
     }
 
     async fn aresponses(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        let calls = self
-            .calls()
-            .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-        calls.call_types.call("aresponses", request).await
+        let refused =
+            |error: ClassifierRouterError| GenericError::from(plain_error(&error.to_string()));
+        let (calls, logging) = self.calls().map_err(refused)?;
+        let state = logging
+            .state(&request, RouteType::Responses)
+            .map_err(|error| refused(ClassifierRouterError::Logging(error)))?;
+        let handle = OwnCallLogging::handle(state);
+        let call = GenericRequest {
+            call_type: "aresponses".to_owned(),
+            args: request,
+            logging: Some(handle.clone()),
+            caller: None,
+        };
+        let outcome = calls.call_types.call_with(call).await?;
+        if let GenericOutcome::Json(body) = &outcome {
+            let result = SuccessResult::Typed(body.clone());
+            logging.served(&handle, result, Utc::now().fixed_offset());
+        }
+        Ok(outcome)
     }
 }
