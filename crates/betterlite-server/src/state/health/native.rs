@@ -137,7 +137,7 @@ fn backend(
         tracing::warn!(%error, "health probe pricing unavailable");
         BuildError::Prices
     })?;
-    let direct = Arc::new(DirectProbes::new(server));
+    let direct = Arc::new(DirectProbes::new(server)?);
     let probes = Arc::new(sdk::SdkProbes(Arc::downgrade(server)));
     Ok(NativeHealthBackend {
         chat: Arc::clone(&completion.completion.parts.async_target),

@@ -13,6 +13,7 @@ use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
 use futures_util::FutureExt as _;
 use rstest::rstest;
@@ -42,6 +43,7 @@ const DENIED: &str = r#"{"error":{"message":"provider refused this health key","
 const EMBEDDING: &str = r#"{"object":"list","data":[{"index":0,"object":"embedding","embedding":[1,2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":3,"total_tokens":3}}"#;
 const TEXT: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"ok","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const LIMIT: Duration = Duration::from_secs(15);
+const OPENAI_KEY: &str = "OPENAI_API_KEY";
 
 fn provider(status: &str, body: &str) -> Serving {
     let headers = [
@@ -340,6 +342,7 @@ async fn background_loop_entry_dispatches_supplied_inputs_without_a_router(
 ) {
     let upstream = provider("200 OK", body);
     let state = state_for(&empty_config());
+    let reader = managed_key(&state);
     let (probe, _) = background_probe(&state);
     let cycle = probe.cycle.load_full();
     let request = ProbeRequest {
@@ -359,6 +362,7 @@ async fn background_loop_entry_dispatches_supplied_inputs_without_a_router(
     let response = cycle.provider.check(request).await.unwrap();
     assert_eq!(response.region, None);
     let fields = sent(upstream, path, "direct");
+    assert!(reader.reads.lock().unwrap().is_empty());
     assert!(!fields.contains_key("messages"));
     if mode == "embedding" {
         assert_eq!(
@@ -532,21 +536,55 @@ async fn background_loop_filters_disabled_rows_before_deduplicating_ids() {
     assert!(matches!(disabled.finish(), Err(FixtureError::NoRequest)));
 }
 
+fn managed_key(state: &ServerState) -> Arc<RecordingReader> {
+    let reader = Arc::new(RecordingReader::default());
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(OPENAI_KEY.to_owned(), "first-key".to_owned());
+    let live = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![OPENAI_KEY.to_owned()]),
+        Arc::default(),
+    );
+    *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.read().unwrap().clone();
+    reader
+}
+
+#[rstest]
+#[case::embedding("embedding", "text-embedding-3-small", EMBEDDING)]
+#[case::completion("completion", "gpt-3.5-turbo-instruct", TEXT)]
 #[tokio::test]
-async fn background_loop_replaces_the_published_result_each_interval() {
+async fn background_loop_replaces_the_published_result_each_interval(
+    #[case] mode: &str,
+    #[case] model: &str,
+    #[case] body: &str,
+) {
     let headers = [("content-type", "application/json")];
     let upstream = serve_each(vec![
-        reply("200 OK", &headers, CHAT),
+        reply("200 OK", &headers, body),
         reply("401 Unauthorized", &headers, DENIED),
     ])
     .unwrap();
-    let row = chat_row(&upstream, "changing");
+    let row = format!(
+        "  - model_name: changing
+    litellm_params: {{model: openai/{model}, api_base: 'http://{}/v1'}}
+    model_info: {{id: changing, mode: {mode}}}",
+        upstream.address
+    );
     let settings = "background_health_checks: true\n  health_check_interval: 1";
     let state = state_for(&config(settings, &row));
     install_deployments(&state, &row);
+    let reader = managed_key(&state);
     start(&state).await.unwrap();
     published(&state, 1).await;
     assert_eq!(state.health.results.snapshot().healthy_count, 1);
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(OPENAI_KEY.to_owned(), "rotated-key".to_owned());
     timeout(LIMIT, async {
         while state.health.results.snapshot().unhealthy_count != 1 {
             yield_now().await;
@@ -558,16 +596,79 @@ async fn background_loop_replaces_the_published_result_each_interval() {
     let latest = state.health.results.snapshot();
     assert_eq!(latest.healthy_count, 0);
     assert_denied(&latest.unhealthy_endpoints[0], "changing");
-    assert_eq!(upstream.finish().unwrap().len(), 2);
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].head.contains("Bearer first-key"));
+    assert!(sent[1].head.contains("Bearer rotated-key"));
 }
 
+#[rstest]
+#[case::embedding(
+    "embedding",
+    "text-embedding-3-small",
+    "azure: true",
+    "/embeddings",
+    EMBEDDING
+)]
+#[case::completion(
+    "completion",
+    "gpt-4o-mini",
+    "deployment_id: production",
+    "/production/chat/completions",
+    CHAT
+)]
 #[tokio::test]
-async fn background_loop_embedding_mock_needs_no_upstream_request() {
+async fn background_loop_applies_azure_overrides(
+    #[case] mode: &str,
+    #[case] model: &str,
+    #[case] options: &str,
+    #[case] suffix: &str,
+    #[case] body: &str,
+) {
+    let upstream = provider("200 OK", body);
+    let row = format!(
+        "  - model_name: overridden
+    litellm_params: {{model: openai/{model}, api_base: 'http://{}', api_key: own}}
+    model_info: {{id: overridden, mode: {mode}, health_check_params: {{{options}}}}}",
+        upstream.address
+    );
+    let settings = "background_health_checks: true\nlitellm_settings: {api_version: '2024-06-01'}";
+    let state = state_for(&config(settings, &row));
+    install_deployments(&state, &row);
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    let sent = upstream.finish().unwrap();
+    assert!(sent.line.starts_with("POST /openai/deployments/"));
+    assert!(
+        sent.line
+            .ends_with(&format!("{suffix}?api-version=2024-06-01 HTTP/1.1"))
+    );
+    assert!(sent.head.to_ascii_lowercase().contains("api-key: own"));
+    assert_eq!(state.health.results.snapshot().healthy_count, 1);
+}
+
+#[rstest]
+#[case::embedding("embedding", "text-embedding-3-small", "[0.1]", None)]
+#[case::completion("completion", "gpt-3.5-turbo-instruct", "mocked", None)]
+#[case::throttled(
+    "completion",
+    "gpt-3.5-turbo-instruct",
+    "litellm.RateLimitError",
+    Some(429)
+)]
+#[tokio::test]
+async fn background_loop_configured_mock_needs_no_upstream_request(
+    #[case] mode: &str,
+    #[case] model: &str,
+    #[case] mock: &str,
+    #[case] error_status: Option<u16>,
+) {
     let upstream = provider("401 Unauthorized", DENIED);
     let row = format!(
         "  - model_name: mock
-    litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: key-mock}}
-    model_info: {{id: mock, mode: embedding, health_check_params: {{mock_response: [0.1]}}}}",
+    litellm_params: {{model: openai/{model}, api_base: 'http://{}/v1', api_key: key-mock}}
+    model_info: {{id: mock, mode: {mode}, health_check_params: {{mock_response: {mock}}}}}",
         upstream.address
     );
     let state = state_for(&config("background_health_checks: true", &row));
@@ -575,7 +676,15 @@ async fn background_loop_embedding_mock_needs_no_upstream_request() {
     start(&state).await.unwrap();
     published(&state, 1).await;
     stop(&state).await;
-    assert_eq!(state.health.results.snapshot().healthy_count, 1);
+    let results = state.health.results.snapshot();
+    if let Some(status) = error_status {
+        assert_eq!(
+            results.unhealthy_endpoints[0]["exception_status"],
+            Json::Number(Number::from(status))
+        );
+    } else {
+        assert_eq!(results.healthy_count, 1);
+    }
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 

@@ -2,7 +2,7 @@ mod attempt;
 pub(in crate::app::inference) mod attempt_row;
 pub(super) mod handoff;
 mod own_attempt;
-pub(crate) mod picked_row;
+mod picked_row;
 pub(in crate::app::inference) mod sdk;
 pub(crate) mod tests;
 

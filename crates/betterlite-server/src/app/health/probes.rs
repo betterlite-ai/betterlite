@@ -1,16 +1,19 @@
 use std::sync::{Arc, PoisonError, Weak};
 
 use async_trait::async_trait;
+use betterlite_config::sections::mock_response::selection::{MockPermission, resolve_mock};
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::extra_body::{
     ProviderSpecificRequest, add_provider_specific_params,
 };
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::mock::chat::answer;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::masking::mask_extra_fields;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use betterlite_openai::openai_base_config::Object;
@@ -31,18 +34,21 @@ use betterlite_server_ops::health_native_backend::seams::{
 };
 
 use crate::api::responses_read_routes::processor::ServerProcessor;
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::router_calls::text_executors::{
     Answer, COMPLETION, CREDENTIALS, EMBEDDING, ProviderCall, intake_fields,
 };
-use crate::app::inference::router_completion::chat_target::picked_row::row_of;
+use crate::app::inference::router_completion::RouterPortError;
+use crate::app::inference::router_completion::chat_target::ChatTarget;
+use crate::app::inference::shadow_eval::sdk_call::direct_target;
 use crate::routes::chat::provider_fields::provider_body;
-use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 use crate::state::health::native::{reply, unclassified};
 
 pub(crate) struct DirectProbes {
     server: Weak<ServerState>,
-    rows: RowInputs,
+    target: ChatTarget,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -52,7 +58,9 @@ struct Stopped;
 #[async_trait]
 impl EmbeddingProbeCall for DirectProbes {
     async fn embed(&self, call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let (request, row) = self.prepare(EMBEDDING, call)?;
+        let (request, row) = self
+            .prepare(EMBEDDING, call, AttemptCall::Embedding)
+            .await?;
         let mut provider = self.provider_call(&request, row)?;
         record_request(&provider, "input", None)?;
         probe_reply(Box::pin(provider.embed()).await)
@@ -62,8 +70,13 @@ impl EmbeddingProbeCall for DirectProbes {
 #[async_trait]
 impl TextCompletionProbeCall for DirectProbes {
     async fn complete(&self, call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let (request, row) = self.prepare(COMPLETION, call)?;
+        let execution = &self.target.client.calls.completion;
+        let kind = AttemptCall::TextCompletion { execution };
+        let (request, row) = self.prepare(COMPLETION, call, kind).await?;
         let mut provider = self.provider_call(&request, row)?;
+        if let Some(mock) = completion_mock(&provider)? {
+            return Ok(mock);
+        }
         provider.fields = completion_fields(provider.fields, &provider.row)?;
         // A diagnostic needs the authorization header's name but never its credential.
         let mut headers = validate_environment(None);
@@ -79,32 +92,36 @@ impl TextCompletionProbeCall for DirectProbes {
 }
 
 impl DirectProbes {
-    pub(crate) fn new(server: &Arc<ServerState>) -> Self {
-        let rows = RowInputs::new(
-            &server.config,
-            server.shared.environment.clone(),
-            Arc::clone(&server.executor.model_cost),
-            Arc::clone(&server.azure_runtime.composition),
-        );
-        Self {
+    pub(crate) fn new(server: &Arc<ServerState>) -> Result<Self, RouterPortError> {
+        let calls = server.chat_calls().map_err(RouterPortError::Calls)?;
+        Ok(Self {
             server: Arc::downgrade(server),
-            rows,
-        }
+            target: direct_target(server, calls),
+        })
     }
 
-    fn prepare(
+    async fn prepare(
         &self,
         operation: &str,
         call: ProbeCall,
+        kind: AttemptCall<'_>,
     ) -> Result<(GenericRequest, ChatDeployment), HealthProbeError> {
-        let mut args = call.parameters;
-        args.shift_remove("model_info");
-        let mut deployment = row_of(&args, None, None);
-        deployment.litellm_params.api_key = call.api_key;
-        let row = self
-            .rows
-            .resolve(&deployment, &args)
+        let mut parameters = call.parameters;
+        parameters.shift_remove("model_info");
+        let mut target = self.target.clone();
+        if let Some(key) = &call.api_key {
+            Arc::make_mut(&mut target.rows)
+                .defaults
+                .api_keys
+                .insert(0, key.clone());
+        }
+        let (ready, args) = attempt_deployment(&target, parameters, kind)
+            .await
             .map_err(unclassified)?;
+        let mut row = ready.pick(&args).map_err(unclassified)?;
+        if call.api_key.is_some() {
+            row.api_key = call.api_key;
+        }
         let logging = call
             .logging
             .and_then(|log| log.logging_state())
@@ -131,6 +148,8 @@ impl DirectProbes {
         let server = self.server.upgrade().ok_or_else(|| unclassified(Stopped))?;
         let source = transcode(&request.args).map_err(unclassified)?;
         let mut data = intake_fields(&source, &request.call_type);
+        data.remove("deployment_id");
+        data.remove("azure");
         for credential in CREDENTIALS.split_whitespace() {
             data.remove(credential);
         }
@@ -150,6 +169,34 @@ impl DirectProbes {
             data,
             intake: None,
         })
+    }
+}
+
+fn completion_mock(
+    provider: &ProviderCall<'_>,
+) -> Result<Option<HealthProbeReply>, HealthProbeError> {
+    if !provider.data.contains_key("mock_response")
+        && !provider.data.contains_key("mock_tool_calls")
+    {
+        return Ok(None);
+    }
+    // These are operator-supplied health_check_params.
+    let permission = MockPermission {
+        allow_client_mock_response: true,
+    };
+    let fields = transcode(&provider.data).map_err(unclassified)?;
+    let (response, tools) = client_mock(&fields, permission).map_err(unclassified)?;
+    let n = transcode(&provider.data.get("n")).map_err(unclassified)?;
+    let Some(plan) = resolve_mock(response.as_ref(), None, tools.as_deref(), n) else {
+        return Ok(None);
+    };
+    match answer(&plan) {
+        Ok(_) => Ok(Some(HealthProbeReply::default())),
+        Err(error) => {
+            let failure =
+                provider.provider_error(error.status().unwrap_or(500), &error.to_string());
+            probe_reply(Err(failure)).map(Some)
+        }
     }
 }
 
