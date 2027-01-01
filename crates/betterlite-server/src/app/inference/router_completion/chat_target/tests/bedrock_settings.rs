@@ -105,6 +105,23 @@ fn assert_signed(sent: &Request, access: &str, token: Option<&str>, path: &str) 
     assert_eq!(signed.contains("x-amz-security-token"), token.is_some());
 }
 
+// A live row's keys travel in the request, so the body and the unsigned headers must not carry any of them.
+fn assert_keys_private(sent: &[Request], group: &str) {
+    let keys = ["access", "secret", "token"].map(|part| format!("{group}-{part}"));
+    for request in sent {
+        let unsigned = request.head.lines().filter(|line| {
+            let name = line.split_once(':').map_or("", |(key, _)| key);
+            !name.eq_ignore_ascii_case("authorization")
+                && !name.eq_ignore_ascii_case("x-amz-security-token")
+        });
+        for text in unsigned.chain([request.body.as_str()]) {
+            for key in &keys {
+                assert!(!text.contains(key.as_str()), "{key} leaked");
+            }
+        }
+    }
+}
+
 // router.py merges the kwargs over the row, so the drop list comes from the request when it has one, even an empty one
 #[rstest]
 #[case::live_buffered(true, false)]
@@ -148,4 +165,5 @@ async fn drops_session_before_signing(#[case] live: bool, #[case] stream: bool) 
     };
     assert_signed(first, access, None, path);
     assert_signed(second, access, Some(token), path);
+    assert_keys_private(&sent, group);
 }

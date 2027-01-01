@@ -183,13 +183,17 @@ fn call_input<'request>(input:&'request Inputs<'_>, settings:ConverseSettings<'r
     let now=(sources.now)();
     let aws=runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
     let values=call_values(runtime,aws,input.deployment);
-    let region_inputs=regions(aws,values);
+    let mut region_inputs=regions(aws,values);
     let mut params:Object=convert(&call.metadata)?;
     params.insert("custom_prompt_dict".to_owned(), convert(&call.prompts)?);
     let mut optional_params=call.optional.clone();
     // _get_aws_region_name reads the attempt's own region before any environment fallback
     let (routed, _) = attempt_settings(aws, input.chat, input.deployment)?;
-    if let Some(region)=&routed.region_name{optional_params.insert("aws_region_name".to_owned(),convert(region)?);}
+    match &routed.region_name {
+        Some(region) => { optional_params.insert("aws_region_name".to_owned(),convert(region)?); }
+        // a dropped region never enters optional_params, so only the model and AWS_REGION_NAME remain
+        None => region_inputs.environment_region_name = values.region_name,
+    }
     Ok(ConverseCall {
         model: &call.model, messages,
         optional_params, litellm_params: params,

@@ -11,13 +11,4 @@ deviations:
       the same request fields a caller writes, so the endpoints are stripped there. Rows from the config
       file keep both through their startup settings.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1478-L1499
-  - what: >-
-      When additional_drop_params lists aws_region_name for a Converse call on a config file row, the
-      Converse region resolution still falls back to that row's configured region before AWS_REGION_NAME.
-      LiteLLM drops the field from optional_params, so its region comes from the model name or
-      AWS_REGION_NAME. Signing and the credential stage do drop the region.
-    why: >-
-      The Converse call input borrows the row's loaded settings for its whole lifetime, so the dropped
-      copy can only replace the region sent as aws_region_name, not the environment fallback.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L749-L766
 kept_bugs: []

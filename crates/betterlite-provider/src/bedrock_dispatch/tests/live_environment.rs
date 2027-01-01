@@ -9,6 +9,8 @@ use betterlite_bedrock::aws_endpoints::live_reads::{
 };
 use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 use secrecy::SecretString;
@@ -18,7 +20,7 @@ use super::super::BedrockChat;
 use super::catalog;
 use super::execution::{chat_operation, configured_with, prepare, signed_call};
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
-use crate::operation::OperationRequest;
+use crate::operation::{ChatOperation, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::{Adapter as _, Provider};
@@ -259,6 +261,34 @@ async fn bearer_stream_uses_row_region() {
     assert_eq!(
         url,
         "https://bedrock-runtime.eu-west-1.amazonaws.com/model/test/converse-stream"
+    );
+}
+
+// a dropped aws_region_name never enters optional_params, so the row's own region gives way to AWS_REGION_NAME
+#[tokio::test]
+async fn dropped_region_reads_environment() {
+    let mut live = live_deployment("converse/test", NAMED_REGION, None, &[]);
+    live.answer(AWS_REGION_NAME, "eu-west-2");
+    live.inputs.api_base = String::new();
+    live.inputs.api_key = Some(SecretString::from("row-bearer"));
+    let source = br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"additional_drop_params":["aws_region_name"]}"#;
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        request: ChatRequest::parse(source).unwrap(),
+        model: live.inputs.model.clone(),
+        control: ControlOptions::default(),
+    }));
+    let prepared = Provider::BedrockChat(BedrockChat::Runtime)
+        .prepare_with_secrets(&operation, &mut live.inputs, &catalog())
+        .await
+        .expect("the staged prepare");
+    assert_eq!(
+        live.aws_reads(),
+        [AWS_REGION_NAME, AWS_REGION, AWS_BEDROCK_RUNTIME_ENDPOINT]
+    );
+    let (url, _, _) = signed_call(&live.inputs, prepared).await;
+    assert_eq!(
+        url,
+        "https://bedrock-runtime.eu-west-2.amazonaws.com/model/test/converse"
     );
 }
 
