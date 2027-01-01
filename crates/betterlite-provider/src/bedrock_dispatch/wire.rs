@@ -1,6 +1,6 @@
 use super::converse::Identity;
-use super::credentials::attempt_settings;
 use super::gateway::{provider_error, rejected, unavailable};
+use super::request::attempt_settings;
 use super::runtime::{call_values, mantle_globals, regions, signing_options, signing_settings};
 use super::transform::{Body, Inputs, Payload};
 use super::urls;

@@ -1,5 +1,5 @@
-use super::credentials::attempt_settings;
 use super::gateway::{classified, malformed, unavailable};
+use super::request::attempt_settings;
 use super::runtime::{call_values, regions, signing_settings};
 use super::transform::{Environment, Inputs};
 use super::wire::{Signed, signing};

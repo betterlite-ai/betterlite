@@ -258,6 +258,41 @@ async fn mantle_route_dropped_endpoint_reads_the_base() {
     );
 }
 
+// the row's endpoint stands in for an unset api_base, so it keeps the /v1 that BEDROCK_MANTLE_API_BASE would lose
+#[tokio::test]
+async fn mantle_route_keeps_the_endpoint_path() {
+    let model = "mantle/anthropic.claude-mythos-preview";
+    let mut live = live_deployment(model, NAMED_REGION, None, &[]);
+    live.answer(AWS_BEARER_TOKEN_BEDROCK, "vault-aws-bearer");
+    live.route(None, Some("https://row-mantle.example/v1"), &[]);
+    let (url, _) = signed(&mut live, BedrockChat::Runtime).await;
+    assert_eq!(url, "https://row-mantle.example/v1/anthropic/v1/messages");
+}
+
+// direct Mantle picks BEDROCK_MANTLE_REGION and never the session region, so an invalid AWS_DEFAULT_REGION stops no read
+#[tokio::test]
+async fn direct_mantle_skips_session_region() {
+    let startup = [("AWS_DEFAULT_REGION", "EU_WEST_1")];
+    let mut live = mantle(MANTLE_MODEL, "", &startup);
+    live.answer(BEDROCK_MANTLE_REGION, "eu-west-1");
+    live.answer(BEDROCK_MANTLE_API_BASE, READER_BASE);
+    live.answer(BEDROCK_MANTLE_API_KEY, MANTLE_KEY);
+    let (url, authorization) = signed(&mut live, BedrockChat::Mantle).await;
+    assert_eq!(url, format!("{READER_BASE}/chat/completions"));
+    assert_eq!(authorization, "Bearer vault-mantle-key");
+}
+
+// an invalid BEDROCK_MANTLE_REGION stops the base and bearer reads
+#[tokio::test]
+async fn invalid_mantle_region_stops_reads() {
+    let mut live = mantle(MANTLE_MODEL, "", &[]);
+    live.answer(BEDROCK_MANTLE_REGION, "EU_WEST_1");
+    assert_eq!(
+        stage_reads(&mut live, BedrockChat::Mantle).await,
+        [BEDROCK_MANTLE_REGION, AWS_REGION_NAME, AWS_REGION]
+    );
+}
+
 #[tokio::test]
 async fn live_mantle_the_plain_prepare_keeps_the_section_values() {
     let startup = [(BEDROCK_MANTLE_API_KEY, "startup-mantle-key")];

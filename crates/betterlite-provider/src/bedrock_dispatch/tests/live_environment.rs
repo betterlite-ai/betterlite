@@ -10,6 +10,8 @@ use betterlite_bedrock::aws_endpoints::live_reads::{
 };
 use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 use secrecy::SecretString;
@@ -19,6 +21,7 @@ use super::super::BedrockChat;
 use super::catalog;
 use super::execution::{chat_operation, configured_with, prepare, signed_call};
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
+use crate::operation::{ChatOperation, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::{Adapter as _, Provider};
@@ -135,6 +138,23 @@ pub(super) fn live_config(source: &str, hosted: Option<&[&str]>, startup: &[(&st
         reader,
         map,
     }
+}
+
+// stages a Runtime chat whose request carries these fields, in place of chat_operation's
+async fn stage_fields(live: &mut Live, fields: &str) -> Vec<String> {
+    let source = format!(
+        r#"{{"model":"client","messages":[{{"role":"user","content":"hello"}}],{fields}}}"#
+    );
+    let chat = Box::new(ChatOperation {
+        request: ChatRequest::parse(source.as_bytes()).unwrap(),
+        model: live.inputs.model.clone(),
+        control: ControlOptions::default(),
+    });
+    Provider::BedrockChat(BedrockChat::Runtime)
+        .credentials(&OperationRequest::Chat(chat), &mut live.inputs)
+        .await
+        .expect("the stage reads");
+    live.aws_reads()
 }
 
 fn bearer_deployment(params: &str) -> Live {
@@ -413,4 +433,68 @@ async fn reads_before_endpoint_choice() {
     );
     let (url, _, _) = signed_call(&live.inputs, prepared).await;
     assert_eq!(url, "https://trusted.example/model/test/converse");
+}
+
+// the native chat path and converse_handler.py both take the region the model path names, so no region variable is read
+#[rstest]
+#[case::native(r#""max_tokens":5"#)]
+#[case::converse(r#""top_k":3"#)]
+#[tokio::test]
+async fn regional_chat_completions_reads_no_region(#[case] fields: &str) {
+    let model = "chat_completions/eu-west-1/openai.gpt-oss-20b-1:0";
+    let mut live = live_deployment(model, "", None, &[]);
+    live.answer(AWS_REGION_NAME, "us-east-1");
+    live.inputs.api_base = String::new();
+    live.inputs.api_key = Some(SecretString::from("row-bearer"));
+    assert_eq!(
+        stage_fields(&mut live, fields).await,
+        [AWS_BEDROCK_RUNTIME_ENDPOINT]
+    );
+}
+
+// the model path's region is validated in place of the session region, so an invalid AWS_DEFAULT_REGION stops no read
+#[tokio::test]
+async fn prefix_region_skips_session_region() {
+    let startup = [("AWS_DEFAULT_REGION", "EU_WEST_1")];
+    let mut live = live_deployment("converse/eu-west-1/test", "", None, &startup);
+    live.answer(AWS_BEARER_TOKEN_BEDROCK, VAULT_BEARER);
+    live.answer(AWS_BEDROCK_RUNTIME_ENDPOINT, "https://reader.example");
+    live.inputs.api_base = String::new();
+    assert_eq!(
+        stage_fields(&mut live, r#""max_tokens":5"#).await,
+        [AWS_BEARER_TOKEN_BEDROCK, AWS_BEDROCK_RUNTIME_ENDPOINT]
+    );
+}
+
+// the Invoke route pops model_id before _get_aws_region_name, so the model ARN's region wins over an invalid AWS_REGION_NAME
+#[tokio::test]
+async fn invoke_arn_region_ignores_model_id() {
+    let model = "invoke/arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/abc";
+    let mut live = live_deployment(model, "", None, &[]);
+    live.answer(AWS_REGION_NAME, "EU_WEST_1");
+    live.inputs.api_base = String::new();
+    assert_eq!(
+        stage_fields(&mut live, r#""model_id":"alternate""#).await,
+        [
+            AWS_REGION_NAME,
+            AWS_REGION,
+            AWS_BEARER_TOKEN_BEDROCK,
+            AWS_BEDROCK_RUNTIME_ENDPOINT
+        ]
+    );
+}
+
+// a startup call keeps the settings the stage resolved, so prepare and decode borrow them
+#[tokio::test]
+async fn startup_stage_keeps_settings() {
+    let mut live = live_deployment("converse/test", NAMED_REGION, None, &[]);
+    live.inputs.api_base = String::new();
+    stage_fields(&mut live, r#""max_tokens":5"#).await;
+    let staged = live.inputs.aws_environment.as_ref();
+    let keys = staged.and_then(|read| read.attempt_keys.as_ref());
+    let resolved = keys.and_then(|attempt| attempt.resolved.as_ref());
+    assert_eq!(
+        resolved.and_then(|settings| settings.region_name.as_deref()),
+        Some("us-east-1")
+    );
 }
