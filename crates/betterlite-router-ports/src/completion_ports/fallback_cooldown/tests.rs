@@ -571,7 +571,7 @@ struct RetryOnly(Mutex<Vec<Option<Json>>>);
 #[async_trait]
 impl AsyncAttempt for RetryOnly {
     async fn call(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        panic!("the retry walk needs both IDs")
+        Err(RouterError::from("the retry walk needs both IDs"))
     }
 
     async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {

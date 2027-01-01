@@ -28,20 +28,22 @@ impl BlockingFallbacks for Unused {
         _run: Box<FallbackRun>,
         _attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
-        panic!("an async embedding uses the async walk")
+        Err(RouterError::from("an async embedding uses the async walk"))
     }
 }
 
 impl PreCallChecks for Unused {
     fn check(&self, _deployment: &Deployment, _request: &RequestMap) -> Result<(), RouterError> {
-        panic!("the fallback port answers before the deployment pick")
+        Err(RouterError::from(
+            "the fallback port answers before the deployment pick",
+        ))
     }
 }
 
 #[async_trait]
 impl GenericCallExecutor for Unused {
-    async fn call(&self, _request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        panic!("the fallback port answers before the executor")
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        Err(GenericError::UnknownCallType(request.call_type))
     }
 }
 

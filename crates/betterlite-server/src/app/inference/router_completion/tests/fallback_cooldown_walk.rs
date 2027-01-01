@@ -20,7 +20,7 @@ use betterlite_router_ports::completion_ports::fallback_cooldown::LoggedFallback
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -252,6 +252,7 @@ struct TimedAttempts {
     inner: LoggedTarget,
     clock: Arc<dyn FailureClock>,
     starts: Mutex<Vec<i64>>,
+    retried: AtomicBool,
 }
 
 struct AttemptClock {
@@ -322,6 +323,7 @@ fn timed_attempts(
             preparation,
         }),
         starts: Mutex::default(),
+        retried: AtomicBool::new(false),
     }
 }
 
@@ -359,7 +361,10 @@ impl CallTarget for TimedAttempts {
         _request: RequestMap,
         _logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        panic!("this fallback walk disables retries")
+        self.retried.store(true, Ordering::SeqCst);
+        Err(CallError::from(plain_error(
+            "this fallback walk disables retries",
+        )))
     }
 }
 
@@ -483,6 +488,7 @@ fn assert_deadline(handle: &LoggingHandle, header: bool, attempts: &TimedAttempt
     let limit = if header { "100.0" } else { "50.0" };
     assert_eq!(logged.litellm_params["timeout"], json(limit));
     assert_eq!(*attempts.starts.lock().unwrap(), [PRIMARY_API, backup]);
+    assert!(!attempts.retried.load(Ordering::SeqCst));
 }
 
 #[rstest]
