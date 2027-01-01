@@ -1,0 +1,31 @@
+# The model storage settings modal reads /config/list?config_type=general_settings, where store_model_in_db starts unset (false), and its switch sends POST /config/field/update with {field_name: store_model_in_db, field_value: <bool>, config_type: general_settings}; each toggle reads back through the list, now stored in the database.
+name: ui-model-deployments-storage-setting-toggle
+# The key stays out of the config file and the env, so the database owns it and the write is not refused as config-owned.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &list "/config/list?config_type=general_settings", headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: &field_update /config/field/update
+      headers: *session
+      body: {field_name: store_model_in_db, field_value: true, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *list, headers: *session, body: null}
+    compare: *same
+  - request:
+      method: POST
+      path: *field_update
+      headers: *session
+      body: {field_name: store_model_in_db, field_value: false, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *list, headers: *session, body: null}
+    compare: *same
