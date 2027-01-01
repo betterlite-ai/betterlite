@@ -1,25 +1,84 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_logging::logging_state::events::LoggingEvent;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::events::{LoggingEvent, has_run_logging};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
+use chrono::{DateTime, Utc};
 use rstest::rstest;
 
-use super::support::{chat_request, fallback_run, lock, server_error};
+use super::support::{chat_request, entry, fallback_run, lock, parts, server_error};
 use crate::call_ports::cooled::{CooledFallbacks, GenericCooldowns, Handoff};
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::completion_ports::fallback_cooldown::LoggedFallbacks;
-use crate::completion_ports::fallback_cooldown::tests::{BACKUP, PRIMARY, handle, logged_walks};
+use crate::completion_ports::tests::support::fallbacks_adapter;
+use crate::proxy_router::router::ProxyRouter;
+use crate::router_caches::RouterCaches;
 
 const CHAIN: &str = r#"[{"chat":["backup"]}]"#;
+const PRIMARY: &str = "dep-primary";
+const BACKUP: &str = "dep-backup";
+
+// two groups over a real cooldown service that cools at the first failure
+fn logged_walks() -> LoggedFallbacks {
+    let entries = vec![
+        entry("chat", PRIMARY, "openai/gpt-4o"),
+        entry("backup", BACKUP, "openai/gpt-4o-mini"),
+    ];
+    let router = ProxyRouter::build(parts(entries)).unwrap();
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader
+        .load("router_settings:\n  cooldown_time: 30\n  num_retries: 0\n")
+        .unwrap();
+    let caches = RouterCaches::new(&config, None, Arc::new(|| 0.0_f64)).unwrap();
+    let mut walk = fallbacks_adapter(Arc::new(router));
+    Arc::get_mut(&mut walk.config).unwrap().num_retries = 0;
+    LoggedFallbacks {
+        walk,
+        service: caches.cooldowns,
+        clock: || {
+            let now = DateTime::parse_from_rfc3339("2026-01-01T00:00:10Z").unwrap();
+            now.with_timezone(&Utc)
+        },
+    }
+}
+
+// a logging object that already ran the given event's handlers
+fn handle(event: LoggingEvent, stream: bool) -> LoggingHandle {
+    let source = r#"{"model":"chat","call_type":"acompletion","start_time":"2026-01-01T00:00:00Z","litellm_call_id":"walk","function_id":"walk"}"#;
+    let mut init: LoggingInit = serde_json::from_str(source).unwrap();
+    init.stream = Some(stream);
+    let mut correlation = CorrelationContext::default();
+    let setup = CorrelationSetup {
+        context: &mut correlation,
+        settings: CorrelationSettings::default(),
+    };
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let trace = || "trace".to_owned();
+    let mut state = LoggingState::new(init, setup, &redactor, trace, || Duration::ZERO).unwrap();
+    has_run_logging(&mut state, event);
+    LoggingHandle {
+        state: Arc::new(Mutex::new(state)),
+        correlation: Arc::new(Mutex::new(correlation)),
+        deferred: Arc::default(),
+    }
+}
 
 struct Handled {
     outcomes: Mutex<VecDeque<Result<GenericOutcome, GenericError>>>,

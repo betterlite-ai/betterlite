@@ -20,10 +20,7 @@ const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 #[case::with_a_handle(true, 1)]
 #[case::without_a_handle(false, 0)]
 #[tokio::test]
-async fn generic_fallback_cooldown_walk(
-    #[case] logged: bool,
-    #[case] failures: i64,
-) {
+async fn generic_fallback_cooldown_walk(#[case] logged: bool, #[case] failures: i64) {
     let primary = failing_upstream(r#"{"error":"upstream broke"}"#);
     let denied = reply("401 fixture", &JSON_HEADERS, r#"{"error":"denied"}"#);
     let backup = serve(denied, Duration::ZERO).unwrap();

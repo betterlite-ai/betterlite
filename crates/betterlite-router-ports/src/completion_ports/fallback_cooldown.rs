@@ -29,7 +29,7 @@ use super::fallback_support::{into_async, into_sync};
 use super::fallbacks::{AsyncWalkOptions, BoxedRun, FallbacksAdapter, WalkResult};
 use super::stream_wrapper::walk_options;
 
-pub(crate) mod tests;
+mod tests;
 
 // Only the router that selected the deployment owns its cooldown cache.
 pub struct LoggedFallbacks {
