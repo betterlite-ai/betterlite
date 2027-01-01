@@ -23,7 +23,7 @@ pub(super) const PROVIDER_FAILURE: &str = r#"{"error":{"message":"boom","type":"
 #[derive(Clone, Copy)]
 pub(super) struct Route {
     pub(super) model: &'static str,
-    path: &'static str,
+    pub(super) path: &'static str,
     pub(super) content_type: &'static str,
     pub(super) answer: &'static str,
 }

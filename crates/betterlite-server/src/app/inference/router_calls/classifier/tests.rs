@@ -21,10 +21,11 @@ use betterlite_router_ports::classifier_ports::{ClassifierRouter as _, RouterCla
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use rstest::rstest;
 use uuid::Uuid;
 
 use super::SlotClassifierRouter;
-use crate::app::inference::attempt_logging::own_call::tests::record_own;
+use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, record_own, said};
 use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::calls_over;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
@@ -149,8 +150,12 @@ impl GenericCallExecutor for Responses {
     }
 }
 
+// the parent's turn_off_message_logging rides on the call, so the classifier's own object redacts the input it logs
+#[rstest]
+#[case::public(None, "agent_message")]
+#[case::private(Some(true), "redacted-by-litellm")]
 #[tokio::test]
-async fn classifier_responses_table() {
+async fn classifier_responses_table(#[case] private: Option<bool>, #[case] logged_input: &str) {
     let primary = upstream("200 OK", ANSWER);
     let backup = upstream("200 OK", ANSWER);
     let state = installed(primary.address, backup.address);
@@ -163,6 +168,7 @@ async fn classifier_responses_table() {
     state.shared.router_calls.get_or_init(|| calls);
     let logged = record_own(&state);
     let mut request = call();
+    request.turn_off_message_logging = private;
     request.native = Some(NativePayload {
         input: vec![serde_json::from_str(r#"{"type":"agent_message","id":"item-1"}"#).unwrap()],
         instructions: None,
@@ -180,6 +186,12 @@ async fn classifier_responses_table() {
     let successes = logged.successes();
     assert_eq!(successes.len(), 1);
     assert_eq!(successes[0].call_type, "aresponses");
+    let messages = &successes[0].messages;
+    assert!(messages.contains(logged_input), "{messages}");
+    assert!(
+        !messages.contains("item-1") || private.is_none(),
+        "{messages}"
+    );
 }
 
 // the metadata forwarded_metadata builds from the parent request, the origin stamp included
@@ -248,6 +260,39 @@ async fn own_log_a_failed_classifier_call_logs_one_failure_and_no_success() {
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].key_hash.as_deref(), Some("parent-hash"));
     assert!(logged.successes().is_empty());
+}
+
+#[rstest]
+#[case::served_public("200 OK", ANSWER, None)]
+#[case::served_private("200 OK", ANSWER, Some(true))]
+#[case::failed_public("500 Internal Server Error", FAILURE, None)]
+#[case::failed_private("500 Internal Server Error", FAILURE, Some(true))]
+#[tokio::test]
+async fn own_log_a_private_classifier_call_redacts_its_messages(
+    #[case] status: &str,
+    #[case] body: &str,
+    #[case] private: Option<bool>,
+) {
+    let primary = upstream(status, body);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let mut request = forwarded();
+    request.turn_off_message_logging = private;
+    let answer = router_classifier(&state).complete(&request).await;
+    assert_eq!(answer.is_ok(), body == ANSWER, "{answer:?}");
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    let failures = logged.failures();
+    let events: Vec<&OwnEvent> = successes.iter().chain(failures.iter()).collect();
+    let [event] = events.as_slice() else {
+        panic!("expected one logged event, got {}", events.len());
+    };
+    if private.is_some() {
+        assert_eq!(event.messages, said("redacted-by-litellm"));
+    } else {
+        assert!(event.messages.contains("hello"), "{}", event.messages);
+    }
 }
 
 // LiteLLM picks before it calls litellm.acompletion, so a group the router cannot pick from logs nothing

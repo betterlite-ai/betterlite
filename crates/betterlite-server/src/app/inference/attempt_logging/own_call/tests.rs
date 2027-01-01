@@ -26,6 +26,12 @@ pub(crate) struct OwnEvent {
     pub(crate) cost: Decimal,
     pub(crate) response: Option<Json>,
     pub(crate) origin: Option<Json>,
+    // the logged input as the payload writes it, so a redacted one reads as text
+    pub(crate) messages: String,
+    pub(crate) cache_hit: Option<bool>,
+    pub(crate) model_name: Option<String>,
+    pub(crate) overhead: bool,
+    pub(crate) response_time: Decimal,
 }
 
 impl From<&LoggerEvent> for OwnEvent {
@@ -39,8 +45,18 @@ impl From<&LoggerEvent> for OwnEvent {
             cost: payload.response_cost,
             response: payload.response.clone(),
             origin: event.litellm_metadata.get("internal_call_origin").cloned(),
+            messages: serde_json::to_string(&payload.messages).unwrap(),
+            cache_hit: payload.cache_hit,
+            model_name: payload.hidden_params.litellm_model_name.clone(),
+            overhead: payload.hidden_params.litellm_overhead_time_ms.is_some(),
+            response_time: payload.response_time,
         }
     }
+}
+
+// the messages function_setup logs for a call whose input is one text
+pub(crate) fn said(text: &str) -> String {
+    format!(r#"[{{"role":"user","content":"{text}"}}]"#)
 }
 
 #[derive(Default)]

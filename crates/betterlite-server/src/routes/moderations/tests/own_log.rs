@@ -10,7 +10,7 @@ use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use futures_util::FutureExt as _;
 
 use super::{PROVIDER_500, answer, request, routes};
-use crate::app::inference::attempt_logging::own_call::tests::{OwnLog, record_own};
+use crate::app::inference::attempt_logging::own_call::tests::{OwnLog, record_own, said};
 use crate::routes::chat::call_hooks::tests::{Exchanged, drain_tasks, exchanged, hooked_app};
 
 const MODEL: &str = "openai/omni-moderation-latest";
@@ -40,6 +40,7 @@ async fn own_log_a_routed_moderation_logs_once_with_the_call_id_deployment_and_k
     assert_eq!(successes[0].call_type, "amoderation");
     assert_eq!(successes[0].model_id.as_deref(), Some("guard-one"));
     assert_eq!(successes[0].key_hash, Some(hash_token("sk-virtual")));
+    assert_eq!(successes[0].messages, said("hello"));
     assert!(logged.failures().is_empty());
 }
 
@@ -52,5 +53,6 @@ async fn own_log_a_moderation_the_provider_fails_logs_one_failure_and_no_success
     assert_eq!(failures[0].call_id.as_deref(), Some("caller-id"));
     assert_eq!(failures[0].model_id.as_deref(), Some("guard-one"));
     assert_eq!(failures[0].key_hash, Some(hash_token("sk-virtual")));
+    assert_eq!(failures[0].messages, said("hello"));
     assert!(logged.successes().is_empty());
 }

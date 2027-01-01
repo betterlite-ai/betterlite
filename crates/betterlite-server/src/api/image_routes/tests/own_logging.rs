@@ -13,7 +13,7 @@ use rust_decimal::Decimal;
 use super::router_calls::Setup::Routing;
 use super::router_calls::{fixture, generate, replies, send};
 use super::{ANSWER, generation_request, mount, state_for};
-use crate::app::inference::attempt_logging::own_call::tests::record_own;
+use crate::app::inference::attempt_logging::own_call::tests::{record_own, said};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 
 const CALL_ID: &str = "image-call";
@@ -46,6 +46,7 @@ async fn own_log_a_routed_generation_logs_once_with_the_call_id_deployment_key_h
     assert_eq!(event.model_id.as_deref(), Some("picked"));
     assert_eq!(event.key_hash, Some(hash_token("sk-virtual")));
     assert!(event.cost > Decimal::ZERO, "{}", event.cost);
+    assert_eq!(event.messages, said("paint"));
     assert!(logged.failures().is_empty());
 }
 
@@ -91,4 +92,26 @@ async fn own_log_a_generation_without_a_router_logs_once_under_the_call_id() {
     assert_eq!(successes[0].call_type, "aimage_generation");
     assert_eq!(successes[0].key_hash, Some(hash_token("sk-virtual")));
     assert!(logged.failures().is_empty());
+}
+
+// function_setup builds the object before get_llm_provider runs, so a model no provider serves still logs its failure
+#[tokio::test]
+async fn own_log_a_direct_generation_no_provider_serves_logs_one_failure() {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let mut fixture = fixture(upstream.address, Routing("num_retries: 0"));
+    let server = state_for(&fixture.server.config);
+    let logged = record_own(&server);
+    fixture.router = mount(Arc::clone(&fixture.state)).layer(Extension(Arc::clone(&server)));
+    let data = r#"{"model":"mystery-image-model","prompt":"paint","api_key":"direct"}"#;
+    let request = generation_request("/images/generations", data);
+    let result = send(&fixture, keyed(request)).await;
+    assert_ne!(result.status, 200, "{:?}", result.body);
+    drain_tasks(&server).await;
+    let failures = logged.failures();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].call_id.as_deref(), Some(CALL_ID));
+    assert_eq!(failures[0].call_type, "aimage_generation");
+    assert_eq!(failures[0].key_hash, Some(hash_token("sk-virtual")));
+    assert_eq!(failures[0].messages, said("paint"));
+    assert!(logged.successes().is_empty());
 }
