@@ -1,0 +1,89 @@
+# A default_on post_call generic guardrail on message/stream for a completion-bridge agent: the bridge turns the
+# provider's chat stream into a task event, a working status update, one artifact update and a completed status update,
+# and the guardrail gets the text of the first text location of each event joined without a separator. The text events
+# have already reached the client when the last event closes the stream and the scan runs, so the client keeps the
+# original frames in A2A framing with the caller's JSON-RPC id and no [DONE] marker.
+# An agent reached by url streams A2A SDK objects that LiteLLM's stream extractor can't read, so LiteLLM never scans
+# them; betterlite scans those chunks too, which no case with the same mock answers can show (docs/deviations/B8992.yaml).
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L228-L344
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/litellm_completion_bridge/handler.py#L232-L294
+name: guardrails-native-http-a2a-stream-rewrite
+config: |-
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: oracle-agent
+        description: Answers support questions
+        url: "{{upstream}}/v1"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: true}
+        skills: []
+      litellm_params:
+        custom_llm_provider: openai
+        model: oracle-chat
+        api_key: oracle-openai-key
+  guardrails:
+    - guardrail_name: agent-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-a2a-stream
+    x-litellm-trace-id: oracle-trace-a2a-stream
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/stream
+    params:
+      message:
+        kind: message
+        role: user
+        messageId: msg-1
+        parts: [{kind: text, text: "Who should I call?"}]
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"oracle-chat","choices":[{"index":0,"delta":{"role":"assistant","content":"Call Ana "},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"oracle-chat","choices":[{"index":0,"delta":{"content":"at 555-0100."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"oracle-chat","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: ["Call [NAME] at [PHONE]."]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/result/id, why: &task the bridge draws the task id from a fresh uuid4}
+    - {pointer: /0/result/contextId, why: &context the bridge draws the context id from a fresh uuid4}
+    - {pointer: /0/result/history/0/contextId, why: *context}
+    - {pointer: /0/result/history/0/taskId, why: *task}
+    - {pointer: /1/result/taskId, why: *task}
+    - {pointer: /1/result/contextId, why: *context}
+    - {pointer: /1/result/status/timestamp, why: &clock each gateway stamps a status update with its own clock}
+    - {pointer: /1/result/status/message/messageId, why: the bridge draws the status message id from a fresh uuid4}
+    - {pointer: /1/result/status/message/taskId, why: *task}
+    - {pointer: /1/result/status/message/contextId, why: *context}
+    - {pointer: /2/result/taskId, why: *task}
+    - {pointer: /2/result/contextId, why: *context}
+    - {pointer: /2/result/artifact/artifactId, why: the bridge draws the artifact id from a fresh uuid4}
+    - {pointer: /3/result/taskId, why: *task}
+    - {pointer: /3/result/contextId, why: *context}
+    - {pointer: /3/result/status/timestamp, why: *clock}
+    - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

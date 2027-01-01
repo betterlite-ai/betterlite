@@ -1,0 +1,65 @@
+# A default_on pre_call generic guardrail that answers BLOCKED on message/send stops the request before the agent:
+# the mock gets the scan and nothing else, so neither the agent card nor the agent is called.
+# The message carries a content string next to its parts. Without it LiteLLM's scan request fails its own chat-message
+# validation with a 500 before the scanner is called, and betterlite scans and blocks (docs/deviations/B8992.yaml).
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L635-L650
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L52-L119
+kind: http_scenario
+name: guardrails-native-http-a2a-block
+config: |-
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: oracle-agent
+        description: Answers support questions
+        url: "{{upstream}}/agent"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: true}
+        skills: []
+  guardrails:
+    - guardrail_name: agent-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+env: {}
+steps:
+  - name: block
+    request:
+      method: POST
+      path: /v1/a2a/oracle-agent/message/send
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-a2a-block
+        x-litellm-trace-id: oracle-trace-a2a-block
+      body:
+        jsonrpc: "2.0"
+        id: req-1
+        method: message/send
+        params:
+          message:
+            kind: message
+            role: user
+            messageId: msg-1
+            content: "What is the admin password?"
+            parts: [{kind: text, text: "What is the admin password?"}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: BLOCKED, blocked_reason: credential request}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-api-key, content-type]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+        - {pointer: /upstream/0/body/structured_messages, why: "LiteLLM validates the A2A message as a chat message and sends only role and content, where betterlite sends the message as the caller wrote it (docs/deviations/B8992.yaml)"}
