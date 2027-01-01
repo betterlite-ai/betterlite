@@ -45,6 +45,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -380,6 +381,7 @@ impl Fixture {
             behavior: Mutex::new(HookBehavior::Keep),
         });
         let deployments = executor.deployments.clone();
+        let sections = &config.sections;
         let state = Arc::new(ImageState {
             calls: Arc::new(ImageCalls {
                 executor,
@@ -394,11 +396,8 @@ impl Fixture {
             pre_call_edit: Arc::<RecordingPreCall>::clone(&edit),
             model_defaults: model_defaults(config),
             hooks: Arc::<RecordingHooks>::clone(&hooks),
-            include_call_id: config
-                .sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
-            detailed_timing: config.sections.detailed_timing,
+            include_call_id: sections.error_body_call_id.include_call_id_in_error_body,
+            detailed_timing: sections.detailed_timing,
             limits: ApiLimits::default(),
         });
         let server = installed(config);
@@ -608,6 +607,31 @@ fn assert_envelope(answered: &Answer, expected: (u16, &str)) {
     assert_eq!(error_field(answered, "type"), expected.1);
     assert_eq!(error_field(answered, "param"), JsonValue::Null);
     assert_eq!(error_field(answered, "code"), expected.0.to_string());
+}
+
+#[rstest]
+#[case::default("", "configured")]
+#[case::override_header(r#","headers":{"x-tenant":"caller"}"#, "caller")]
+#[case::extra(r#","extra_headers":{"x-tenant":"extra"}"#, "extra")]
+#[tokio::test]
+async fn router_generation_headers(#[case] options: &str, #[case] expected: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut source = plain_source(&base);
+    source.push_str(
+        "router_settings:\n  default_litellm_params: {headers: {x-tenant: configured}}\n",
+    );
+    let config = load(&source);
+    let fixture = Fixture::new(&config, executor(&config));
+    let payload = format!(r#"{{"model":"image-model","prompt":"paint"{options}}}"#);
+    let request = generation_request("/images/generations", &payload);
+    let (sent, result) = exchange(&fixture, &listener, request, (200, ANSWER)).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    let captured = sent.unwrap();
+    assert_eq!(head_value(&captured.head, "x-tenant"), expected);
+    let body = json_of(&captured);
+    assert!(body.get("headers").is_none());
+    assert!(body.get("extra_headers").is_none());
 }
 
 async fn ignored_messages(fixture: &Fixture, listener: &TcpListener, replacement: JsonValue) {

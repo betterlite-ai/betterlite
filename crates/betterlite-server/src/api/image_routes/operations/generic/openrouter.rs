@@ -202,10 +202,12 @@ impl ImageProvider {
         if !(model.starts_with("openrouter/") || edit && model.starts_with(MODEL_PREFIX)) {
             return;
         }
-        // Only provider options may cross from the merged deployment into the image request.
+        // The SDK consumes the authorized mock before it sends any provider JSON.
         let allowed = if edit { routed_field } else { provider_default };
         options.retain(|name, _| {
-            matches!(name.as_str(), "litellm_call_id" | "prompt") || allowed(name)
+            matches!(name.as_str(), "litellm_call_id" | "prompt")
+                || !edit && name == "mock_response"
+                || allowed(name)
         });
         let mut fill = |name: &str, default: Option<Json>| {
             if matches!(options.get(name), None | Some(Json::Null))
@@ -215,12 +217,6 @@ impl ImageProvider {
             }
         };
         apply_image_fields(deployment, edit, &mut fill);
-        let policy = &deployment.drop_policy;
-        fill("drop_params", policy.drop_params.map(Json::Bool));
-        let names = &policy.additional_drop_params;
-        let keys = (!names.is_empty())
-            .then(|| Json::List(names.iter().cloned().map(Json::Text).collect()));
-        fill("additional_drop_params", keys);
         let loaded = server.and_then(|active| {
             let slot = Self::deployment_slot(active, deployment)?;
             let config = &active.config;
@@ -239,7 +235,7 @@ impl ImageProvider {
         for (name, value) in defaults {
             if matches!(request.get(name), None | Some(Json::Null))
                 && !matches!(value, Json::Null)
-                && provider_default(name)
+                && (matches!(name.as_str(), "headers" | "extra_headers") || provider_default(name))
             {
                 request.insert(name.clone(), value.clone());
             }
@@ -267,6 +263,12 @@ fn apply_image_fields<Fill>(deployment: &ChatDeployment, edit: bool, fill: &mut 
 where
     Fill: FnMut(&str, Option<Json>),
 {
+    let policy = &deployment.drop_policy;
+    fill("drop_params", policy.drop_params.map(Json::Bool));
+    let names = &policy.additional_drop_params;
+    let keys =
+        (!names.is_empty()).then(|| Json::List(names.iter().cloned().map(Json::Text).collect()));
+    fill("additional_drop_params", keys);
     let params = &deployment.request_params;
     fill("n", params.choice_count.map(Number::from).map(Json::Number));
     fill("user", params.user.clone().map(Json::Text));

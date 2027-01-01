@@ -34,21 +34,15 @@ use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use url::Url;
 
-use super::edit::edit_headers;
 use super::provider::{EDIT, ImageProvider};
 use super::success::{ImageMetadata, deployment_cost, reported_cost};
 use super::{ImageCalls, error};
 
-// Keep provider extensions and the original usage without copying inline images.
+// Read the original usage without copying inline images or provider extensions.
 #[derive(Deserialize)]
 pub struct EditUsage {
-    #[serde(rename = "data")]
-    _data: Option<IgnoredAny>,
-    #[serde(flatten)]
-    pub(super) extra: ImageParams,
     pub(super) usage: Option<ImageParams>,
 }
 
@@ -77,6 +71,16 @@ pub(crate) struct Recorded {
 }
 
 impl Recorded {
+    pub(crate) fn edit_headers(&mut self, deployment: &ChatDeployment) {
+        for (name, value) in [
+            ("x-litellm-model-name", &deployment.litellm_model),
+            ("x-litellm-model-group", &deployment.model_group),
+        ] {
+            self.additional
+                .insert(name.to_owned(), Json::Text(value.clone()));
+        }
+    }
+
     pub(crate) async fn image_metadata(
         mut self,
         provider: &ImageProvider,
@@ -84,11 +88,9 @@ impl Recorded {
         reply: &Json,
         operation: &str,
     ) -> ImageParams {
-        let call_type = if operation == EDIT {
-            edit_headers(&mut self.additional, deployment);
-            CallType::AimageEdit
-        } else {
-            CallType::AimageGeneration
+        let call_type = match operation {
+            EDIT => CallType::AimageEdit,
+            _other => CallType::AimageGeneration,
         };
         self.additional.extend(self.image.hidden.additional_headers);
         let mut hidden = ImageParams::new();

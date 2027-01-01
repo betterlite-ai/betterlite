@@ -104,11 +104,6 @@ pub(super) fn kept_reply(
         if let Some(usage) = original.usage {
             fields.insert("usage".to_owned(), Json::Object(usage));
         }
-        for (key, value) in original.extra {
-            if key != "_hidden_params" {
-                fields.entry(key).or_insert(value);
-            }
-        }
     }
     *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(ImageEditResult {
         reply,

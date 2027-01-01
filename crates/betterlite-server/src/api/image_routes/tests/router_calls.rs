@@ -159,6 +159,7 @@ async fn edit_reuses_the_uploads_and_stamps_the_request() {
     assert_eq!(result.headers["x-litellm-attempted-retries"], "1");
     assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
     assert_eq!(result.headers["x-litellm-model-name"], "openai/gpt-image-1");
+    assert_eq!(result.headers["x-litellm-model-group"], "art");
     let logging = lock(&fixture.hooks.logging)
         .as_ref()
         .map(Arc::clone)
@@ -245,6 +246,21 @@ async fn only_the_edit_exposes_retry_after_for_a_cooled_group() {
     assert_envelope(&edited, (429, "all_deployments_in_cooldown"));
     let after = header_of(&edited.headers, "retry-after").unwrap();
     assert!(after.parse::<u64>().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn openrouter_generation_uses_the_deployment_mock_without_connecting() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = "https://example.test/mock.png";
+    let extra = format!("mock_response: '{url}'");
+    let setup = Provider("openrouter/google/gemini-2.5-flash-image", &extra);
+    let fixture = fixture(listener.local_addr().unwrap(), setup);
+    let result = timeout(Duration::from_secs(5), send(&fixture, art_generation()))
+        .await
+        .unwrap();
+    assert!(listener.accept().now_or_never().is_none());
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    assert_eq!(result.body.unwrap()["data"][0]["url"], url);
 }
 
 #[tokio::test]
@@ -376,10 +392,20 @@ async fn explicit_credentials_run_direct_without_a_router() {
     assert!(sent[0].head.to_lowercase().contains("bearer direct"));
 }
 
+#[rstest]
+#[case::success("200 OK", ANSWER, 200)]
+#[case::failure(
+    "400 Bad Request",
+    r#"{"error":{"message":"bad image","type":"invalid_request_error"}}"#,
+    400
+)]
 #[tokio::test]
-async fn direct_edit_failure_keeps_headers_and_releases_the_upload() {
-    let invalid = r#"{"error":{"message":"bad image","type":"invalid_request_error"}}"#;
-    let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, invalid)]).unwrap();
+async fn direct_edit_keeps_provider_headers_and_releases_the_upload(
+    #[case] status: &str,
+    #[case] body: &str,
+    #[case] expected: u16,
+) {
+    let upstream = serve_each(vec![reply(status, &HEADERS, body)]).unwrap();
     let mut fixture = fixture(upstream.address, Routing("num_retries: 1"));
     let server = state_for(&fixture.server.config);
     assert!(server.shared.router.get().is_none());
@@ -395,18 +421,16 @@ async fn direct_edit_failure_keeps_headers_and_releases_the_upload() {
         ],
     );
     let result = send(&fixture, request).await;
-    assert_eq!(result.status, 400, "{:?}", result.body);
+    assert_eq!(result.status, expected, "{:?}", result.body);
+    assert!(!result.headers.contains_key("x-litellm-model-name"));
+    assert!(!result.headers.contains_key("x-litellm-model-group"));
     assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
     assert_eq!(result.headers["x-ratelimit-remaining-requests"], "7");
     let calls = router_calls(&server).unwrap();
     assert!(lock(&calls.images.uploads.files).is_empty());
     let sent = upstream.finish().unwrap();
-    assert!(
-        sent[0]
-            .head
-            .to_lowercase()
-            .contains("authorization: bearer direct")
-    );
+    let head = sent[0].head.to_lowercase();
+    assert!(head.contains("authorization: bearer direct"));
 }
 
 #[tokio::test]
@@ -757,20 +781,23 @@ async fn bedrock_edit_only_exposes_adapter_headers_on_success() {
     upstream.finish().unwrap();
 }
 
-// The production poller only accepts provider-owned HTTPS URLs. Exercise its transport on loopback.
-#[tokio::test]
-async fn black_forest_labs_ready_poll_keeps_raw_headers_for_failures_only() {
+fn poll_replies() -> Vec<Vec<u8>> {
     let ready = r#"{"status":"Ready","result":{"sample":"https://example.com/image.png"}}"#;
     let submit = r#"{"polling_url":"https://api.bfl.ai/poll"}"#;
     let first = [
         ("x-request-id", "submission"),
         ("x-ratelimit-remaining-requests", "8"),
     ];
-    let upstream = serve_each(vec![
+    vec![
         reply("200 OK", &first, submit),
         reply("200 OK", &HEADERS, ready),
-    ])
-    .unwrap();
+    ]
+}
+
+// The production poller only accepts provider-owned HTTPS URLs. Exercise its transport on loopback.
+#[tokio::test]
+async fn black_forest_labs_ready_poll_keeps_raw_headers_for_failures_only() {
+    let upstream = serve_each(poll_replies()).unwrap();
     let model = "black_forest_labs/flux-pro-1.0-fill";
     let fixture = fixture(upstream.address, Provider(model, ""));
     let client = RecordingClient::from(fixture.state.calls.as_ref());

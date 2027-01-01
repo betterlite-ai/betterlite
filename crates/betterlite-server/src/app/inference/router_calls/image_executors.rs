@@ -156,7 +156,7 @@ impl ImageExecutor {
             recorded: mem::take(&mut *record.lock().unwrap_or_else(PoisonError::into_inner)),
         };
         match reply {
-            Ok(body) => self.answer(body, attempt).await,
+            Ok(body) => self.answer(body, attempt, direct.is_none()).await,
             Err(error) => Err(self.failed(attempt, error, direct_logging).await),
         }
     }
@@ -198,10 +198,14 @@ impl ImageExecutor {
     async fn answer(
         &self,
         mut body: Json,
-        attempt: Attempt<'_>,
+        mut attempt: Attempt<'_>,
+        routed: bool,
     ) -> Result<GenericOutcome, GenericError> {
         let deployment = attempt.deployment;
         let request = attempt.request;
+        if routed && request.call_type == EDIT {
+            attempt.recorded.edit_headers(deployment);
+        }
         let mut hidden = attempt
             .recorded
             .image_metadata(&self.provider, deployment, &body, &request.call_type)
