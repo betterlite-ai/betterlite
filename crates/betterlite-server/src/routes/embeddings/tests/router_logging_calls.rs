@@ -531,6 +531,7 @@ async fn router_embedding_deadline() {
     assert_eq!(response.headers()["x-litellm-timeout"], "0.2");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let answer: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer["error"]["type"], "invalid_request_error");
     assert_eq!(answer["error"]["code"], "408");
     drain_tasks(&state).await;
 }

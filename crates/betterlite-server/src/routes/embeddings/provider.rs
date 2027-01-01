@@ -3,8 +3,6 @@ pub(super) mod registration;
 use std::mem;
 use std::sync::{Arc, PoisonError};
 
-use super::cached::Served;
-use super::routed::state_for_server;
 use crate::app::inference::router_routing::single::unrouted;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::readers::team_id;
@@ -14,7 +12,7 @@ use betterlite_core::operation::embedding::{
     self, EmbeddingCall, EmbeddingCallInput as Input, WireResponse,
 };
 use betterlite_models::decisions::HiddenParams;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::{deployment::ChatDeployment, provider_error::rendered};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::provider::embedding::Adapter;
@@ -24,12 +22,14 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
 
-use super::cached::{embedding_attempt, selected_input_type};
-use super::routed::{EmbeddingStep, not_found};
+use super::cached::{Served, embedding_attempt, selected_input_type};
+use super::routed::{EmbeddingStep, not_found, state_for_server};
 use super::stepped::expanded;
 use super::vertex::{Selected, Settings};
 use super::wildcard::WildcardError;
-use super::{EmbeddingState, failed_route, parse_request, serve};
+use super::{
+    EmbeddingError, EmbeddingFailure, EmbeddingState, HttpError, failed_route, parse_request, serve,
+};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::text_executors::{
     Answer, EMBEDDING, INVALID_ROW, Output, ProviderCall, failed,
@@ -45,16 +45,12 @@ impl ProviderCall<'_> {
         let encoded =
             serde_json::to_vec(&self.fields).map_err(|error| failed(500, &error.to_string()))?;
         let parsed = parse_request(&encoded).map_err(|error| failed(400, &error.to_string()))?;
+        let settings = self.settings()?;
         let server = &self.server;
         let context = Context::current();
         let http = self.intake.and_then(|_| context.get::<EmbeddingStep>());
         let mut state = http.map_or_else(|| state_for_server(server), |step| step.state.clone());
         let data = &self.data;
-        let settings = self.settings(data)?.map(|(deployment, config)| {
-            self.row.provider = deployment.provider;
-            self.row.litellm_model = deployment.litellm_model;
-            config
-        });
         state.dispatch = self.attempt_dispatch();
         let task = bind(&mut state, server, &self.row, settings, data)?;
         let route = (self.row.clone(), task);
@@ -75,22 +71,35 @@ impl ProviderCall<'_> {
         error: CallFailure<DispatchError>,
         http: Option<&EmbeddingStep>,
     ) -> GenericError {
-        match error {
-            CallFailure::Call(source) => {
-                let raised = failed_route(source, &self.server.executor.redactor);
-                let mut failure = self.provider_error(raised.failure.status, &raised.message);
-                if let Some(headers) = &raised.upstream_headers {
-                    failure = failure.with_response_headers(ResponseHeaders::from(headers));
+        let source = match error {
+            CallFailure::Call(dispatch) => dispatch,
+            CallFailure::Hook(hook) => return failed(500, &hook.to_string()),
+        };
+        let timeout = matches!(
+            source,
+            DispatchError::DeadlineExpired { .. }
+                | DispatchError::Embedding {
+                    source: EmbeddingFailure::Route(EmbeddingError::Http {
+                        source: HttpError::Timeout
+                    })
                 }
-                if let Some(step) = http {
-                    let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
-                    result.failure =
-                        Some((self.row.model_id.clone(), self.row.timeout_seconds, raised));
-                }
-                failure
-            }
-            CallFailure::Hook(source) => failed(500, &source.to_string()),
+        );
+        let mut raised = failed_route(source, &self.server.executor.redactor);
+        let mut failure = if timeout {
+            let deadline = failed(408, &raised.message);
+            raised.failure = rendered(&deadline.class());
+            deadline
+        } else {
+            self.provider_error(raised.failure.status, &raised.message)
+        };
+        if let Some(headers) = &raised.upstream_headers {
+            failure = failure.with_response_headers(ResponseHeaders::from(headers));
         }
+        if let Some(step) = http {
+            let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
+            result.failure = Some((self.row.model_id.clone(), self.row.timeout_seconds, raised));
+        }
+        failure
     }
 
     fn answer(
@@ -114,7 +123,7 @@ impl ProviderCall<'_> {
     }
 
     // Resolve provider defaults from the registration of the selected deployment.
-    fn settings(&self, data: &JsonMap) -> Result<Option<(ChatDeployment, Settings)>, GenericError> {
+    fn settings(&mut self) -> Result<Option<Settings>, GenericError> {
         let args = &self.request.args;
         let facts = request_facts(args);
         let (Some(router), Some(id)) = (self.server.shared.router.get(), facts.deployment_id)
@@ -128,12 +137,8 @@ impl ProviderCall<'_> {
             team_id: auth.and_then(team_id),
             proxy_admin: auth.is_some_and(auth_is_proxy_admin),
         };
-        let model = facts
-            .model_group
-            .or_else(|| data.get("model").and_then(|v| v.as_str()))
-            .unwrap_or(&self.row.model_group);
         let lookup = LookupRequest {
-            model,
+            model: facts.model_group.unwrap_or(&self.row.model_group),
             authority,
             specific_deployment: false,
         };
@@ -150,7 +155,9 @@ impl ProviderCall<'_> {
                     failed(400, &error.to_string())
                 }
             })?;
-        Ok(Some((deployment, settings)))
+        self.row.provider = deployment.provider;
+        self.row.litellm_model = deployment.litellm_model;
+        Ok(Some(settings))
     }
 }
 

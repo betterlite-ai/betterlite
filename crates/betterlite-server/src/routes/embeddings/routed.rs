@@ -2,7 +2,7 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::wildcard::{self, Source};
-use super::{Ports, embeddings, setup};
+use super::{EmbeddingState, Ports, embeddings, internal_message, render, setup};
 use crate::api::request_intake::IntakeCaller;
 use crate::routes::completions::{completion_state, completions};
 use crate::state::ServerState;
@@ -29,9 +29,7 @@ use serde_json::Number;
 
 use super::cached::Logged;
 use super::failed::StepFailure;
-use super::render;
 use super::stepped::{StepRequest, finish};
-use super::{EmbeddingState, internal_message};
 use crate::app::inference::router_calls::text_executors::EMBEDDING;
 use crate::app::inference::router_routing::single::{self, ModelName};
 use crate::messages_call::{MessagesCallError, outcome::MessagesOutcome};
@@ -158,11 +156,8 @@ pub(crate) fn admit(
     if snapshot.model_names.contains(model) {
         return Ok(());
     }
-    if let Some(row) = snapshot
-        .id_index
-        .get(model)
-        .and_then(|index| snapshot.models.get(*index))
-    {
+    let named = snapshot.id_index.get(model);
+    if let Some(row) = named.and_then(|index| snapshot.models.get(*index)) {
         return (authority.proxy_admin || deployment_usable_by_team(row, authority.team_id))
             .then_some(())
             .ok_or_else(missing);

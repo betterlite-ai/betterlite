@@ -49,18 +49,12 @@ pub(in crate::routes::embeddings) fn registered(
 }
 
 fn same_registration(row: &DeploymentSpec, args: &RequestMap) -> bool {
-    let keys = [
-        "api_key",
-        "api_base",
-        "ssl_verify",
-        "mock_response",
-        "order",
-    ];
+    let keys = "api_key api_base ssl_verify mock_response order";
     if let Some(Json::Object(info)) = args.get("model_info")
         && info.get("team_id") != row.model_info.get("team_id")
     {
         return false;
     }
-    keys.iter()
-        .all(|key| row.litellm_params.get(*key) == args.get(*key))
+    keys.split_whitespace()
+        .all(|key| row.litellm_params.get(key) == args.get(key))
 }
