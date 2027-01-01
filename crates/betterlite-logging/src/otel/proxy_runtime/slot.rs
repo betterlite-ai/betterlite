@@ -7,6 +7,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 use tokio::task_local;
 
 use crate::otel::config::destination::OtelDestination;
@@ -55,6 +56,22 @@ pub fn set_destinations(destinations: Vec<OtelDestination>) {
     if let Ok(slot) = ACTIVE_REQUEST_SLOT.try_with(Arc::clone) {
         slot.trace().destinations = destinations;
     }
+}
+
+// A persistent session can run many messages. LoggingState must capture a distinct slot for each one.
+pub async fn enter_message_slot<F>(
+    trace: RequestTraceContext,
+    live: Context,
+    future: F,
+) -> F::Output
+where
+    F: Future,
+{
+    let slot = Arc::new(RequestSlot {
+        trace: Mutex::new(trace),
+        live_root: Mutex::new(live.clone()),
+    });
+    enter_request_slot(Some(slot), future.with_context(live)).await
 }
 
 // litellm.integrations.otel.plumbing.context's ContextVars ride the request task; a nested scope joins the outer slot the way betterlite-redis's batch scope does

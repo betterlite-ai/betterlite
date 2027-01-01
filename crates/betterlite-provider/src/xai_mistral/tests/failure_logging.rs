@@ -22,7 +22,7 @@ fn failed_plan(model: &str, body: &[u8]) -> (PreparedRequest, OperationError, Js
     let chat = ChatOperation {
         model: deployment.model.clone(),
         control: ControlOptions::default(),
-        request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"original"}],"headers":{"x-id":"supplied"}}"#).unwrap(),
+        request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"original"}],"headers":{"x-id":"supplied","Cookie":"session-sentinel","X-McP-AuTh":"token-sentinel"}}"#).unwrap(),
     };
     let input = convert(&chat.request.messages).unwrap();
     let operation = OperationRequest::Chat(Box::new(chat));

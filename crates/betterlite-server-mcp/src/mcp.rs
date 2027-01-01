@@ -11,7 +11,6 @@ pub mod catalog_views;
 pub mod credential_write;
 pub mod dcr_flows;
 pub mod debug;
-pub mod gateway_parity;
 pub mod gateway_server;
 pub mod hook_payloads;
 pub mod live_admission;

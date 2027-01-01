@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
+use std::mem;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_models::prompt_contracts::StandardCallbackDynamicParams;
@@ -114,7 +115,7 @@ impl TenantTracerCache {
             return;
         };
         let drained = {
-            let mut state = self.lock();
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let remaining = state
                 .open_span_counts
                 .get(&leased.id)
@@ -186,7 +187,7 @@ impl TenantTracerCache {
         key: &RouteKey,
         inputs: &RouteInputs,
     ) -> ExportResult<(Arc<TenantProvider>, Option<SdkTracerProvider>)> {
-        let mut state = self.lock();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let provider = self.cached_provider(&mut state, key, inputs)?;
         let count = state.open_span_counts.entry(provider.id).or_insert(0);
         *count = count.saturating_add(1);
@@ -226,11 +227,14 @@ impl TenantTracerCache {
         Ok(provider)
     }
 
-    fn lock(&self) -> MutexGuard<'_, CacheState> {
-        match self.state.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+    // Keep the ID sequence intact so a late release cannot affect a new lease.
+    pub(crate) fn drain(&self) -> impl Iterator<Item = Arc<TenantProvider>> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.open_span_counts.clear();
+        let active = mem::take(&mut state.providers);
+        let retired = mem::take(&mut state.retired);
+        drop(state);
+        active.into_values().chain(retired.into_values())
     }
 }
 
