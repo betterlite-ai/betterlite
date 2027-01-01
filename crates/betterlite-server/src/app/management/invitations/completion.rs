@@ -1,137 +1,139 @@
 mod reply;
-mod tests;
 
 use std::fmt::Display;
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::http::{HeaderMap, Uri};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_context::call_context::{CallContext, CallInputs};
-use betterlite_core::dispatch::log::TracingCallLog;
-use betterlite_core::dispatch::{Dispatch, NoRules, chat};
-use betterlite_core::operation::chat::first_message::first_message_has_content;
-use betterlite_core::operation::chat::{ChatRequest as DispatchRequest, ChatResult};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::chat::{ChatRequest, MockSettings, RequestError};
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as JsonMap};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::router_core::headers;
-use uuid::Uuid;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
 use self::reply::Shape;
-use super::super::QUEUE_CHAT;
-use super::stream::source;
-use crate::api::request_intake::IntakeCaller;
-use crate::auth::auth_identity::AuthContext;
+use crate::api::realtime_secret_routes::call::logging_state;
+use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::router_routing::completion::completion_outcome;
+use crate::app::inference::router_routing::realtime::request_calls;
+use crate::app::inference::router_routing::selection::row_deployment;
 use crate::invitation_routes::state::{QueueAnswer, QueueCompletion};
-use crate::routes::chat::streaming::ChatCalls;
-use crate::routing::router_weights::{Scope, scope, strip_untrusted_root_controls};
-use crate::server::error::ChatCallsError;
+use crate::messages_call::outcome::MessagesOutcome;
+use crate::routing::router_weights::strip_untrusted_root_controls;
+use crate::sse_data_generator::types::StreamSource;
 use crate::state::ServerState;
 
 pub(super) struct ScheduledChat {
     pub(super) state: Arc<ServerState>,
     pub(super) registry: JSONProviderRegistry,
-    pub(super) catalog: CatalogCapabilities,
-    pub(super) calls: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
-}
-
-fn provider_request(data: &JsonMap) -> Result<(ChatRequest, bool), RequestError> {
-    let mut body = data.clone();
-    // B8599 keeps the original headers and key metadata for hooks only.
-    body.remove("proxy_server_request");
-    body.remove("metadata");
-    body.remove("priority");
-    let bytes = serde_json::to_vec(&body)?;
-    let mut request = ChatRequest::parse(&bytes)?;
-    strip_untrusted_root_controls(&mut request.passthrough);
-    Ok((request, first_message_has_content(&bytes)))
 }
 
 impl ScheduledChat {
-    async fn selection(&self, caller: &Principal, model: Option<&str>) -> Arc<Scope> {
-        let intake = IntakeCaller {
-            server: Some(Arc::clone(&self.state)),
-            auth: Some(AuthContext {
-                principal: caller.clone(),
-            }),
-            uri: Uri::from_static(QUEUE_CHAT),
-            headers: HeaderMap::new(),
-            host: None,
-            client_host: None,
-            event_recorder: None,
-            tasks: None,
-        };
-        scope(&intake, model).await
+    // the reply shape of the row the router served, found by the hidden model_id its attempt stamped
+    fn served_shape(&self, calls: &RouterCalls, hidden: &JsonMap) -> Result<Shape, ErrorClass> {
+        let router = self
+            .state
+            .shared
+            .router
+            .get()
+            .ok_or_else(|| self.failure(CommonProxyErrors::NoLlmRouter.as_str()))?;
+        let catalog = router.catalog_snapshot();
+        let id = hidden
+            .get("model_id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
+        let row = catalog
+            .id_index
+            .get(id)
+            .and_then(|index| catalog.models.get(*index))
+            .ok_or_else(|| self.failure(&format!("the served deployment {id} left the router")))?;
+        let deployment = row_deployment(calls, &row.litellm_params, &row.model_info)
+            .map_err(|error| self.failure(&error))?;
+        Ok(self.prepare(&deployment))
     }
 
-    fn prepare(
-        &self,
-        request: &mut ChatRequest,
-        deployment: &ChatDeployment,
-        mocks: &MockSettings,
-    ) -> Shape {
+    fn prepare(&self, deployment: &ChatDeployment) -> Shape {
         let model_cost = &self.state.executor.model_cost;
         let sets = model_cost.model_sets(&model_cost.load());
         match chat_endpoint(deployment, &sets.openai_text_completion) {
-            ChatEndpoint::Text { convert: false } => return Shape::Text,
-            ChatEndpoint::Text { convert: true } => return Shape::Generated,
-            ChatEndpoint::Chat => allow_catalog_user(request, &deployment.provider, &self.catalog),
+            ChatEndpoint::Text { convert: false } => Shape::Text,
+            ChatEndpoint::Text { convert: true } => Shape::Generated,
+            ChatEndpoint::Chat => reply::chat_shape(
+                deployment,
+                &self.state.executor.mock,
+                &self.registry,
+                self.state
+                    .config
+                    .sections
+                    .openai_provider
+                    .experimental_handler,
+            ),
         }
-        let provider = &self.state.config.sections.openai_provider;
-        reply::chat_shape(
-            deployment,
-            mocks,
-            &self.registry,
-            provider.experimental_handler,
-        )
     }
 
-    async fn dispatch(
+    // Router.acompletion over the body without the scheduler's priority, as schedule_acompletion hands it on
+    async fn call(
         &self,
         caller: &Principal,
         data: &JsonMap,
         stream: bool,
-    ) -> Result<(ChatResult, Shape), ErrorClass> {
-        let calls = self.calls.as_ref().map_err(|error| self.failure(error))?;
-        let (mut request, has_content) =
-            provider_request(data).map_err(|error| self.failure(&error))?;
-        request.stream = stream;
-        let selection = self.selection(caller, request.model.as_deref()).await;
-        let deployment = selection
-            .pick(&calls.executor)
-            .map_err(|error| self.failure(&error))?;
-        let shape = self.prepare(&mut request, deployment, &calls.executor.mock);
-        // Core dispatch selects the text bridge and qualifies shared provider models.
-        let dispatch = Dispatch::new(
-            vec![deployment.clone()],
-            Arc::new(NoRules),
-            Arc::new(TracingCallLog),
-        );
-        let context = CallContext::start(CallInputs {
-            now: SystemTime::now,
-            id: Uuid::new_v4,
-            deadline: None,
-            privacy: false,
-        });
-        let operation = DispatchRequest {
-            call_id: context.view().state.id.to_string(),
-            model_id: deployment.model_id.clone(),
-            request: Box::new(request),
-            first_message_has_content: has_content,
-            calls: Arc::<ChatCalls>::clone(calls),
-            logging: None,
-        };
-        chat::execute(&dispatch, operation, &context)
+    ) -> Result<QueueAnswer, ErrorClass> {
+        let calls = request_calls(&self.state)
             .await
-            .map(|result| (result, shape))
-            .map_err(|error| self.failure(&error))
+            .map_err(|error| self.failure(&error))?;
+        let key = CallerView::from_principal(caller)
+            .map_err(|error| self.failure(&error))?
+            .key;
+        let mut request: RequestMap = converted(data)?;
+        request.shift_remove("priority");
+        strip_untrusted_root_controls(&mut request);
+        request.insert("stream".to_owned(), Json::Bool(stream));
+        let model = data
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
+        let initial = logging_state(&self.state, model, "acompletion", &request)
+            .map_err(|failure| self.failure(&failure.message))?;
+        let handle = LoggingHandle {
+            state: Arc::new(Mutex::new(initial)),
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        };
+        let routed = calls
+            .completion
+            .acompletion(request, Some(&handle), Some(&key));
+        let answer = Box::pin(routed).await.map_err(|error| error.class)?;
+        let tracker = &self.state.shared.http.tracker;
+        let outcome = completion_outcome(answer, tracker, &self.state.redactor)
+            .map_err(|error| self.failure(&error))?;
+        match outcome {
+            MessagesOutcome::Message { body, hidden } => {
+                let shape = self.served_shape(&calls, &hidden)?;
+                let mut object: JsonObject = converted(body)?;
+                reply::restore_fields(&mut object, shape);
+                Ok(QueueAnswer {
+                    response: headers::Response::Object(object),
+                    stream: None,
+                })
+            }
+            MessagesOutcome::Stream { source, hidden } => Ok(QueueAnswer {
+                response: headers::Response::Stream,
+                stream: Some(StreamSource {
+                    items: source.items,
+                    hidden: converted(hidden)?,
+                    snapshot: source.snapshot,
+                }),
+            }),
+        }
     }
 
     fn failure<E>(&self, error: &E) -> ErrorClass
@@ -156,32 +158,6 @@ impl ScheduledChat {
     }
 }
 
-// Extend the executor's empty catalog policy so explicit parameter drops still win.
-fn allow_catalog_user(
-    request: &mut ChatRequest,
-    provider: &Provider,
-    catalog: &CatalogCapabilities,
-) {
-    let Provider::OpenAi { model } = provider else {
-        return;
-    };
-    if !catalog.is_catalog_model(model) {
-        return;
-    }
-    let allowed = request
-        .passthrough
-        .entry("allowed_openai_params".to_owned())
-        .or_default();
-    let user = JsonValue::String("user".to_owned());
-    if allowed.is_null() {
-        *allowed = JsonValue::Array(vec![user]);
-        return;
-    }
-    if let Some(names) = allowed.as_array_mut().filter(|list| !list.contains(&user)) {
-        names.push(user);
-    }
-}
-
 #[async_trait]
 impl QueueCompletion for ScheduledChat {
     fn healthy_deployments(&self, model: &str) -> usize {
@@ -203,21 +179,8 @@ impl QueueCompletion for ScheduledChat {
                 self.failure(CommonProxyErrors::NoLlmRouter.as_str()),
             ));
         }
-        let (result, shape) = Box::pin(self.dispatch(caller, data, stream)).await?;
-        match result {
-            ChatResult::Stream(answer) => Ok(QueueAnswer {
-                response: headers::Response::Stream,
-                stream: Some(source(answer)),
-            }),
-            ChatResult::Completion(answer) => {
-                let mut body =
-                    serde_json::from_slice(&answer.body).map_err(|error| self.failure(&error))?;
-                reply::restore_fields(&mut body, shape);
-                Ok(QueueAnswer {
-                    response: headers::Response::Object(body),
-                    stream: None,
-                })
-            }
-        }
+        Box::pin(self.call(caller, data, stream))
+            .await
+            .map_err(Box::new)
     }
 }

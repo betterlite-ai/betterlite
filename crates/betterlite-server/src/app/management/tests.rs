@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::{Body, to_bytes};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -442,10 +443,15 @@ async fn queued_provider(model: &str, path: &str, reply: &'static str, streaming
         path,
         post(move || async move { ([(CONTENT_TYPE, media)], reply) }),
     );
-    queue_against(model, provider, body).await
+    queue_against(model, provider, body, "").await
 }
 
-async fn queue_against(model: &str, provider: Router, body: &'static str) -> String {
+async fn queue_against(
+    model: &str,
+    provider: Router,
+    body: &'static str,
+    settings: &str,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -453,7 +459,7 @@ async fn queue_against(model: &str, provider: Router, body: &'static str) -> Str
         axum::serve(listener, provider).await.unwrap();
     });
     let yaml = format!(
-        "{MASTER}\nmodel_list:\n  - model_name: test\n    litellm_params: {{model: '{model}', api_key: sk-test, api_base: 'http://{address}/v1'}}"
+        "{MASTER}\n{settings}model_list:\n  - model_name: test\n    litellm_params: {{model: '{model}', api_key: sk-test, api_base: 'http://{address}/v1'}}"
     );
     let state = state_for(&config_with(&yaml, &[]));
     assert!(
@@ -521,7 +527,7 @@ async fn capture_queued_request(
             async move { ([(CONTENT_TYPE, "application/json")], reply) }
         }),
     );
-    let response = queue_against(model, provider, body).await;
+    let response = queue_against(model, provider, body, "").await;
     (response, received.try_recv().unwrap())
 }
 
@@ -656,4 +662,28 @@ async fn queued_openai_response_keeps_nullable_model_fields() {
         serde_json::from_str::<JsonObject>(&body).unwrap(),
         serde_json::from_str::<JsonObject>(expected).unwrap()
     );
+}
+
+#[tokio::test]
+async fn queue_retries_an_upstream_500_on_the_router() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let provider = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let attempt = seen.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let status = if attempt == 0 {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                } else {
+                    StatusCode::OK
+                };
+                (status, [(CONTENT_TYPE, "application/json")], CHAT_REPLY)
+            }
+        }),
+    );
+    let settings = "router_settings: {num_retries: 1, retry_after: 0}\n";
+    let body = queue_against("openai/gpt-4o-mini", provider, CHAT, settings).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(body.contains(r#""content":"qualified""#));
 }

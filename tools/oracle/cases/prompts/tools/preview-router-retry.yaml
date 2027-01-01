@@ -1,0 +1,33 @@
+name: prompts-preview-router-retry
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o-mini
+      model_info: {id: preview-retry-id}
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 1, retry_after: 0}
+env: {}
+request:
+  method: POST
+  path: /prompts/test
+  headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+  body: {"dotprompt_content": "---\nmodel: gpt-4o-mini\n---\nUser: Hello {{name}}", "prompt_variables": {"name": "Alice"}}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: {message: "The server had an error", type: server_error, param: null, code: null}}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-retry","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"retried"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-retry","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/id, why: Each gateway generates its own stream identifier.}
+    - {pointer: /0/created, why: Each gateway timestamps its stream chunks.}
+    - {pointer: /1/id, why: Each gateway generates its own stream identifier.}
+    - {pointer: /1/created, why: Each gateway timestamps its stream chunks.}

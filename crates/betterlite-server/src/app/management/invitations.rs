@@ -1,13 +1,10 @@
 mod completion;
 mod failure;
-mod stream;
 
 use std::sync::Arc;
 
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
-use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 
 use self::completion::ScheduledChat;
 use self::failure::FailureHook;
@@ -50,17 +47,11 @@ pub(super) fn database(state: &ServerState) -> Option<InvitationDatabase> {
 
 pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
     let sections = &state.config.sections;
-    let models = CompletionCatalog::new(&state.executor.model_cost.load().catalog);
     let router = request_scheduler::build(&state.config).map(|scheduler| QueueRouter {
         scheduler,
         completion: Arc::new(ScheduledChat {
             state: Arc::clone(state),
             registry: JSONProviderRegistry::load(),
-            catalog: CatalogCapabilities {
-                chat_models: models.chat_models,
-                text_models: models.text_models,
-            },
-            calls: state.chat_calls(),
         }),
     });
     let timeouts = match routing_timeouts::resolve(&sections.routing_timeouts) {
