@@ -22,7 +22,7 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::{ChatTarget, Leg, handoff, text};
+use super::{ChatTarget, Client, Leg, handoff, text};
 use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{
@@ -135,85 +135,80 @@ fn strip_router_fields(request: &mut RequestMap, bedrock: bool) {
     }
 }
 
-impl ChatTarget {
-    pub(super) async fn dispatch(
-        &self,
-        mut request: RequestMap,
-        log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
-        attempt: Attempt,
-    ) -> Result<CallOutcome, CallError> {
-        let deployment = self.pick(&request)?;
-        let started = Instant::now();
-        let calls = bounded_calls(self, &deployment, &request).await?;
-        strip_router_fields(&mut request, calls.bedrock_key.is_some());
-        let bridge = self.client.bridge();
-        // Client initialization is bounded separately. Each provider send gets the selected timeout.
-        let deadline = Deadline(deployment.timeout);
-        let (provider, logging) = handoff::attach(calls, &deployment, log);
-        let usage = provider.executor.mock.usage;
-        let mut inner = self
-            .client
-            .target(deployment, &bridge, &deadline, provider)?;
-        inner.mock.usage = usage;
-        let prepared = Prepared(logging);
-        inner.ports.logging = &prepared;
-        inner.ports.model_metadata = self;
-        let fake = Runtime { start: started };
-        let asynchronous;
-        let target: &dyn CallTarget = match self.leg {
-            Leg::Async => {
-                asynchronous = AsyncCompletionTarget {
-                    inner,
-                    callbacks: &[],
-                    fake_stream: &fake,
-                };
-                &asynchronous
-            }
-            Leg::Blocking => &inner,
-        };
-        match attempt {
-            Attempt::Call => target.call(request, logging).await,
-            Attempt::Retry => target.retry(request, logging).await,
+pub(super) async fn dispatch(
+    picker: &ChatTarget,
+    mut request: RequestMap,
+    log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
+    attempt: Attempt,
+) -> Result<CallOutcome, CallError> {
+    let deployment = picker.pick(&request)?;
+    let started = Instant::now();
+    let calls = bounded_calls(picker, &deployment, &request).await?;
+    strip_router_fields(&mut request, calls.attempt.bedrock.is_some());
+    let bridge = picker.client.bridge();
+    // Client initialization is bounded separately. Each provider send gets the selected timeout.
+    let deadline = Deadline(deployment.timeout);
+    let (provider, logging) = handoff::attach(calls, &deployment, log);
+    let usage = provider.executor.mock.usage;
+    let mut inner = picker
+        .client
+        .target(deployment, &bridge, &deadline, provider)?;
+    inner.mock.usage = usage;
+    let prepared = Prepared(logging);
+    inner.ports.logging = &prepared;
+    inner.ports.model_metadata = picker;
+    let fake = Runtime { start: started };
+    let asynchronous;
+    let target: &dyn CallTarget = match picker.leg {
+        Leg::Async => {
+            asynchronous = AsyncCompletionTarget {
+                inner,
+                callbacks: &[],
+                fake_stream: &fake,
+            };
+            &asynchronous
         }
+        Leg::Blocking => &inner,
+    };
+    match attempt {
+        Attempt::Call => target.call(request, logging).await,
+        Attempt::Retry => target.retry(request, logging).await,
     }
+}
 
-    pub(super) async fn direct(
-        &self,
-        request: RequestMap,
-        logging: Option<&LoggingHandle>,
-        attempt: Attempt,
-    ) -> Result<CallOutcome, CallError> {
-        if let Some(handle) = logging {
-            record_attempt(handle, &request)?;
-        }
-        let kind = match (self.leg, attempt) {
-            (Leg::Async, Attempt::Call) => CallKind::AsyncCall,
-            (Leg::Async, Attempt::Retry) => CallKind::AsyncRetry,
-            (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
-            (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
-        };
-        call_target(self, request, logging, kind).await
+pub(super) async fn direct(
+    picker: &ChatTarget,
+    request: RequestMap,
+    logging: Option<&LoggingHandle>,
+    attempt: Attempt,
+) -> Result<CallOutcome, CallError> {
+    if let Some(handle) = logging {
+        record_attempt(handle, &request)?;
     }
+    let kind = match (picker.leg, attempt) {
+        (Leg::Async, Attempt::Call) => CallKind::AsyncCall,
+        (Leg::Async, Attempt::Retry) => CallKind::AsyncRetry,
+        (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
+        (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
+    };
+    call_target(picker, request, logging, kind).await
+}
 
-    pub(super) fn direct_key(
-        &self,
-        request: &RequestMap,
-        params: &LiteLlmParams,
-    ) -> Result<String, CallError> {
-        let provider = text(request, "custom_llm_provider");
-        let lookup = ProviderLookup {
-            model: params.model.as_deref().unwrap_or_default(),
-            custom_llm_provider: provider.as_deref(),
-            api_base: params.api_base.as_deref(),
-            api_key: params.api_key.as_ref(),
-        };
-        self.client
-            .metadata
-            .resolve_provider(&lookup)
-            .map(|resolved| resolved.model)
-            .map_err(|error| {
-                self.client
-                    .deployment_error(lookup.model, CompletionError::Resolve(error))
-            })
-    }
+pub(super) fn direct_key(
+    client: &Client,
+    request: &RequestMap,
+    params: &LiteLlmParams,
+) -> Result<String, CallError> {
+    let provider = text(request, "custom_llm_provider");
+    let lookup = ProviderLookup {
+        model: params.model.as_deref().unwrap_or_default(),
+        custom_llm_provider: provider.as_deref(),
+        api_base: params.api_base.as_deref(),
+        api_key: params.api_key.as_ref(),
+    };
+    client
+        .metadata
+        .resolve_provider(&lookup)
+        .map(|resolved| resolved.model)
+        .map_err(|error| client.deployment_error(lookup.model, CompletionError::Resolve(error)))
 }

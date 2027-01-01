@@ -12,7 +12,7 @@ use betterlite_vertex::cache_lookup::target::CACHE_ENDPOINT;
 use chrono::{DateTime, FixedOffset};
 use http::Method;
 
-use crate::app::inference::router_completion::identity::isolated;
+use crate::app::inference::router_completion::identity::isolated_calls::isolated;
 use crate::proxy_logging::failure_ports::runtime::FailureRuntime;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::provider_call::vertex_entry;
@@ -71,7 +71,8 @@ pub(in crate::app::inference::router_completion) fn attach<'call>(
         return (calls, None);
     };
     let root = &calls.executor.client;
-    let id = calls.bedrock_key.as_ref().unwrap_or(&deployment.model_id);
+    let bedrock = calls.attempt.bedrock.as_ref();
+    let id = bedrock.map_or(&deployment.model_id, |(key, _)| key);
     let mut client = root.deployments.get(id).unwrap_or(root).clone();
     // The deployment has already been selected. Only this request's client carries the logging handle.
     client.deployments = Arc::default();
@@ -88,7 +89,7 @@ pub(in crate::app::inference::router_completion) fn attach<'call>(
         client,
         calls.executor.mock.clone(),
         None,
-        calls.bedrock_key.clone(),
+        calls.attempt.bedrock.clone(),
     );
     (Arc::new(timed), Some(handle))
 }

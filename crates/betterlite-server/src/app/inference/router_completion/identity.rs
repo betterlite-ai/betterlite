@@ -1,10 +1,12 @@
 pub(super) mod catalog;
+pub(super) mod isolated_calls;
 pub(super) mod r#override;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
@@ -16,21 +18,19 @@ use betterlite_models::ptu_pricing::{PtuInstantSource, PtuModelInfo};
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_provider::provider::Provider;
-use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_identity::params::litellm_params;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_server_management::model_ptu_pricing::zeroed::write_ptu_pricing;
 use chrono::{DateTime, Utc};
-use rand::SeedableRng as _;
+use secrecy::SecretString;
 use serde_json::Number;
 use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinError;
 
+use self::isolated_calls::isolated;
 use super::chat_target::ChatTarget;
 use crate::proxy_router::handle::chat_params;
 use crate::routes::chat::streaming::ChatCalls;
@@ -167,7 +167,10 @@ pub(super) async fn attempt_calls(
         return Ok(Arc::clone(shared));
     }
     let client = attempt_client(target, variant.or(configured), changed).await?;
-    let mock = selected_mock(target, key.as_ref().unwrap_or(id), index);
+    let mock_id = key
+        .as_ref()
+        .map_or(id.as_str(), |(runtime_key, _)| runtime_key.as_str());
+    let mock = selected_mock(target, mock_id, index);
     Ok(Arc::new(isolated(shared, client, mock, legacy, key)))
 }
 
@@ -222,13 +225,19 @@ fn provider_settings(
     row: &ChatDeployment,
     request: &JsonObject,
     index: Option<usize>,
-) -> (Option<LegacyProviders>, Option<String>) {
+) -> (Option<LegacyProviders>, Option<(String, AttemptKeys)>) {
     let provider = Provider::from_deployment(row, &shared.azure);
     if matches!(provider, Ok(Provider::BedrockChat(_))) {
         let position = index.filter(|_| shared.owns_bedrock);
         let aws = shared.anthropic.bedrock.as_ref();
         let key = position.map_or_else(|| aws?.ids.last(), |slot| aws?.ids.get(slot));
-        return (None, key.cloned());
+        let secret = |name| text(request, name).map(SecretString::from);
+        let keys = AttemptKeys {
+            access_key_id: secret("aws_access_key_id"),
+            secret_access_key: secret("aws_secret_access_key"),
+            session_token: secret("aws_session_token"),
+        };
+        return (None, key.cloned().map(|found| (found, keys)));
     }
     let Ok(Provider::Legacy(_)) = provider else {
         return (None, None);
@@ -244,45 +253,4 @@ fn provider_settings(
         configured: BTreeMap::from([(row.model_id.clone(), flags)]),
     };
     (Some(legacy), None)
-}
-
-pub(super) fn isolated(
-    shared: &ChatCalls,
-    client: ProxiedClient,
-    mock: MockSettings,
-    legacy: Option<LegacyProviders>,
-    bedrock_key: Option<String>,
-) -> ChatCalls {
-    let source = &shared.executor;
-    let rng = &source.random;
-    let executor = ChatExecutor {
-        client: client.clone(),
-        mock,
-        deployments: Vec::new(),
-        random: Mutex::new(rng.lock().unwrap_or_else(PoisonError::into_inner).fork()),
-        model_cost: Arc::clone(&source.model_cost),
-        catalog: source.catalog.clone(),
-        redactor: Redactor::clone(&source.redactor),
-        clock: source.clock,
-        next_id: source.next_id,
-        mock_chat: source.mock_chat,
-        mock_embedding: source.mock_embedding,
-        vertex_chat: source.vertex_chat.as_ref().map(Arc::clone),
-        vertex_dispatch_settings: source.vertex_dispatch_settings.clone(),
-    };
-    ChatCalls {
-        executor: Arc::new(executor),
-        completion: CompletionExecutor::new(client, Arc::clone(&source.model_cost)),
-        counter: Arc::clone(&shared.counter),
-        anthropic: Arc::clone(&shared.anthropic),
-        owns_bedrock: shared.owns_bedrock,
-        bedrock_key,
-        regional: Arc::clone(&shared.regional),
-        self_hosted: Arc::clone(&shared.self_hosted),
-        subscription: Arc::clone(&shared.subscription),
-        azure: Arc::clone(&shared.azure),
-        legacy: legacy.map_or_else(|| Arc::clone(&shared.legacy), Arc::new),
-        system_first: shared.system_first,
-        overrides: Arc::clone(&shared.overrides),
-    }
 }

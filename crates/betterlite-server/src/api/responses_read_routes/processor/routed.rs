@@ -12,15 +12,13 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use super::{
     ProviderBody, ProviderOperation, ProviderOutcome, ResponsesProcessor, ServerProcessor,
 };
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
-use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::responses_read_executors::route::route_request;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[async_trait]
 impl ResponsesProcessor for ServerProcessor {
@@ -46,37 +44,6 @@ impl ResponsesProcessor for ServerProcessor {
                 Err(Box::new(self.failed(failure, data, auth).await))
             }
         }
-    }
-}
-
-impl ServerProcessor {
-    // _handle_llm_api_exception over self.data, the call id and no logging object
-    async fn failed(
-        &self,
-        failure: LlmApiFailure,
-        data: JsonMap,
-        auth: &UserAPIKeyAuth,
-    ) -> Response {
-        let state = &self.state;
-        let call_id = data
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let call = FailureCall {
-            key: auth,
-            data,
-            call_id: call_id.as_deref(),
-            model_id: None,
-            version: Some(VERSION),
-            redactor: &state.redactor,
-            notices: &state.proxy_diagnostics.notices,
-            timing: state.config.sections.detailed_timing,
-            logging: None,
-        };
-        let sections = &state.config.sections;
-        handle_llm_api_exception(failure, call, &state.shared.proxy_logging)
-            .await
-            .response(sections.error_body_call_id.include_call_id_in_error_body)
     }
 }
 
