@@ -2,7 +2,7 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::wildcard::{self, Source};
-use super::{EmbeddingState, embeddings, internal_message, render, setup};
+use super::{EmbeddingState, Ports, embeddings, internal_message, render, setup};
 use crate::api::request_intake::IntakeCaller;
 use crate::routes::completions::{completion_state, completions};
 use crate::state::ServerState;
@@ -240,5 +240,5 @@ pub(super) fn state_for_server(server: &ServerState) -> EmbeddingState {
     let vertex = server.shared.cache_reinit.deps.vertex.clone();
     let read = server.model_read_through.read_through.clone();
     let executor = Arc::clone(&server.executor);
-    setup(executor, vertex, read, server.embedding_runtimes())
+    setup(executor, Ports(vertex, read), server.embedding_runtimes())
 }
