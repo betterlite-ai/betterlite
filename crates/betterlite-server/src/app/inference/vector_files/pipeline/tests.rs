@@ -95,6 +95,10 @@ struct Setup<'text> {
     cli_base: Option<&'text str>,
     // the route's credential catalog holds vs-group, so a body model of vs-group resolves as a hint
     catalog: bool,
+    // the model_alias_map entries, and the second group's name and mock
+    aliases: &'text str,
+    other_name: &'text str,
+    other: Option<SocketAddr>,
 }
 
 impl<'text> Setup<'text> {
@@ -108,6 +112,9 @@ impl<'text> Setup<'text> {
             user_model: None,
             cli_base: None,
             catalog: false,
+            aliases: "short: vs-group",
+            other_name: "vs-other",
+            other: None,
         }
     }
 }
@@ -131,7 +138,15 @@ fn upstream(status: &str, body: &str) -> Serving {
 }
 
 // vs-group's deployment sits on one mock and litellm_settings.api_base on the other, so each request shows which client ran
-fn config_source(deployed: SocketAddr, direct: SocketAddr, general: &str) -> String {
+fn config_source(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> String {
+    let Setup {
+        general,
+        aliases,
+        other_name,
+        other,
+        ..
+    } = *setup;
+    let other = other.unwrap_or(deployed);
     format!(
         "model_list:
   - model_name: vs-group
@@ -140,15 +155,16 @@ fn config_source(deployed: SocketAddr, direct: SocketAddr, general: &str) -> Str
       model: openai/text-embedding-3-small
       api_key: sk-deployment
       api_base: http://{deployed}
-  - model_name: vs-other
+      rpm: 10
+  - model_name: {other_name}
     model_info: {{id: vs-two}}
     litellm_params:
       model: openai/text-embedding-3-large
-      api_key: sk-deployment
-      api_base: http://{deployed}
+      api_key: sk-other
+      api_base: http://{other}
 litellm_settings:
   api_base: http://{direct}
-  model_alias_map: {{short: vs-group}}
+  model_alias_map: {{{aliases}}}
 router_settings:
   num_retries: 0
 {general}"
@@ -187,7 +203,7 @@ fn cli_state(
 }
 
 fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harness {
-    let source = config_source(deployed, direct, setup.general);
+    let source = config_source(deployed, direct, setup);
     let environment = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-direct".to_owned())]);
     let cli = SharedCli {
         user_model: setup.user_model.map(str::to_owned),
@@ -840,6 +856,10 @@ async fn a_routed_create_names_the_deployment_model_in_its_headers() {
     // the router adds both counts on a first-attempt success (router.py L7594-L7597 and L7711)
     assert_eq!(header(&answered, "x-litellm-attempted-retries"), "0");
     assert_eq!(header(&answered, "x-litellm-attempted-fallbacks"), "0");
+    // the group's rpm limit of 10 rides along with the usage this call left (router.py L11356-L11394)
+    assert_eq!(header(&answered, "x-ratelimit-limit-requests"), "10");
+    let left = header(&answered, "x-ratelimit-remaining-requests");
+    assert!((9..=10).contains(&left.parse::<i64>().unwrap()), "{left}");
     deployed.finish().unwrap();
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }

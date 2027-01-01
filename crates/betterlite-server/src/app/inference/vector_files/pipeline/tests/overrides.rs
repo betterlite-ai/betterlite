@@ -275,17 +275,13 @@ async fn a_completion_model_alias_of_the_hinted_group_passes_the_hint() {
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
 
-// a default naming another group routes to that group, with the hint's credentials and destination
-#[tokio::test]
-async fn a_completion_model_naming_another_group_routes_to_that_group() {
+// a hinted list whose model is rewritten to vs-other's group: the hint's key and endpoint still serve it, and only the rewritten group's deployment model shows
+async fn hinted_list_is_served_by_the_hint(mut setup: Setup<'_>) {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
-    let general = "general_settings:\n  completion_model: vs-other\n";
-    let harness = set_up(
-        deployed.address,
-        direct.address,
-        &Setup::new("{}", general, true),
-    );
+    let other = upstream("200 OK", OK);
+    setup.other = Some(other.address);
+    let harness = set_up(deployed.address, direct.address, &setup);
     let answered = hinted_list(&harness).await.unwrap();
     let name = answered.headers.get("x-litellm-model-name");
     assert_eq!(
@@ -297,5 +293,30 @@ async fn a_completion_model_naming_another_group_routes_to_that_group() {
         "GET /vector_stores/vs_a/files",
         "sk-deployment",
     );
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+}
+
+// a default naming another group routes to that group, with the hint's credentials and destination
+#[tokio::test]
+async fn a_completion_model_naming_another_group_routes_to_that_group() {
+    let general = "general_settings:\n  completion_model: vs-other\n";
+    hinted_list_is_served_by_the_hint(Setup::new("{}", general, true)).await;
+}
+
+// model_alias_map rewrites the hint's concrete model with no operator default set, and the hint accepts the rewrite
+#[tokio::test]
+async fn an_alias_of_the_hinted_concrete_model_routes_to_the_aliased_group() {
+    let mut setup = Setup::new("{}", "", true);
+    setup.aliases = r#""openai/text-embedding-3-small": vs-other"#;
+    hinted_list_is_served_by_the_hint(setup).await;
+}
+
+// a default naming a group that is called like the hint's concrete model still routes to that group
+#[tokio::test]
+async fn a_completion_group_named_like_the_hinted_model_routes_to_that_group() {
+    let general = "general_settings:\n  completion_model: openai/text-embedding-3-small\n";
+    let mut setup = Setup::new("{}", general, true);
+    setup.other_name = "openai/text-embedding-3-small";
+    hinted_list_is_served_by_the_hint(setup).await;
 }

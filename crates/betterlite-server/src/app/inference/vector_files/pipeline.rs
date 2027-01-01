@@ -93,6 +93,7 @@ impl VectorFileProcessor {
         held: &mut JsonMap,
     ) -> Result<VectorFileReply, LlmApiFailure> {
         let route_type = file_call(call.route_type)?;
+        let sent = held.get("model").cloned();
         let input = PreCallInput {
             data: take(held),
             request: call.request,
@@ -115,7 +116,8 @@ impl VectorFileProcessor {
         };
         let call_id = logging.litellm_call_id.clone();
         let lent = Arc::new(Mutex::new(logging));
-        let outcome = Box::pin(self.call_steps(route_type, call, held, &lent)).await?;
+        let rewritten = held.get("model") != sent.as_ref();
+        let outcome = Box::pin(self.call_steps(route_type, call, held, &lent, rewritten)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         Box::pin(self.replied(call, held, &lent, outcome)).await
@@ -186,13 +188,13 @@ impl VectorFileProcessor {
         MessagesCallSteps::new(route_type, parts)
     }
 
-    // the operator's values the pre-call step copies into the data, which the destination check lets through: the --api_base flag and the default model after its alias rewrite
-    fn trusted(&self, model: Option<&str>) -> Context {
+    // the operator's values the pre-call step copies into the data, which the destination check lets through: the --api_base flag and a model the step defaulted or aliased
+    fn trusted(&self, model: Option<&str>, rewritten: bool) -> Context {
         let mut context = Context::current();
         if let Some(base) = &self.cli_base {
             context = context.with_value(TrustedApiBase(base.clone()));
         }
-        if let Some(effective) = model.filter(|_| self.model_defaulted) {
+        if let Some(effective) = model.filter(|_| self.model_defaulted || rewritten) {
             context = context.with_value(TrustedModel(effective.to_owned()));
         }
         context
@@ -205,6 +207,7 @@ impl VectorFileProcessor {
         call: &VectorFileCall<'_>,
         held: &mut JsonMap,
         logging: &Arc<Mutex<LoggingState>>,
+        rewritten: bool,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let source = held.clone();
         let admin = auth_is_proxy_admin(call.key);
@@ -221,7 +224,7 @@ impl VectorFileProcessor {
         };
         let reader = self.read_through.as_deref();
         let routed = route_with_read_through(model.as_deref(), reader, attempt)
-            .with_context(self.trusted(model.as_deref()))
+            .with_context(self.trusted(model.as_deref(), rewritten))
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = route_type
             .parse::<CallType>()

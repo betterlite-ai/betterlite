@@ -23,7 +23,7 @@ pub(super) fn file_call(route_type: RouteType) -> Result<&'static str, LlmApiFai
     }
 }
 
-// update_response_metadata on the SDK's plain dict keeps only the timing, on the logging object; the router's own x-litellm-* headers stay in the hidden params
+// update_response_metadata on the SDK's plain dict keeps only the timing, on the logging object; the router's own headers (counts, model group, rate limits) stay in the hidden params
 pub(super) fn plain_timing(state: &mut LoggingState, hidden: &mut JsonMap) {
     let timing: TimingMetrics = [RESPONSE_MS, OVERHEAD_MS]
         .into_iter()
@@ -32,7 +32,7 @@ pub(super) fn plain_timing(state: &mut LoggingState, hidden: &mut JsonMap) {
     let routed: JsonMap = match hidden.remove(ADDITIONAL_HEADERS) {
         Some(JsonValue::Object(headers)) => headers
             .into_iter()
-            .filter(|(name, _value)| name.starts_with("x-litellm-"))
+            .filter(|(name, _value)| !name.starts_with("llm_provider-"))
             .collect(),
         Some(
             JsonValue::Null
