@@ -1,4 +1,6 @@
+use super::bridge::{BridgeAttempt, finish_run};
 use super::errors::{fallback_error, generic_from_router, retry_skip_id, router_from_generic};
+use crate::completion_ports::fallback_cooldown::LoggedFallbacks;
 use crate::completion_ports::fallbacks::{AsyncWalkOptions, FallbacksAdapter, FallbacksConfig};
 use crate::completion_ports::routing::generic_failure_router;
 use crate::router_source::RouterSource;
@@ -6,8 +8,6 @@ use async_trait::async_trait;
 use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::ErrorClass;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::router_core::headers::Response;
@@ -17,28 +17,15 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, FallbackRun, NoDeploymentFacts, RouterError, RouterStream,
-    SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, FallbackRun, NoDeploymentFacts, RouterError, SyncAnswer, SyncAttempt,
 };
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
 use std::iter::once;
 use std::sync::{Arc, Mutex, PoisonError};
-const RETRY_POP_KEYS: &str = "original_function fallbacks context_window_fallbacks content_policy_fallbacks model_group_retry_policy num_retries";
 pub struct GenericFallbacksAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<FallbacksConfig>,
-}
-struct MarkerStream;
-#[async_trait]
-impl RouterStream for MarkerStream {
-    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
-        Ok(None)
-    }
-    async fn close(&mut self) {}
-    fn hidden_params(&self) -> JsonObject {
-        JsonObject::new()
-    }
 }
 pub(crate) struct AttemptFacts {
     no_deployment: Option<Box<NoDeploymentFacts>>,
@@ -162,65 +149,46 @@ impl WalkErrors {
     }
 }
 
-struct BridgeAttempt {
-    attempt: Arc<dyn GenericAttempt>,
-    slot: Mutex<Option<GenericOutcome>>,
-    failures: Arc<Mutex<WalkErrors>>,
+// the fallback walk a generic call runs through: the plain engine, or the one that cools a failed target
+pub(super) enum Walker<'walk> {
+    Plain(FallbacksAdapter),
+    Logged(&'walk LoggedFallbacks),
 }
-impl BridgeAttempt {
-    fn stash(&self, outcome: GenericOutcome) -> AsyncAnswer {
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
-        AsyncAnswer::Response(Box::new(Json::Text(String::new())))
-    }
-}
-#[async_trait]
-impl AsyncAttempt for BridgeAttempt {
-    async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        for key in RETRY_POP_KEYS.split_ascii_whitespace() {
-            request.shift_remove(key);
-        }
-        let outcome = match self.attempt.call(request).await {
-            Ok(answer) => answer,
-            Err(error) => {
-                let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                return Err(failures.record(error));
-            }
-        };
-        match outcome {
-            GenericOutcome::Json(Json::Object(fields)) => {
-                Ok(AsyncAnswer::Response(Box::new(Json::Object(fields))))
-            }
-            GenericOutcome::Json(value) => Ok(self.stash(GenericOutcome::Json(value))),
-            GenericOutcome::Bytes(bytes) => Ok(self.stash(GenericOutcome::Bytes(bytes))),
-            GenericOutcome::Http(reply) => Ok(self.stash(GenericOutcome::Http(reply))),
-            GenericOutcome::Stream(stream) => {
-                self.stash(GenericOutcome::Stream(stream));
-                Ok(AsyncAnswer::Stream(Box::new(MarkerStream)))
-            }
+
+impl Walker<'_> {
+    async fn run(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn AsyncAttempt>,
+        options: AsyncWalkOptions,
+    ) -> Result<AsyncAnswer, RouterError> {
+        match self {
+            Self::Plain(walk) => walk.run_async(run, attempt, options).await,
+            Self::Logged(walk) => walk.run_with(run, attempt, options).await,
         }
     }
 }
-fn finish_run(
-    answer: AsyncAnswer,
-    stashed: Option<GenericOutcome>,
-    retry_skip: Option<String>,
-) -> Result<GenericOutcome, GenericError> {
-    match answer {
-        AsyncAnswer::Response(body) => stashed.map_or_else(|| Ok(GenericOutcome::Json(*body)), Ok),
-        AsyncAnswer::Stream(marker) => {
-            drop(marker);
-            stashed
-                .ok_or_else(|| RouterError::from("the fallback walk returned no stream"))
-                .map_err(|error| generic_from_router(error, retry_skip))
-        }
-    }
-}
+
 impl GenericFallbacksAdapter {
     pub async fn walk(
         &self,
         run: Box<FallbackRun>,
         attempt: Arc<dyn GenericAttempt>,
         failure: Option<ErrorClass>,
+    ) -> Result<GenericOutcome, GenericError> {
+        let walker = Walker::Plain(FallbacksAdapter {
+            source: Arc::clone(&self.source),
+            config: Arc::clone(&self.config),
+        });
+        self.walk_through(run, attempt, failure, &walker).await
+    }
+
+    pub(super) async fn walk_through(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn GenericAttempt>,
+        failure: Option<ErrorClass>,
+        walker: &Walker<'_>,
     ) -> Result<GenericOutcome, GenericError> {
         let retry_skip = retry_skip_id(&run.request);
         let errors = Arc::new(Mutex::new(WalkErrors::default()));
@@ -229,16 +197,12 @@ impl GenericFallbacksAdapter {
             slot: Mutex::new(None),
             failures: Arc::clone(&errors),
         });
-        let adapter = FallbacksAdapter {
-            source: Arc::clone(&self.source),
-            config: Arc::clone(&self.config),
-        };
         let target = Arc::clone(&bridge);
         let options = AsyncWalkOptions {
             failure,
             errors: Some(errors),
         };
-        match adapter.run_async(run, target, options).await {
+        match walker.run(run, target, options).await {
             Ok(answer) => {
                 let mut slot = bridge.slot.lock().unwrap_or_else(PoisonError::into_inner);
                 finish_run(answer, slot.take(), retry_skip)

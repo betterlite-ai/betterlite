@@ -1,8 +1,10 @@
 pub mod batch_calls;
 pub mod batch_retrieve;
+mod bridge;
 pub mod call_types;
 pub(crate) mod chains;
 pub mod controls;
+pub mod cooled;
 pub mod deployments;
 pub mod endpoints;
 mod errors;

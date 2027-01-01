@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 
 use super::support::{GROUP, Harness, VIDEO, harness, lock, text};
 use super::video_request;
@@ -75,4 +76,28 @@ async fn logging_handle_reaches_the_passthrough_call_after_a_failed_selection() 
     let seen = request_handles(&calls);
     drop(calls);
     assert_eq!(handle_counts(&seen, &handle), (1, 0));
+}
+
+#[rstest]
+#[case::given(true)]
+#[case::none(false)]
+#[tokio::test]
+async fn walk_handle_is_the_attempts_own_handle_or_none(#[case] given: bool) {
+    let test_harness = harness();
+    let handle = logging_handle();
+    test_harness
+        .router
+        .generic_call(GenericRequest {
+            call_type: String::from(VIDEO),
+            args: video_request(),
+            logging: given.then(|| handle.clone()),
+            caller: None,
+        })
+        .await
+        .expect("the first attempt answers");
+    let attempt = Arc::clone(&lock(&test_harness.fakes.fallbacks.runs)[0].attempt);
+    match attempt.logging() {
+        Some(walked) => assert!(given && Arc::ptr_eq(&walked.state, &handle.state)),
+        None => assert!(!given),
+    }
 }

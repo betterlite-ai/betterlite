@@ -48,11 +48,11 @@ use crate::completion_ports::tests::support::{
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_caches::RouterCaches;
 
-const PRIMARY: &str = "dep-primary";
-const BACKUP: &str = "dep-backup";
+pub(crate) const PRIMARY: &str = "dep-primary";
+pub(crate) const BACKUP: &str = "dep-backup";
 const CHAIN: &str = r#"[{"chat":["backup"]}]"#;
 
-fn logged_walks() -> LoggedFallbacks {
+pub(crate) fn logged_walks() -> LoggedFallbacks {
     configured_walks("", None)
 }
 
@@ -94,7 +94,7 @@ fn walks_over(router: ProxyRouter, settings: &str) -> LoggedFallbacks {
     }
 }
 
-fn handle(event: LoggingEvent, stream: bool) -> LoggingHandle {
+pub(crate) fn handle(event: LoggingEvent, stream: bool) -> LoggingHandle {
     let mut init: LoggingInit = serde_json::from_str(
         r#"{"model":"chat","call_type":"acompletion","start_time":"2026-01-01T00:00:00Z","litellm_call_id":"fallback","function_id":"walk"}"#,
     ).unwrap();

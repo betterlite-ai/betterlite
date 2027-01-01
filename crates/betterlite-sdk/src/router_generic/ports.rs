@@ -41,6 +41,11 @@ pub trait GenericAttempt: Send + Sync {
         None
     }
 
+    // the request's logging object, which the fallback walk's cooldown reads
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>;
 }
 
