@@ -23,19 +23,22 @@ fn default_launch_keeps_reload_off_and_passes_server_defaults() {
     assert_eq!(recorder.listeners(), [ListenerOptions::default()]);
 }
 
-#[test]
-fn gunicorn_passes_the_full_request_limit_to_the_native_server() {
+#[rstest]
+#[case::large_limit("4294967296", "5", Some(RequestLimit { limit: 4_294_967_296, jitter: 5 }))]
+#[case::large_jitter("1", "4294967296", Some(RequestLimit { limit: 1, jitter: 4_294_967_296 }))]
+#[case::disabled("0", "5", None)]
+fn gunicorn_passes_the_full_request_limit_to_the_native_server(
+    #[case] limit: &str,
+    #[case] jitter: &str,
+    #[case] expected: Option<RequestLimit>,
+) {
     let recorder = Recorder::default();
     let mut parts = serving_parts(&recorder);
     parts.backends = Some(Arc::new(NativeBackend));
     let outcome = run(
+        &["--run_gunicorn", "--max_requests_before_restart", limit],
         &[
-            "--run_gunicorn",
-            "--max_requests_before_restart",
-            "4294967296",
-        ],
-        &[
-            ("MAX_REQUESTS_BEFORE_RESTART_JITTER", "5"),
+            ("MAX_REQUESTS_BEFORE_RESTART_JITTER", jitter),
             ("LIMIT_CONCURRENCY", "3"),
         ],
         &parts,
@@ -46,10 +49,7 @@ fn gunicorn_passes_the_full_request_limit_to_the_native_server() {
         [ListenerOptions {
             keep_alive_seconds: 2,
             limit_concurrency: None,
-            max_requests: Some(RequestLimit {
-                limit: 4_294_967_296,
-                jitter: 5,
-            }),
+            max_requests: expected,
             tls: None,
         }]
     );
@@ -174,6 +174,11 @@ fn hypercorn_needs_both_paths_and_ciphers_to_warn(#[case] args: &[&str]) {
 #[case::granian_partial_tls(&["--run_granian", "--ssl_keyfile_path", "key"], &[], "Both --ssl_certfile_path and --ssl_keyfile_path")]
 #[case::granian_threads(&["--run_granian", "--granian_threads", "2"], &[], "--granian_threads 2")]
 #[case::granian_threads_env(&["--run_granian"], &[("GRANIAN_RUNTIME_THREADS", "3")], "--granian_threads 3")]
+#[case::gunicorn_zero_limit(
+    &["--run_gunicorn", "--max_requests_before_restart", "0"],
+    &[("MAX_REQUESTS_BEFORE_RESTART_JITTER", "-1")],
+    "--max_requests_before_restart_jitter"
+)]
 fn invalid_listener_settings_stop_before_startup(
     #[case] args: &[&str],
     #[case] env: &[(&str, &str)],
