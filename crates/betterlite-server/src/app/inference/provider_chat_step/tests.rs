@@ -31,6 +31,7 @@ use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 
 const PATH: &str = "/v1/chat/completions";
 const ASK: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"function","function":{"name":"litellm_web_search","parameters":{"type":"object"}}}]}"#;
+const FORCED: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"litellm_web_search","parameters":{"type":"object"}}}]}"#;
 const SEARCH: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"litellm_web_search","arguments":"{\"query\":\"paris\"}"}}]},"finish_reason":"tool_calls"}]}"#;
 const ANSWER: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"sunny"},"finish_reason":"stop"}]}"#;
 const CEILING: &str = "      max_agentic_loops: 1\n";
@@ -38,6 +39,7 @@ const CEILING: &str = "      max_agentic_loops: 1\n";
 #[derive(Clone, Copy)]
 enum Run {
     Patch,
+    Forward,
     Nothing,
 }
 
@@ -116,6 +118,21 @@ impl AgenticCallback for Rerun {
         self.runs.lock().unwrap().push(call.kwargs.clone());
         Ok(match self.run {
             Run::Patch => Some(serde_json::from_str(r#"{"messages":[{"role":"user","content":"patched"}],"optional_params":{"max_tokens":7}}"#).unwrap()),
+            // the shape B4119's build_chat_rerun gives: the request's params without tool_choice, and the hook kwargs
+            Run::Forward => {
+                let mut params = call.optional_params.clone();
+                params.shift_remove("tool_choice");
+                let mut kwargs = call.kwargs.clone();
+                kwargs.shift_remove("custom_llm_provider");
+                Some(AgenticLoopRequestPatch {
+                    model: None,
+                    messages: Some(serde_json::from_str(r#"[{"role":"user","content":"patched"}]"#).unwrap()),
+                    tools: None,
+                    max_tokens: None,
+                    optional_params: params,
+                    kwargs,
+                })
+            }
             Run::Nothing => None,
         })
     }
@@ -168,6 +185,7 @@ fn install(state: &ServerState, run: Run) -> Arc<Rerun> {
 }
 
 async fn chat(
+    ask: &str,
     answers: &'static [&'static str],
     extra: &str,
     run: Option<Run>,
@@ -175,7 +193,7 @@ async fn chat(
     let provider = upstream(answers).await;
     let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, extra).await;
     let callback = run.map(|mode| install(&state, mode));
-    let response = app.oneshot(posted(PATH, ASK)).await.unwrap();
+    let response = app.oneshot(posted(PATH, ask)).await.unwrap();
     assert_eq!(response.status(), Status::OK);
     let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
     drain_tasks(&state).await;
@@ -185,7 +203,7 @@ async fn chat(
 
 #[tokio::test]
 async fn openai_run_patch_sends_the_followup_before_the_main_loop() {
-    let (answer, sent, callback) = chat(&[SEARCH, ANSWER], "", Some(Run::Patch)).await;
+    let (answer, sent, callback) = chat(ASK, &[SEARCH, ANSWER], "", Some(Run::Patch)).await;
     assert!(answer.contains("sunny"), "{answer}");
     assert_eq!(sent.len(), 2);
     assert!(sent[0].contains("start"));
@@ -207,7 +225,8 @@ async fn openai_run_patch_sends_the_followup_before_the_main_loop() {
 
 #[tokio::test]
 async fn openai_followup_has_no_ceiling() {
-    let (answer, sent, callback) = chat(&[SEARCH, SEARCH, ANSWER], CEILING, Some(Run::Patch)).await;
+    let (answer, sent, callback) =
+        chat(ASK, &[SEARCH, SEARCH, ANSWER], CEILING, Some(Run::Patch)).await;
     assert!(answer.contains("sunny"), "{answer}");
     assert_eq!(sent.len(), 3);
     let hook = callback.unwrap();
@@ -226,7 +245,7 @@ async fn openai_followup_has_no_ceiling() {
 
 #[tokio::test]
 async fn run_none_leaves_one_upstream_call() {
-    let (answer, sent, callback) = chat(&[SEARCH, ANSWER], "", Some(Run::Nothing)).await;
+    let (answer, sent, callback) = chat(ASK, &[SEARCH, ANSWER], "", Some(Run::Nothing)).await;
     assert!(answer.contains("litellm_web_search"), "{answer}");
     assert_eq!(sent.len(), 1);
     let hook = callback.unwrap();
@@ -236,12 +255,29 @@ async fn run_none_leaves_one_upstream_call() {
 
 #[tokio::test]
 async fn empty_callbacks_send_the_request_once_unchanged() {
-    let (answer, sent, _callback) = chat(&[SEARCH, ANSWER], "", None).await;
+    let (answer, sent, _callback) = chat(ASK, &[SEARCH, ANSWER], "", None).await;
     assert!(answer.contains("litellm_web_search"), "{answer}");
     assert_eq!(sent.len(), 1);
     assert!(sent[0].contains(r#""content":"start""#), "{}", sent[0]);
     assert!(sent[0].contains("litellm_web_search"), "{}", sent[0]);
     assert!(!sent[0].contains("max_tokens"), "{}", sent[0]);
+}
+
+#[tokio::test]
+async fn followup_drops_the_tool_choice_the_patch_left_out() {
+    let (answer, sent, callback) = chat(FORCED, &[SEARCH, ANSWER], "", Some(Run::Forward)).await;
+    assert!(answer.contains("sunny"), "{answer}");
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[0].contains(r#""tool_choice":"required""#),
+        "{}",
+        sent[0]
+    );
+    assert!(sent[1].contains("patched"), "{}", sent[1]);
+    assert!(sent[1].contains("litellm_web_search"), "{}", sent[1]);
+    assert!(!sent[1].contains("tool_choice"), "{}", sent[1]);
+    let runs = callback.unwrap().runs.lock().unwrap().clone();
+    assert_eq!(runs[0]["tool_choice"].get(), r#""required""#);
 }
 
 #[derive(Default)]

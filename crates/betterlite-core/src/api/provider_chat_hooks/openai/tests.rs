@@ -79,6 +79,26 @@ async fn a_running_gate_sends_the_run_patch_and_returns_its_answer() {
 }
 
 #[tokio::test]
+async fn request_params_in_the_patch_kwargs_are_not_sent_again() {
+    let mut fixture = fixture();
+    fixture.optional_params = json_map(&[("tools", TWO_TOOLS), ("tool_choice", r#""required""#)]);
+    let mut patch = followup_patch(None);
+    patch.kwargs = json_map(&[
+        ("tool_choice", r#""required""#),
+        ("metadata", r#"{"tag":"followup"}"#),
+        ("tools", TWO_TOOLS),
+    ]);
+    let callback = run_callback(Some(patch));
+    let continuation = answering();
+    run(&fixture, &listed(&[&callback]), &continuation)
+        .await
+        .unwrap();
+    let sent = first_call(&continuation);
+    assert_eq!(keys(&sent.params), ["temperature"]);
+    assert_eq!(keys(&sent.kwargs), ["metadata"]);
+}
+
+#[tokio::test]
 async fn a_patch_without_a_model_goes_out_with_the_original_model() {
     let fixture = fixture();
     let callback = run_callback(Some(followup_patch(None)));
