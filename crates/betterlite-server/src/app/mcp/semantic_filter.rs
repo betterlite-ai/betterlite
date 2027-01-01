@@ -164,8 +164,7 @@ impl SemanticFilterRuntime for GatewayFilterRuntime {
             gateway_tools: split.gateway_tools,
             permission_context: None,
         };
-        let found = discovery
-            .discover_to_openai(&input)
+        let found = Box::pin(discovery.discover_to_openai(&input))
             .await
             .map_err(|error| SemanticFilterError::Failed(error.to_string()))?;
         found
