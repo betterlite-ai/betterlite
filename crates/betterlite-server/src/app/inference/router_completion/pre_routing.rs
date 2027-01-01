@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,7 +23,7 @@ pub(super) struct ProxyPreRouting {
     pub(super) state: Weak<ServerState>,
     pub(super) router: Arc<RouterHandle>,
     // the selection adapter the tier health probes ask, bound once the assembly built it
-    pub(super) eligibility: OnceLock<Weak<RoutingAdapter>>,
+    pub(super) eligibility: Mutex<Weak<RoutingAdapter>>,
     // litellm_settings.request_timeout, the caller's deadline the placement probes stop at
     pub(super) timeout: Duration,
 }
@@ -46,7 +46,11 @@ impl PreRoutingHook for ProxyPreRouting {
             }
             return Ok(None);
         }
-        let adapter = self.eligibility.get().and_then(Weak::upgrade);
+        let adapter = self
+            .eligibility
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade();
         let (Some(proxy), Some(selection)) = (self.router.get(), adapter) else {
             return Err(unavailable("the proxy router is not running"));
         };

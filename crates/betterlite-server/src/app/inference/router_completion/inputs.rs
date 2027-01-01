@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
 use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
@@ -244,7 +244,7 @@ fn proxy_pre_routing(
     Ok(Some(Arc::new(ProxyPreRouting {
         state: Arc::downgrade(state),
         router: Arc::clone(&seam.router),
-        eligibility: OnceLock::new(),
+        eligibility: Mutex::new(Weak::new()),
         timeout,
     })))
 }

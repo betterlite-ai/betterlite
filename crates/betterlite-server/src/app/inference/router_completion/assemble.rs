@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
@@ -76,7 +76,10 @@ pub(super) fn routing_adapter(
         config: Arc::new(inputs.routing_config(seam.config, runtime)?),
     });
     if let Some(hook) = &inputs.pre_routing {
-        hook.eligibility.get_or_init(|| Arc::downgrade(&adapter));
+        *hook
+            .eligibility
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&adapter);
     }
     Ok(adapter)
 }
