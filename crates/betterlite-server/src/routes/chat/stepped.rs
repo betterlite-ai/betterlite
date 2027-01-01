@@ -18,9 +18,9 @@ use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 use crate::api::request_intake::{IntakeCaller, replay};
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
-use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::prompt_runtime::PromptRuntime;
 use crate::app::inference::prompt_runtime::error::PromptRuntimeError;
+use crate::app::inference::prompt_runtime::pre_call::prompt_step;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::request_body_safety::scan_object;
@@ -147,7 +147,7 @@ async fn stepped_pre_call(
     let server = &request.server;
     let step = state
         .step
-        .get_or_init(|| async { pre_call_step(server) })
+        .get_or_init(|| async { prompt_step(server) })
         .await;
     let input = PreCallInput {
         data: request.data.clone(),

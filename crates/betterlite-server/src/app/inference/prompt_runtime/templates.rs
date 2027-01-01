@@ -1,5 +1,7 @@
 use super::pre_call::Selected;
+use crate::app::callbacks::catalog::prompt_factory::FactoryManager;
 use async_trait::async_trait;
+use betterlite_core::api::prompt_hook_dispatch::CompatibleLoggerFactory as _;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::{
     AsyncPromptCallRequest, PromptCallRequest,
 };
@@ -13,7 +15,6 @@ use super::{Hook, PromptRuntime};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
 
-// the trait's lookups are synchronous, so a writer mid-replacement reads as no registered prompt rather than blocking a worker
 #[async_trait]
 impl PromptTemplates for PromptRuntime {
     fn resolve_prompt_spec(
@@ -22,17 +23,16 @@ impl PromptTemplates for PromptRuntime {
         version: Option<i64>,
         environment: Option<&str>,
     ) -> Option<PromptSpec> {
-        let registry = self.registry.try_read().ok()?;
-        let spec = registry.resolve_prompt_spec(prompt_id, version, environment)?;
         if let Some(snapshot) = Context::current().get::<Selected>() {
-            let _selected = snapshot.set(registry.get_prompt_callback_for_prompt(&spec));
+            return snapshot.spec.clone();
         }
-        Some(spec)
+        let registry = self.registry.try_read().ok()?;
+        registry.resolve_prompt_spec(prompt_id, version, environment)
     }
 
     fn prompt_callback(&self, spec: &PromptSpec) -> Option<PromptManagementClient> {
         if let Some(snapshot) = Context::current().get::<Selected>() {
-            return snapshot.get().cloned().flatten();
+            return snapshot.callback.clone();
         }
         let registry = self.registry.try_read().ok()?;
         registry.get_prompt_callback_for_prompt(spec)
@@ -46,7 +46,7 @@ impl PromptTemplates for PromptRuntime {
         let PromptCompile {
             logging,
             spec,
-            callback: _,
+            callback,
             prompt_id,
             model,
             messages,
@@ -57,7 +57,7 @@ impl PromptTemplates for PromptRuntime {
             request_kwargs,
         } = request;
         let compiled = async {
-            let manager = self.managers.manager_for(spec, &self.registry).await?;
+            let manager = self.explicit_manager(spec, callback).await?;
             let call = PromptCallRequest {
                 model,
                 messages: &messages,
@@ -78,5 +78,27 @@ impl PromptTemplates for PromptRuntime {
         compiled
             .await
             .map_err(|error| ProxyHookError::Other(error.to_string()))
+    }
+}
+
+impl PromptRuntime {
+    async fn explicit_manager(
+        &self,
+        spec: &PromptSpec,
+        callback: &PromptManagementClient,
+    ) -> Result<FactoryManager, PromptRuntimeError> {
+        let params = &spec.litellm_params;
+        // A registered id without a local override uses the same lazy directory as the configured callback.
+        if params.prompt_integration == "dotprompt"
+            && callback.prompt_id.is_some()
+            && params.dotprompt_content.is_none()
+            && ["prompt_data", "prompt_file", "prompt_directory"]
+                .iter()
+                .all(|key| !params.extra.contains_key(*key))
+            && let Some(manager) = self.factory.init("dotprompt")
+        {
+            return Ok(manager);
+        }
+        self.managers.manager_for(spec, &self.registry).await
     }
 }

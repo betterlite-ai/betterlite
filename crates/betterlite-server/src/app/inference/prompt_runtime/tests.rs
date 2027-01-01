@@ -33,10 +33,10 @@ use tokio::time::timeout;
 
 use super::PromptRuntime;
 use super::error::PromptRuntimeError;
+use super::pre_call::prompt_step;
 use super::transport::{GenericPromptTransport, outbound};
 use crate::app;
 use crate::app::inference::chat_stream::tests::logging_state;
-use crate::app::inference::pre_call::pre_call_step;
 use crate::app::tests::started_state;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::prompt::{
@@ -56,7 +56,7 @@ async fn first_request(state: &Arc<ServerState>) -> JsonMap {
         .body(())
         .unwrap()
         .into_parts();
-    let output = pre_call_step(state).pre_call(PreCallInput {
+    let output = prompt_step(state).pre_call(PreCallInput {
         data: serde_json::from_str(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#).unwrap(),
         request: &request,
         key: &caller,
@@ -75,12 +75,20 @@ async fn startup_installs_registry_before_the_first_request() {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(NO_PROMPTS)
+    .load("litellm_settings: {callbacks: [dotprompt]}\n")
     .unwrap();
     let state = started_state(&config).await;
     app::start(&state).await.unwrap();
+    let runtime = state.callback_loggers.prompts.get().unwrap();
+    assert_eq!(runtime.configured()[0].integration_name(), "dotprompt");
     register(&state, &greeting("Hi")).await;
-    let data = first_request(&state).await;
+    // A management write in flight must delay lookup, never bypass it.
+    use futures_util::FutureExt as _;
+    let writer = state.shared.prompts.write().await;
+    let mut pending = Box::pin(first_request(&state));
+    assert!(pending.as_mut().now_or_never().is_none());
+    drop(writer);
+    let data = pending.await;
     assert_eq!(data["model"], "gpt-4");
     assert!(!data.contains_key("prompt_id"));
     logging_wiring::Slot::wiring(&state)
@@ -669,4 +677,24 @@ async fn remote_fetch_releases_registry_and_reuses_the_cached_template() {
     drop(listener);
     let cached = render(runtime, &mut log, &prompt, "Lin").await.unwrap();
     assert!(cached.contains("Hello Lin"));
+}
+
+#[tokio::test]
+async fn registered_file_uses_the_configured_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = configured(&format!(
+        "litellm_settings:\n  global_prompt_directory: '{}'\n",
+        directory.path().display()
+    ));
+    let runtime = PromptRuntime::for_server(&state);
+    let prompt = serde_json::from_str(r#"{"prompt_id":"greeting","litellm_params":{"prompt_integration":"dotprompt","prompt_id":"greeting"}}"#).unwrap();
+    register(&state, &prompt).await;
+    fs::write(
+        directory.path().join("greeting.prompt"),
+        "---\nmodel: gpt-4\n---\nUser: Hello {{name}}",
+    )
+    .unwrap();
+    let mut log = logging_state();
+    let rendered = render(runtime, &mut log, &prompt, "Lin").await.unwrap();
+    assert!(rendered.contains("Hello Lin"));
 }
