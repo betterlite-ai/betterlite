@@ -91,6 +91,14 @@ impl GenericError {
             Self::UnknownCallType(_) => plain_error(&self.to_string()),
         }
     }
+
+    #[must_use]
+    pub fn with_response_headers(mut self, headers: ResponseHeaders) -> Self {
+        if let Self::Failed(failure) = &mut self {
+            failure.response_headers = Some(Box::new(headers));
+        }
+        self
+    }
 }
 
 impl FailureCause {

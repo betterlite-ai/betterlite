@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::cost_adjustments::CostAdjustmentMap;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
@@ -9,6 +10,7 @@ use betterlite_router::fallback_attempts::targets::validate_fallbacks;
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::RouterSettings;
+use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::super::convert::{
@@ -16,20 +18,24 @@ use super::super::convert::{
 };
 use super::TIMEOUT;
 use super::entries::sanitized_entry;
+use crate::cost::settings::SettingsWire;
 
 const DEFAULT_ROUTING_STRATEGY: &str = "simple-shuffle";
 const CACHING_GROUPS: &str = "caching_groups";
 
-const KNOWN_SETTINGS: [&str; 14] = [
+const KNOWN_SETTINGS: [&str; 17] = [
     "allowed_fails",
     "cache_responses",
     "content_policy_fallbacks",
     "context_window_fallbacks",
     "cooldown_time",
+    "cost_discount_config",
+    "cost_margin_config",
     "default_litellm_params",
     "default_priority",
     "expose_router_debug_in_errors",
     "fallbacks",
+    "generated_ids",
     "model_list",
     "num_retries",
     "retry_policy",
@@ -125,6 +131,24 @@ fn default_litellm_params(fields: &JsonObject, timeout: Json) -> Result<JsonObje
     };
     metadata.insert(String::from(CACHING_GROUPS), Json::Null);
     Ok(defaults)
+}
+
+// The provider discount and margin maps the shared cost engine applies to every priced call.
+pub(super) fn cost_settings(fields: &JsonObject) -> Result<SettingsWire, ConvertError> {
+    Ok(SettingsWire {
+        cost_discount_config: adjustments(fields, "cost_discount_config")?,
+        cost_margin_config: adjustments(fields, "cost_margin_config")?,
+        model_cost: IndexMap::new(),
+    })
+}
+
+fn adjustments(fields: &JsonObject, key: &'static str) -> Result<CostAdjustmentMap, ConvertError> {
+    let map = field::<ObjectValue>(fields, key)?.unwrap_or_default();
+    let text = serde_json::to_string(&map).map_err(|source| ConvertError::Encode { source })?;
+    serde_json::from_str(&text).map_err(|_invalid| ConvertError::Field {
+        field: key,
+        expected: "a map of provider cost adjustments",
+    })
 }
 
 pub(crate) fn present<'fields>(fields: &'fields JsonObject, key: &str) -> Option<&'fields Json> {

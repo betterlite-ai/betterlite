@@ -2,20 +2,10 @@ use std::collections::BTreeSet;
 
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::provider_defaults_a::policies::ModelSets;
+use betterlite_models::source::CatalogSnapshot;
 
 use crate::chat::deployment::{ChatDeployment, Provider};
-
-// text-completion-openai and text-completion-inception always take the text endpoint, and these openai_text_completion_compatible_providers do since the route sets text_completion
-const TEXT_PROVIDERS: [(&str, ProviderId); 4] = [
-    ("text-completion-openai", ProviderId::TextCompletionOpenai),
-    (
-        "text-completion-inception",
-        ProviderId::TextCompletionInception,
-    ),
-    ("together_ai", ProviderId::TogetherAi),
-    ("fireworks_ai", ProviderId::FireworksAi),
-];
 
 // The models LiteLLM's open_ai_chat_completion_models and open_ai_text_completion_models hold, as B193 builds them
 #[derive(Debug, Clone, Default)]
@@ -27,18 +17,23 @@ pub struct CompletionCatalog {
 impl CompletionCatalog {
     #[must_use]
     pub fn new(catalog: &ModelCatalog) -> Self {
-        let mut sets = ProviderModelSets::default();
+        let mut sets = ModelSets::default();
         sets.add_known_models(catalog);
         Self {
-            chat_models: sets
-                .sets
-                .remove(&ProviderModelSet::OpenAiChatCompletion)
-                .unwrap_or_default(),
-            text_models: sets
-                .sets
-                .remove(&ProviderModelSet::OpenAiTextCompletion)
-                .unwrap_or_default(),
+            chat_models: sets.openai_chat,
+            text_models: sets.openai_text_completion,
         }
+    }
+
+    // add_known_models only adds, so a reload keeps every model an earlier map listed routable
+    #[must_use]
+    pub fn grown(snapshot: &CatalogSnapshot, previous: Option<&Self>) -> Self {
+        let mut grown = Self::new(&snapshot.catalog);
+        if let Some(kept) = previous {
+            grown.chat_models.extend(kept.chat_models.iter().cloned());
+            grown.text_models.extend(kept.text_models.iter().cloned());
+        }
+        grown
     }
 }
 
@@ -47,7 +42,7 @@ impl CompletionCatalog {
 pub enum CompletionRoute {
     // provider picks the text config slot the OpenAI text handler runs
     Text { model: String, provider: ProviderId },
-    // a model in the chat catalog stays with the chat provider; B203 owns that bridge
+    // B203 bridges chat models and hosted providers without a separate text endpoint
     Chat { model: String },
     Unsupported { provider: String },
 }
@@ -61,6 +56,27 @@ impl CompletionRoute {
             Self::Chat { .. } | Self::Unsupported { .. } => ProviderId::TextCompletionOpenai,
         }
     }
+}
+
+// An explicit provider wins even if a custom cost map lists the same name as an OpenAI text model.
+fn prefixed_route(model: &str) -> Option<CompletionRoute> {
+    let (slug, bare) = model.split_once('/')?;
+    let provider = match slug {
+        "text-completion-openai" => ProviderId::TextCompletionOpenai,
+        "text-completion-inception" => ProviderId::TextCompletionInception,
+        "together_ai" => ProviderId::TogetherAi,
+        "fireworks_ai" => ProviderId::FireworksAi,
+        "groq" | "perplexity" | "nvidia_nim" | "cloudflare" => {
+            return Some(CompletionRoute::Chat {
+                model: bare.to_owned(),
+            });
+        }
+        _ => return None,
+    };
+    Some(CompletionRoute::Text {
+        model: bare.to_owned(),
+        provider,
+    })
 }
 
 #[must_use]
@@ -77,26 +93,15 @@ pub fn route_for(deployment: &ChatDeployment, catalog: &CompletionCatalog) -> Co
                 }
             }
         }
-        Provider::Unsupported { model } => {
-            // main.py consults the chat catalog only for a bare openai model, so a text provider prefix always means the text endpoint
-            let prefixed = model.split_once('/').and_then(|(slug, bare)| {
-                TEXT_PROVIDERS
-                    .iter()
-                    .find_map(|(named, provider)| (*named == slug).then_some((bare, *provider)))
-            });
-            match prefixed {
-                Some((bare, provider)) => CompletionRoute::Text {
-                    model: bare.to_owned(),
-                    provider,
-                },
-                None if catalog.text_models.contains(model) => CompletionRoute::Text {
-                    model: model.clone(),
-                    provider: ProviderId::TextCompletionOpenai,
-                },
-                None => CompletionRoute::Unsupported {
-                    provider: deployment.litellm_model.clone(),
-                },
-            }
-        }
+        Provider::Unsupported { model } => match prefixed_route(model) {
+            Some(route) => route,
+            None if catalog.text_models.contains(model) => CompletionRoute::Text {
+                model: model.clone(),
+                provider: ProviderId::TextCompletionOpenai,
+            },
+            None => CompletionRoute::Unsupported {
+                provider: deployment.litellm_model.clone(),
+            },
+        },
     }
 }

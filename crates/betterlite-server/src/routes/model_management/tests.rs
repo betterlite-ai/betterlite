@@ -10,9 +10,10 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -21,6 +22,8 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_deprecation::types::ModelDeprecationResponse;
+use betterlite_server_management::model_listing::access::{AccessLookups as _, TeamListing};
+use betterlite_server_management::model_management::ports::GroupInfoPorts as _;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
@@ -28,11 +31,14 @@ use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::access::RouteAccess;
+use super::ports::RoutePorts;
 use super::routes;
+use super::state::RouteState;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::auth_context::testing::caller_through_key_stage;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{ReplicaPair, empty_config, snapshot_over, state_for, state_over};
 use crate::state::ServerState;
 
 const CONFIG: &str = "
@@ -61,8 +67,7 @@ fn loaded_state(source: &str) -> Arc<ServerState> {
 }
 
 // The routes build no router, so the config one goes in the handle the way startup installs it.
-fn state_of(source: &str) -> Arc<ServerState> {
-    let state = loaded_state(source);
+fn with_config_router(state: Arc<ServerState>) -> Arc<ServerState> {
     let installed = state
         .shared
         .router
@@ -152,24 +157,44 @@ fn agent_sources(resolver_fails: bool) -> AgentModelRows {
     }
 }
 
-fn row_name(row: &Json) -> String {
+fn field<'row>(row: &'row Json, name: &str) -> Option<&'row Json> {
     let Json::Object(fields) = row else {
         panic!("row object");
     };
-    let Some(Json::Text(name)) = fields.get("model_group") else {
-        panic!("model_group text");
-    };
-    name.clone()
+    fields.get(name)
 }
 
-fn names(body: &Json) -> Vec<String> {
+fn text(row: &Json, name: &str) -> String {
+    let Some(Json::Text(value)) = field(row, name) else {
+        panic!("{name} text");
+    };
+    value.clone()
+}
+
+fn rows<'body>(body: &'body Json, list: &str) -> &'body [Json] {
     let Json::Object(fields) = body else {
         panic!("body object");
     };
-    let Some(Json::List(rows)) = fields.get("data") else {
-        panic!("data list");
+    let Some(Json::List(rows)) = fields.get(list) else {
+        panic!("{list} list");
     };
-    rows.iter().map(row_name).collect()
+    rows
+}
+
+fn names(body: &Json) -> Vec<String> {
+    rows(body, "data")
+        .iter()
+        .map(|row| text(row, "model_group"))
+        .collect()
+}
+
+// the groups _get_model_group_info marks is_public_model_group
+fn public_names(bytes: &Bytes) -> Vec<String> {
+    let body: Json = serde_json::from_slice(bytes).expect("json body");
+    let public = rows(&body, "data")
+        .iter()
+        .filter(|row| field(row, "is_public_model_group") == Some(&Json::Bool(true)));
+    public.map(|row| text(row, "model_group")).collect()
 }
 
 async fn send(
@@ -222,8 +247,80 @@ fn stored_dates(bytes: &Bytes) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn group_reads_release_the_session_and_recheck_health_between_grants() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_AccessGroupTable"
+               (access_group_id, access_group_name, access_model_names)
+           VALUES ('one', 'First', ARRAY['SIDE-first']), ('two', 'Second', ARRAY['SIDE-second'])"#,
+    )
+    .await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state = RouteState::from_state(&server);
+    let access = RouteAccess { state: &state };
+    let ids = ["missing".to_owned(), "one".to_owned(), "two".to_owned()];
+    let models = access
+        .models_for_groups(&ids, |group| {
+            if group.access_group_id == "one" {
+                let reader = pair.stores.reader.pool.as_ref().unwrap().status();
+                assert_eq!(reader.available, reader.size);
+                pair.degrade();
+            }
+            true
+        })
+        .await;
+    assert_eq!(models, ["replica-first", "writer-second"]);
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn model_grants_and_agent_ceiling_follow_replica_availability() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_AccessGroupTable"
+               (access_group_id, access_group_name, access_model_names, assigned_team_ids)
+           VALUES ('group', 'Readers', ARRAY['SIDE-model'], ARRAY['team']);
+           INSERT INTO "LiteLLM_AgentsTable"
+               (agent_id, agent_name, agent_card_params, created_by, updated_by, access_group_ids)
+           VALUES ('SIDE-bot', 'bot', '{}', 'seed', 'seed', ARRAY['group'])"#,
+    )
+    .await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state = RouteState::from_state(&server);
+    let access = RouteAccess { state: &state };
+    let fields = serde_json::from_str(r#"{"access_group_ids":["group"]}"#).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let team = TeamListing {
+        team_id: "team".to_owned(),
+        models: Vec::new(),
+        access_group_ids: vec!["group".to_owned()],
+    };
+    assert_grants(&access, &key, &team, "replica").await;
+    pair.degrade();
+    assert_grants(&access, &key, &team, "writer").await;
+    pair.close().await;
+}
+
+async fn assert_grants(
+    access: &RouteAccess<'_>,
+    key: &UserAPIKeyAuth,
+    team: &TeamListing,
+    side: &str,
+) {
+    let expected = [format!("{side}-model")];
+    assert_eq!(access.team_access_group_models(Some(team)).await, expected);
+    assert_eq!(
+        access.key_access_group_models(key, Some(team)).await,
+        expected
+    );
+    assert!(access.key_access_group_models(key, None).await.is_empty());
+    let ceiling = access.agent_ceiling(&format!("{side}-bot")).await;
+    assert_eq!(ceiling, Some(BTreeSet::from(expected)));
+}
+
+#[tokio::test]
 async fn agent_rows_append_after_the_model_group_filter() {
-    let state = state_of(CONFIG);
+    let state = with_config_router(loaded_state(CONFIG));
     let master = master_caller();
     let (status, body) = call_with_agents(
         &state,
@@ -252,6 +349,54 @@ async fn agent_rows_append_after_the_model_group_filter() {
     .await;
     assert_eq!(failed_status, StatusCode::OK);
     assert_eq!(names(&failed_body), vec!["first"]);
+}
+
+#[tokio::test]
+async fn db_override_public_model_groups() {
+    let state = with_config_router(loaded_state(CONFIG));
+    let app = routes(&state);
+    let master = master_caller();
+    let (_status, configured) = send(app.clone(), Some(&master), "/model_group/info", None).await;
+    assert!(public_names(&configured).is_empty());
+    state.shared.config_sync.runtime_overrides.set(
+        "public_model_groups",
+        JsonValue::Array(vec![JsonValue::String("second".to_owned())]),
+    );
+    let (status, stored) = send(app, Some(&master), "/model_group/info", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        public_names(&stored),
+        vec!["second"],
+        "the next request reads the stored list over the config one"
+    );
+}
+
+fn deprecated_names(bytes: &Bytes) -> Vec<String> {
+    let body: Json = serde_json::from_slice(bytes).expect("json body");
+    rows(&body, "upcoming")
+        .iter()
+        .map(|row| text(row, "model_name"))
+        .collect()
+}
+
+#[tokio::test]
+async fn model_management_follows_a_swapped_cost_map() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list:\n  - model_name: retiring\n    litellm_params: {model: openai/retiring-model}\n")
+    .expect("config");
+    let state = with_config_router(state_for(&config));
+    let app = routes(&state);
+    let master = master_caller();
+    let (_status, before) = send(app.clone(), Some(&master), "/model/deprecations", None).await;
+    assert!(deprecated_names(&before).is_empty());
+    state.shared.model_cost.store(snapshot_over(
+        r#"{"retiring-model": {"litellm_provider": "openai", "deprecation_date": "2999-01-01"}}"#,
+    ));
+    let (status, after) = send(app, Some(&master), "/model/deprecations", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deprecated_names(&after), vec!["retiring"]);
 }
 
 // A deployment only the installed router holds is listed and dated, as LiteLLM's llm_router after a database sync.
@@ -376,7 +521,7 @@ fn listed_once(names: &[String]) -> BTreeSet<String> {
 // The admin listing drops cerebras/* and lists each cerebras model of the cost map after gpt-4o.
 #[tokio::test]
 async fn wildcard_groups_expand_for_the_master_key() {
-    let state = state_of(WILDCARD_CONFIG);
+    let state = with_config_router(loaded_state(WILDCARD_CONFIG));
     let (status, bytes) = send(
         routes(&state),
         Some(&master_caller()),
@@ -397,7 +542,7 @@ async fn wildcard_groups_expand_for_the_master_key() {
 // An expanded name answers one row through the cerebras/* deployment, named after the request.
 #[tokio::test]
 async fn wildcard_groups_answer_one_expanded_name() {
-    let state = state_of(WILDCARD_CONFIG);
+    let state = with_config_router(loaded_state(WILDCARD_CONFIG));
     let (status, body) = call_with_agents(
         &state,
         Some(&master_caller()),
@@ -413,10 +558,44 @@ async fn wildcard_groups_answer_one_expanded_name() {
 // get_available_models_for_user expands a key's cerebras/* grant the same way and lists nothing else.
 #[tokio::test]
 async fn wildcard_groups_expand_a_key_grant() {
-    let state = state_of(WILDCARD_CONFIG);
+    let state = with_config_router(loaded_state(WILDCARD_CONFIG));
     let caller = caller_through_key_stage(r#"{"models": ["cerebras/*"]}"#);
     let (status, bytes) = send(routes(&state), Some(&caller), "/model_group/info", None).await;
     assert_eq!(status, StatusCode::OK);
     let listed = group_names(&bytes);
     assert_eq!(listed_once(&listed), cerebras_models(&state));
+}
+
+#[rstest]
+#[case::public(true, Some("public"))]
+#[case::legacy(false, None)]
+fn team_translation_respects_setting(#[case] enabled: bool, #[case] expected: Option<&str>) {
+    let source = format!("{CONFIG}general_settings: {{use_team_public_model_name: {enabled}}}\n");
+    let state = loaded_state(&source);
+    let reads = RouteState::from_state(&state);
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    let first = &mut parts.entries[0];
+    first.model_name = "model_name_red_private".to_owned();
+    first
+        .model_info
+        .insert("team_id".to_owned(), Json::Text("red".to_owned()));
+    first.model_info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text("public".to_owned()),
+    );
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let ports = RoutePorts {
+        state: &reads,
+        router: state.shared.router.get(),
+    };
+    let names = ports.internal_to_public();
+    assert_eq!(
+        names.get("model_name_red_private").map(String::as_str),
+        expected
+    );
 }

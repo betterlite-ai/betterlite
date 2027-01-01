@@ -74,7 +74,7 @@ impl PricingCatalog for RouterPricing {
         let snapshot = router.router.catalog_snapshot();
         let rows = router
             .router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.router.indexes_snapshot())
             .lookup
             .get_model_list(Some(model), None)
             .map_err(|error| {

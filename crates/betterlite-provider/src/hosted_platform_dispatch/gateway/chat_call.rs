@@ -2,6 +2,7 @@ use std::io::Error as IoError;
 
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
@@ -40,6 +41,7 @@ impl ChatCompletionHandler for Capture {
 
 #[derive(Clone, Copy)]
 pub(super) struct Input<'call> {
+    pub(super) models: &'call ModelCatalog,
     pub(super) optional: &'call Object,
     pub(super) messages: &'call [Message],
     pub(super) headers: Option<&'call Headers>,
@@ -76,7 +78,9 @@ pub(super) fn completion_call(
         HostedPlatform::FireworksAi
         | HostedPlatform::TogetherAi
         | HostedPlatform::Groq
-        | HostedPlatform::Cloudflare => through_handler(platform, &context, runtime, deployment),
+        | HostedPlatform::Cloudflare => {
+            through_handler(platform, &context, runtime, deployment, input.models)
+        }
     }
 }
 
@@ -134,6 +138,7 @@ fn through_handler(
     context: &DispatchContext<'_>,
     runtime: &RegionalRuntime,
     deployment: &Deployment,
+    mut capabilities: &ModelCatalog,
 ) -> Result<CompletionCall, OperationError> {
     let (mut state, env) = call_logging::state(
         &TracingSink,
@@ -149,7 +154,6 @@ fn through_handler(
         state: &mut state,
         env: &env,
     };
-    let mut capabilities = &*runtime.hosted.catalog;
     let Some(reply) = block_on(chat::dispatch(
         tag(platform),
         context,

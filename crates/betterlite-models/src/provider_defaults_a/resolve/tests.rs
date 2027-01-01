@@ -1,10 +1,12 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rstest::rstest;
 use secrecy::SecretString;
 
+use crate::catalog::{ModelCatalog, UnknownFields};
 use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::JSONProviderRegistry;
 use crate::provider_defaults_a::error::ProviderDefaultsError;
@@ -41,18 +43,18 @@ enum Expected {
 
 fn policies(openai_chat: &[&str], openai_text: &[&str], ai21_chat: &[&str]) -> ProviderPolicies {
     ProviderPolicies {
-        models: ModelSets {
+        models: Arc::new(ModelSets {
             openai_chat: openai_chat.iter().map(|name| (*name).to_owned()).collect(),
             openai_text_completion: openai_text.iter().map(|name| (*name).to_owned()).collect(),
             ai21_chat: ai21_chat.iter().map(|name| (*name).to_owned()).collect(),
-        },
+        }),
         mantle: None,
     }
 }
 
 fn mantle_policies(api_base: &str, api_key: Option<&str>, base_model: &str) -> ProviderPolicies {
     ProviderPolicies {
-        models: ModelSets::default(),
+        models: Arc::default(),
         mantle: Some(MantleEndpoint {
             api_base: api_base.to_owned(),
             api_key: api_key.map(SecretString::from),
@@ -234,4 +236,49 @@ fn slug_reports_the_wire_name_of_each_provider_key() {
         "meta_llama"
     );
     assert_eq!(DefaultsProvider::Anyscale.slug(), "anyscale");
+}
+
+const CATALOG: &str = r#"{"gpt-4o":{"litellm_provider":"openai","mode":"chat"},"ft:gpt-4o":{"litellm_provider":"openai"},"gpt-3.5-turbo-instruct":{"litellm_provider":"text-completion-openai"},"jamba-1.5-mini":{"litellm_provider":"ai21","mode":"chat"},"j2-light":{"litellm_provider":"ai21","mode":"completion"}}"#;
+
+#[test]
+fn catalog_model_sets() {
+    let catalog = ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Warn).unwrap();
+    let mut sets = ModelSets::default();
+    sets.add_known_models(&catalog);
+    let only = |name: &str| BTreeSet::from([name.to_owned()]);
+    assert_eq!(sets.openai_chat, only("gpt-4o"));
+    assert_eq!(sets.openai_text_completion, only("gpt-3.5-turbo-instruct"));
+    assert_eq!(sets.ai21_chat, only("jamba-1.5-mini"));
+    let shared = Arc::new(sets);
+    let policies = ProviderPolicies::from(Arc::clone(&shared));
+    assert!(Arc::ptr_eq(&shared, &policies.models));
+    let env = env_map(&[("AI21_API_KEY", "ai21-env-key")]);
+    let registry = JSONProviderRegistry::load();
+    let observe = |provider: ProviderId, model: &str, api_base: Option<&str>| {
+        let request = ProviderDefaultsRequest {
+            provider: DefaultsProvider::Known(provider),
+            model: model.to_owned(),
+            api_base: api_base.map(str::to_owned),
+            api_key: None,
+        };
+        let resolved = resolve_provider_defaults(request, &env, &registry, &policies).unwrap();
+        let key = exposed_key(&resolved);
+        (resolved.provider.slug(), resolved.api_base, key)
+    };
+    let openai_base = "https://res.openai.azure.com/";
+    let foundry_base = "https://res.services.ai.azure.com/models";
+    let azure = observe(ProviderId::AzureAi, "gpt-4o", Some(openai_base));
+    assert_eq!(azure, ("azure", Some(openai_base.to_owned()), None));
+    let foundry = observe(ProviderId::AzureAi, "gpt-4o", Some(foundry_base));
+    assert_eq!(foundry, ("azure_ai", Some(foundry_base.to_owned()), None));
+    let studio = Some("https://api.ai21.com/studio/v1".to_owned());
+    let jamba = observe(ProviderId::Ai21, "jamba-1.5-mini", None);
+    assert_eq!(
+        jamba,
+        ("ai21_chat", studio, Some("ai21-env-key".to_owned()))
+    );
+    assert_eq!(
+        observe(ProviderId::Ai21, "j2-light", None),
+        ("ai21", None, None)
+    );
 }

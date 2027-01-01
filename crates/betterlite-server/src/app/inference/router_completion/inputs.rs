@@ -11,8 +11,6 @@ use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
-use betterlite_router::routing_timeouts::plan::RouterTimeouts;
-use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::compaction::CompactionAdapter;
@@ -29,6 +27,8 @@ use betterlite_tokenizer::count::Counter;
 use super::settings::chains_json;
 use super::tool_calls::CallerToolCalls;
 use super::{RouterPortError, RouterSeam};
+use crate::app::callbacks::prometheus_hook::router_events::fallback_observers;
+use crate::app::inference::router_calls::call_source;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
@@ -51,16 +51,10 @@ pub(super) struct Inputs {
     // the tokenizer the router counts with, which the attempt's cost step prices with too
     pub(super) counter: Arc<Counter>,
     pub(super) tool_calls: Arc<dyn ToolCallViews>,
-    pub(super) timeouts: RouterTimeouts,
+    pub(super) timeouts: timeouts::TimeoutSettings,
     pub(super) armings: Arc<Armings>,
     pub(super) turn_off_message_logging: bool,
     pub(super) enable_pre_call_checks: bool,
-}
-
-fn resolve_timeouts(config: &Config) -> Result<RouterTimeouts, RouterPortError> {
-    let resolved = timeouts::resolve(&config.sections.routing_timeouts)
-        .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
-    Ok(resolved.router)
 }
 
 impl Inputs {
@@ -83,7 +77,8 @@ impl Inputs {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
         });
-        let timeouts = resolve_timeouts(seam.config)?;
+        let timeouts = timeouts::resolve(&seam.config.sections.routing_timeouts)
+            .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
         let armings = Armings::from_config(seam.config)
             .map_err(|source| RouterPortError::Armings(Box::new(source)))?;
         let sections = &seam.config.sections;
@@ -131,10 +126,11 @@ impl Inputs {
         let plans = &config.sections.fallback_plans;
         let cooldown_policy = Arc::clone(&runtime.cooldowns);
         let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
-        // the pre-call checks in the order Router.__init__ registers them; B10424's v2 usage check goes in front of the model rate limits
-        let rate_limits: Arc<dyn DeploymentPreCallCheck> = Arc::new(ModelRateLimitPreCall {
+        // the pre-call checks in the order Router.__init__ registers them: the v2 strategy's rpm check, then the model rate limits
+        let mut checks = runtime.strategies.pre_call_checks();
+        checks.push(Arc::new(ModelRateLimitPreCall {
             services: Arc::clone(&self.router_services),
-        });
+        }));
         Ok(RoutingConfig {
             services: Arc::clone(&self.services),
             limits: Arc::clone(&self.limits),
@@ -142,7 +138,7 @@ impl Inputs {
             strategy: strategy_from_config(config.router_settings.routing_strategy),
             enable_pre_call_checks: config.sections.static_eligibility.enable_pre_call_checks,
             drop_params: config.sections.drop_params.policy.global_drop_params,
-            checks: vec![rate_limits],
+            checks,
             cooldown,
             cooldown_time: Seconds(config.sections.cooldown_decisions.cooldown_time),
             content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,
@@ -167,14 +163,16 @@ impl Inputs {
             state: Arc::downgrade(state),
         }));
         FallbacksConfig {
+            calls: call_source(&state.executor),
             policies: retries.policies,
             num_retries: retries.num_retries,
             backoff: retries.backoff,
-            timeouts: self.timeouts,
+            timeouts: self.timeouts.router,
             max_fallbacks: plans.max_fallbacks,
             access,
             budget,
             services: Arc::clone(&self.services),
+            observers: fallback_observers(state),
         }
     }
 
@@ -195,7 +193,7 @@ impl Inputs {
     pub(super) fn scheduler_config(&self) -> SchedulerConfig {
         SchedulerConfig {
             scheduler: self.scheduler.as_ref().map(Arc::clone),
-            timeouts: self.timeouts,
+            timeouts: self.timeouts.router,
         }
     }
 }

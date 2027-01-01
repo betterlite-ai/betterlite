@@ -1,0 +1,92 @@
+name: b8663-required-query-and-threshold-422
+config: |
+  general_settings:
+    master_key: oracle-b8663-validation
+env: {}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: GET
+      path: /spend/capture_rate
+      headers: &admin {authorization: Bearer oracle-b8663-validation}
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?end_date=2026-09-18
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=0000-01-01&end_date=2026-09-18
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=0000-01-01&end_date=2026-02-29
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17T01:00:00Z&end_date=2026-09-18
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17T00:00:00Z&end_date=2026-09-18T00:00:00.000001Z
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-02-29&end_date=2026-13-01
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&threshold=0
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&threshold=-0.1
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&threshold=1.01
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&threshold=high
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?end_date=2026-09-18&provider=azure&threshold=bad
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&provider=anthropic
+      headers: *admin
+      body: null
+    compare: *exact

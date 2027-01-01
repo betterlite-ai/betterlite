@@ -5,7 +5,12 @@ mod budget_selection;
 pub(crate) mod check_loggers;
 mod compaction;
 pub(crate) mod cooldown_selection;
+mod fallback_cooldown_handoff;
+mod fallback_cooldown_walk;
+mod fallback_errors;
 mod runtime_settings;
+pub(crate) mod startup;
+mod strategy_seeded_picks;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -41,15 +46,11 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterStream, Selection};
 use betterlite_tokenizer::count::request::{Message, MessageContent};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use tokio::task::yield_now;
 
 use super::inputs::Inputs;
 use super::{RouterPortError, assemble_with_targets, proxy_seam, router_completion};
 use crate::routing::retry_policy;
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 const BASE_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 1\n  - model_name: chat\n    model_info:\n      id: dep-two\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 0\nrouter_settings:\n  routing_strategy: simple-shuffle\n";
@@ -116,16 +117,7 @@ fn server_state(source: &str, variables: &BTreeMap<String, String>) -> ServerSta
     }
     .load(source)
     .unwrap();
-    let executor = chat_executor(&config, variables, StdRng::seed_from_u64(5)).unwrap();
-    let memory = shared(
-        Arc::clone(&executor.model_cost),
-        executor.client.clone(),
-        variables.clone(),
-    )
-    .unwrap();
-    let state = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
-    assert!(state.token_limits.is_some(), "the routing runtime builds");
-    state
+    startup::loaded_state(&config, variables)
 }
 
 pub(crate) fn state_from(source: &str, variables: &BTreeMap<String, String>) -> Arc<ServerState> {
@@ -651,6 +643,7 @@ fn fallbacks_config_wires_retry_and_timeouts() {
         config.timeouts,
         RouterTimeouts {
             timeout: TimeoutSeconds(30.0_f64),
+            explicitly_set: true,
             stream_timeout: Some(TimeoutSeconds(20.0_f64)),
             request_timeout: None,
             default_stream_timeout: Some(TimeoutSeconds(9.0_f64)),
@@ -665,7 +658,7 @@ fn clients_and_scheduler_configs_share_their_inputs() {
     let clients = Inputs::clients_config(&state.config);
     assert_eq!(clients.default_max_parallel_requests, Some(4));
     let scheduler = inputs.scheduler_config();
-    assert_eq!(scheduler.timeouts, inputs.timeouts);
+    assert_eq!(scheduler.timeouts, inputs.timeouts.router);
     let expected = inputs.scheduler.as_ref().expect("the queue builds");
     let kept = scheduler.scheduler.as_ref().expect("the queue is wired");
     assert!(Arc::ptr_eq(kept, expected));
@@ -689,6 +682,7 @@ fn base_config_inputs_take_the_defaults() {
         fallbacks.timeouts,
         RouterTimeouts {
             timeout: TimeoutSeconds(6000.0_f64),
+            explicitly_set: false,
             stream_timeout: None,
             request_timeout: None,
             default_stream_timeout: None,

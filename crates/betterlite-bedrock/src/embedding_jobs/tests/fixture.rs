@@ -16,6 +16,7 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -30,7 +31,6 @@ use super::super::logging::{StatusEvent, log_call};
 use super::super::status::{AsyncInvokeStatusCall, StatusServices, get_async_invoke_status};
 use super::super::transport::{StatusReply, StatusTransport, StatusWireRequest};
 use crate::aws_settings::sources::Credentials;
-use crate::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use crate::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, Timeout, TransferError,
 };
@@ -238,16 +238,21 @@ impl ClientFactory for Factory {
 struct NoPorts;
 
 impl OidcHttp for NoPorts {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the fixture has no OIDC transport".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the fixture has no OIDC transport".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoPorts {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token<'borrowed>(
+        &'borrowed self,
+        _scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -353,13 +358,11 @@ pub(super) fn run(scenario: &Scenario) -> Run {
     let factory = Factory::new(scenario.reply.clone());
     let source = Source::new(scenario.credentials.clone());
     let secrets = secret_lookup();
-    let region_worker = ManagedRegionWorker::new().expect("the region worker starts");
     let snapshots: Arc<Mutex<Vec<Json>>> = Arc::new(Mutex::new(Vec::new()));
     let signing = AwsSigningExecutor::default();
     let services = StatusServices {
         source: &source,
         secrets: &secrets,
-        region_worker: &region_worker,
         factory: &factory,
         signing: &signing,
     };

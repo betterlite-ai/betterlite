@@ -1,0 +1,13 @@
+id: B10712
+milestone: R2 bug fixes
+title: Keep MCP tool routes, handlers and DCR credentials consistent across overlapping config loads
+status: done
+depends_on: [B10693, B10710]
+file: tasks/B10712-mcp-overlapping-config-loads.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4960

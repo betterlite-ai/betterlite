@@ -139,14 +139,15 @@ where
     (outcome, unread)
 }
 
-// once the manager is consulted, get_secret answers None for a name it lacks and never falls back to os.environ, so the name leaves the copy
+// A successful miss clears the old value. The lookup already handles the environment fallback on a dispatch error.
 async fn read_into(
     secrets: &LiveSecrets,
     copy: &mut BTreeMap<String, String>,
     read: &mut BTreeSet<String>,
     name: String,
 ) -> Result<(), RedisSettingsError> {
-    let answer = match secrets.secret(&name).await {
+    let snapshot = secrets.environment.lock().await.clone();
+    let answer = match secrets.lookup.get_secret(&snapshot, &name, None).await {
         Ok(answer) => answer,
         Err(source) => return Err(RedisSettingsError::SecretRead { name, source }),
     };

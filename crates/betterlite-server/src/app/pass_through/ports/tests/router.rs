@@ -163,7 +163,7 @@ async fn lookup_reads_a_late_router_and_returns_the_selected_row() {
     let router = ProxyRouter::build(vertex_parts(DEPLOYMENTS)).unwrap();
     let catalog = router.catalog_snapshot();
     let expected = router
-        .catalog_queries(&catalog)
+        .catalog_queries(&catalog, &router.indexes_snapshot())
         .lookup
         .get_deployment("enabled")
         .unwrap()
@@ -298,7 +298,7 @@ async fn least_busy_counts_use_the_resolved_catalog_group(
     .unwrap();
     let state = state_for(&config);
     install_least_busy(&state, catalog);
-    let counters = state.routing.least_busy().unwrap();
+    let counters = state.routing.services().least_busy().unwrap();
     let busy = request_count_key(resolved, "ordinary").unwrap();
     assert!(counters.add_local(&busy, 1).is_none());
     let competing = request_count_key(competing_group, "enabled").unwrap();

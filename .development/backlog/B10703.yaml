@@ -1,0 +1,13 @@
+id: B10703
+milestone: R2 bug fixes
+title: Apply deployment defaults to text completions and bound collections before decoding
+status: done
+depends_on: [B10649]
+file: tasks/B10703-text-completion-intake.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4981

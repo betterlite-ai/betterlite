@@ -74,6 +74,7 @@ impl Started {
             guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             router: Arc::clone(&self.router),
+            strategies: Arc::clone(&self.strategies),
             credentials: Arc::clone(&self.credentials),
             periodic_reloads: Arc::clone(&self.periodic_reloads),
             model_reconcile_lock: self.model_reconcile_lock.clone(),
@@ -108,6 +109,7 @@ impl ServeApp {
             host: address.host.to_owned(),
             port: address.port,
             startup: self.startup,
+            listener: self.listener,
         }
     }
 }

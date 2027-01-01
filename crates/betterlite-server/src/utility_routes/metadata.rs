@@ -11,6 +11,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_router_ports::proxy_router::construction::RouterCosts;
 use betterlite_router_ports::proxy_router::model_info::live_snapshot::LiveCostSnapshot;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use secrecy::ExposeSecret;
@@ -23,6 +24,7 @@ pub(crate) struct MetadataState {
     pub(super) catalog: Arc<ModelCatalog>,
     // litellm.model_cost: the installed router's registered map, or the live cost map with no router
     pub(crate) cost_map: Arc<ModelCostMap>,
+    pub(super) costs: Option<Arc<RouterCosts>>,
     // the router's read caches, loaded before its map so a record cached there was built over this map or a newer one
     pub(super) live: Option<Arc<LiveCostSnapshot>>,
     pub(super) environment: BTreeMap<String, String>,
@@ -42,13 +44,15 @@ impl MetadataState {
         router: Option<&ProxyRouter>,
     ) -> Self {
         let live = router.map(ProxyRouter::live_snapshot);
-        let cost_map = router.map_or_else(
+        let costs = router.map(ProxyRouter::costs);
+        let cost_map = costs.as_ref().map_or_else(
             || Arc::clone(&snapshot.cost_map),
-            ProxyRouter::cost_map_snapshot,
+            |installed| Arc::clone(&installed.map),
         );
         Self {
             catalog: Arc::clone(&snapshot.catalog),
             cost_map,
+            costs,
             live,
             environment: environment_variables(config),
             known_model_names: config

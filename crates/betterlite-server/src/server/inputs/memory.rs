@@ -136,6 +136,7 @@ impl StartupOutputs {
             proxy_logging: values.services.proxy_logging,
             callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
             router: values.router,
+            strategies: Arc::default(),
             credentials: Arc::default(),
             periodic_reloads: values.periodic_reloads,
             model_reconcile_lock: ModelReconcileLock::default(),
@@ -204,7 +205,7 @@ fn client_services(
 ) -> Result<ClientServices, InMemoryError> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
     let client = ProxiedClient::outbound(&Arc::new(policy))?;
-    let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone())?);
+    let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone(), model_cost)?);
     let secrets = Arc::new(SecretLookup::environment_only());
     let jwt_signer = Arc::new(JwtSignerSlot::new());
     let (tool_calls, guards) =
@@ -239,13 +240,14 @@ fn memory_guardrails(
 fn memory_logging(
     auth_cache: &MemoryAuthCache,
     client: ProxiedClient,
+    model_cost: &Arc<CatalogStore>,
 ) -> Result<ProxyLogging, InMemoryError> {
-    let environment: BTreeMap<String, String> = BTreeMap::new();
     let parts = ProxyLoggingParts::new(
-        Arc::new(environment),
+        Arc::new(BTreeMap::<String, String>::new()),
         client,
         wall_clock(),
         TaskTracker::new(),
+        Arc::clone(model_cost),
     );
     // premium_user is false in open-source LiteLLM
     Ok(ProxyLogging::new(Arc::clone(auth_cache), false, parts)?)

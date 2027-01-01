@@ -107,18 +107,8 @@ jobs:
           parts=$(jq -cn --argjson shards "$TEST_SHARDS" '["lint"] + [range(1; $shards + 1) | "tests-\(.)"]')
           if [[ $EVENT == pull_request ]]; then
             parts='["lint"]'
-            if [[ -n $task ]]; then
-              parts='["lint","task"]'
-              # a mutants runner took 2.7 minutes to print that its task has no mutants check, so the task file decides here
-              task_files=(.development/tasks/"$task"-*.yaml)
-              optional=$(yq '.checks.optional[]' "${task_files[0]}")
-              if grep -qx mutants <<<"$optional"; then
-                parts=$(jq -cn --argjson shards "$MUTANTS_SHARDS" '["lint","task"] + [range(1; $shards + 1) | "mutants-\(.)"]')
-                tests=$(yq '.checks.mutants_tests // ""' "${task_files[0]}")
-                # the test filter plus only the +/- lines and file names of every Rust change, so a main merge that moves the change keeps its key
-                mutants_key="mutants-pass-$task-$({ printf '%s\n' "$tests"; git diff "$base" HEAD -- '*.rs' | sed -nE '/^(diff --git |[-+])/p'; } | sha256sum | cut -c1-64)"
-              fi
-            fi
+            # mutants parts held 34 of the 60 runners on 12-27 while force-merge waits only for lint and task, so a pull request starts none (Max, 12-27: cut the hours of CI)
+            if [[ -n $task ]]; then parts='["lint","task"]'; fi
           elif [[ $EVENT == merge_group && -n $task ]]; then
             # the queue runs only the task's own checks, the tests its file names for the change; main's scheduled runs test the rest (Max, 12-22: every test of betterlite-server took 4 builds and up to 2 h a run)
             parts='["lint","task"]'
@@ -137,6 +127,11 @@ jobs:
             if jq -en --arg changed "$changed" --argjson rules "$rules" '[$rules["path-rule"][] | select(.["mark-changed"] == []) | .globs[]] as $inert | $changed | split("\n") | all(. as $path | $inert | any(. as $glob | if endswith("/**") then $path | startswith($glob[:-2]) else $path == $glob end))' > /dev/null; then
               parts='["lint"]'
             fi
+          fi
+          # betterlite-server's lib test build took 103 minutes after 63 minutes of the other task checks in run 52076641394, so the checks that build it run in a task-server part beside them
+          # a pull request runs no task-server part, so its checks take minutes; the queue and main's runs still build and test betterlite-server (Max, 12-31: CI in minutes, force merge)
+          if [[ $EVENT != pull_request ]] && [[ $parts == '["lint","task"]' ]] && grep -q -E -- '-p betterlite-server([^-]|$)' .development/tasks/"$task"-*.yaml; then
+            parts='["lint","task","task-server"]'
           fi
           # a tests part builds only its own packages, so one part builds every test target for the cargo cache; rust-cache keys on the manifests, and on 11-15 run 43776330827 built for 17 minutes and saved nothing
           changed=$(git diff --name-only "$base" HEAD)
@@ -358,7 +353,10 @@ jobs:
         if: steps.affected.outputs.run == 'true'
         env:
           DASHBOARD_BUILDKIT_CACHE: ${{ github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
-        run: bash tools/dashboard/browser-check.sh
+        run: |
+          # as in gate-part.yml, rust-cache's CARGO_INCREMENTAL=0 would override the profile that builds betterlite-server incrementally
+          unset CARGO_INCREMENTAL
+          bash tools/dashboard/browser-check.sh
 
       - name: Save the Playwright browsers
         if: steps.affected.outputs.run == 'true' && github.ref == 'refs/heads/main'

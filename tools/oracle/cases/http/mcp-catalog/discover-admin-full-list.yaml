@@ -1,0 +1,13 @@
+name: mcp-catalog-discover-admin-full-list
+config: |
+  general_settings: {master_key: sk-mcp-master}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: "/v1/mcp/discover"
+      headers: {authorization: Bearer sk-mcp-master}
+      body: null
+    captures: [{name: observed, source: {body: {pointer: /servers/31/name}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

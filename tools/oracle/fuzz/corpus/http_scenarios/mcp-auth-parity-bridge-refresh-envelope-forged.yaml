@@ -1,0 +1,16 @@
+kind: http_scenario
+name: mcp-auth-parity-bridge-refresh-envelope-forged
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    bridge: {server_id: test-bridge, transport: http, url: "{{upstream}}/mcp", available_on_public_internet: true, auth_type: oauth_delegate, dcr_bridge: true, authorization_url: "{{upstream}}/authorize", token_url: "{{upstream}}/token", registration_url: "{{upstream}}/register"}
+env: {PROXY_BASE_URL: "https://gateway.example.test"}
+steps:
+  - name: refresh
+    request:
+      method: POST
+      path: /bridge/token
+      body_kind: bytes
+      body: {fixture: mcp-auth-parity/bridge-refresh.form, content_type: application/x-www-form-urlencoded}
+    compare: {body: whole, headers: [content-type, www-authenticate]}

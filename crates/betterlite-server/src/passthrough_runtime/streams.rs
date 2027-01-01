@@ -68,7 +68,7 @@ impl RouterModelIds for RouterViewModelIds {
         };
         let snapshot = view.router.catalog_snapshot();
         view.router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &view.router.indexes_snapshot())
             .lookup
             .get_model_ids(Some(model_name), false)
             .into_iter()

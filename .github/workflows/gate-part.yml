@@ -96,13 +96,13 @@ jobs:
       TOOLS_KEY: tools-layout2-nextest-0.9.140-deny-0.20.2-llvm-cov-0.8.7-mutants-27.1.0-typos-1.48.0-prek-0.4.9-zizmor-1.26.1-shellcheck-0.11.0-shfmt-3.14.1-actionlint-1.7.12-uv-0.11.14-shear-1.13.1-ast-grep-0.45.3-similarity-rs-0.5.0-similarity-py-0.5.0
       POSTGRES_TEST_URL: postgresql://betterlite:betterlite@postgres:5432/betterlite
     steps:
-      # a test build filled the disk on runner image 20261018.96; emptying the 14 GiB Android SDK takes 30 to 270 s, so it waits for a runner with less than 60 GiB free
+      # a test build filled the disk on runner image 20261018.96; emptying the 14 GiB Android SDK takes 30 to 270 s, so it waits for a runner with less than 76 GiB free (60 for the build and 16 for the larger swap file below)
       - name: Free the runner's disk
         if: matrix.part != 'lint'
         run: |
           df -h /
           free=$(df --output=avail -B 1G / | tail -n 1 | tr -d ' G')
-          if (( free >= 60 )); then echo "$free GiB free, the Android SDK stays"; exit 0; fi
+          if (( free >= 76 )); then echo "$free GiB free, the Android SDK stays"; exit 0; fi
           rm -rf /runner-android/*
           df -h /
 
@@ -110,11 +110,11 @@ jobs:
       - name: Install system packages
         run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq mount procps zstd g++ python3 python3-dev unzip redis-server postgresql-client
 
-      # betterlite-server's lib test build took 14.6 GB of RAM and all 3.2 GB of swap on the 16 GB runner before the kernel killed it (run 51174681584, 12-22); with the extra swap on the OS disk three runners lost contact while paging (runs 51197020868, 51241837299), so it goes on the local temporary disk at /mnt
+      # betterlite-server's lib test build took 14.6 GB of RAM and all 3.2 GB of swap on the 16 GB runner before the kernel killed it (run 51174681584, 12-22); with the extra swap on the OS disk three runners lost contact while paging (runs 51197020868, 51241837299), so it goes on the local temporary disk at /mnt; 12 GB ran out on 12-27 (peak 15.7 GB RAM and 12.5 GB swap in run 52127197307) and five server jobs lost their runner at 128 to 140 minutes, so it is 28 GB
       - name: Add swap
         run: |
           df -h /runner-mnt
-          fallocate -l 12G /runner-mnt/gate-swapfile
+          fallocate -l 28G /runner-mnt/gate-swapfile
           chmod 600 /runner-mnt/gate-swapfile
           mkswap /runner-mnt/gate-swapfile
           swapon /runner-mnt/gate-swapfile
@@ -148,9 +148,22 @@ jobs:
 
       - name: Check whitespace in the change
         if: matrix.part == 'lint'
+        id: change
         env:
           BASE: ${{ inputs.base }}
-        run: git diff --check "$BASE" HEAD
+        run: |
+          git diff --check "$BASE" HEAD
+          if ! git diff --quiet "$BASE" HEAD -- crates/betterlite-server; then echo "server=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Only main fills this cache. The gate restores dependencies after it selects the packages to lint.
+      - name: Find the server lint dependencies
+        if: matrix.part == 'lint' && (github.ref == 'refs/heads/main' || steps.change.outputs.server == 'true')
+        id: lint-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/lint-cache
+          key: server-lint-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'clippy.toml') }}
+          lookup-only: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Validate the specs
         if: matrix.part == 'lint'
@@ -227,7 +240,7 @@ jobs:
 
       # a task's own checks may run node (B9090's do), and the image has none; 24.19.0 is what LiteLLM's ui/litellm-dashboard/.nvmrc pins
       - name: Set up Node
-        if: matrix.part == 'task'
+        if: startsWith(matrix.part, 'task')
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.19.0
@@ -235,7 +248,7 @@ jobs:
 
       # the Helm, Terraform and Go tasks check with those toolchains at the versions LiteLLM's own CI pins (Max, 11-15); only a task whose file names one downloads it
       - name: Find the toolchains the task needs
-        if: matrix.part == 'task' && inputs.task != ''
+        if: startsWith(matrix.part, 'task') && inputs.task != ''
         id: toolchains
         env:
           TASK: ${{ inputs.task }}
@@ -310,6 +323,8 @@ jobs:
           TASK: ${{ inputs.task }}
           BRANCH: ${{ inputs.branch }}
         run: |
+          # rust-cache exports CARGO_INCREMENTAL=0, and any value set there overrides the profile that builds betterlite-server incrementally
+          unset CARGO_INCREMENTAL
           lint=(fmt clippy deny shear hooks similarity file-size module-tree case-ignores shared-names workflows)
           if [[ -n $TASK ]]; then
             local_checks=$(cargo gate list "$TASK" --local) || exit 1
@@ -352,13 +367,16 @@ jobs:
               export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               # the tests use LiteLLM but not its dev tools, about 330 MB
               # a shard that stops at its first failure hides the rest: on 11-13 shard 3 ran 30 of 22702 tests in run 43451345497
-              UV_NO_DEV=1 exec cargo nextest run --locked --no-tests=warn --max-fail 20 "${packages[@]}" ;;
+              max_fail=(--max-fail 20)
+              # the run that tests everything has no cap, so a red main shows every failing test: the cap hid about 5,100 server tests in run 51966913627 (Max, 12-27)
+              if [[ $GATE_ALL_TESTS == true ]]; then max_fail=(--no-fail-fast); fi
+              UV_NO_DEV=1 exec cargo nextest run --locked --no-tests=warn "${max_fail[@]}" "${packages[@]}" ;;
             cache)
               # every other part builds the gate first, and without its dependencies in this cache each job spent about 110 s on them (run 43847942706)
               cargo build --locked --quiet --manifest-path .development/gate/Cargo.toml || exit 1
               export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               exec cargo test --locked --no-run --workspace ;;
-            task)
+            task|task-server)
               export NEXTEST_PROFILE=task
               # betterlite-server's lib test was killed out of memory beside the other task checks in run 46141774492
               export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
@@ -375,19 +393,46 @@ jobs:
               export RUSTC_WORKSPACE_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               selection=(--only mutants) ;;
           esac
-          if [[ $PART == task ]]; then
+          if [[ $PART == task* ]]; then
             checks=$(cargo gate list "$TASK")
-            # find reads the task file without the gate, so a task with a mutants check must have got its mutants parts or a pass on the same change
-            if [[ $EVENT == pull_request && $PARTS != *mutants-1* && $PARTS != *mutants-passed* ]] && awk '$1 == "mutants" {found = 1} END {exit !found}' <<<"$checks"; then
-              echo "the task has a mutants check, but find started no mutants part"
-              exit 1
+            # find gave the task a task-server part, so the checks that build betterlite-server's lib tests run there and the task part runs the rest beside them
+            server=()
+            # a pull request has no task-server part and skips those checks, which the queue runs (Max, 12-31)
+            if [[ $PARTS == *task-server* ]]; then mapfile -t server < <(awk '/^[^ ]/ {id = $1} /-p betterlite-server([^-]|$)/ {print id}' <<<"$checks" | sort -u); fi
+            # it also skips every check that names a package building betterlite-server (the binary, the oracle), 70 to 180 minutes there; oracle and corpus-replays drop those cases themselves, and the groups crate builds it only for a few features (Max, 01-01)
+            if [[ $EVENT == pull_request ]]; then
+              builders=$(bash .github/scripts/server-builders.sh | grep -v -x betterlite-oracle-groups | paste -s -d '|')
+              mapfile -t server < <(awk -v pattern="-p (${builders})([^-]|\$)" '/^[^ ]/ {id = $1} id != "oracle" && id != "corpus-replays" && $0 ~ pattern {print id}' <<<"$checks" | sort -u)
             fi
-            if ! awk -v skipped=" ${lint[*]} ${later[*]} " '/^[^ ]/ && !index(skipped, " "$1" "){remaining=1} END{exit !remaining}' <<<"$checks"; then
-              echo "every task check belongs to another gate part"
-              exit 0
+            if [[ $PART == task-server ]]; then
+              if [[ ${#server[@]} -eq 0 ]]; then echo "no task check builds betterlite-server's tests"; exit 0; fi
+              selection=()
+              for id in "${server[@]}"; do selection+=(--only "$id"); done
+            else
+              for id in "${server[@]}"; do selection+=(--skip "$id"); done
+              if ! awk -v skipped=" ${lint[*]} ${later[*]} ${server[*]} " '/^[^ ]/ && !index(skipped, " "$1" "){remaining=1} END{exit !remaining}' <<<"$checks"; then
+                echo "every task check belongs to another gate part"
+                exit 0
+              fi
             fi
           fi
           cargo gate run "${TASK:-B000}" "${selection[@]}"
+
+      - name: Collect the server lint dependencies
+        id: collect
+        if: matrix.part == 'lint' && github.ref == 'refs/heads/main' && steps.lint-cache.outputs.cache-hit != 'true'
+        run: |
+          if compgen -G 'target/debug/deps/libbetterlite_server-*.rmeta' > /dev/null; then
+            bash .github/scripts/lint-cache.sh save
+            if [[ -d target/lint-cache/betterlite-server ]]; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+          fi
+
+      - name: Save the server lint dependencies
+        if: github.ref == 'refs/heads/main' && steps.collect.outputs.ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/lint-cache
+          key: ${{ steps.lint-cache.outputs.cache-primary-key }}
 
       # betterlite-server's test build dies with exit status 137 when the job runs out of memory, and these lines show how close each part came
       - name: Show the job's peak memory

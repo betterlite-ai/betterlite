@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_config::{CallbackVars, FeatureFlags};
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -30,6 +32,7 @@ use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_logging::s3_transport::options::PartitionGranularity;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
@@ -41,7 +44,8 @@ use super::{start_logging, success_inputs};
 use crate::api::anthropic_messages_routes::tests::support::logging_state;
 use crate::app::tests::started_state;
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
-use crate::routes::tests::state_for;
+use crate::proxy_logging::failure_ports::runtime::failure_runtime;
+use crate::routes::tests::{executor_and_shared, state_for};
 use crate::routing::router_observations::SUCCESS_CALLBACK_NAME;
 use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::server::chat_setup::chat_executor;
@@ -209,6 +213,40 @@ fn later_logging_state() -> LoggingState {
 }
 
 #[tokio::test]
+async fn failure_runtime_leaves_success_pricing_uninitialized() {
+    let config = loaded("");
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let reader = Arc::new(RecordingReader::default());
+    shared.live_secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![PTU_COST_ATTRIBUTION_ENV_VAR.to_owned()]),
+        Arc::default(),
+    );
+    shared.secrets = Arc::clone(&shared.live_secrets.lookup);
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    reader.reads.lock().unwrap().clear();
+
+    failure_runtime(&state).unwrap();
+    assert!(reader.reads.lock().unwrap().is_empty());
+    assert!(state.chat_calls.cell.get().is_none());
+    assert!(success_inputs(&state).unwrap().cost.is_none());
+
+    let wiring = Slot::wiring(&state).unwrap();
+    assert!(wiring.success.cost.is_some());
+    assert!(Arc::ptr_eq(&wiring, &Slot::wiring(&state).unwrap()));
+    failure_runtime(&state).unwrap();
+    wiring.pipeline.stop().await;
+    assert_eq!(
+        *reader.reads.lock().unwrap(),
+        [PTU_COST_ATTRIBUTION_ENV_VAR]
+    );
+}
+
+#[tokio::test]
 async fn start_logging_reads_the_handler_settings_from_the_config() {
     let state = state_for(&loaded(CONFIG));
     let wiring = start_logging(
@@ -221,12 +259,48 @@ async fn start_logging_reads_the_handler_settings_from_the_config() {
         wiring.success.excluded_fields,
         vec!["messages".to_owned(), "response".to_owned()]
     );
-    assert!(wiring.success.privacy.turn_off_message_logging);
-    assert!(!wiring.success.privacy.redact_user_api_key_info);
+    let privacy = wiring.success.privacy.current();
+    assert!(privacy.turn_off_message_logging);
+    assert!(!privacy.redact_user_api_key_info);
     let known = wiring.success.known_callback.as_ref();
     assert!(known("langfuse"));
     assert!(!known("my_custom_callback"));
     wiring.pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn db_override_turn_off_message_logging_payload() {
+    let state = state_for(&loaded(""));
+    let wiring = start_logging(
+        &state,
+        Arc::new(RwLock::new(CallbackRegistry::new(16))),
+        Arc::new(ChatStreamAssembler),
+    )
+    .expect("the logging parts start");
+    let handler = wiring.success.as_ref();
+    assert!(
+        !SuccessHandler::from(handler)
+            .privacy
+            .turn_off_message_logging
+    );
+    let overrides = &state.shared.config_sync.runtime_overrides;
+    overrides.set("turn_off_message_logging", JsonValue::Bool(true));
+    assert!(
+        SuccessHandler::from(handler)
+            .privacy
+            .turn_off_message_logging,
+        "the next success event redacts its messages"
+    );
+    overrides.set(
+        "turn_off_message_logging",
+        JsonValue::String("yes".to_owned()),
+    );
+    assert!(
+        !SuccessHandler::from(handler)
+            .privacy
+            .turn_off_message_logging,
+        "a stored value that does not parse keeps the startup flag"
+    );
 }
 
 #[tokio::test]

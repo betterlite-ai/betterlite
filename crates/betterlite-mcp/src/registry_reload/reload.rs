@@ -1,15 +1,20 @@
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::mem::replace;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_http::user_url::validate::Resolve;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use indexmap::IndexMap;
 
+use super::cleanup::{ConfigOrigin, reserve_reload, server_names};
 use super::error::MutationError;
 use super::hydrate::hydrate_config_servers;
 use super::owners::ToolOwnerInitialization as _;
-use super::ports::{CacheInvalidator, ServerRows, ToolLister, ToolRegistrySink};
+use super::ports::{
+    CacheInvalidator, ServerRows, StagedTools, ToolChange, ToolLister, ToolRegistrySink,
+};
 use super::prefix_owners::prefix_owners;
 use super::registration::OpenApiRegistration as _;
 use super::{ENCRYPTED_DB_ENV_VARS, RegistryMutator};
@@ -48,13 +53,14 @@ pub trait RegistryReload {
     fn register_staged(
         &self,
         staged: &mut IndexMap<String, MCPServer>,
-    ) -> impl Future<Output = (IndexMap<String, MCPServer>, bool)> + Send;
+    ) -> impl Future<Output = (IndexMap<String, MCPServer>, StagedTools)> + Send;
 
     fn publish(
         &self,
+        revision: Arc<()>,
         previous: IndexMap<String, MCPServer>,
         registered: IndexMap<String, MCPServer>,
-        openapi_tools: bool,
+        openapi_tools: StagedTools,
     ) -> impl Future<Output = ()> + Send;
 
     fn warn_reload_sets(&self, servers: &[MCPServer]) -> impl Future<Output = ()> + Send;
@@ -79,12 +85,16 @@ where
     async fn reload(&self) -> Result<(), MutationError> {
         tracing::debug!("Loading MCP servers from database into registry...");
         self.instructions.clear();
+        let held = self.registry.read().await;
+        let revision = reserve_reload(self.tools.registrations());
+        let previous = held.db_servers.clone();
+        drop(held);
         let rows = self.rows.find_active().await?;
         tracing::info!("Found {} MCP servers in database", rows.len());
-        let previous: IndexMap<String, MCPServer> = self.registry.read().await.db_servers.clone();
         let mut staged = self.stage_rows(&rows, &previous).await;
         let (registered, openapi_tools) = self.register_staged(&mut staged).await;
-        self.publish(previous, registered, openapi_tools).await;
+        self.publish(revision, previous, registered, openapi_tools)
+            .await;
         Ok(())
     }
 
@@ -153,9 +163,9 @@ where
     async fn register_staged(
         &self,
         staged: &mut IndexMap<String, MCPServer>,
-    ) -> (IndexMap<String, MCPServer>, bool) {
+    ) -> (IndexMap<String, MCPServer>, StagedTools) {
         let mut registered = IndexMap::with_capacity(staged.len());
-        let mut openapi_tools = false;
+        let mut openapi_tools = StagedTools::new();
         let server_ids: Vec<String> = staged.keys().cloned().collect();
         for server_id in server_ids {
             let used = prefix_owners(staged.values(), &server_id);
@@ -166,9 +176,9 @@ where
                 log_skip(server, &MutationError::from(error));
                 continue;
             }
-            match self.register_openapi_tools(server).await {
-                Ok(has_spec) => {
-                    openapi_tools = openapi_tools || has_spec;
+            match self.stage_spec(server).await {
+                Ok(spec) => {
+                    openapi_tools.extend(spec.map(|tools| (server_id.clone(), tools)));
                     registered.insert(server_id, server.clone());
                 }
                 Err(error) => log_skip(server, &error),
@@ -179,29 +189,42 @@ where
 
     async fn publish(
         &self,
+        revision: Arc<()>,
         previous: IndexMap<String, MCPServer>,
         registered: IndexMap<String, MCPServer>,
-        openapi_tools: bool,
+        openapi_tools: StagedTools,
     ) {
+        let mut held = self.registry.write().await;
+        drop({
+            let store = self.tools.registrations();
+            let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
+            if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
+                return;
+            }
+            replace(&mut latest.origins, ConfigOrigin::collect_db(&registered))
+        });
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
                 self.slots.invalidate_state(&server.fields.server_id);
             }
         }
-        let mut ids: BTreeSet<&String> = previous.keys().collect();
-        ids.extend(registered.keys());
+        let ids = BTreeSet::from_iter(previous.keys().chain(registered.keys()));
         for server_id in ids {
             if previous.get(server_id) != registered.get(server_id) {
                 self.caches.invalidate_server(server_id);
             }
         }
         let published: Vec<MCPServer> = registered.values().cloned().collect();
-        self.registry.write().await.db_servers = registered;
+        let discover = !openapi_tools.is_empty();
+        held.db_servers = registered;
+        let change = ToolChange::Reload(openapi_tools, server_names(&held, &self.builder.prefixes));
+        self.tools.publish_tools(change, &self.owners);
+        drop(held);
         // ast-grep-ignore: no-long-names
         warn_on_shared_identifier_prefixes(&published);
         self.slots.reconcile(&published);
         self.slots.prime(&published);
-        if openapi_tools {
+        if discover {
             self.initialize_tool_owners();
         }
         tracing::debug!(
@@ -209,7 +232,7 @@ where
             published.len()
         );
         self.warn_reload_sets(&published).await;
-        hydrate_config_servers(&self.registry, self.dcr).await;
+        hydrate_config_servers(&self.registry, self.dcr, self.tools).await;
     }
 
     async fn warn_reload_sets(&self, servers: &[MCPServer]) {

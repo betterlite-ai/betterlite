@@ -1,6 +1,6 @@
-use super::{Deployment, OperationError, failed};
+use super::{Deployment, OperationError, OperationRequest, failed};
 use crate::compatible_providers::credentials::{Link, first_set};
-use crate::provider::credentials::{Passed, Resolved};
+use crate::provider::credentials::{Passed, Purpose, Resolved};
 use crate::provider::subscription::provider_error;
 use betterlite_config::sections::{Section as _, mistral_credentials, xai_identity};
 use betterlite_openai::chat_choices::endpoint::complete_url;
@@ -53,7 +53,25 @@ pub(super) async fn resolve_live(
     Ok(Resolved { api_key, api_base })
 }
 
-pub(super) fn live_endpoint(base: &str, slug: &str) -> Result<Url, OperationError> {
+pub(super) async fn fill_live(
+    request: &OperationRequest,
+    deployment: &mut Deployment,
+) -> Result<(), OperationError> {
+    let Some((slug @ ("xai" | "codestral"), _)) = deployment.model.split_once('/') else {
+        return Ok(());
+    };
+    let (Some(_), Some(runtime)) = (Purpose::of(request), deployment.regional.as_deref()) else {
+        return Ok(());
+    };
+    let resolved = resolve_live(deployment, slug, &runtime.secrets).await?;
+    if let Some(base) = &resolved.api_base {
+        deployment.endpoint = live_endpoint(base, slug)?;
+    }
+    resolved.apply(deployment);
+    Ok(())
+}
+
+fn live_endpoint(base: &str, slug: &str) -> Result<Url, OperationError> {
     Url::parse(&complete_url(Some(base))).map_err(|_error| {
         let name = slug.to_ascii_uppercase();
         provider_error(500, &format!("{name}_API_BASE is not a valid URL"))

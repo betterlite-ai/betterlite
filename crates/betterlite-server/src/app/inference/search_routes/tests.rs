@@ -46,6 +46,7 @@ use super::tools::RouterSearchTools;
 use crate::api::video_content_remix_routes::tests::error_fields;
 use crate::app::inference;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::user_router::UserRouterSource;
 use crate::auth_context::AuthContext;
 use crate::auth_context::testing::{caller_through_key_stage, master_caller};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -56,6 +57,9 @@ use crate::proxy_router::source::model_group_info;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, executor_and_shared, router as server_router, state_for};
 use crate::state::ServerState;
+
+mod live_secrets;
+mod user_config;
 
 const RESTRICTED_KEY: &str = r#"{"api_key":"hashed-key","key_alias":"search-key","team_id":"team-1","spend":4,"object_permission":{"object_permission_id":"perm-key","search_tools":["allowed-tool"]}}"#;
 
@@ -676,7 +680,10 @@ impl SearchTeamLookup for TeamAnswer {
 
 fn team_app(state: &Arc<ServerState>, answer: TeamAnswer) -> Router {
     let calls = router_calls(state).unwrap();
-    let app = super::search_router(state, &calls, Arc::new(answer));
+    let users = Arc::new(UserRouterSource {
+        state: Arc::clone(state),
+    });
+    let app = super::search_router(users, &calls, Arc::new(answer));
     app.layer(Extension(caller_through_key_stage(RESTRICTED_KEY)))
 }
 

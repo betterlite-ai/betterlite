@@ -1,8 +1,10 @@
 use super::AudioState;
 use super::calls::{
     AudioCallType, AudioFailure, ServedSpeech, SpeechCallInput, generic_failure, text_field,
+    validate_speech_headers,
 };
 use super::headers::{ServedTarget, ensure_content_type, key_view, success_headers};
+use super::routing::internal;
 use super::steps::{AudioCall, Failed};
 use crate::api::request_intake::IntakeCaller;
 use crate::mcp::oauth_routes::body_failure;
@@ -19,11 +21,17 @@ use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::speech_chat_bridge::media_type::resolve_speech_media_type;
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
+use betterlite_router::routing_timeouts::plan::RequestTimeouts;
+use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
-use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use secrecy::SecretString;
+use serde::de::DeserializeOwned;
+use serde_json::Number;
 use std::{io, mem, str::from_utf8};
 pub(super) async fn speech(
     State(state): State<AudioState>,
@@ -50,7 +58,7 @@ async fn served_speech(
     call: &AudioCall<'_>,
     body: &Bytes,
     data: &mut JsonObject,
-) -> Result<ServedSpeech, Box<Failed>> {
+) -> Result<(ServedSpeech, JsonMap), Box<Failed>> {
     let mut decoded = decode_body(call, body)?;
     // the trusted call id wins over a client-supplied one, as `data = orjson.loads(body) | data` does
     decoded.insert(
@@ -64,9 +72,7 @@ async fn served_speech(
         data.insert(String::from("model"), Json::Text(chosen.to_owned()));
     }
     call.pre_call(data).await?;
-    provider_call(call.state, data)
-        .await
-        .map_err(|failure| call.fail(failure))
+    provider_call(call, data).await
 }
 fn decode_body(call: &AudioCall<'_>, body: &Bytes) -> Result<JsonObject, Box<Failed>> {
     match decode_speech_request(body, &ApiLimits::default()) {
@@ -98,47 +104,81 @@ fn decode_body(call: &AudioCall<'_>, body: &Bytes) -> Result<JsonObject, Box<Fai
     }
 }
 async fn provider_call(
-    state: &AudioState,
+    call: &AudioCall<'_>,
     data: &JsonObject,
-) -> Result<ServedSpeech, AudioFailure> {
+) -> Result<(ServedSpeech, JsonMap), Box<Failed>> {
+    let input = speech_input(data).map_err(|error| call.fail(error))?;
+    let calls = &call.state.calls;
+    if let Some(server) = calls.server() {
+        let reply = call.route(server, data, None, input.api_key).await?;
+        let served = reply
+            .speech
+            .ok_or_else(|| call.fail(internal("missing speech response")))?;
+        return Ok((served, reply.hidden));
+    }
+    let served = calls
+        .speech(input)
+        .await
+        .map_err(|error| call.fail(error))?;
+    Ok((served, JsonMap::new()))
+}
+
+pub(crate) fn speech_input(data: &JsonObject) -> Result<SpeechCallInput<'_>, AudioFailure> {
     let Some(model) = text_field(data, "model") else {
         return Err(missing_argument("model"));
     };
     let Some(input) = text_field(data, "input") else {
         return Err(missing_argument("input"));
     };
-    let Some(voice) = text_field(data, "voice") else {
-        return Err(missing_argument("voice"));
+    let voice = optional_field(data, "voice")?;
+    let api_key = match text_field(data, "api_key") {
+        Some(key) => Some(SecretString::from(key)),
+        None => optional_field(data, "api_key")?,
     };
-    let options = speech_options(data)?;
-    state
-        .calls
-        .speech(SpeechCallInput {
-            model,
-            input,
-            voice,
-            options: &options,
-        })
-        .await
+    let (options, headers_supplied) = speech_options(data)?;
+    let timeouts = RequestTimeouts {
+        timeout: optional_field(data, "timeout")?.map(Seconds),
+        request_timeout: optional_field(data, "request_timeout")?.map(Seconds),
+        stream_timeout: optional_field(data, "stream_timeout")?.map(Seconds),
+        stream: optional_field(data, "stream")?.unwrap_or(false),
+    };
+    Ok(SpeechCallInput {
+        model,
+        input,
+        voice,
+        api_key,
+        organization: optional_field(data, "organization")?,
+        project: optional_field(data, "project")?,
+        custom_llm_provider: optional_field(data, "custom_llm_provider")?,
+        headers_supplied,
+        response_format: text_field(data, "response_format").map(str::to_owned),
+        options,
+        timeouts,
+    })
 }
 async fn success_response(
-    served: ServedSpeech,
+    (served, hidden): (ServedSpeech, JsonMap),
     call: &AudioCall<'_>,
     data: &JsonObject,
 ) -> Response {
     let sections = &call.state.config.sections;
     let target = ServedTarget {
+        hidden,
         call_id: &call.call_id,
         model_id: &served.model_id,
         api_base: &served.api_base,
         cache_key: None,
     };
+    let response_cost = served.response_cost.and_then(|cost| {
+        let value = cost.normalize().to_string().parse::<Number>().ok()?;
+        Some((RESPONSE_COST_HEADER.to_owned(), JsonValue::Number(value)))
+    });
     let mut response_headers = success_headers(
         sections.detailed_timing,
         key_view(call.caller.auth.as_ref()),
-        &target,
+        target,
         data,
-        Vec::new(),
+        response_cost.into_iter().collect(),
     );
     // the speech answer is a byte stream, so the headers hook reads null as the response
     call.served(data, &JsonValue::Null, &mut response_headers)
@@ -154,14 +194,18 @@ async fn success_response(
     )
         .into_response()
 }
-fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
+fn speech_options(data: &JsonObject) -> Result<(SpeechOptions, bool), AudioFailure> {
     match data.get("ref_audio") {
         None | Some(Json::Null) => {}
         Some(Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
             return Err(unsupported_ref_audio());
         }
     }
-    Ok(SpeechOptions {
+    let supplied = optional_field(data, "extra_headers")?;
+    let headers_supplied = supplied.is_some();
+    let extra_headers = supplied.unwrap_or_default();
+    validate_speech_headers(&extra_headers)?;
+    let options = SpeechOptions {
         response_format: text_field(data, "response_format").and_then(speech_format),
         speed: match data.get("speed") {
             Some(Json::Number(number)) => number.to_string().parse::<Decimal>().ok(),
@@ -169,9 +213,27 @@ fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
             | None => None,
         },
         instructions: text_field(data, "instructions").map(str::to_owned),
-        extra_headers: IndexMap::new(),
-    })
+        extra_headers,
+    };
+    Ok((options, headers_supplied))
 }
+pub(super) fn optional_field<T>(data: &JsonObject, name: &str) -> Result<Option<T>, AudioFailure>
+where
+    T: DeserializeOwned,
+{
+    serde_json::to_vec(&data.get(name))
+        .and_then(|encoded| serde_json::from_slice(&encoded))
+        .map_err(|_invalid| {
+            AudioFailure::Other(generic_failure(
+                format!("the speech request has an invalid {name}"),
+                Some(String::from("invalid_request_error")),
+                Some(name.to_owned()),
+                Some(400),
+                None,
+            ))
+        })
+}
+
 fn unsupported_ref_audio() -> AudioFailure {
     AudioFailure::Other(generic_failure(
         String::from("the speech endpoint does not support the parameter ref_audio"),

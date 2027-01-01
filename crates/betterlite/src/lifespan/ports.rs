@@ -15,6 +15,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
@@ -24,6 +25,7 @@ use betterlite_server::server::component::serve_component;
 use betterlite_server::server::error::ChatSetupError;
 use betterlite_server::server::filter::ComponentRoutes;
 use betterlite_server::server::inputs::StartupOutputs;
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server::server::{self, ServerError};
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
@@ -41,7 +43,7 @@ use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJo
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
 use crate::lifespan::config_load::audit::{self, AuditInputs};
-use crate::startup_checks::database_steps::OpenDatabase;
+use crate::startup_checks::database_steps::{OpenDatabase, settings::StartupMasterKey};
 use crate::verbose_levels::LevelPlan;
 
 pub mod shutdown_step;
@@ -82,8 +84,7 @@ pub type StepUnit<'run> = StepFuture<'run, ()>;
 pub struct UsageRedisInputs<'run> {
     pub db: Option<Db<'run>>,
     pub config: &'run Config,
-    pub env: &'run Env,
-    pub lookup: &'run SecretLookup,
+    pub secrets: &'run LiveSecrets,
     pub previous: Option<&'run Arc<RedisCache>>,
     pub targets: Option<&'run CacheAttachTargets>,
     pub factory: &'run Arc<LiveClientFactory>,
@@ -93,6 +94,7 @@ pub struct DatabaseSetupInputs<'run> {
     pub config: &'run Config,
     pub env: &'run Env,
     pub lookup: &'run SecretLookup,
+    pub master_key: StartupMasterKey<'run>,
     pub reporter: Arc<dyn HealthFailureReporter>,
     pub state: Arc<ProxyState>,
     pub availability: Arc<Availability>,
@@ -114,6 +116,7 @@ pub struct ServeAddress<'serve> {
 
 // what the server takes over from start
 pub struct ServeApp {
+    pub listener: ListenerOptions,
     pub config: Config,
     pub chat: ChatExecutor,
     pub startup: StartupOutputs,
@@ -230,7 +233,7 @@ pub trait StartupSteps: Send + Sync {
         &'run self,
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
-        env: &'run Env,
+        secrets: &'run LiveSecrets,
         factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
     fn jwt_auth<'run>(
@@ -252,9 +255,6 @@ pub trait StartupSteps: Send + Sync {
         cache: &'run Arc<GatewayAuthCache>,
     ) -> StepUnit<'run>;
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs>;
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
-        Box::pin(async { Ok(None::<RegisteredJobs>) })
-    }
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn ui_settings<'run>(
         &'run self,

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_bedrock::sagemaker_runtime::embedding::EmbeddingReply as SagemakerEmbeddingReply;
+use betterlite_bedrock::sagemaker_runtime::endpoint::endpoint_name;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingResponse};
@@ -63,7 +64,8 @@ pub async fn dispatch(
             let reply = sagemaker::embedding(
                 &context.sagemaker,
                 &SagemakerEmbedding {
-                    model: &call.model,
+                    // The runtime would encode the provider prefix's slash as part of the endpoint name.
+                    model: endpoint_name(&call.model),
                     input: &input,
                     optional_params: &call.optional_params,
                     signing: &signing,
@@ -138,7 +140,7 @@ async fn watsonx_request(
     source: &EnvironmentSource<'_>,
     transport: &dyn EnterpriseTransport,
 ) -> Result<(String, http::HeaderMap, Vec<u8>), EnterpriseError> {
-    let environment = watsonx::environment(source)?;
+    let environment = watsonx::environment(source).await?;
     let mut params: WatsonxParams = convert(&call.optional_params)?;
     let credentials = get_watsonx_credentials(
         &mut params,

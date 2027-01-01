@@ -1,0 +1,94 @@
+kind: http_scenario
+name: http-aggregator-media-edenai-image
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: eden-image
+      litellm_params: {model: edenai/openai/gpt-image-1-mini}
+      model_info: {id: openai/gpt-image-1-mini}
+env:
+  EDENAI_API_KEY: sk-edenai-test
+  EDENAI_API_BASE: "{{upstream}}/v3"
+setup: {}
+steps:
+  - name: seller-model-and-json-cost
+    request: &generate
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: eden-image, prompt: snow on a lake, n: 1, size: 1024x1024, output_format: png}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          created: 1700000000
+          data: [{b64_json: c25vdw==}]
+          usage: {input_tokens: 2, output_tokens: 4, total_tokens: 6}
+          cost: 0.125
+    compare:
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: embedded-rate-limit
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {code: 429, message: slow down}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-error-without-code
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: slow down}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-model-not-found
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: invalid_request_error model_not_found}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-rate-limit-message
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: Rate limit exceeded}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-mistral-streaming-error
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: Mistral API raised a streaming error}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole

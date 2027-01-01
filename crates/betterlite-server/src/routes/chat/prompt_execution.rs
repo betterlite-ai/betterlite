@@ -20,7 +20,7 @@ use thiserror::Error;
 use tokio::sync::OnceCell;
 
 use self::options::provider_request;
-use super::intake::routed_deployment;
+use super::intake::startup_row;
 use super::{CallContext, ChatRouteState, ErrorLayer, PreparedChat, execute_chat};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::stream_caller;
@@ -129,7 +129,7 @@ async fn send(
         errors: &chat.errors,
     };
     let model = data.get("model").and_then(JsonValue::as_str);
-    let mut deployment = match routed_deployment(chat, model, caller).await {
+    let (mut deployment, slot) = match startup_row(chat, model, caller).await {
         Ok(deployment) => deployment,
         Err(error) => {
             let body = BTreeMap::from([("detail", error.detail)]);
@@ -137,7 +137,7 @@ async fn send(
         }
     };
     apply_transport(&mut deployment, &mut data)?;
-    let prepared = prepare(caller, original, &data)?;
+    let prepared = prepare(caller, original, &data)?.routed(slot, call.started);
     Ok(Box::pin(execute_chat(chat, prepared, &deployment, &call)).await)
 }
 

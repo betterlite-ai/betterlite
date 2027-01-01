@@ -22,6 +22,8 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::arguments::json::Object as PromptObject;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -46,12 +48,19 @@ use super::optional_params::drop_host_params;
 use super::service;
 use super::{GatewayMessagesConfig, GatewayMessagesDispatch, gateway_selector};
 
+mod advisor;
+mod bridge_log;
 mod cache_tests;
 mod chat_bridge_tests;
 mod copilot;
+mod failure_log;
 mod json_tail;
+mod live_keys;
+mod logging;
+pub(super) mod pending;
 mod stream_cost_tests;
 mod vertex;
+mod wrapper;
 mod xai_failure;
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
@@ -211,9 +220,13 @@ fn text_of(body: &JsonMap) -> Option<&str> {
 }
 
 fn anthropic_config(api_base: &str) -> Config {
-    load(&format!(
+    load(&anthropic_yaml(api_base))
+}
+
+fn anthropic_yaml(api_base: &str) -> String {
+    format!(
         "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {api_base}\n      api_key: sk-upstream\n"
-    ))
+    )
 }
 
 fn minimax_config(api_base: &str) -> Config {
@@ -451,6 +464,7 @@ async fn the_mcp_outcome_answers_the_not_built_failure() {
             service::EntryHooks {
                 interceptors: &[],
                 sdk: &hooks,
+                attempt: None,
             },
             &ExpandingMcp,
             data,
@@ -904,14 +918,18 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
     let pinned = chrono::DateTime::parse_from_rfc3339("2026-01-02T03:04:05+00:00").unwrap();
     let at = pinned;
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), Arc::new(move || at));
-    assert_eq!(dispatch.parts.cache.environment, environment);
     let host = dispatch
         .parts
         .host
         .as_ref()
-        .expect("the host builds from an empty config");
+        .expect("the host builds from an empty config")
+        .current();
+    assert_eq!(host.cache.environment, environment);
     assert_eq!(host.anthropic.environment, environment);
-    assert!(host.eden.api_key.is_some());
+    assert!(Arc::ptr_eq(
+        &host.secrets.lookup,
+        &state.shared.live_secrets.lookup
+    ));
     assert_eq!((host.clock)(), pinned);
 }
 
@@ -941,4 +959,47 @@ impl MessagesInterceptor for AnsweringInterceptor {
         .unwrap();
         Ok(MessagesEntryResult::Response(body))
     }
+}
+
+fn raw_snapshot(bytes: &[u8]) -> Arc<CatalogSnapshot> {
+    let map = ModelCostMap::parse(bytes).unwrap();
+    Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(map),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    })
+}
+
+#[tokio::test]
+async fn gateway_host_follows_a_swapped_cost_map() {
+    let upstream = answering(MESSAGE);
+    let base = format!("http://{}", upstream.address);
+    let state = state_for(&anthropic_config(&base));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = anthropic_request(&base, r#","temperature":0"#);
+    let first = dispatch.dispatch(data.clone(), None).await.unwrap();
+    assert_eq!(text_of(&answer_of(first)), Some("hello"));
+    assert!(upstream.finish().unwrap().body.contains("temperature"));
+    state.shared.model_cost.store(raw_snapshot(
+        br#"{"claude-3-haiku-20240307":{"supports_sampling_params":false}}"#,
+    ));
+    let error = error_of(dispatch.dispatch(data, None).await);
+    assert_eq!(error.status(), 400);
+    assert!(error.to_string().contains("temperature"));
+}
+
+#[tokio::test]
+async fn gateway_cache_follows_a_swapped_cost_map() {
+    let state = state_for(&load(
+        "litellm_settings: {enable_anthropic_prompt_caching: true}",
+    ));
+    let store = &state.shared.model_cost;
+    store.store(Arc::default());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let hosts = dispatch.parts.host.as_ref().unwrap();
+    assert!(!cache_tests::cache_control_marks(&hosts.current()).contains("cache_control"));
+    store.store(raw_snapshot(
+        br#"{"claude-sonnet-4-5":{"supports_prompt_caching":true}}"#,
+    ));
+    assert!(cache_tests::cache_control_marks(&hosts.current()).contains("cache_control"));
 }

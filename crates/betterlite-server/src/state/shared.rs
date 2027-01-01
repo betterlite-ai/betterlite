@@ -16,6 +16,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::search_settings_routes::reload::SearchReload;
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -44,6 +45,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::{reload::CatalogService, source::CatalogStore};
 use betterlite_policy::{attachment::AttachmentRegistry, registry::PolicyRegistry};
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
@@ -75,6 +77,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::admin::roi::{RoiSlot, gateway::GatewayApp};
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
@@ -97,6 +100,7 @@ use crate::shared_ports::settings::ProxySettingsStore;
 use crate::spend::{runtime::SpendRuntimeSlot, startup::SpendProducerHandle};
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use crate::state::auth_request_policy::RunningSettings;
 
 pub struct SharedRedis {
     pub factory: Arc<LiveClientFactory>,
@@ -127,6 +131,8 @@ pub struct SharedModelSync {
 // the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
 #[derive(Clone)]
 pub struct SharedConfigSync {
+    pub policy: Arc<RunningSettings>,
+    pub search_reload: Option<Arc<dyn SearchReload>>,
     pub pass_through: Arc<PassThroughState>,
     pub config_overlay: Arc<dyn ConfigOverlayPort>,
     pub runtime_overrides: Arc<RuntimeOverrides>,
@@ -161,6 +167,7 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
+    pub anthropic_catalogs: Arc<CapabilityCatalogs>,
     // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
     pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,
@@ -244,9 +251,12 @@ pub struct Shared {
     pub sso: OnceLock<SharedSso>,
 }
 
-// ChatCalls stays crate-private, so its cell sits behind this pub field
+// ChatCalls and the cache step every rerank router shares, a per-request user_config one too, stay crate-private, so their cells sit behind this pub field
 #[derive(Default)]
-pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
+pub struct ChatCallsSlot(
+    pub(crate) OnceLock<Arc<ChatCalls>>,
+    pub(crate) CacheStepSlot,
+);
 
 pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 

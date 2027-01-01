@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_context::cloud_storage::CloudStorageError;
 use secrecy::ExposeSecret as _;
+use tokio::runtime::Builder;
 
 use crate::aws_settings::AUTHENTICATION_PARAMS;
 use crate::s3_access::decode::decode_managed_file_id;
@@ -305,6 +306,10 @@ fn assert_malformed_snapshot_is_rejected(variables: &BTreeMap<String, String>) {
 }
 
 fn kms_owner_precedence() {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the fixture runtime builds");
     let params_map = settings(&[
         ("s3_encryption_key_id", "params-key"),
         ("s3_bucket_owner", ""),
@@ -325,14 +330,16 @@ fn kms_owner_precedence() {
         environment: &variables,
     };
     assert_eq!(
-        resolve_s3_setting(S3Setting::EncryptionKeyId, &sources)
+        runtime
+            .block_on(resolve_s3_setting(S3Setting::EncryptionKeyId, &sources))
             .expect("the fixture lookup cannot fail")
             .map(|value| value.expose_secret().to_owned())
             .as_deref(),
         Some("params-key")
     );
     assert_eq!(
-        resolve_s3_setting(S3Setting::BucketOwner, &sources)
+        runtime
+            .block_on(resolve_s3_setting(S3Setting::BucketOwner, &sources))
             .expect("the fixture lookup cannot fail")
             .map(|value| value.expose_secret().to_owned())
             .as_deref(),

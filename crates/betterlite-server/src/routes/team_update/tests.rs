@@ -17,21 +17,14 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::AuthContext;
-use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
-use secrecy::{ExposeSecret as _, SecretString};
-use tokio_postgres::NoTls;
 
 use super::state::TeamUpdateRouteState;
 use super::update_team_handler;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{CatalogDatabase, auth_state, snapshot_over, state_for};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
@@ -49,6 +42,33 @@ fn update_team_route_audits_through_the_shared_pipeline() {
     assert!(Arc::ptr_eq(&route.audit_spawner, &parts.spawner));
 }
 
+#[test]
+fn team_update_follows_a_swapped_cost_map() {
+    let state = state_for(&shared_config());
+    let route = TeamUpdateRouteState::build(&state);
+    assert!(Arc::ptr_eq(&route.model_cost, &state.shared.model_cost));
+    let only_new = "a-model-only-the-new-map-lists";
+    assert!(
+        !route
+            .model_cost
+            .load()
+            .catalog
+            .entries
+            .contains_key(only_new)
+    );
+    state.shared.model_cost.store(snapshot_over(
+        r#"{"a-model-only-the-new-map-lists": {"litellm_provider": "anthropic"}}"#,
+    ));
+    assert!(
+        route
+            .model_cost
+            .load()
+            .catalog
+            .entries
+            .contains_key(only_new)
+    );
+}
+
 const PROXY_ADMIN: &str = r#"{"user_id":"admin","user_role":"proxy_admin"}"#;
 
 const MOVE: &[u8] = br#"{"team_id":"team-a","organization_id":"org-1"}"#;
@@ -57,7 +77,7 @@ const MOVE_NULL_TEAM: &[u8] = br#"{"team_id":"team-null","organization_id":"org-
 
 #[tokio::test]
 async fn update_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))
@@ -86,10 +106,10 @@ VALUES ('team-a', 'Alpha', ARRAY[]::text[], ARRAY[]::text[], '[{{"user_id":"memb
 // A proxy admin's move auto-adds the roster through B828, and the organization grant is read through the router facts.
 #[tokio::test]
 async fn organization_move_auto_adds_members_and_reads_the_router_facts() {
-    let database = Database::provision().await;
+    let database = CatalogDatabase::open(4).await;
     database.execute(&seed("ARRAY['openai/*']::text[]")).await;
     let config = config_with_router(database.url());
-    let state = state_for(&config);
+    let state = database.state(&config);
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     install_router(&state, &config);
     let response = Box::pin(update_team_handler(
@@ -102,7 +122,7 @@ async fn organization_move_auto_adds_members_and_reads_the_router_facts() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(membership_count(&database, "member-one").await, 1);
     assert_eq!(
-        database.organization_of("team-a").await.as_deref(),
+        organization_of(&database, "team-a").await.as_deref(),
         Some("org-1")
     );
     database.close().await;
@@ -111,10 +131,10 @@ async fn organization_move_auto_adds_members_and_reads_the_router_facts() {
 // A model access group declared on a deployment admits the team's models through the organization's models grant.
 #[tokio::test]
 async fn organization_move_reads_the_model_access_group_grant() {
-    let database = Database::provision().await;
+    let database = CatalogDatabase::open(4).await;
     database.execute(&seed("ARRAY['group-a']::text[]")).await;
     let config = config_with_router(database.url());
-    let state = state_for(&config);
+    let state = database.state(&config);
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     install_router(&state, &config);
     let response = Box::pin(update_team_handler(
@@ -126,7 +146,7 @@ async fn organization_move_reads_the_model_access_group_grant() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        database.organization_of("team-a").await.as_deref(),
+        organization_of(&database, "team-a").await.as_deref(),
         Some("org-1")
     );
     database.close().await;
@@ -135,14 +155,14 @@ async fn organization_move_reads_the_model_access_group_grant() {
 // Prisma's generated client reads a NULL required array column as [], so the move reaches the model check instead of failing the row decode.
 #[tokio::test]
 async fn null_list_columns_read_as_empty_lists() {
-    let database = Database::provision().await;
+    let database = CatalogDatabase::open(4).await;
     database.execute(&seed("ARRAY['openai/*']::text[]")).await;
     database
         .execute(
             r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias) VALUES ('team-null', 'Null');"#,
         )
         .await;
-    let state = state_for(&config_without_router(database.url()));
+    let state = database.state(&config_without_router(database.url()));
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
@@ -163,9 +183,9 @@ async fn null_list_columns_read_as_empty_lists() {
 // A proxy without deployments has no llm_router, so the move answers 500 before the team changes.
 #[tokio::test]
 async fn organization_move_without_deployments_answers_no_llm_router() {
-    let database = Database::provision().await;
+    let database = CatalogDatabase::open(4).await;
     database.execute(&seed("ARRAY['openai/*']::text[]")).await;
-    let state = state_for(&config_without_router(database.url()));
+    let state = database.state(&config_without_router(database.url()));
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
@@ -180,14 +200,14 @@ async fn organization_move_without_deployments_answers_no_llm_router() {
         &*body,
         br#"{"error":{"message":"No models configured on proxy","type":"internal_server_error","param":null,"code":"500"}}"#
     );
-    assert_eq!(database.organization_of("team-a").await, None);
+    assert_eq!(organization_of(&database, "team-a").await, None);
     database.close().await;
 }
 
 // A team update accepts weights naming its own config-only deployment under the public name and answers 400 for another team and an oversized payload.
 #[tokio::test]
 async fn team_router_weights_accept_own_config_deployment_and_reject_foreign_or_oversized() {
-    let database = Database::provision().await;
+    let database = CatalogDatabase::open(4).await;
     database.execute(&seed("ARRAY['openai/*']::text[]")).await;
     database
         .execute(
@@ -198,7 +218,7 @@ async fn team_router_weights_accept_own_config_deployment_and_reject_foreign_or_
         "model_list:\n  - model_name: public\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n    model_info:\n      id: dep-team-a\n      team_id: team-a\n      team_public_model_name: public\ngeneral_settings:\n  database_url: \"{}\"\n",
         database.url()
     );
-    let state = state_for(
+    let state = database.state(
         &ConfigLoader {
             lookup: BTreeMap::<String, String>::new(),
         }
@@ -216,7 +236,7 @@ async fn team_router_weights_accept_own_config_deployment_and_reject_foreign_or_
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let stored: Option<String> = {
-        let client = database.store.session().await.expect("a database session");
+        let client = database.pool.session().await.expect("a database session");
         let row = client
             .query_one(
                 r#"SELECT "router_settings"::text FROM "LiteLLM_TeamTable" WHERE "team_id" = 'team-a'"#,
@@ -291,11 +311,11 @@ fn config_without_router(url: &str) -> Config {
     .unwrap()
 }
 
-async fn membership_count(database: &Database, user_id: &str) -> i64 {
-    let sql = format!(
-        r#"SELECT count(*) FROM "LiteLLM_OrganizationMembership" WHERE "organization_id" = 'org-1' AND "user_id" = '{user_id}'"#
-    );
-    database.scalar_i64(&sql).await
+async fn membership_count(database: &CatalogDatabase, user_id: &str) -> i64 {
+    let sql = r#"SELECT count(*) FROM "LiteLLM_OrganizationMembership" WHERE "organization_id" = 'org-1' AND "user_id" = $1"#;
+    let client = database.pool.session().await.unwrap();
+    let row = client.query_one(sql, &[&user_id]).await.unwrap();
+    row.get(0)
 }
 
 fn auth_source(fields: &str) -> UserAPIKeyAuth {
@@ -312,77 +332,14 @@ fn caller_context(fields: &str) -> AuthContext {
     AuthContext { principal }
 }
 
-#[derive(Parser)]
-struct Environment {
-    #[arg(long, env = "POSTGRES_TEST_URL")]
-    url: Option<String>,
-}
-
-struct Database {
-    store: PostgresStore,
-    fixture: PostgresFixture,
-}
-
-impl Database {
-    async fn provision() -> Self {
-        let url = Environment::parse_from(["team-update-routes-tests"])
-            .url
-            .map(SecretString::from);
-        let statements = catalog_statements(&PACKAGED_CATALOGS).expect("the migration text");
-        let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
-            .resolve()
-            .await
-            .expect("the postgres fixture");
-        let manager = Manager::new(
-            fixture
-                .options
-                .url
-                .expose_secret()
-                .parse()
-                .expect("the postgres url"),
-            NoTls,
-        );
-        let pool = Pool::builder(manager)
-            .max_size(4)
-            .build()
-            .expect("the postgres pool");
-        Self {
-            store: PostgresStore { pool: Some(pool) },
-            fixture,
-        }
-    }
-
-    fn url(&self) -> &str {
-        self.fixture.options.url.expose_secret()
-    }
-
-    async fn execute(&self, sql: &str) {
-        let client = self.store.session().await.expect("a database session");
-        client.batch_execute(sql).await.expect("the seed statement");
-    }
-
-    async fn scalar_i64(&self, sql: &str) -> i64 {
-        let client = self.store.session().await.expect("a database session");
-        let row = client.query_one(sql, &[]).await.expect("the scalar query");
-        row.get(0)
-    }
-
-    async fn organization_of(&self, team_id: &str) -> Option<String> {
-        let sql = format!(
-            r#"SELECT "organization_id" FROM "LiteLLM_TeamTable" WHERE "team_id" = '{team_id}'"#
-        );
-        let client = self.store.session().await.expect("a database session");
-        let row = client.query_one(&sql, &[]).await.expect("the team query");
-        row.get(0)
-    }
-
-    async fn close(self) {
-        if let Some(pool) = self.store.pool.as_ref() {
-            pool.close();
-        }
-        self.fixture
-            .close_async()
-            .await
-            .expect("the fixture closes");
-    }
+async fn organization_of(database: &CatalogDatabase, team_id: &str) -> Option<String> {
+    let client = database.pool.session().await.unwrap();
+    let row = client
+        .query_one(
+            r#"SELECT "organization_id" FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#,
+            &[&team_id],
+        )
+        .await
+        .unwrap();
+    row.get(0)
 }

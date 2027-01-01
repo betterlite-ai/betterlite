@@ -46,7 +46,6 @@ use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 const PLAIN_KEY: &str = r#"{"token":"sk-plain"}"#;
@@ -162,7 +161,7 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 fn application(config: &Config, rule: Arc<CommonChecksRule>) -> Router {
     routes::tests::router(
         state_for(config),
-        Router::new().route(MODEL_ROUTE, post(mark_called)),
+        Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )
     .layer(Extension(rule))
@@ -171,7 +170,7 @@ fn application(config: &Config, rule: Arc<CommonChecksRule>) -> Router {
 fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
-        .uri(MODEL_ROUTE)
+        .uri(CHAT_ROUTE)
         .header(header::AUTHORIZATION, "Bearer secret-master-key")
         .body(Body::empty())
         .expect("the request builds");

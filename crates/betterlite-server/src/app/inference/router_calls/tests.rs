@@ -1,25 +1,31 @@
 #![cfg(test)]
 
+// the attempt step's tests sit beside its file, under the name the task's check filters on
+#[path = "attempt_executor/tests.rs"]
+mod attempt_executor_logging_in_the_list;
+#[path = "audio_executors/tests.rs"]
+mod audio_executors_tests;
 mod batch;
 mod call_types_vector;
 mod compaction;
+mod containers;
+#[path = "responses_read_executors/tests/read_executors_cases.rs"]
+mod read_executors_cases;
+#[path = "responses_executors/tests.rs"]
+mod responses_executors_create;
+mod video;
 
-use std::collections::BTreeMap;
-use std::future::ready;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::{collections::BTreeMap, future::ready, net::SocketAddr, time::Duration};
 
 use super::assistants::{dispatch_error, stream_outcome};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_core::routes::CallType;
-use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::error::details::GuardrailDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -33,18 +39,16 @@ use betterlite_openai::thread_runs::records::RunEvent;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::error::{class_name, plain_error};
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
-use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
+use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_generic::{ANTHROPIC_MESSAGES, ports::MessagesStreamSource as _};
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_semantic::{EmbedError, Embedder as _};
-use futures_util::future::BoxFuture;
-use futures_util::{StreamExt as _, stream};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use futures_util::{StreamExt as _, future::BoxFuture, stream};
+use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use serde_json::Number;
 
@@ -55,6 +59,7 @@ use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, completion_parts, proxy_seam, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
@@ -100,22 +105,13 @@ fn state_from(source: &str) -> Arc<ServerState> {
         variables,
     )
     .unwrap();
-    Arc::new(ServerState::new(
-        &config,
-        Arc::new(executor),
-        Arc::new(memory),
-    ))
+    let server = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
+    Arc::new(server)
 }
 
-fn installed(source: &str) -> Arc<ServerState> {
+pub(super) fn installed(source: &str) -> Arc<ServerState> {
     let state = state_from(source);
-    assert!(
-        state
-            .shared
-            .router
-            .install_from_config(&state.config, false, RouterConstruction::default())
-            .unwrap()
-    );
+    assert!(install_router(&state, false));
     state
 }
 
@@ -131,8 +127,8 @@ pub(super) fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
 }
 
 // Two groups, the second the fallback of the first, each deployment at its own mock upstream.
-fn fallback_config(models: [&str; 2], primary: SocketAddr, backup: SocketAddr) -> String {
-    let [primary_model, backup_model] = models;
+pub(super) fn fallback_config(pair: [&str; 2], primary: SocketAddr, backup: SocketAddr) -> String {
+    let [primary_model, backup_model] = pair;
     format!(
         "model_list:\n  - model_name: primary\n    model_info:\n      id: primary-one\n    litellm_params:\n      model: {primary_model}\n      api_base: http://{primary}/v1\n      api_key: deployment-key\n  - model_name: backup\n    model_info:\n      id: backup-one\n    litellm_params:\n      model: {backup_model}\n      api_base: http://{backup}/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  fallbacks: [{{primary: [backup]}}]\n"
     )
@@ -146,11 +142,11 @@ fn json_map(text: &str) -> JsonMap {
     serde_json::from_str(text).unwrap()
 }
 
-fn failing_upstream(body: &str) -> Serving {
+pub(super) fn failing_upstream(body: &str) -> Serving {
     serve(reply("500 fixture", &JSON_HEADERS, body), Duration::ZERO).unwrap()
 }
 
-fn answering_upstream(body: &str) -> Serving {
+pub(super) fn answering_upstream(body: &str) -> Serving {
     serve(reply("200 fixture", &JSON_HEADERS, body), Duration::ZERO).unwrap()
 }
 
@@ -340,11 +336,7 @@ fn embedding_failure(run: EmbedRun) -> EmbedError {
 async fn router_calls_builds_from_the_startup_router() {
     let state = installed(EMBED_CONFIG);
     let calls: RouterCalls = router_calls(&state).unwrap();
-    let held = state
-        .shared
-        .router_completion
-        .get()
-        .expect("the chat calls are kept");
+    let held = state.shared.router_completion.get().unwrap();
     assert!(Arc::ptr_eq(&calls.completion.parts, &held.completion.parts));
     let shared = completion_parts(&state).unwrap().completion;
     assert!(Arc::ptr_eq(&calls.completion.counters, &shared.counters));
@@ -354,37 +346,39 @@ async fn router_calls_builds_from_the_startup_router() {
 #[tokio::test]
 async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
     let state = installed(EMBED_CONFIG);
+    assert!(state.chat_calls.cell.get().is_none());
     let first = router_calls(&state).unwrap();
+    let chat = state.chat_calls.cell.get().unwrap().as_ref().unwrap();
     let second = router_calls(&state).unwrap();
     assert!(Arc::ptr_eq(&first.completion, &second.completion));
+    let assembled = completion_parts(&state).unwrap();
+    assert!(Arc::ptr_eq(
+        &first.completion.parts,
+        &assembled.completion.parts
+    ));
     assert!(Arc::ptr_eq(&first.generic, &second.generic));
     assert!(Arc::ptr_eq(&first.single, &second.single));
     let calls = chat_calls(&state).unwrap();
-    assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
+    assert!(Arc::ptr_eq(&calls, chat));
+    assert!(Arc::ptr_eq(&calls, &state.chat_calls().unwrap()));
 }
 
 #[rstest]
-#[case::container("acreate_container")]
-#[case::container_files("alist_container_files")]
 #[case::video("avideo_generation")]
 #[case::video_status("avideo_status")]
 #[tokio::test]
-async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
-    let state = installed(EMBED_CONFIG);
-    let calls = router_calls(&state).unwrap();
+async fn video_calls_require_a_model(#[case] call_type: &str) {
+    let calls = router_calls(&installed(EMBED_CONFIG)).unwrap();
     let answer = calls
         .generic
-        .generic_call(GenericRequest {
-            call_type: String::from(call_type),
-            args: RequestMap::new(),
-            logging: None,
-            caller: None,
-        })
+        .dispatch_generic_call_type(call_type, RequestMap::new(), &AttemptScope::default())
         .await;
-    let Err(GenericError::UnknownCallType(name)) = answer else {
-        panic!("the {call_type} call found an executor");
+    let Err(GenericError::Failed(error)) = answer else {
+        panic!("{call_type} did not reach generic argument validation");
     };
-    assert_eq!(name, call_type);
+    assert!(
+        matches!(error.cause, FailureCause::Argument { key, expected: "a string" } if key == "model")
+    );
 }
 
 #[rstest]
@@ -885,7 +879,6 @@ use betterlite_error::error::details::{ApiDetails, RateLimitDetails, ResponseDet
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_openai::assistants::error::AssistantsError;
-use betterlite_sdk::call_wrapper::error::class_name;
 
 fn bare() -> ErrorContext {
     ErrorContext {
@@ -992,4 +985,14 @@ async fn call_types_assistants_rejected_provider() {
     };
     assert_eq!(class_name(&class), "BadRequestError");
     assert_eq!(class.metadata().status_code, 400);
+}
+
+#[rstest]
+#[case::calls("arealtime_calls")]
+#[case::secret("acreate_realtime_client_secret")]
+#[case::transcription("acreate_realtime_transcription_session")]
+#[tokio::test]
+async fn realtime_executors_registered(#[case] name: &str) {
+    let calls = router_calls(&installed(EMBED_CONFIG)).unwrap();
+    calls.call_types.executors.executor(name).unwrap();
 }

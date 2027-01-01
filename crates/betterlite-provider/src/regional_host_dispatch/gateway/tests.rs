@@ -15,6 +15,10 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::lookup::resolve::split_model;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::params::ParameterError;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
@@ -23,14 +27,20 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
+use secrecy::SecretString;
 use url::Url;
 
+use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
 use crate::azure_dispatch::call::Composition;
+use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
-use crate::provider::Provider;
-use crate::regional_host_dispatch::gigachat::GigachatFilesSettings;
+use crate::provider::{Adapter as _, Provider};
+use crate::regional_host_dispatch::gigachat::{
+    GigachatFilesSettings, GigachatTokenBearer, chat_config,
+};
+use crate::xai_mistral::XaiMistral;
 
 use super::Regional;
 use super::decode::client_reply;
@@ -188,21 +198,12 @@ fn gigachat_without_an_id_answers_unavailable() {
     assert_eq!(provider, "gigachat");
 }
 
-// The uploader map is keyed by the model_list entry id, so one deployment reuses its uploader and another builds its own.
 #[test]
-fn one_uploader_per_deployment() {
-    let runtime = RegionalRuntime::new(
-        &config(),
-        &client(),
-        Arc::new(ModelCatalog::default()),
-        LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::default(),
-        },
-    )
-    .expect("the runtime");
+fn standalone_handles_share_the_default_downloader() {
+    let reader = live_gigachat::manager(&[]);
+    let runtime = live_gigachat::live_runtime(&config(), &reader, None, BTreeMap::new());
     let settings = GigachatFilesSettings {
-        api_base: Some("https://gigachat.example/api/v1"),
+        api_base: None,
         api_base_env: None,
         credentials: None,
     };
@@ -211,6 +212,37 @@ fn one_uploader_per_deployment() {
     let other = runtime.uploader("deployment-2", &settings);
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(&first, &other));
+}
+
+// Authentication chooses the cached uploader, while each pending request stays private.
+#[tokio::test]
+async fn one_uploader_per_deployment() {
+    let reader = live_gigachat::manager(&[("GIGACHAT_ACCESS_TOKEN", "same-account")]);
+    let runtime = live_gigachat::live_runtime(&config(), &reader, None, BTreeMap::new());
+    let settings = GigachatFilesSettings {
+        api_base: Some("https://gigachat.example/api/v1"),
+        api_base_env: None,
+        credentials: None,
+    };
+    let bearer = GigachatTokenBearer {
+        tokens: Arc::clone(&runtime.tokens),
+    };
+    let latest = || {
+        let cached = runtime.uploaders.lock().unwrap();
+        Arc::clone(cached.last().unwrap().1)
+    };
+    let first = runtime.uploader("deployment-1", &settings);
+    let initial = chat_config(&bearer, &*first);
+    initial.bearer.access_token(None).await.unwrap();
+    let stored = latest();
+    let second = runtime.uploader("deployment-1", &settings);
+    let repeated = chat_config(&bearer, &*second);
+    repeated.bearer.access_token(None).await.unwrap();
+    assert!(Arc::ptr_eq(&stored, &latest()));
+    let other = runtime.uploader("deployment-2", &settings);
+    let distinct = chat_config(&bearer, &*other);
+    distinct.bearer.access_token(None).await.unwrap();
+    assert!(!Arc::ptr_eq(&stored, &latest()));
 }
 
 // The hand-written Debug names the type and stops there: the token cache and the uploaders never print.
@@ -234,6 +266,85 @@ const MODEL_COSTS: &str = r#"{
     "tencent/minimax-m3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true, "supports_adaptive_thinking": true},
     "minimax/speech-02-hd": {"litellm_provider": "minimax", "mode": "audio_speech"}
 }"#;
+
+#[test]
+fn regional_runtime_follows_a_swapped_cost_map() {
+    let snapshot = |bytes: &[u8]| {
+        let catalog = ModelCatalog::parse(bytes, UnknownFields::Reject).unwrap();
+        Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
+    };
+    let store = Arc::new(CatalogStore::from(snapshot(
+        br#"{"bare":{"litellm_provider":"minimax","mode":"chat"}}"#,
+    )));
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::clone(&store),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .unwrap();
+    let resolve = || split_model(&runtime.model_cost.load().catalog, "bare").provider;
+    assert_eq!(resolve().as_deref(), Some("minimax"));
+    assert!(
+        !runtime
+            .reasoning_flags("bare", "minimax")
+            .supports_reasoning
+    );
+    store.store(snapshot(
+        br#"{"bare":{"litellm_provider":"tencent","mode":"chat","supports_reasoning":true}}"#,
+    ));
+    assert_eq!(resolve().as_deref(), Some("tencent"));
+    assert!(
+        runtime
+            .reasoning_flags("bare", "tencent")
+            .supports_reasoning
+    );
+}
+
+#[test]
+fn hosted_chat_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let mut runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::clone(&store),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .unwrap();
+    let source = r#"{"accounts/fireworks/models/fixture":{"litellm_provider":"fireworks_ai","mode":"chat","supports_function_calling":false}}"#;
+    runtime.hosted.catalog =
+        Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap());
+    let mut deployment = deployment();
+    deployment.model = String::from("accounts/fireworks/models/fixture");
+    deployment.api_key = Some(SecretString::from("fixture-key"));
+    deployment.regional = Some(Arc::new(runtime));
+    let request = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup"}}]}"#).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    let provider = Provider::HostedPlatform(HostedPlatform::FireworksAi);
+    let Err(OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    }) = provider.prepare(&request, &deployment, &catalog())
+    else {
+        panic!("the fixed fallback rejects tools");
+    };
+    assert_eq!(names, ["tools"]);
+    let updated = source.replace("false", "true");
+    let models = ModelCatalog::parse(updated.as_bytes(), UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(models))));
+    assert!(matches!(
+        provider.prepare(&request, &deployment, &catalog()).unwrap(),
+        PreparedRequest::HostedPlatform(_)
+    ));
+}
 
 // litellm.supports_reasoning: the cost map's MiniMax-M2 record reasons, and a minimax record without the flag does not.
 #[test]
@@ -340,4 +451,50 @@ fn a_minimax_choice_keeps_the_empty_provider_specific_fields() {
         serde_json::to_string(&answer).expect("the answer serializes"),
         r#"{"id":"chat-1","object":"chat.completion","created":7,"model":"g","choices":[{"index":0,"message":{"role":"assistant","content":"hi","annotations":[{"type":"url_citation"}],"audio":{"id":"audio-1"},"provider_specific_fields":{"refusal":"no"}},"finish_reason":"stop","provider_specific_fields":{}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#
     );
+}
+
+// a Mistral deployment whose regional and Anthropic runtimes read one store
+pub(crate) fn live_mistral() -> (Arc<CatalogStore>, Deployment) {
+    let config = config();
+    let client = client();
+    let store = Arc::new(CatalogStore::default());
+    let secrets = || environment_secrets(BTreeMap::new());
+    let regional = RegionalRuntime::new(&config, &client, Arc::clone(&store), secrets()).unwrap();
+    let anthropic = live_runtime(&config, &client, Arc::clone(&store), secrets());
+    let fields = r#"{"model":"mistral/mistral-live","api_key":"secret","api_base":"https://example.com/v1"}"#;
+    let mut deployment = Deployment::from_params(serde_json::from_str(fields).unwrap()).unwrap();
+    deployment.anthropic = Some(Arc::new(anthropic));
+    deployment.regional = Some(Arc::new(regional));
+    (store, deployment)
+}
+
+pub(crate) fn swapped_chat(
+    store: &CatalogStore,
+    deployment: &Deployment,
+    source: &str,
+) -> OperationRequest {
+    store.store(Arc::new(CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap()),
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+        provenance: CatalogProvenance::default(),
+    }));
+    OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}"#).unwrap(),
+    }))
+}
+
+#[test]
+fn mistral_refuses_reasoning_effort_a_qualified_entry_turns_off() {
+    let (store, deployment) = live_mistral();
+    let source = r#"{"mistral/mistral-canonical":{"litellm_provider":"mistral","mode":"chat","supports_reasoning":false,"aliases":["mistral/mistral-live"]},"mistral-live":{"litellm_provider":"mistral","mode":"chat","supports_reasoning":true}}"#;
+    let chat = swapped_chat(&store, &deployment, source);
+    let Err(OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    }) = XaiMistral.prepare(&chat, &deployment, &catalog())
+    else {
+        panic!("an explicit false must not fall back to the bare entry")
+    };
+    assert_eq!(names, ["reasoning_effort".to_owned()]);
 }

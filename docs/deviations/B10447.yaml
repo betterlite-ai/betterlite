@@ -1,0 +1,6 @@
+task: B10447
+deviations:
+  - what: With litellm_metadata, betterlite copies weighted failover exclusions per fallback hop just as it does with metadata; an SDK chat (`_acompletion`) request carrying both buckets can retry a deployment excluded only by a child hop.
+    why: LiteLLM stores weighted failover exclusions in litellm_metadata for such a request but copies only metadata per fallback hop, so the child's exclusions leak into the parent and can skip a fallback that would succeed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L676-L683
+kept_bugs: []

@@ -11,22 +11,18 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
-use super::environ::{ResolvedConfig, Resolver, Workers, off_runtime};
+use super::environ::Resolver;
 use super::error::OverlayError;
 use super::pass_through::endpoints_beside_db;
-use super::rows::apply_db_rows;
 use super::scrub::{DbOwnedValues, scrub_resolved_db_values};
 use super::source::ConfigSource;
-use super::state::{
-    OverlayDatabase, OverlayState, PASS_THROUGH_ENDPOINTS, STORE_SECTIONS, settings_mapping,
-    store_mut,
-};
+use super::state::{PASS_THROUGH_ENDPOINTS, STORE_SECTIONS, settings_mapping, store_mut};
+use crate::config_boot::raw_secret_manager::RawSecretManager;
 
 const GENERAL_SETTINGS: &str = "general_settings";
 
 pub struct PendingReload {
     pub(crate) config: ConfigMap,
-    pub(crate) lookup: SecretLookup,
     pub(crate) owned: Vec<(Section, DbOwnedValues)>,
 }
 
@@ -58,66 +54,29 @@ fn reload_store(
     Ok(())
 }
 
-// _update_config_from_db's second half: the fetched rows reach the stores, and the environment writes they made come back for the live map
-pub async fn apply_stored_rows(
-    state: &mut OverlayState,
-    stored: Option<(&OverlayDatabase, [Option<JsonValue>; 4])>,
-    env: &mut BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    match stored {
-        Some((backed, rows)) => apply_db_rows(state, rows, backed, env).await,
-        None => BTreeMap::new(),
-    }
-}
-
-// The rest of get_config's sync half: the sections resolve, and the manager starts before its references do
 pub async fn prepare_reload(
-    state: &mut OverlayState,
+    secrets: &mut RawSecretManager,
+    staged: &ProxyConfigState,
     file_config: &ConfigMap,
     source: &ConfigSource,
     env: &BTreeMap<String, String>,
 ) -> Result<PendingReload, OverlayError> {
-    let live = state.live_config();
-    let (config, owned) = {
-        let held = live.lock().await;
-        let resolved = resolved_config(&held, file_config);
-        let owned = db_owned_values(&held);
-        drop(held);
-        (resolved, owned)
-    };
-    initialize_secret_manager(state, &config, source, env)?;
-    let lookup = state.secrets.lookup.clone();
-    Ok(PendingReload {
-        config,
-        lookup,
-        owned,
-    })
+    let config = resolved_config(staged, file_config);
+    let owned = db_owned_values(staged);
+    initialize_secret_manager(secrets, &config, source, env).await?;
+    Ok(PendingReload { config, owned })
 }
 
-// _check_for_os_environ_vars, off the runtime since a manager read blocks and the lookup is already owned
 pub async fn resolve_reload(
-    pending: PendingReload,
-    environment: BTreeMap<String, String>,
-    workers: &Workers,
-) -> Result<ResolvedConfig, OverlayError> {
-    let PendingReload {
-        config,
-        lookup,
-        owned,
-    } = pending;
-    let resolved = off_runtime(workers, move || {
-        let mut values = config;
-        let outcome = Resolver {
-            lookup: &lookup,
-            env: &environment,
-        }
-        .resolve_entries(values.values_mut(), 0);
-        outcome.map(|()| (values, lookup.oidc_cache))
-    })
-    .await?;
-    let (mut values, oidc_cache) = resolved?;
-    scrub_resolved_db_values(&mut values, &owned);
-    Ok((values, oidc_cache))
+    mut pending: PendingReload,
+    lookup: &SecretLookup,
+    env: &BTreeMap<String, String>,
+) -> Result<ConfigMap, OverlayError> {
+    Resolver { lookup, env }
+        .resolve_entries(pending.config.values_mut(), 0)
+        .await?;
+    scrub_resolved_db_values(&mut pending.config, &pending.owned);
+    Ok(pending.config)
 }
 
 pub fn finish_reload(config: &mut ProxyConfigState, resolved: ConfigMap) -> ConfigWithBaseline {
@@ -199,8 +158,8 @@ fn db_owned_values(config: &ProxyConfigState) -> Vec<(Section, DbOwnedValues)> {
 }
 
 // _initialize_secret_manager_from_raw_config: the manager comes up before the references it may hold are resolved
-fn initialize_secret_manager(
-    state: &mut OverlayState,
+async fn initialize_secret_manager(
+    secrets: &mut RawSecretManager,
     config: &ConfigMap,
     source: &ConfigSource,
     env: &BTreeMap<String, String>,
@@ -216,6 +175,6 @@ fn initialize_secret_manager(
         .convert(env)
         .map_err(|error| OverlayError::SecretProjection { source: error })?;
     let path = source.config_file_path.as_deref();
-    state.secrets.initialize(&projection, path, env, None)?;
+    secrets.initialize(&projection, path, env, None).await?;
     Ok(())
 }

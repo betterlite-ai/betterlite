@@ -29,11 +29,11 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::api::realtime_http_transport::TransportDeps;
 use betterlite_provider::api::realtime_http_transport::calls::calls_post;
@@ -46,15 +46,17 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use uuid::Uuid;
 
-use crate::api::realtime_routes::dispatch_error::calls_failure;
 use crate::api::realtime_routes::{
-    RealtimeCallsDispatch, RealtimeCallsExchange, RealtimeFailure, RoutedCalls, UpstreamAnswer,
+    RealtimeCallsExchange, RealtimeFailure, RoutedCalls, UpstreamAnswer,
 };
+use crate::api::realtime_secret_routes::call::header_order;
+use crate::app::inference::router_calls::realtime_executors::{AttemptFailure, WebRtcTransport};
 use crate::state::ServerState;
 
 use self::endpoint::{EndpointCall, endpoint_request};
 
 mod endpoint;
+mod tests;
 
 const CALL_TYPE: &str = "arealtime_calls";
 
@@ -62,7 +64,8 @@ const CALL_TYPE: &str = "arealtime_calls";
 pub(super) struct Transport {
     executor: Arc<ChatExecutor>,
     client: ProxiedClient,
-    catalog: Arc<ModelCatalog>,
+    // each call resolves its provider over the map this store holds when the call starts
+    model_cost: Arc<CatalogStore>,
     environment: BTreeMap<String, String>,
     known_model_names: BTreeSet<String>,
     custom_providers: BTreeSet<String>,
@@ -79,7 +82,7 @@ impl Transport {
         Self {
             executor: Arc::clone(&state.executor),
             client: state.shared.client.clone(),
-            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
+            model_cost: Arc::clone(&state.shared.model_cost),
             environment: state.shared.environment.clone(),
             known_model_names: config
                 .model_list
@@ -94,9 +97,12 @@ impl Transport {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn resolution(&self) -> ResolutionContext<'_> {
+    fn resolution<'call>(
+        &'call self,
+        snapshot: &'call CatalogSnapshot,
+    ) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,
@@ -138,7 +144,14 @@ impl Transport {
             Duration::default,
         )
     }
+}
 
+struct Offer<'call> {
+    transport: &'call Transport,
+    header_order: Vec<&'call str>,
+}
+
+impl Offer<'_> {
     #[cfg_attr(test, mutants::skip)]
     fn deps<'deps>(
         &'deps self,
@@ -166,7 +179,7 @@ impl Transport {
                 content: false,
                 key_info: false,
             },
-            redactor: &self.executor.redactor,
+            redactor: &self.transport.executor.redactor,
             log: &TracingSink,
             input_callbacks: &[],
             sentry: None,
@@ -186,14 +199,18 @@ impl Transport {
     }
 }
 
-impl RealtimeClientSource for Transport {
+impl RealtimeClientSource for Offer<'_> {
     #[cfg_attr(test, mutants::skip)]
     fn client(&self) -> Result<ProxiedClient, ClientError> {
-        Ok(self.client.clone())
+        Ok(self.transport.client.clone())
+    }
+
+    fn header_order(&self) -> &[&str] {
+        &self.header_order
     }
 }
 
-impl RealtimeHttpDispatch for Transport {
+impl RealtimeHttpDispatch for Offer<'_> {
     type Error = RealtimeHttpError;
 
     fn exchange(
@@ -205,14 +222,12 @@ impl RealtimeHttpDispatch for Transport {
     }
 }
 
-// The handler-level port: the SDK call over the router's chosen deployment.
 #[async_trait]
-impl RealtimeCallsDispatch for Transport {
-    #[cfg_attr(test, mutants::skip)]
-    async fn exchange(
+impl WebRtcTransport for Transport {
+    async fn send_offer(
         &self,
         exchange: RealtimeCallsExchange<'_>,
-    ) -> Result<UpstreamAnswer, RealtimeFailure> {
+    ) -> Result<UpstreamAnswer, AttemptFailure> {
         let ephemeral_key = exchange.data.text_field("openai_ephemeral_key")?;
         let call = RealtimeCallsCall {
             common: call_common(exchange.routed, &exchange.data.fields),
@@ -223,16 +238,22 @@ impl RealtimeCallsDispatch for Transport {
         let mut logging = self
             .logging_state()
             .map_err(|error| RealtimeFailure::internal(error.to_string()))?;
+        let model_cost = self.model_cost.load();
+        let offer = Offer {
+            transport: self,
+            header_order: header_order(&exchange.data.fields),
+        };
         let calls = RealtimeHttpCalls {
-            dispatch: self,
+            dispatch: &offer,
             settings: &self.settings,
             secrets: &self.secrets,
-            resolution: self.resolution(),
+            resolution: self.resolution(&model_cost),
         };
-        match calls.arealtime_calls(call, &mut logging).await {
-            Ok(response) => Ok(answer(response)),
-            Err(error) => Err(calls_failure(&error)),
-        }
+        calls
+            .arealtime_calls(call, &mut logging)
+            .await
+            .map(answer)
+            .map_err(AttemptFailure::Http)
     }
 }
 

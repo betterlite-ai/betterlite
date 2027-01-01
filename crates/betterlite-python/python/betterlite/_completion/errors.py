@@ -7,6 +7,7 @@ from typing_extensions import NotRequired, TypedDict
 from betterlite import exceptions
 from betterlite._native import NativeError
 from betterlite.exceptions._http import Request, Response
+from betterlite.exceptions._openai_base import APIError, APIStatusError
 
 
 class ErrorPayload(TypedDict):
@@ -16,13 +17,23 @@ class ErrorPayload(TypedDict):
     llm_provider: NotRequired[str | None]
     model: NotRequired[str | None]
     body: NotRequired[JsonValue]
+    sdk_body: NotRequired[dict[str, JsonValue]]
     headers: NotRequired[dict[str, str] | None]
+    response_headers: NotRequired[dict[str, str]]
+    original: NotRequired["ErrorPayload"]
+    generated_content: NotRequired[str]
+    is_pre_first_chunk: NotRequired[bool]
 
 
 ERROR_PAYLOAD: Final[TypeAdapter[ErrorPayload]] = TypeAdapter(ErrorPayload)
 
+
+class SdkAPIError(exceptions.APIError):
+    response: Response
+
+
 # B5659's NativeError JSON carries the exception class name as `type`, so the table maps that name
-EXCEPTION_TYPES: Final[dict[str, type[BaseException]]] = {
+EXCEPTION_TYPES: Final[dict[str, type[Exception]]] = {
     error.__name__: error
     for error in (
         exceptions.AuthenticationError, exceptions.NotFoundError,
@@ -82,23 +93,39 @@ def _body_content(value: JsonValue) -> bytes | None:
 
 
 def _response(payload: ErrorPayload) -> Response:
+    headers = (
+        payload["response_headers"] if "response_headers" in payload else payload.get("headers")
+    )
+    body = payload["sdk_body"] if "sdk_body" in payload else payload.get("body")
     return Response(
         status_code=_status_value(payload.get("status_code")),
         request=Request(method="POST", url="https://api.openai.com/v1"),
-        headers=payload.get("headers"),
-        content=_body_content(payload.get("body")),
+        headers=headers,
+        content=_body_content(body),
     )
 
 
+def _apply_sdk_body(error: BaseException, response: Response, body: dict[str, JsonValue]) -> None:
+    match error:
+        case APIStatusError():
+            APIStatusError.__init__(error, error.message, response=response, body=body)
+        case exceptions.Timeout() | SdkAPIError():
+            APIError.__init__(error, error.message, response.request, body=body)
+            error.response = response
+        case object():
+            pass
+
+
 # one dispatch over the native error types: each class is built with its own constructor's fields
-def _build_error(payload: ErrorPayload) -> BaseException:
+def _build_error(payload: ErrorPayload) -> Exception:
     message = _text_value(payload.get("message"))
     model = _text_value(payload.get("model"))
     provider = _text_value(payload.get("llm_provider"))
     body = payload.get("body")
     headers = payload.get("headers")
     response = _response(payload)
-    error: BaseException | None = None
+    upstream = response if "response_headers" in payload else None
+    error: Exception | None = None
     match payload["type"]:
         case "AuthenticationError":
             error = exceptions.AuthenticationError(message, provider, model, response)
@@ -111,10 +138,14 @@ def _build_error(payload: ErrorPayload) -> BaseException:
         case "UnprocessableEntityError":
             error = exceptions.UnprocessableEntityError(message, model, provider, response)
         case "Timeout":
-            error = exceptions.Timeout(message, model, provider, headers=headers)
+            error = exceptions.Timeout(
+                message, model, provider, headers=headers,
+                exception_status_code=payload.get("status_code"),
+            )
         case "RateLimitError":
             error = exceptions.RateLimitError(
-                message, provider, model, headers=headers, body=body
+                message, provider, model, headers=headers, body=body,
+                response=upstream,
             )
         case "BudgetExceededError":
             error = exceptions.BudgetExceededError(
@@ -136,18 +167,19 @@ def _build_error(payload: ErrorPayload) -> BaseException:
             )
         case "ServiceUnavailableError":
             error = exceptions.ServiceUnavailableError(
-                message=message, llm_provider=provider, model=model
+                message=message, llm_provider=provider, model=model, response=upstream,
             )
         case "BadGatewayError":
             error = exceptions.BadGatewayError(
-                message=message, llm_provider=provider, model=model
+                message=message, llm_provider=provider, model=model, response=upstream,
             )
         case "InternalServerError":
             error = exceptions.InternalServerError(
-                message=message, llm_provider=provider, model=model, body=body
+                message=message, llm_provider=provider, model=model, body=body, response=upstream,
             )
         case "APIError":
-            error = exceptions.APIError(
+            error_class = SdkAPIError if "sdk_body" in payload else exceptions.APIError
+            error = error_class(
                 status_code=_status_value(payload.get("status_code")),
                 message=message,
                 llm_provider=provider,
@@ -157,7 +189,16 @@ def _build_error(payload: ErrorPayload) -> BaseException:
         case "JSONSchemaValidationError":
             error = exceptions.JSONSchemaValidationError(model, provider, message, "")
         case "MidStreamFallbackError":
-            error = exceptions.MidStreamFallbackError(message, model, provider)
+            cause = _build_error(payload["original"]) if "original" in payload else None
+            fallback = exceptions.MidStreamFallbackError(
+                message, model, provider, original_exception=cause,
+            )
+            match payload:
+                case {"generated_content": str() as content, "is_pre_first_chunk": bool() as first}:
+                    fallback.generated_content, fallback.is_pre_first_chunk = content, first
+                case object():
+                    pass
+            error = fallback
         case "Exception":
             error = Exception(message)
         case "APIConnectionError":
@@ -170,6 +211,8 @@ def _build_error(payload: ErrorPayload) -> BaseException:
             pass
     if error is None:
         raise UnknownNativeError(payload["type"])
+    if "sdk_body" in payload:
+        _apply_sdk_body(error, response, payload["sdk_body"])
     return error
 
 

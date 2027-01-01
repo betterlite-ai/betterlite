@@ -38,6 +38,7 @@ use crate::api::proxy_endpoint_support::{
 };
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::suggest_model::ChatSuggestModel;
 use crate::state::ServerState;
 
 const ROW_LIMIT: &str = "MAX_POLICY_ESTIMATE_IMPACT_ROWS";
@@ -138,9 +139,13 @@ pub fn mount(
         }),
     );
     // the catalog URL is a constant, so this only fails if that constant stops parsing
-    let catalog = production_routes(state.shared.http.clone(), state.shared.environment.clone())
-        .inspect_err(|error| tracing::error!(%error, "the policy template catalog is not mounted"))
-        .unwrap_or_default();
+    let catalog = production_routes(
+        state.shared.http.clone(),
+        &state.shared.environment,
+        ChatSuggestModel::for_server(state),
+    )
+    .inspect_err(|error| tracing::error!(%error, "the policy template catalog is not mounted"))
+    .unwrap_or_default();
     router
         .merge(impact_routes(attachment_impact(state, route_state)))
         .merge(preview)
@@ -155,7 +160,8 @@ pub fn mount(
 pub fn start(state: &Arc<ServerState>) -> Ready<()> {
     let classes = &state.shared.guardrails.classes;
     let bare = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()));
-    match (router_embedder(state), bare) {
+    let inputs = (router_embedder(state), bare);
+    match inputs {
         (Ok(router), Ok(caller)) => {
             let embedder: Arc<dyn GuardEmbedder> = Arc::new(RouterGuardEmbedder { router, caller });
             if classes.embedder().set(embedder).is_err() {

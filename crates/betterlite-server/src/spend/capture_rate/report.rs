@@ -33,7 +33,8 @@ where
     let provider = check.provider;
     let Some(admin_key) = job
         .credentials
-        .admin_key()
+        .resolve()
+        .await
         .map_err(CaptureRateJobError::Credentials)?
     else {
         return Ok(missing_credential(provider));

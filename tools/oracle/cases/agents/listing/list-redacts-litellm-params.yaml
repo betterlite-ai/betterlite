@@ -1,0 +1,50 @@
+# Credential values in litellm_params and the kill switch's auth secret are masked for every caller, the admin
+# included. A caller who is not a proxy admin also loses the headers, keys, kill switch and identity fields.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L182-L213
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L467-L473
+name: agents-list-redacts-litellm-params
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+      litellm_params:
+        model: a2a/research
+        api_base: http://127.0.0.1:9/research
+        api_key: research-secret
+      static_headers: {x-team: research}
+      extra_headers: [x-trace]
+      kill_switch:
+        url: http://127.0.0.1:9/stop
+        auth: {type: bearer, token: stop-secret}
+env: {ORACLE_CASE_GROUP: agents-list-redacts-litellm-params}
+upstream: []
+database:
+  seed:
+    users: [{user_id: member, user_email: member@example.com}]
+    keys: [{token: sk-member, user_id: member, role: internal_user}]
+steps:
+  # the admin sees the headers and the kill switch, with every secret masked
+  - request:
+      method: GET
+      path: /v1/agents
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # an internal user gets the same agent without the admin-only fields
+  - request:
+      method: GET
+      path: /v1/agents
+      headers: {authorization: Bearer sk-member}
+      body: null
+    compare: *plain

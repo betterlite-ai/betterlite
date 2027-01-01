@@ -1,4 +1,4 @@
-mod failure;
+pub(super) mod failure;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,25 +8,34 @@ use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::fine_tuning_read::{FineTuningReadInput, FineTuningReadOutcome};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::routes::CallType;
+use betterlite_error::error::class_message;
+use betterlite_logging::logging_failure::FailureReport;
+use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
+use chrono::{DateTime, FixedOffset};
+use serde::Deserialize;
 
 use self::failure::ServiceFailure;
 use super::services::TuningServices;
 use crate::api::fine_tuning_cancel::ports::{cancel_call, caught as cancel_caught};
 use crate::api::fine_tuning_routes::ports::{caught, create_call, list_call, retrieve_call};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
 use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::app::inference::router_completion::chat_target::record_attempt;
+use crate::server::ServerError;
 use crate::state::ServerState;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
@@ -59,12 +68,17 @@ struct TuningExecutor {
     call: TuningCall,
     services: Arc<TuningServices>,
     metadata: Arc<AttemptMetadata>,
+    failure: Arc<FailureExit>,
     clock: Arc<dyn WrapperClock>,
 }
 
 // acreate_fine_tuning_job, aretrieve_fine_tuning_job, alist_fine_tuning_jobs and acancel_fine_tuning_job over one TuningServices
 pub(crate) fn executors(state: &Arc<ServerState>) -> Result<CallExecutors, RouterCallsError> {
     let metadata = Arc::new(router_metadata(state)?);
+    let failure = Arc::new(
+        FailureExit::for_server(state)
+            .map_err(|error| RouterCallsError::Logging(Box::new(ServerError::from(error))))?,
+    );
     let services = Arc::new(TuningServices::new(state));
     let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime {
         start: Instant::now(),
@@ -75,6 +89,7 @@ pub(crate) fn executors(state: &Arc<ServerState>) -> Result<CallExecutors, Route
             call,
             services: Arc::clone(&services),
             metadata: Arc::clone(&metadata),
+            failure: Arc::clone(&failure),
             clock: Arc::clone(&clock),
         });
         listed.push((String::from(<&str>::from(call.call_type())), executor));
@@ -88,14 +103,26 @@ impl GenericCallExecutor for TuningExecutor {
         let start = self.clock.now();
         let provider =
             text_of(&request.args, "custom_llm_provider").unwrap_or_else(|| String::from(OPENAI));
-        let answer = Box::pin(self.run(&request.args))
-            .await
-            .map_err(|failure| failure.generic(&provider))?;
+        if let Some(handle) = &request.logging {
+            record_attempt(handle, &request.args)
+                .map_err(|error| GenericError::from(error.class))?;
+        }
+        let answer = match Box::pin(self.run(&request.args)).await {
+            Ok(answer) => answer,
+            Err(failure) => {
+                let error = failure.generic(&provider);
+                if let Some(handle) = &request.logging {
+                    let report = self.failure_report(&error, start);
+                    // The router's failure listener must finish before the retry selects another deployment.
+                    Box::pin(self.failure.log_call(&handle.state, report)).await;
+                }
+                return Err(error);
+            }
+        };
         let mut body = with_hidden_params(answer, &request.args);
         let model = text_of(&request.args, "model");
-        // the generic attempt hands the executor no logging handle yet, so the step reads the merged arguments
         let update = MetadataUpdate {
-            logging: None,
+            logging: request.logging.as_ref(),
             call_type: <&str>::from(self.call.call_type()),
             model: model.as_deref(),
             request: &request.args,
@@ -111,6 +138,21 @@ impl GenericCallExecutor for TuningExecutor {
 }
 
 impl TuningExecutor {
+    fn failure_report(&self, error: &GenericError, start: DateTime<FixedOffset>) -> FailureReport {
+        let class = error.class();
+        let exception = failure_facts(
+            class_name(&class),
+            class_message(&class),
+            class_status(&class),
+        );
+        FailureReport {
+            exception: Arc::new(exception),
+            traceback: String::new(),
+            start_time: Some(start),
+            end_time: Some(self.clock.now()),
+        }
+    }
+
     // the route's own builder reads the merged arguments, then the matching service sends the call
     async fn run(&self, args: &RequestMap) -> Result<Json, ServiceFailure> {
         let data: JsonMap = transcode(args).map_err(ServiceFailure::Encode)?;
@@ -130,8 +172,9 @@ impl TuningExecutor {
                     .await
             }
             TuningCall::List => {
-                let after = text_of(args, "after");
-                let call = list_call(&data, after.as_deref(), integer(args.get("limit")))
+                let after = keyword(&data, "after")?;
+                let limit = keyword(&data, "limit")?;
+                let call = list_call(&data, after, limit)
                     .map_err(|error| ServiceFailure::from(caught(&error)))?;
                 self.read(&FineTuningReadInput::AList(Box::new(call))).await
             }
@@ -157,13 +200,18 @@ impl TuningExecutor {
     }
 }
 
-// list's keyword limit, which the port puts in the arguments only when the caller sent one
-fn integer(value: Option<&Json>) -> Option<i64> {
-    match value {
-        Some(Json::Number(number)) => number.as_i64(),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
+// These keywords sit beside the route's data. An invalid value must not silently turn into an unpaged request.
+fn keyword<'data, Value>(
+    data: &'data JsonMap,
+    name: &'static str,
+) -> Result<Option<Value>, ServiceFailure>
+where
+    Value: Deserialize<'data>,
+{
+    let Some(value) = data.get(name) else {
+        return Ok(None);
+    };
+    Option::<Value>::deserialize(value).map_err(|source| ServiceFailure::Keyword { name, source })
 }
 
 // the job or page the SDK answered, with the picked deployment's model_id and api_base as its _hidden_params

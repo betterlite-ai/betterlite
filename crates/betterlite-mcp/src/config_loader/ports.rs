@@ -1,9 +1,11 @@
 use std::future::Future;
+use std::sync::Arc;
 
 use betterlite_prompts::arguments::json::Object;
 
 use crate::dcr_hydration::{DcrClientStore, DcrHydration};
 use crate::openapi_tools::tool::OpenApiToolConfig;
+use crate::registry::servers::ServerRegistry;
 use crate::server_record::MCPServer;
 
 pub trait DcrHydrator: Send + Sync {
@@ -36,5 +38,18 @@ pub trait InstructionsCache: Send + Sync {
 }
 
 pub trait ServerDefinitionCaches: Send + Sync {
-    fn invalidate(&self, server_id: &str);
+    type Revision: Send + Sync;
+
+    // Adapters that only register specifications have no live installation to hydrate.
+    fn revision(&self, _server_id: &str) -> Option<Arc<Self::Revision>> {
+        None
+    }
+
+    fn is_current(&self, server_id: &str, revision: &Arc<Self::Revision>) -> bool {
+        self.revision(server_id)
+            .is_some_and(|current| Arc::ptr_eq(&current, revision))
+    }
+
+    // Runs under the registry write guard, after the definition is installed and before readers see it.
+    fn invalidate(&self, held: &ServerRegistry, server_id: &str);
 }

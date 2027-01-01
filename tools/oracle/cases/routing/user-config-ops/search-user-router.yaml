@@ -1,0 +1,29 @@
+kind: http_scenario
+name: search-user-router
+config: |
+  general_settings: {master_key: sk-test, allow_client_side_credentials: true}
+  search_tools:
+    - search_tool_name: web
+      litellm_params: {search_provider: serper, api_base: "{{upstream}}/config", api_key: sk-config}
+  environment_variables:
+    SERPER_API_BASE: "{{upstream}}/env"
+env: {}
+steps:
+  - name: serper-user-tool
+    request:
+      method: POST
+      path: /v1/search/web
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        query: rust
+        user_config:
+          search_tools:
+            - search_tool_name: web
+              litellm_params: {search_provider: serper, api_key: sk-user}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          organic:
+            - {title: Rust, link: "https://example.org/rust", snippet: Found, position: 1}
+    compare: {headers: [content-type], upstream_headers: [x-api-key], body: whole}

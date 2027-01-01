@@ -1,5 +1,7 @@
+use crate::together_ai_chat::TogetherChatError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::WireField;
+use betterlite_models::params::ParameterError;
 use betterlite_redact::secret::Redactor;
 
 use crate::text_completion_transport::error::{
@@ -9,12 +11,23 @@ use crate::text_completion_transport::error::{
 use super::catalog::CompletionRoute;
 
 // The status, type, param and message the route answers with; a null type is how LiteLLM serializes it
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct CompletionFailure {
     pub status: u16,
     pub error_type: Option<String>,
     pub param: Option<String>,
     pub message: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PreparationError {
+    #[error("{0}")]
+    Unsupported(#[source] ParameterError),
+    #[error("{0}")]
+    Together(#[from] TogetherChatError),
+    #[error(transparent)]
+    Request(#[from] CompletionFailure),
 }
 
 pub(super) const INTERNAL_ERROR: &str = "internal_server_error";
@@ -61,8 +74,8 @@ pub(super) fn transport_failure(
     }
 }
 
-// getattr(e, "type", "None") in proxy_server.py's completion except: a null field stays null, a missing one is the literal "None"
-fn exception_text(field: WireField) -> Option<String> {
+// getattr(e, "type", "None") in proxy_server.py's completion except and stream generator: a null field stays null, a missing one is the literal "None"
+pub(super) fn exception_text(field: WireField) -> Option<String> {
     match field {
         WireField::Text(text) => Some(text),
         WireField::Null => None,

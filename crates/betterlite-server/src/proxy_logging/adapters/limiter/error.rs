@@ -9,6 +9,7 @@ use betterlite_rate_limit::pre_call_hook::{PreCallHookError, PreCallHookRejectio
 use betterlite_server_ops::hooks::rate_limit_pre_call::RateLimitPreCallError;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::sse_error_frames::exception_detail_parts;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConvertError {
@@ -42,11 +43,13 @@ fn hook_error(error: &PreCallHookError) -> ProxyHookError {
 
 // every limiter hook raises its ProxyRateLimitError as this 429 with the error's headers
 pub(crate) fn rate_limited_error(rate_limited: &ProxyRateLimitError) -> ProxyHookError {
-    proxy_error(
-        429,
-        rate_limited.message.clone(),
-        rate_limit_headers(rate_limited.headers.as_ref()),
-    )
+    let (message, fields) = exception_detail_parts(&rate_limited.detail);
+    let headers = rate_limit_headers(rate_limited.headers.as_ref());
+    let mut error = proxy_error(429, message, headers);
+    if let (ProxyHookError::Proxy(exception), Some(detail)) = (&mut error, fields) {
+        exception.provider_specific_fields = detail;
+    }
+    error
 }
 
 pub(crate) fn unverifiable_error(unverifiable: &RateLimitUnverifiableError) -> ProxyHookError {

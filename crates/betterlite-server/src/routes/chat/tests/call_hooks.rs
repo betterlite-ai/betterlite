@@ -5,8 +5,8 @@ use std::time::Duration;
 use axum::body::to_bytes;
 use futures_util::future::BoxFuture;
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
@@ -101,15 +101,15 @@ async fn chat_stream_sends_the_hook_headers_before_the_body() {
     assert_eq!(calls.headers, 1);
 }
 
-// A remote moderation decision can arrive after the upstream has seen the request.
+// Every callback lookup after the provider answers must see the same decision.
 struct Moderation {
-    answered: Notify,
+    answered: CancellationToken,
 }
 
 impl ProxyCallbackSource for Moderation {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
         Box::pin(async {
-            self.answered.notified().await;
+            self.answered.cancelled().await;
             Vec::new()
         })
     }
@@ -126,7 +126,7 @@ async fn a_during_call_refusal_answers_after_the_model_call() {
     };
     test.hooks.set_during(Err(refusal));
     let moderation = Arc::new(Moderation {
-        answered: Notify::new(),
+        answered: CancellationToken::new(),
     });
     add_proxy_callbacks(&test.logging, Arc::<Moderation>::clone(&moderation));
     // a loaded CI runner can take seconds before the gateway reaches the provider
@@ -135,7 +135,7 @@ async fn a_during_call_refusal_answers_after_the_model_call() {
     let upstream = async {
         let sent = provider(listener, (200, ANSWER), Duration::ZERO, wait).await;
         assert!(sent.contains(r#""content":"hi""#), "{sent}");
-        moderation.answered.notify_one();
+        moderation.answered.cancel();
     };
     let (response, ()) = tokio::join!(timeout(wait, request), upstream);
     let refused = response.unwrap().unwrap();
@@ -282,6 +282,7 @@ async fn a_chat_hook_error_that_is_no_block_answers_through_the_handler() {
         exchange.body
     );
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert!(exchange.headers.contains_key("x-litellm-model-id"));
     assert_eq!(body["error"]["message"], "broken");
     assert_eq!(body["error"]["type"], "internal_server_error");
 }

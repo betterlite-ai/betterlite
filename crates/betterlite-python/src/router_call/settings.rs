@@ -11,9 +11,11 @@ use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_sdk::router_completion::RouterSettings;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+
+use crate::cost::settings::SettingsWire;
+use crate::user_secret_manager::{ptu_cost_flag, session_lookup};
 
 use super::convert::{
     BooleanValue, ConvertError, FieldValue, NumberValue, OBJECT, ObjectValue, field, object_text,
@@ -45,6 +47,7 @@ pub(crate) struct RouterConfig {
     pub(crate) routing_strategy: RoutingStrategy,
     pub(crate) retry_policy: Option<RetryPolicy>,
     pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) costs: SettingsWire,
 }
 
 pub(crate) fn parse_with_environment(
@@ -69,7 +72,8 @@ pub(crate) fn parse_with_environment(
     }
     let settings = parse::sdk_settings(&fields, &config, timeout, lists)?;
     let retry_policy = retry::retry_policy(&fields)?;
-    let parts = router_parts(entries, &config, &settings, &environment);
+    let mut parts = router_parts(entries, &config, &settings, &environment);
+    entries::resolve(&mut parts, &fields)?;
     Ok(RouterConfig {
         config,
         parts,
@@ -77,6 +81,7 @@ pub(crate) fn parse_with_environment(
         routing_strategy: strategy,
         retry_policy,
         environment,
+        costs: parse::cost_settings(&fields)?,
     })
 }
 
@@ -89,13 +94,20 @@ fn router_parts(
     RouterParts {
         entries,
         generated_ids: Vec::new(),
-        settings: config.router_settings.as_ref().clone(),
+        settings: {
+            let mut effective = config.router_settings.as_ref().clone();
+            effective.allowed_fails = Some(config.sections.cooldown_decisions.allowed_fails);
+            effective
+        },
         model_group_alias: IndexMap::new(),
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: settings.cache_responses,
         environment: environment.clone(),
-        construction: RouterConstruction::read(&SecretLookup::environment_only(), environment),
+        construction: RouterConstruction::from_snapshot(
+            environment.clone(),
+            ptu_cost_flag(&session_lookup(), environment),
+        ),
         timezones: TimeZoneDatabase::from_env(),
     }
 }

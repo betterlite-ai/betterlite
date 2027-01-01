@@ -5,9 +5,13 @@ use betterlite_core::api::transcription_call::error::{
 };
 use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_pyhost::host::HostError;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use std::collections::BTreeMap;
 use thiserror::Error;
+use tokio::sync::OnceCell;
 
 use super::super::super::calls::{AudioFailure, generic_failure};
 
@@ -15,6 +19,8 @@ use super::super::super::calls::{AudioFailure, generic_failure};
 pub(super) enum DispatchFailure {
     #[error(transparent)]
     Http(BaseLlmException),
+    #[error("{0}")]
+    Secret(#[from] SecretTextError),
     #[error("{message}")]
     Provider {
         status: Option<u16>,
@@ -29,7 +35,7 @@ impl TranscriptionDispatchError for DispatchFailure {
         match self {
             Self::Http(source) => Some(source.status_code),
             Self::Provider { status, .. } => *status,
-            Self::Unsupported => None,
+            Self::Secret(_) | Self::Unsupported => None,
         }
     }
 }
@@ -96,11 +102,30 @@ pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailu
     }
     let status = if matches!(
         error,
-        TranscriptionError::Resolution(_) | TranscriptionError::Audio(_)
+        TranscriptionError::Resolution(_)
+            | TranscriptionError::MissingApiBase { .. }
+            | TranscriptionError::Audio(_)
     ) {
         400
     } else {
         500
     };
     AudioFailure::Other(generic_failure(message, None, None, Some(status), None))
+}
+
+pub(super) fn dispatch_failure(
+    source: &TranscriptionError<DispatchFailure>,
+    headers: &OnceCell<ResponseHeaders>,
+) -> AudioFailure {
+    if let TranscriptionError::Dispatch(DispatchFailure::Http(http)) = source
+        && !http.status_code_is_synthesized
+    {
+        let received = http
+            .headers
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), as_text(value)?.to_owned())))
+            .collect();
+        let _previous = headers.set(received);
+    }
+    failure(source)
 }

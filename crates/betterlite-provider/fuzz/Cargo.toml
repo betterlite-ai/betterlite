@@ -16,6 +16,8 @@ betterlite-anthropic = { path = "../../betterlite-anthropic" }
 betterlite-models = { path = "../../betterlite-models" }
 betterlite-openai = { path = "../../betterlite-openai" }
 betterlite-provider = { path = ".." }
+betterlite-streaming = { path = "../../betterlite-streaming" }
+futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "std"] }
 libfuzzer-sys = "0.4.9"
 serde_json = "1.0.154"
 
@@ -211,6 +213,20 @@ bench = false
 [[bin]]
 name = "oobabooga_stream_line"
 path = "fuzz_targets/oobabooga_stream_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openai_chat_reply"
+path = "fuzz_targets/openai_chat_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_error_content"
+path = "fuzz_targets/vertex_error_content.rs"
 test = false
 doc = false
 bench = false

@@ -270,7 +270,14 @@ fn settings_wrongly_typed_values_name_the_field() {
 
 #[test]
 fn settings_invalid_fallbacks_and_defaults_name_the_field() {
+    let key = "generated_ids";
+    let size = "one string or null per native model_list entry";
+    let row = r#""model_list":[{"model_name":"m","litellm_params":{}}]"#;
     assert_field_errors(&[
+        (r#"{"generated_ids":false}"#, key, "a list"),
+        (&format!(r#"{{{row},"{key}":[1]}}"#), key, size),
+        (r#"{"generated_ids":["extra"]}"#, key, size),
+        (&format!(r#"{{{row},"{key}":[]}}"#), key, size),
         (r#"{"fallbacks": {}}"#, "fallbacks", "a list"),
         (
             r#"{"context_window_fallbacks": 1}"#,
@@ -554,6 +561,37 @@ fn settings_retry_policy_rejects_non_integers() {
 }
 
 #[test]
+fn settings_ptu_ids() {
+    use betterlite_router::catalog_updates::entries::deployment_inputs;
+    let settings = r#"{"generated_ids":[null,"org-hash","","second","python-hash",null],"model_list":[
+        {"model_name":"unused","litellm_params":{"organization":[]},"model_info":{"id":null,"ptu_count":1}},
+        {"model_name":"shared","litellm_params":{"organization":["north","south"]}},
+        {"model_name":"split","litellm_params":{"organization":[null,"west"]},"model_info":{"id":null,"ptu_count":1}},
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"supported_environments":["development"]}},
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
+         "model_info":{"id":"python-hash","supported_environments":["production"],"ptu_count":1,
+                       "cost_per_ptu_per_hour":4,"team_id":"tenant","ptu_effective_from":"2025-01-01T00:00:00Z"}}]}"#;
+    let env = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
+    let sdk = settings::parse_with_environment(settings, env).unwrap();
+    assert_eq!(sdk.parts.entries.len(), 5);
+    let gateway = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids[..5]);
+    assert_eq!(gateway[3].model_info["id"], gateway[2].model_info["id"]);
+    let inputs = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids);
+    let ids = inputs.iter().map(|row| row.model_info["id"].clone());
+    let expected = json(r#"["org-hash","org-hash","","second","python-hash","python-hash"]"#);
+    assert_eq!(Json::List(ids.collect()), expected);
+    assert_eq!(inputs[0].litellm_params["organization"], json(r#""north""#));
+    assert_eq!(inputs[1].litellm_params["organization"], json(r#""south""#));
+    assert_eq!(inputs[2].litellm_params["organization"], Json::Null);
+    assert_eq!(inputs[3].litellm_params["organization"], json(r#""west""#));
+    assert!(inputs[..5].iter().all(|row| row.declared_id.is_none()));
+    assert_eq!(inputs[5].declared_id.as_deref(), Some("python-hash"));
+    assert!(inputs.iter().all(|input| input.duplicate_ids.is_empty()));
+    assert!(inputs[4].model_info.contains_key("supported_environments"));
+    assert!(!inputs[5].model_info.contains_key("supported_environments"));
+}
+
+#[test]
 fn settings_model_list_preserves_raw_and_sanitizes_config() {
     let config = parse_settings(
         r#"{
@@ -797,6 +835,7 @@ fn callback_assembly() -> (Assembled, RouterCaches) {
     let caches = RouterCaches::new(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let scheduler = request_scheduler(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let assembled = assemble(AssemblyInput {
+        pricing: Arc::default(),
         config: parsed,
         client: outbound_client(&BTreeMap::new()).unwrap(),
         caches: caches.clone(),

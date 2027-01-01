@@ -172,6 +172,7 @@ impl VideoConfigLookup for Lookup {
         match tag {
             VideoConfigTag::OpenAi => Some(&self.openai),
             VideoConfigTag::Azure
+            | VideoConfigTag::EdenAi
             | VideoConfigTag::Gemini
             | VideoConfigTag::VertexAi
             | VideoConfigTag::RunwayMl

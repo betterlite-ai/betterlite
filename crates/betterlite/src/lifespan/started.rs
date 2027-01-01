@@ -39,7 +39,7 @@ use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use betterlite_server::state::shared::{SharedCli, SharedRedis};
+use betterlite_server::state::shared::{SharedCli, SharedRedis, StrategiesSlot};
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
@@ -57,6 +57,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::{CleanupSchedulerSlot, DatabaseHandle};
@@ -94,6 +95,7 @@ pub struct Started {
     pub secrets: Arc<SecretLookup>,
     pub environment: Arc<AsyncMutex<Env>>,
     pub router: Arc<RouterHandle>,
+    pub strategies: StrategiesSlot,
     pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
@@ -141,6 +143,7 @@ pub struct StopParts {
     pub(crate) lifecycle: Option<DatabaseLifecycle>,
     // the one proxy scheduler, shared with the deployment sync through its cleanup slot
     pub(crate) scheduler: Option<Arc<AsyncMutex<ProxyScheduler>>>,
+    pub(crate) heartbeat: Option<Arc<dyn WorkerHeartbeat>>,
     pub(crate) model_info: Option<ModelInfoRefresh>,
     pub(crate) tracing: Option<Box<dyn TracingSession>>,
     pub(crate) jwt_handler: JwtHandler,

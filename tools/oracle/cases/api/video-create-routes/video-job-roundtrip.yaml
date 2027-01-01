@@ -1,0 +1,37 @@
+kind: http_scenario
+name: video-job-roundtrip
+config: |-
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: cinema
+      litellm_params: {model: openai/sora-2, api_key: sk-upstream, api_base: "{{upstream}}"}
+      model_info: {id: fixed}
+env: {}
+steps:
+  - name: create-with-irrelevant-provider-hints
+    request:
+      method: POST
+      path: /videos?custom_llm_provider=other
+      headers: {authorization: Bearer sk-test, content-type: application/json, custom-llm-provider: other}
+      body: {model: cinema, prompt: an ocean wave}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_wave, object: video, status: queued, model: sora-2, seconds: "4"}
+    capture: [{name: job, pointer: /body/id}]
+    compare: &video
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: poll-created-id-without-default-model
+    request:
+      method: GET
+      path: /v1/videos/${capture.job}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_wave, object: video, status: completed, model: sora-2, progress: 100}
+    compare: *video

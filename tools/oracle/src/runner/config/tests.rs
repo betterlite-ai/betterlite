@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::prepare_gateway_configs;
@@ -141,6 +141,31 @@ fn defaults_to_no_config_files() {
 }
 
 #[test]
+fn names_the_oracle_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let config = r#"general_settings: {master_key: oracle-master}
+mcp_servers:
+  alpha: {url: "{{upstream}}", spec_path: "{{oracle}}/cases/openapi.json"}
+  beta: {url: "{{upstream}}", spec_path: "{{oracle}}/cases/openapi.json"}
+"#;
+    let input = case(config, BTreeMap::new());
+    let (group_dir, first, second) =
+        prepare_gateway_configs(root.path(), &input, &no_fixtures(), "http://127.0.0.1:9").unwrap();
+    assert_eq!(first, group_dir.join("config.yaml"));
+    assert_eq!(second, first);
+    let rendered = fs::read_to_string(&first).unwrap();
+    let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/cases/openapi.json");
+    let server = format!(r#"{{url: "http://127.0.0.1:9", spec_path: "{spec}"}}"#);
+    assert_eq!(
+        rendered,
+        format!(
+            "general_settings: {{master_key: oracle-master}}\nmcp_servers:\n  alpha: {server}\n  beta: {server}\n"
+        )
+    );
+    assert_eq!(input.config, config);
+}
+
+#[test]
 fn injects_the_database_url_per_root() {
     let case = included_case(BTreeMap::new());
     let first = super::database_document(&case.config, "postgresql://first").unwrap();
@@ -148,6 +173,53 @@ fn injects_the_database_url_per_root() {
     assert!(first.contains("postgresql://first"));
     assert!(second.contains("postgresql://second"));
     assert!(!first.contains("postgresql://second"));
+}
+
+// Typed YAML fields catch private number maps that serde_json::Value would silently decode back into numbers.
+#[derive(Deserialize)]
+struct ProvisionedSettings {
+    database_url: String,
+    disable_prisma_schema_update: bool,
+    master_key: String,
+    #[serde(rename = "context_management_summary_max_tokens")]
+    summary_cap: u32,
+}
+
+#[derive(Deserialize)]
+struct LimiterSettings {
+    priority_reservation_settings: BTreeMap<String, u32>,
+}
+
+#[derive(Deserialize)]
+struct ProvisionedConfig {
+    general_settings: ProvisionedSettings,
+    litellm_settings: LimiterSettings,
+    router_settings: BTreeMap<String, u32>,
+    include: Vec<String>,
+}
+
+#[test]
+fn database_config_preserves_numeric_settings() {
+    let source = r#"
+general_settings:
+  master_key: "0016"
+  context_management_summary_max_tokens: 16
+litellm_settings:
+  priority_reservation_settings: {saturation_check_cache_ttl: 0}
+router_settings: {num_retries: 0}
+include: [models.yaml]
+"#;
+    let rendered = super::database_document(source, "postgresql://fixture").unwrap();
+    let config: ProvisionedConfig = serde_saphyr::from_str(&rendered).unwrap();
+    let settings = config.general_settings;
+    assert_eq!(settings.database_url, "postgresql://fixture");
+    assert!(settings.disable_prisma_schema_update);
+    assert_eq!(settings.master_key, "0016");
+    assert_eq!(settings.summary_cap, 16);
+    let priority = config.litellm_settings.priority_reservation_settings;
+    assert_eq!(priority.get("saturation_check_cache_ttl"), Some(&0_u32));
+    assert_eq!(config.router_settings.get("num_retries"), Some(&0_u32));
+    assert_eq!(config.include, ["models.yaml"]);
 }
 
 #[test]

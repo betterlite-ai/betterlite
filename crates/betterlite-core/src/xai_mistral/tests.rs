@@ -154,6 +154,7 @@ fn shared_adapter_keeps_the_qualified_model(#[case] slug: &str) {
     assert_eq!(call.litellm_model, format!("{slug}/org/m"));
 }
 
+use crate::api::resource_sdk_settings::live_chains::fixtures::live_environment;
 use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
 use crate::api::responses_create_http::config::{CreateConfig, CreateParams, Headers};
 use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
@@ -207,9 +208,9 @@ fn responses_provider<'env>(
 #[tokio::test]
 async fn native_responses_use_xai_settings() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -250,9 +251,9 @@ async fn native_responses_use_xai_settings() {
 #[tokio::test]
 async fn native_responses_use_the_xai_base_and_key() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -296,9 +297,9 @@ async fn xai_responses_require_an_api_key() {
     .load("{}")
     .unwrap();
     let client = proxied_client();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -314,9 +315,9 @@ async fn xai_responses_require_an_api_key() {
 #[test]
 fn xai_responses_map_search_tools() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -806,39 +807,22 @@ fn fim_keeps_rejecting_unknown_completion_fields() {
 #[case::direct("direct", "explicit.test")]
 #[tokio::test]
 async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[case] base: &str) {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, env) = edges::oauth_env();
     let path = dir.path().join("auth.json");
     fs::write(
         &path,
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
     .unwrap();
-    let env = BTreeMap::from([
-        (
-            "XAI_OAUTH_TOKEN_DIR".to_owned(),
-            dir.path().display().to_string(),
-        ),
-        (
-            "XAI_OAUTH_API_BASE".to_owned(),
-            "https://oauth.example/v1".to_owned(),
-        ),
-    ]);
     let config=ConfigLoader{lookup:env.clone()}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
-    let runtime = SubscriptionRuntime::new(&config, &proxied_client());
+    let runtime = SubscriptionRuntime::new(&config, &proxied_client(), Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
     };
-    let provider = lookup
-        .create_config(&ConfigRequest {
-            model: "up",
-            provider: "xai",
-            api_base: None,
-            model_info: &JsonValue::Null,
-        })
-        .unwrap();
+    let provider = responses_provider(&lookup, "up", "xai");
     let mut params = CreateParams {
         api_base: Some("https://explicit.test/v1".to_owned()),
         api_key: None,

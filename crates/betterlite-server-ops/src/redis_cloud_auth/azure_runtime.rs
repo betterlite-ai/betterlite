@@ -27,6 +27,10 @@ impl TokenClock for ProductionClock {
     fn now_unix_seconds(&self) -> i64 {
         Self::unix_seconds()
     }
+
+    fn now_unix(&self) -> Duration {
+        UNIX_EPOCH.elapsed().unwrap_or_default()
+    }
 }
 
 impl OidcClock for ProductionClock {

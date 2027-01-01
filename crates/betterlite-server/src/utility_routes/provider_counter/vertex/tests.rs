@@ -14,6 +14,7 @@ use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
 use rcgen::{CertificateParams, KeyPair};
 use rustls::ServerConfig;
@@ -26,18 +27,47 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
-use super::{VertexCounter, VertexPin, first_credential, first_text};
+use super::{VertexCounter, VertexPin, first_credential, first_text, route_runtime};
+use crate::app::inference::router_completion::tests::install_router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 use crate::utility_routes::TokenCountResponse;
 use crate::utility_routes::metadata::MetadataState;
 use crate::utility_routes::provider_counter::count::ProviderCounter;
-use crate::utility_routes::provider_counter::{CounterLookup, counter_for, provider_token_counter};
+use crate::utility_routes::provider_counter::{CounterLookup, ProviderChoice, counter_for};
 use crate::utility_routes::routes;
+use crate::utility_routes::tests::router_selection::routed;
+use crate::utility_routes::token_count::select;
 
 const VERTEX_HOST: &str = "us-central1-aiplatform.googleapis.com";
 const SERVICE_ACCOUNT_KEY: &str = include_str!("fixtures/service_account_key.pem");
+
+#[tokio::test]
+async fn db_override_user_url_validation_vertex_media() {
+    let state = state_for(&empty_config());
+    let (_, _, fetcher) = route_runtime(&state).unwrap();
+    let server = serve(
+        reply("200 OK", &[("content-type", "image/png")], "abc"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let url = format!("http://{}/counter.png", server.address);
+    assert!(matches!(
+        fetcher.convert(&url).await,
+        Err(ImageFetchError::Rejected { .. })
+    ));
+    state
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set_user_url_validation(false);
+    assert_eq!(
+        fetcher.convert(&url).await.unwrap(),
+        "data:image/png;base64,YWJj"
+    );
+    server.finish().unwrap();
+}
 
 fn config(yaml: &str) -> Config {
     ConfigLoader {
@@ -93,15 +123,19 @@ fn vertex_state(address: SocketAddr) -> Arc<ServerState> {
     let config = config(&format!(
         "model_list:\n  - model_name: gemini-2.5-flash\n    litellm_params:\n      model: vertex_ai/gemini-2.5-flash\n      vertex_project: oracle-project\n      vertex_location: us-central1\n      vertex_credentials: '{credentials}'\n"
     ));
-    state_with_resolved_client(&config, VERTEX_HOST, address)
+    let state = state_with_resolved_client(&config, VERTEX_HOST, address);
+    assert!(install_router(&state, false));
+    state
 }
 
-// a state whose only deployment declares the given litellm model, for the choice tests that never reach a network
-fn deployment_state(model: &str) -> Arc<ServerState> {
+async fn deployment_choice(model: &str) -> ProviderChoice {
     let config = config(&format!(
         "model_list:\n  - model_name: test-model\n    litellm_params:\n      model: {model}\n      api_key: sk-test\n"
     ));
-    state_for(&config)
+    let state = routed(&config);
+    let picked = select(&state, "test-model").await.unwrap();
+    let (_deployment, choice) = picked.counter(&state).unwrap();
+    choice
 }
 
 // the Vertex count TLS URL is fixed, so the test client resolves its host to the fixture instead of the api_base
@@ -351,7 +385,7 @@ async fn a_partner_model_counts_against_its_publisher_endpoint() {
     let config = config(&format!(
         "model_list:\n  - model_name: claude-3-5-sonnet-v2@20241022\n    litellm_params:\n      model: vertex_ai/claude-3-5-sonnet-v2@20241022\n      api_base: http://{address}\n      vertex_project: ''\n      vertex_ai_project: oracle-project\n      vertex_location: ''\n      vertex_ai_location: europe-west1\n      vertex_credentials: ''\n      vertex_ai_credentials: '{credentials}'\n"
     ));
-    let state = state_for(&config);
+    let state = routed(&config);
     let (status, body) = timeout(
         Duration::from_secs(30),
         post_counter(&state, "claude-3-5-sonnet-v2@20241022"),
@@ -409,29 +443,26 @@ async fn an_absent_deployment_counts_locally() {
     assert!(answer.total_tokens > 0);
 }
 
-#[test]
-fn a_vertex_deployment_chooses_the_vertex_counter() {
-    let state = deployment_state("vertex_ai/gemini-2.5-flash");
-    let choice = provider_token_counter(&state, &state.config.model_list[0], 0);
+#[tokio::test]
+async fn a_vertex_deployment_chooses_the_vertex_counter() {
+    let choice = deployment_choice("vertex_ai/gemini-2.5-flash").await;
     assert!(matches!(choice.counter, Some(ProviderCounter::Vertex(_))));
     assert_eq!(choice.provider.as_deref(), Some("vertex_ai"));
     assert_eq!(choice.model.as_deref(), Some("gemini-2.5-flash"));
 }
 
 // LlmProviders has a vertex_ai_beta member, but get_provider_model_info answers no model info for it
-#[test]
-fn a_vertex_ai_beta_deployment_has_no_provider_counter() {
-    let state = deployment_state("vertex_ai_beta/gemini-2.5-flash");
-    let choice = provider_token_counter(&state, &state.config.model_list[0], 0);
+#[tokio::test]
+async fn a_vertex_ai_beta_deployment_has_no_provider_counter() {
+    let choice = deployment_choice("vertex_ai_beta/gemini-2.5-flash").await;
     assert!(choice.counter.is_none());
     assert_eq!(choice.model, None);
     assert_eq!(choice.provider, None);
 }
 
-#[test]
-fn a_registry_only_provider_falls_back_to_the_anthropic_counter() {
-    let state = deployment_state("veniceai/anthropic-claude");
-    let choice = provider_token_counter(&state, &state.config.model_list[0], 0);
+#[tokio::test]
+async fn a_registry_only_provider_falls_back_to_the_anthropic_counter() {
+    let choice = deployment_choice("veniceai/anthropic-claude").await;
     assert!(matches!(
         choice.counter,
         Some(ProviderCounter::Anthropic(_))
@@ -446,11 +477,11 @@ fn the_counter_table_separates_counterless_from_unlisted_providers() {
     let state = state_for(&empty_config());
     let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load(), None);
     assert!(matches!(
-        counter_for(&state, &metadata, "xai", 0),
+        counter_for(&state, &metadata, "xai"),
         CounterLookup::WithoutCounter
     ));
     assert!(matches!(
-        counter_for(&state, &metadata, "deepseek", 0),
+        counter_for(&state, &metadata, "deepseek"),
         CounterLookup::Unlisted
     ));
 }
@@ -460,11 +491,11 @@ fn the_studio_and_vertex_providers_get_their_counters() {
     let state = state_for(&empty_config());
     let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load(), None);
     assert!(matches!(
-        counter_for(&state, &metadata, "gemini", 0),
+        counter_for(&state, &metadata, "gemini"),
         CounterLookup::Counter(_)
     ));
     assert!(matches!(
-        counter_for(&state, &metadata, "vertex_ai", 0),
+        counter_for(&state, &metadata, "vertex_ai"),
         CounterLookup::Counter(_)
     ));
 }

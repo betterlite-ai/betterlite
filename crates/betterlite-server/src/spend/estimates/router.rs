@@ -21,11 +21,13 @@ use crate::cost_service::CostService;
 // Every inbound body is bounded; /spend/calculate carries a whole chat request.
 pub(crate) const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
+pub(crate) type RouterSnapshot = Arc<dyn Fn() -> Option<Arc<dyn EstimateRouterPort>> + Send + Sync>;
+
 // The two endpoints' dependencies, so a test can drive them with fake ports.
 pub struct EstimatesState {
     pub(crate) cost: Arc<CostService<ProviderFormulas>>,
     pub(crate) counter: Arc<dyn BillingTokenCounter>,
-    pub(crate) router: Option<Arc<dyn EstimateRouterPort>>,
+    pub(crate) router: RouterSnapshot,
     pub(crate) clock: Arc<dyn Clock>,
 }
 
@@ -53,7 +55,7 @@ async fn calculate(
     let cost = estimate(
         &state.cost,
         state.counter.as_ref(),
-        state.router.as_deref(),
+        (state.router)().as_deref(),
         &request,
         instant,
     )
@@ -65,6 +67,6 @@ async fn read_budgets(
     State(state): State<Arc<EstimatesState>>,
 ) -> Result<Json<ProviderBudgetResponse>, EstimateError> {
     let now = state.clock.now();
-    let providers = provider_budgets(state.router.as_deref(), now).await?;
+    let providers = provider_budgets((state.router)().as_deref(), now).await?;
     Ok(Json(ProviderBudgetResponse { providers }))
 }

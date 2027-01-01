@@ -5,6 +5,8 @@ from typing import TypedDict
 
 import pytest
 from completion_server import GOOD_KEY, GOOD_MODEL, RATE_LIMITED_KEY, CompletionServer
+from messages_server import MESSAGES_PATH, MODEL, MessagesServer
+from proxy_client_support import RecordingServer
 from pydantic import JsonValue, TypeAdapter
 
 from betterlite import _native
@@ -35,9 +37,11 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[CompletionServer]:
         yield server
 
 
-def deployment(base: str, model: str, key: str, order: int) -> dict[str, JsonValue]:
+def deployment(
+    base: str, model: str, key: str, order: int, *, vendor: str = "openai"
+) -> dict[str, JsonValue]:
     params: dict[str, JsonValue] = {
-        "model": f"openai/{model}",
+        "model": f"{vendor}/{model}",
         "api_base": base,
         "api_key": key,
         "order": order,
@@ -74,6 +78,34 @@ async def retry_then_repeat(server: CompletionServer, router: _native.NativeRout
 def test_retry_cools_first(provider: CompletionServer) -> None:
     router = configured(provider)
     asyncio.run(retry_then_repeat(provider, router))
+
+
+async def repeat_messages(router: _native.NativeRouter) -> None:
+    prompt = '{"model":"group","max_tokens":32,"messages":[{"role":"user","content":"Hi"}]}'
+    for _ in range(11):
+        reply = await router.anthropic_messages(prompt)
+        assert ANSWER.validate_json(TEXT.validate_python(reply))["model"] == MODEL
+
+
+def test_messages_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    with RecordingServer() as first, MessagesServer() as second:
+        monkeypatch.setenv("ANTHROPIC_API_BASE", second.url)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", GOOD_KEY)
+        first.reply(429, '{"type":"error","error":{"type":"rate_limit_error","message":"busy"}}')
+        settings: dict[str, JsonValue] = {
+            "model_list": [
+                deployment(
+                    first.url, "claude-3-5-haiku-20241022", RATE_LIMITED_KEY, 1, vendor="anthropic"
+                ),
+                deployment(second.url, MODEL, GOOD_KEY, 2, vendor="anthropic"),
+            ],
+            "num_retries": 1,
+            "cooldown_time": 60,
+        }
+        router = _native.NativeRouter(json.dumps(settings), _native.NativeToolCalls())
+        asyncio.run(repeat_messages(router))
+        assert [request.path for request in first.requests] == [MESSAGES_PATH]
+        assert [call["path"] for call in second.calls] == [MESSAGES_PATH] * 11
 
 
 def test_disabled_keeps_first(provider: CompletionServer) -> None:

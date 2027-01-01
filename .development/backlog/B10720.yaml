@@ -1,0 +1,13 @@
+id: B10720
+milestone: R2 bug fixes
+title: Tool and extra_body credentials stay masked outside the provider request
+status: done
+depends_on: [B10719]
+file: tasks/B10720-tool-credential-masking.yaml
+covers: []
+parent: null
+split_from: B10719
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 5018

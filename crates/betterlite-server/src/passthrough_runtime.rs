@@ -5,8 +5,9 @@ mod live;
 pub mod media;
 pub mod rates;
 pub mod streams;
-mod tests;
+pub(crate) mod tests;
 use self::assembly::AssemblyCallRegistry;
+use self::cost::B068Costs;
 use self::rates::{CatalogSpeechRates, SharedPrices};
 use self::streams::LoggingObjects;
 use crate::cost_service::CostService;
@@ -22,6 +23,7 @@ use betterlite_auth::reservation_state::RequestReservationBinder;
 use betterlite_bedrock::aws_endpoints::sts::StsClientKwargs;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::request_headers::Settings;
+use betterlite_core::api::messages_stream_logging::seams::LoggingJob;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::openai_streaming_assembly::RelayTokenCounter;
 use betterlite_http::proxy::ProxiedClient;
@@ -41,13 +43,14 @@ use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
 use betterlite_logging::passthrough_stream_logging::types::ProviderChunkHandlers;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::LoggingWorker;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::engine::Engine;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -57,11 +60,14 @@ pub struct RuntimeInputs {
     pub billing_counter: Arc<dyn BillingTokenCounter>,
     pub relay_counter: Arc<dyn RelayTokenCounter>,
     pub prices: Arc<SharedPrices>,
-    pub catalog: Arc<ModelCatalog>,
+    // Shared.model_cost: every logger the runtime builds loads the live map per call
+    pub model_cost: Arc<CatalogStore>,
     pub payload_builder: Arc<dyn StandardPayloadBuilder>,
     pub success: Arc<OwnedSuccessHandler>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    // /v1/messages streams log through their own job type, started with the same settings as worker
+    pub messages_worker: Arc<LoggingWorker<LoggingJob>>,
     pub tasks: TaskTracker,
     pub http: ProxiedClient,
     pub clock: Arc<dyn SuccessClock>,
@@ -108,17 +114,59 @@ pub struct PassThroughRuntime {
     pub logging_objects: Arc<LoggingObjects>,
     pub assembly_calls: Arc<AssemblyCallRegistry>,
     pub tasks: TaskTracker,
+    pub success: Arc<OwnedSuccessHandler>,
+    pub clock: Arc<dyn SuccessClock>,
+    pub worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    pub messages_worker: Arc<LoggingWorker<LoggingJob>>,
+    // The tracker and server shutdown paths must wait for the same drain, even when it times out.
+    pub workers_stopped: OnceCell<()>,
 }
 impl PassThroughRuntime {
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B8931's fixed constructor name
     pub fn new(inputs: RuntimeInputs) -> Self {
-        graph::assemble(inputs)
+        let costs = Arc::new(B068Costs {
+            service: Arc::clone(&inputs.cost_service),
+            counter: Arc::clone(&inputs.billing_counter),
+        });
+        let prices = Arc::clone(&inputs.prices);
+        let rates = Arc::new(CatalogSpeechRates { prices });
+        graph::assemble(inputs, &costs, rates)
     }
     // One request's reservation binding, as B10088 hands it to the logging state.
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8931 exposes one binder per request
     pub fn binder(&self, reservation: Option<ReservationHandle>) -> Arc<dyn ReservationBinder> {
         Arc::new(RequestReservationBinder { reservation })
+    }
+    pub async fn stop_workers(&self) {
+        let drain = async {
+            let initial_messages = self.messages_worker.stats();
+            let initial_streams = self.worker.stats();
+            let pending = initial_messages
+                .pending
+                .saturating_add(initial_streams.pending);
+            if pending == 0 {
+                tracing::debug!("[LoggingWorker] atexit: Queue is empty");
+            } else {
+                tracing::info!("[LoggingWorker] atexit: Flushing {pending} remaining events...");
+            }
+            let messages = self.messages_worker.stop().await;
+            let streams = self.worker.stop().await;
+            if !messages.drained || !streams.drained {
+                tracing::warn!(
+                    messages = messages.dropped.saturating_add(messages.cancelled),
+                    streams = streams.dropped.saturating_add(streams.cancelled),
+                    "the pass-through stream logging workers stopped before their queues drained"
+                );
+            }
+            if pending != 0 {
+                let completed = messages
+                    .completed
+                    .saturating_sub(initial_messages.completed)
+                    .saturating_add(streams.completed.saturating_sub(initial_streams.completed));
+                tracing::info!("[LoggingWorker] atexit: Successfully flushed {completed} events!");
+            }
+        };
+        self.workers_stopped.get_or_init(|| drain).await;
     }
 }

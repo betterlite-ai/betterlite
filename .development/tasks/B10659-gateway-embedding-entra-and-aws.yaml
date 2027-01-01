@@ -1,0 +1,121 @@
+id: B10659
+title: "Gateway embeddings acquire Azure AI Entra tokens and resolve AWS regions and runtime endpoints like LiteLLM"
+description: >-
+  B10654 connects the embedding adapters. B10655 carries deployment options. The gateway builds
+  deployments in betterlite-server/src/server/chat_setup.rs:85-86, 167-179. Its Runtimes carry an
+  Azure composition but no Entra source (server/chat_setup/provider_call.rs:38-68).
+  Wire acquisition into provider_embedding_with (server/chat_setup/provider_call/embedding.rs:79-96)
+  before B10654's provider/embedding/foundry.rs receives the call. Add the credential wiring in
+  server/chat_setup/provider_call/embedding/credentials.rs.
+
+
+  For azure_ai, try the explicit key, litellm_settings.api_key and AZURE_AI_API_KEY in order.
+  Only then acquire an Entra token. Use betterlite-provider/src/foundry_dispatch/credentials.rs:49-63
+  with the selected row's Azure parameters, enable_azure_ad_token_refresh and injected sources.
+  Read both settings from betterlite-config/src/sections/azure_credentials.rs:46-60.
+  Share the private sources in betterlite-server/src/api/ocr_wiring/azure.rs:75-78, 158-205.
+  Follow its blocking task pattern at lines 40-70. A supplied azure_ad_token alone cannot exercise
+  acquisition. Keep credentials out of the embedding body, logs, errors and Debug output.
+
+
+  In betterlite-config/src/sections/bedrock_settings.rs:96-98, 188, 202 the environment fills
+  aws_region_name before the gateway can tell who set it. Preserve the explicit value separately for
+  embeddings. Keep the existing settings for other callers. Bedrock and SageMaker use the explicit
+  region first, then AWS_REGION, then AWS_REGION_NAME, then us-west-2. Reuse the live secret reader
+  and the existing resolvers in betterlite-bedrock/src/bedrock_embedding_io/credentials.rs:104-108, 134-146
+  and sagemaker_runtime/endpoint.rs:50-65. Use the same region for credentials, signing and the target.
+
+
+  betterlite-config/src/sections/bedrock_aws_endpoints.rs:35 reads only AWS_BEDROCK_RUNTIME_ENDPOINT. Resolve
+  litellm_params.aws_bedrock_runtime_endpoint per deployment. Pass it to the Bedrock endpoint selector
+  in embedding_call/plan.rs:146-153. Use api_base first, then the deployment override, then the
+  environment endpoint, then the regional default. SageMaker discards the Bedrock option before
+  building the request and keeps its own runtime URL (sagemaker_runtime/embedding.rs:54-68).
+  Add the route cases in routes/embeddings/tests/credentials.rs.
+  Record any LiteLLM bug fixed here in docs/deviations/B10659.yaml with a pinned link.
+scope:
+  paths:
+    - "crates/betterlite-azure/src/credentials/selection.rs"
+    - "crates/betterlite-azure/src/credentials/tests.rs"
+    - "crates/betterlite-azure/src/credentials/tests/**"
+    - crates/betterlite-config/src/sections/bedrock_settings.rs
+    - crates/betterlite-config/src/sections/bedrock_settings/tests.rs
+    - crates/betterlite-config/src/sections/bedrock_aws_endpoints.rs
+    - crates/betterlite-config/src/sections/bedrock_aws_endpoints/tests.rs
+    - crates/betterlite-server/src/api/ocr_wiring.rs
+    - crates/betterlite-server/src/api/ocr_wiring/azure.rs
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/embedding/credentials.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/embedding/tests.rs
+    - crates/betterlite-server/src/state/azure_runtime.rs
+    - crates/betterlite-server/src/state/bedrock_runtime.rs
+    - crates/betterlite-server/src/routes/embeddings/vertex.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/credentials.rs
+    - crates/betterlite-provider/src/azure_dispatch/call.rs
+    - crates/betterlite-provider/src/foundry_dispatch/credentials.rs
+    - crates/betterlite-provider/src/foundry_dispatch/embedding.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/runtime.rs
+    - crates/betterlite-provider/src/bedrock_other_dispatch/execute/embedding.rs
+    - crates/betterlite-provider/src/enterprise_ml_dispatch/embed.rs
+    - docs/deviations/B10659.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7135-L7144
+    why: Azure AI tries the call key, global key and environment key before Entra.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure_ai/common_utils.py#L35-L47
+    why: Foundry passes the deployment parameters to the shared Azure token resolver.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/embedding.py#L85-L101
+    why: An explicit region skips both lookups. AWS_REGION overrides AWS_REGION_NAME.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/sagemaker/completion/handler.py#L50-L66
+    why: SageMaker removes the Bedrock endpoint and follows the same region order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/sagemaker/completion/handler.py#L553-L562
+    why: The embedding call opens a SageMaker runtime client in the resolved region.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/embedding.py#L507-L512
+    why: Bedrock passes the base, runtime override and region to get_runtime_endpoint.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1478-L1489
+    why: The base wins over the deployment endpoint, environment endpoint and regional default.
+dod:
+  - text: A keyless azure_ai call to POST /v1/embeddings uses the deployment's service principal and an injected source. The mock provider receives the acquired token. Each API key wins in order without calling the source. A failed acquisition leaks no secret and sends no embedding request.
+    proof: [gateway-credentials, azure-sources, provider-calls]
+  - text: Both AWS providers use the explicit region with both variables set. Without it AWS_REGION wins. Tests also cover AWS_REGION_NAME alone and the us-west-2 default. Check the region used for signing and the outbound URL.
+    proof: [gateway-credentials, aws-settings, aws-calls]
+  - text: Two Bedrock deployments keep distinct runtime overrides. Tests check api_base precedence, the environment fallback and the regional URL. Neither Bedrock override reaches the SageMaker URL or body.
+    proof: [gateway-credentials, aws-settings, aws-calls, provider-calls]
+checks:
+  optional: []
+  commands:
+    - id: gateway-credentials
+      why: the gateway skips token acquisition or loses the selected deployment's region or endpoint
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::/) | test(/^server::chat_setup::(tests|provider_call::embedding::tests)::/)'
+    - id: azure-sources
+      why: sharing the Azure sources changes OCR grants or the gateway's Azure settings
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::ocr_wiring::tests::.*azure/) | test(/^state::azure_runtime::tests::/)'
+    - id: aws-settings
+      why: config treats an inherited region as explicit or loses the deployment endpoint
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::(bedrock_settings|bedrock_aws_endpoints)::tests::/)'
+    - id: aws-calls
+      why: credentials, signatures and runtime URLs use different regions or endpoint rules
+      run: >-
+        cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^bedrock_embedding_io::tests::/) | test(/^embedding_call::tests::cases::/) | test(/^sagemaker_runtime::tests::.*region/)'
+    - id: provider-calls
+      why: the gateway changes Foundry key selection, Bedrock chat settings or either AWS embedding dispatch
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^foundry_dispatch::tests::/) | test(/^bedrock_dispatch::tests::/) | test(/^bedrock_other_dispatch::tests::bedrock_other_dispatch_cases::case_[0-9]+_bedrock_embedding_dispatch$/) | test(/^enterprise_ml_dispatch::tests::embed::sagemaker_embedding_posts_the_hf_request$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10654 owns adapter selection. B10655 owns Azure OpenAI token and header forwarding. Keep chat, OCR and other AWS operations unchanged.
+  - B10503-bedrock-aws-names-read-live.yaml:253-255 leaves the region source and embedding calls open. This task covers embeddings only.
+pitfalls:
+  - An explicit region can equal AWS_REGION_NAME. Compare two rows with that same value and a different AWS_REGION. Only the row without an explicit region should switch.
+  - Take runtime endpoints only from trusted configuration. A client request must never redirect a signed call.
+review_level: standard
+budget:
+  max_changed_lines: 580
+  max_new_expects: 0

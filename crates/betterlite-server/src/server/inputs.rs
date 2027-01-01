@@ -49,12 +49,13 @@ use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::listener::ListenerOptions;
 use crate::shared_ports::cache::CacheRuntime;
 use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use crate::state::shared::{
-    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis, StrategiesSlot,
 };
 
 impl Clone for SharedRedis {
@@ -94,6 +95,7 @@ pub struct StartupOutputs {
     pub guardrails: SharedGuardrails,
     pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,
+    pub strategies: StrategiesSlot,
     pub credentials: Arc<CredentialRegistry>,
     pub periodic_reloads: Arc<PeriodicReloads>,
     pub model_reconcile_lock: ModelReconcileLock,
@@ -126,4 +128,5 @@ pub struct ServerInputs {
     pub host: String,
     pub port: u16,
     pub startup: StartupOutputs,
+    pub listener: ListenerOptions,
 }

@@ -9,16 +9,15 @@ use super::langgraph::complete_langgraph;
 
 // LiteLLM's dispatch arms for the three agent platforms; the skip keeps the 113-variant no-op arm short enough for clippy's 40-line limit
 #[rustfmt::skip]
-#[must_use]
-pub fn dispatch<R>(
+pub async fn dispatch<R>(
     tag: ChatConfigTag,
     context: &DispatchContext<'_>,
     handler: &dyn ChatCompletionHandler<Reply = R>,
 ) -> Option<Result<R, DispatchError>> {
     match tag {
-        ChatConfigTag::A2a => Some(complete_a2a(context, handler)),
-        ChatConfigTag::LangGraph => Some(complete_langgraph(context, handler)),
-        ChatConfigTag::LangFlow => Some(complete_langflow(context, handler)),
+        ChatConfigTag::A2a => Some(complete_a2a(context, handler).await),
+        ChatConfigTag::LangGraph => Some(complete_langgraph(context, handler).await),
+        ChatConfigTag::LangFlow => Some(complete_langflow(context, handler).await),
         ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText
         | ChatConfigTag::AzureAiStudio | ChatConfigTag::AzureAnthropic | ChatConfigTag::AzureModelRouter | ChatConfigTag::AzureOpenAi | ChatConfigTag::AzureOpenAiGpt5
         | ChatConfigTag::AzureOpenAiO1 | ChatConfigTag::AzureOpenAiText | ChatConfigTag::Baseten | ChatConfigTag::Bedrock(_) | ChatConfigTag::BedrockMantleChat

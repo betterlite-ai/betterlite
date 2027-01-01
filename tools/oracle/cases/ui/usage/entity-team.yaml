@@ -1,7 +1,13 @@
-# The Usage page's team view from a UTC+1 browser for 2026-01-14 to 2026-01-16. Every team request carries exclude_team_ids=litellm-dashboard, so the session team's own spend never shows, even when no team is picked. The admin reads two picked teams, their key page, an email search, the model leaders by model name, a key's detail and the per-user JSON export. tara, a plain member of team-north, sees only her own key there and gets a 404 for team-south; a view-only admin reads both teams.
 name: ui-usage-entity-team
 config: |
   general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: usage-gpt
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
+      model_info: {id: mini-public}
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
+      model_info: {id: mini-direct}
 env: {ORACLE_CASE_GROUP: ui-usage-entity-team}
 upstream: []
 database:
@@ -40,10 +46,30 @@ database:
       - {table: team, id: south-tom, entity_id: team-south, date: "2026-01-16", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "1.5", prompt_tokens: 150, completion_tokens: 30, api_requests: 2, successful_requests: 2}
       - {table: team, id: north-after, entity_id: team-north, date: "2026-01-17", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "6", prompt_tokens: 600, completion_tokens: 60, api_requests: 7, successful_requests: 7}
 steps:
+  - request: {method: GET, path: "/team/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=dd91c1e3de06d75ce17f43c40fc12e89aaa7afd704cbc32026fa49640f0d4af6&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60",
+      headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    captures: [{name: first-day, source: {body: {pointer: /results/0/date}}}]
+    compare: &json {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/team/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=dd91c1e3de06d75ce17f43c40fc12e89aaa7afd704cbc32026fa49640f0d4af6&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60&offset=0&limit=50",
+      headers: *admin, body: null}
+    captures: [{name: key-alias, source: {body: {pointer: /api_keys/0/metadata/key_alias}}}]
+    compare: *json
+  - request: {method: GET, path: "/team/daily/activity/aggregated/search?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=dd91c1e3de06d75ce17f43c40fc12e89aaa7afd704cbc32026fa49640f0d4af6&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60&search=Tara+North",
+      headers: *admin, body: null}
+    captures: [{name: matched-key, source: {body: {pointer: /api_keys/0/api_key}}}]
+    compare: *json
+  - request: {method: GET, path: "/team/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=dd91c1e3de06d75ce17f43c40fc12e89aaa7afd704cbc32026fa49640f0d4af6&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60&model_group=gpt-4o-mini&by_model_group=false",
+      headers: *admin, body: null}
+    captures: [{name: owner-email, source: {body: {pointer: /api_keys/0/metadata/user_email}}}]
+    compare: *json
+  - request: {method: GET, path: "/team/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=dd91c1e3de06d75ce17f43c40fc12e89aaa7afd704cbc32026fa49640f0d4af6&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60&export_type=daily_with_users&format=json",
+      headers: *admin, body: null}
+    captures: [{name: exported-day, source: {body: {pointer: /0/date}}}]
+    compare: &download {headers: [content-type, content-disposition, cache-control], headers_present: [content-type, content-disposition, cache-control], upstream_headers: [], ignore: []}
   # nothing picked yet: every team but the dashboard's session team
   - request: {method: GET, path: "/team/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&exclude_team_ids=litellm-dashboard&timezone=-60",
-      headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
-    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+      headers: *admin, body: null}
+    compare: *json
   # the picked teams are one comma-joined value, which the browser writes as %2C
   - request: {method: GET, path: "/team/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60",
       headers: *admin, body: null}
@@ -63,7 +89,7 @@ steps:
     compare: *json
   - request: {method: GET, path: "/team/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60&export_type=daily_with_users&format=json",
       headers: *admin, body: null}
-    compare: &download {headers: [content-type, content-disposition, cache-control], headers_present: [], upstream_headers: [], ignore: []}
+    compare: *download
   # a plain member is narrowed to its own keys, so nora's row in team-north stays out
   - request: {method: GET, path: "/team/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north&exclude_team_ids=litellm-dashboard&timezone=-60",
       headers: &tara {authorization: Bearer sk-tara-north}, body: null}

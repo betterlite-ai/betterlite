@@ -10,6 +10,7 @@ use betterlite_http::proxy::transport_error::TransportError;
 use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tempfile::TempDir;
+use tokio::sync::Barrier;
 use tokio::task;
 
 use crate::workload_identity::auth::MonotonicClock;
@@ -28,6 +29,8 @@ pub(super) enum Reply {
 pub(super) struct SentRequest {
     pub(super) method: String,
     pub(super) url: String,
+    pub(super) headers: HeaderMap,
+    pub(super) query: Vec<(String, String)>,
     pub(super) json: bool,
     pub(super) body: String,
     pub(super) deadline: Duration,
@@ -37,6 +40,7 @@ pub(super) struct SentRequest {
 pub(super) struct Script {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<SentRequest>>,
+    pub(super) pause_next: Mutex<Option<Arc<Barrier>>>,
 }
 
 impl Script {
@@ -44,6 +48,7 @@ impl Script {
         Arc::new(Self {
             replies: Mutex::new(VecDeque::from(replies)),
             requests: Mutex::new(Vec::new()),
+            pause_next: Mutex::new(None),
         })
     }
 
@@ -65,9 +70,9 @@ impl Script {
         mem::take(&mut *self.requests.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn answer(&self, request: &OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        let (json, body) = match &request.body {
-            RequestBody::Json(data) => (true, String::from_utf8(data.clone()).unwrap_or_default()),
+    fn answer(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        let (json, body) = match request.body {
+            RequestBody::Json(data) => (true, String::from_utf8(data).unwrap_or_default()),
             RequestBody::Empty | RequestBody::Bytes { .. } | RequestBody::Multipart { .. } => {
                 (false, String::new())
             }
@@ -78,6 +83,8 @@ impl Script {
             .push(SentRequest {
                 method: request.method.as_str().to_owned(),
                 url: request.url.to_string(),
+                headers: request.headers,
+                query: request.query,
                 json,
                 body,
                 deadline: request.deadline,
@@ -105,7 +112,13 @@ impl WorkloadIdentityTransport for Script {
         request: OutboundRequest,
     ) -> Result<UpstreamResponse, TransportError> {
         task::yield_now().await;
-        self.answer(&request)
+        let response = self.answer(request);
+        let pause = self.pause_next.lock().unwrap().take();
+        if let Some(barrier) = pause {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
+        response
     }
 }
 

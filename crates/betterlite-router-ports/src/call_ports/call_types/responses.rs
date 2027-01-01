@@ -72,7 +72,7 @@ impl MessagesAttempt for ResponsesAdapter {
         let arguments = Arguments {
             model_group,
             kwargs: request,
-            aliases: router.aliases.clone(),
+            aliases: router.indexes_snapshot().aliases.clone(),
             fallbacks,
             context_window_fallbacks,
             content_policy_fallbacks: self.settings.content_policy_fallbacks.clone(),
@@ -169,7 +169,7 @@ impl FallbackLauncher for Launcher {
             content_policy_fallbacks: launch.content_policy_fallbacks,
             context_window_fallbacks: launch.context_window_fallbacks,
             include_fallback_errors: launch.include_fallback_errors,
-            caller: None,
+            caller: self.plain.caller(),
         };
         let targets = Arc::new(self.clone());
         let outcome = self

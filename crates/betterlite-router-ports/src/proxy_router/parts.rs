@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
@@ -8,6 +9,7 @@ use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::search_tool_routing::entry::SearchToolEntry;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
@@ -38,9 +40,23 @@ impl RouterParts {
         cache_enabled: bool,
         construction: RouterConstruction,
     ) -> Self {
+        let mut entries: Vec<_> = config.model_list.iter().map(model_entry).collect();
+        let intervals = &config.sections.assistant_keepalive.deployments;
+        for (entry, interval) in entries.iter_mut().zip(intervals) {
+            let value = match interval {
+                Some(PingSetting::Seconds(seconds)) => Number::from_f64(*seconds).map(Json::Number),
+                Some(PingSetting::Text(text)) => Some(Json::Text(text.clone())),
+                None => None,
+            };
+            if let Some(setting) = value {
+                entry
+                    .litellm_params
+                    .insert("keepalive_seconds".to_owned(), setting);
+            }
+        }
         Self {
-            entries: config.model_list.iter().map(model_entry).collect(),
-            generated_ids: Vec::new(),
+            entries,
+            generated_ids: generated_ids(config).to_vec(),
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
             routing_groups: config.sections.routing_groups.clone(),

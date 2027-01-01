@@ -140,9 +140,13 @@ impl RouterGuardDecisions {
 impl GuardDecisions for RouterGuardDecisions {
     fn judge_target(&self, model: &str) -> JudgeVia {
         let current = self.judge.router.handle.get();
+        let snapshot = current.as_ref().map_or_else(
+            || self.judge.tables.model_cost.load(),
+            |router| router.lookup.model_cost.load(),
+        );
         let context = current.as_ref().map_or_else(
-            || self.judge.tables.context(),
-            |router| router.lookup.resolution(),
+            || self.judge.tables.context(&snapshot),
+            |router| router.lookup.resolution(&snapshot),
         );
         // a provider cache answers for one resolution context, and the router behind this one can change between calls
         let cache = ProviderCache::default();

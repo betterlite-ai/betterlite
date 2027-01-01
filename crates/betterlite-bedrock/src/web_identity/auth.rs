@@ -37,7 +37,7 @@ pub async fn auth_with_web_identity_token(
         auth.role_arn,
         auth.session_name
     );
-    let token = resolve_token(auth, secrets, native)?;
+    let token = resolve_token(auth, secrets, native).await?;
     // AssumeRoleWithWebIdentity has no ExternalId member, so boto3 rejects the parameter
     if auth.external_id.is_some() {
         return Err(WebIdentityError::UnsupportedParameter {
@@ -48,7 +48,7 @@ pub async fn auth_with_web_identity_token(
     let (response_credentials, packed_policy_size) = send(&client, auth, &token).await?;
     Ok(finish(auth, &response_credentials, packed_policy_size))
 }
-fn resolve_token(
+async fn resolve_token(
     auth: &WebIdentityAuth<'_>,
     secrets: &SecretLookup,
     native: &NativeSources,
@@ -58,7 +58,10 @@ fn resolve_token(
     {
         (400, "Invalid web identity token reference.")
     } else {
-        match secrets.get_secret(&native.environment, auth.token_reference, None)? {
+        match secrets
+            .get_secret(&native.environment, auth.token_reference, None)
+            .await?
+        {
             Some(SecretValue::Text(token)) => return Ok(token),
             Some(SecretValue::Bool(_)) => return Err(WebIdentityError::SecretType),
             None => (

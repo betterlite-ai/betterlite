@@ -1,0 +1,20 @@
+task: B9946
+deviations:
+  - what: >-
+      betterlite masks the key= query value in api_base under both metadata and
+      litellm_metadata before recording the router's attempt on the logging handle.
+    why: >-
+      LiteLLM copies the deployment URL into router metadata unchanged. Failure
+      callbacks can read that metadata and recover a query-string API key even
+      when the top-level api_base is masked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4026-L4032
+  - what: >-
+      Router chat attempts copy only body.user and headers.user-agent from
+      proxy_server_request into the logging state.
+    why: >-
+      LiteLLM passes the supplied proxy request through to the logging object.
+      An unsanitized request can expose authorization headers or API keys to
+      failure callbacks. The two retained fields supply the end-user fallback
+      and user-agent tags.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_litellm_params.py#L214
+kept_bugs: []

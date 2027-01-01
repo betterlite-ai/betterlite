@@ -1,0 +1,170 @@
+id: B10673
+title: "Request fallbacks follow LiteLLM's object key order and share deployment orders across aliases"
+description: |-
+  Three reviews of B10483 found gaps in request fallback decoding and in
+  OrderCache::remaining. A request to /search/tags can miss web when model
+  sorts ahead of tags. A request to /search/primary can fail before trying
+  web because decode_chain reads an unrelated messages array as targets.
+  The cache keeps every deployment order for each alias, even at the last
+  order where the walk has no higher deployment to try.
+
+  Port the pinned list classification and lookup literally. Use one request
+  parser for ParsedChains and NestedChains in completion_ports/chains.rs.
+  Reuse has_client_fallback_format and the resolver in fallback_plans/chains.rs.
+  Classify ordinary fallbacks once for the whole list. A nonempty list of
+  strings goes directly to the walk. In an all-object list, one non-list
+  value under a LiteLLMParamsTypedDict key anywhere suffices. Pass every entry
+  in order, preserving the overrides. A mixture of strings and objects always
+  uses group lookup. The two dedicated failure lists use group lookup too.
+
+  In lookup mode keep each object's first key in request order and its value
+  together. Read it from the ordered Json::Object before extracting model or
+  converting parameters. Keep the ordered representation through nested
+  overrides and cache lookups without relying on serde_json's preserve_order
+  feature. Defer decoding targets until the lookup selects that value.
+  Ignore every later key. For each lookup group, stop at the first exact
+  match. Otherwise take the last string as a singleton, then the last
+  provider match, then the last wildcard, in descending priority. Across
+  groups the first specific result wins. Save the wildcard until all miss.
+
+  The table gives the selected targets before attempt deduplication. Use
+  ordinary fallbacks unless the row names a different field. Leave the other
+  lists unset. Groups appear in lookup order. Direct means the entire list
+  goes to the walk unchanged. An override without model keeps the current model.
+  M stands for [{"role":"user","content":"q"}].
+
+  | Case | Lookup groups | Request list | LiteLLM result |
+  | --- | --- | --- | --- |
+  | absent | primary | null | No chain supplied to the resolver |
+  | empty_list | primary | [] | Present, no match, no configured backup |
+  | names | primary | ["a","b"] | Direct, both names in order |
+  | overrides | tags | [{"tags":["web"],"model":"other"},{"model":"b","messages":M}] | Direct, other with tags then b with messages |
+  | timeout_only | primary | [{"timeout":2}] | Direct, retry primary with timeout 2 |
+  | one_override | primary | [{"model":"a"},{"tags":["web"]}] | Direct, the second object updates tags on a |
+  | list_param | model | [{"model":["web"]}] | Specific ["web"] |
+  | group_map | primary | [{"primary":["a",{"model":"b","messages":M}]}] | Specific, a then b with messages |
+  | no_match | primary | [{"other":["a"]}] | Unresolved |
+  | first_key | tags | ["missing",{"tags":["web"],"model":"web"}] | Specific ["web"] |
+  | later_key | tags | ["missing",{"model":"web","tags":["web"]}] | Specific ["missing"] |
+  | unmatched_object | primary | ["web",{"model":"missing"}] | Specific ["web"] |
+  | unmatched_messages | primary | ["web",{"messages":M,"model":"other"}] | Specific ["web"], no decoding error |
+  | two_groups | primary | [{"z":["a"],"primary":["b"]}] | Unresolved, only z participates |
+  | first_exact | primary | ["a",{"primary":["b"]},{"primary":["c"]},"d"] | Specific ["b"] |
+  | exact_empty | primary | ["a",{"primary":[]},{"*":["b"]}] | Specific [], no further target |
+  | last_name | openai/gpt-4 | ["a","b",{"gpt-4":["c"]},{"*":["d"]}] | Specific ["b"] |
+  | stripped | openai/gpt-4 | [{"gpt-4":["a"]},{"gpt-4":["b"]},{"*":["c"]}] | Specific ["b"] |
+  | prefixed | gpt-4 | [{"*":["a"]},{"openai/gpt-4":["b"]}] | Specific ["b"] |
+  | wildcard | primary | [{"*":["a"]},{"*":["b"]}] | Generic ["b"] |
+  | later_group | tier, primary | [{"*":["a"]},{"primary":["b"]}] | Specific ["b"] |
+  | early_name | tier, primary | ["a",{"primary":["b"]}] | Specific ["a"] for tier |
+  | window | tags | context_window_fallbacks=[{"tags":["web"],"model":"other"}] | Specific ["web"] on context overflow |
+  | policy | primary | content_policy_fallbacks=["a","b"] | Specific ["b"] on a policy failure |
+
+  Keep the sorted, distinct non-null deployment levels shared across aliases
+  in one walk. With multiple levels, skip through _target_order or the lowest
+  level when absent. An exhausted lookup must construct and retain zero order
+  targets. Produce group-specific targets only as needed, with the current
+  alias as model and the higher orders in ascending order before external
+  fallbacks. Keep an offset per hop so descending overrides can revisit the
+  same levels without retaining copies of successively longer suffixes.
+  For A aliases of one group with L levels, keep O(A + L) storage in the
+  order cache. Include the keys as well as their values in that bound.
+scope:
+  paths:
+    - "crates/betterlite-server/src/routes/embeddings/tests/deployment_defaults.rs"
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server/src/proxy_router/tests.rs"
+    - "crates/betterlite-server/src/app/inference/search_routes/dispatch/user.rs"
+    - "crates/betterlite-server/src/app/inference/search_routes/tests/user_config.rs"
+    - "crates/betterlite-server/src/app/inference/search_routes/pipeline.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/successors/walk.rs"
+    - crates/betterlite-router-ports/src/completion_ports/chains.rs
+    - crates/betterlite-router-ports/src/completion_ports/tests/walks.rs
+    - crates/betterlite-router/src/fallback_plans/chains.rs
+    - crates/betterlite-router/src/fallback_plans/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L778-L802
+    why: The client format depends on the entire list and the types of recognized parameter values.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L562-L635
+    why: LiteLLMParamsTypedDict supplies the parameter names, including model, tags and timeout.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L441-L480
+    why: Only first keys participate in provider inference and matching. Strings replace the current candidate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L215-L244
+    why: A provider can be stripped from a lookup group or inferred for an unqualified model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L397-L438
+    why: The ordered lookup groups share a wildcard only after all specific lookups miss.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L670-L689
+    why: Each hop clears the old order, sets the model or merges the object's fields and reenters the router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7316-L7357
+    why: Higher distinct orders for the selected group precede direct or resolved external targets.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7388-L7484
+    why: Ordinary client lists pass straight through. Dedicated chains and standard ordinary lists use group lookup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7573-L7575
+    why: Each request can override the three router lists independently.
+dod:
+  - text: >-
+      In completion_ports/tests/walks.rs give request_fallbacks one named
+      rstest case per table row, using the exact case names. Start with
+      ordered JSON text and exercise the shared production parser and
+      resolver. Assert the mode, absence of a match versus an empty match,
+      ordered targets and complete parameter overrides. Exercise first_key,
+      later_key and unmatched_messages through both initial and nested
+      parsing, reusing one nested cache for both key orders. See
+      [fallback_event_handlers.py:459-480](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L459-L480).
+    proof: [request-fallbacks, plan-tests, search-tests]
+  - text: >-
+      In fallback_plans/tests.rs verify that a string counts as a specific
+      result for the first lookup group and a wildcard yields to a later
+      specific group. Keep provider matching and the generic flag correct.
+      See [fallback_event_handlers.py:416-438](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L416-L438).
+    proof: [plan-tests, request-fallbacks]
+  - text: >-
+      Add one order_cache_bound test in completion_ports/tests/walks.rs.
+      Give N=64 aliases one deployment group with levels 1 through N, shuffled
+      with duplicates and nulls. Keep every result live. At _target_order=N
+      assert zero stored targets across all aliases. At N-1 each alias yields
+      only its own model at N. Revisit one alias from N down to 1 with earlier
+      results still held. Count distinct backing allocations and their total
+      level and target slots, including cache keys and live results. Count
+      shared storage once. Assert at most 8*N slots in total, so a full array
+      per alias or a copy per suffix fails. Check each suffix yields the right
+      model and orders. See [router.py:7325-7357](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7325-L7357).
+    proof: [order-bound, walk-tests]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^completion_ports::tests::walks::/) | test(/^fallback_plans::tests::/)'
+  commands:
+    - id: request-fallbacks
+      why: A request selects the wrong targets, loses overrides or rejects an unrelated object.
+      run: >-
+        cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::walks::request_fallbacks::/)'
+    - id: order-bound
+      why: Alias lookups or descending order overrides keep a quadratic number of targets alive.
+      run: >-
+        cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::walks::order_cache_bound$/)'
+    - id: plan-tests
+      why: A fallback for a different group or a wildcard hides the selected chain.
+      run: >-
+        cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^fallback_plans::tests::/)'
+    - id: walk-tests
+      why: Higher orders, nested overrides or malformed chain errors change in existing walks.
+      run: >-
+        cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::walks::/)'
+    - id: search-tests
+      why: Search preparation or a pre-call hook changes the first key before the shared parser sees it.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::search_routes::tests::user_config::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10483 owns search preparation, pre-call hooks and the HTTP regressions. Run them unchanged. If the parser already receives sorted keys, report the conversion site as a scope blocker.
+  - B309 owns configured chains and attempt identities. B310 owns access, budget checks and hop execution. Keep those contracts unchanged.
+pitfalls:
+  - Without preserve_order, serde_json::Value sorts keys and destroys the distinction between first_key and later_key before a conversion back to Json can help.
+  - A key such as messages can hold a list of message objects even when the lookup group has no relation to messages.
+  - A count of cache entries alone misses every retained array behind those entries and every slice held by an earlier hop.
+review_level: standard
+budget:
+  max_changed_lines: 500
+  max_new_expects: 0

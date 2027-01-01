@@ -31,7 +31,8 @@ async fn oauth_chat_reads_the_runtime_account() {
     let (config, client, _) = shared_environment(env);
     let mut deployment = listed("xai/grok");
     deployment.api_key = None;
-    deployment.subscription = Some(Arc::new(SubscriptionRuntime::new(&config, &client)));
+    let subscription = SubscriptionRuntime::new(&config, &client, Arc::default());
+    deployment.subscription = Some(Arc::new(subscription));
     let operation = oauth_chat(&deployment);
     let prepared = XaiMistral
         .prepare(&operation, &deployment, &catalog())
@@ -75,7 +76,8 @@ async fn chat_keys_skip_the_generic_key(#[case] yaml: &str, #[case] expected: Op
     let (_, client, _) = shared_environment(BTreeMap::new());
     let mut deployment = listed("xai/grok");
     deployment.api_key = None;
-    deployment.subscription = Some(Arc::new(SubscriptionRuntime::new(&config, &client)));
+    let subscription = SubscriptionRuntime::new(&config, &client, Arc::default());
+    deployment.subscription = Some(Arc::new(subscription));
     let prepared = target::resolve(&deployment, "xai").unwrap();
     assert!(prepared.api_key.is_none());
     let secrets = environment_secrets(BTreeMap::new());

@@ -1,0 +1,144 @@
+id: B10691
+title: Use the live Vertex catalog for file metadata and batch lists, and inject the batch timezone and display ID generator
+description: |-
+  B034's review found that Vertex file metadata and batch listings can
+  use an inactive account or miss a deployment added after startup.
+  Read the installed ProxyRouter at request time through the same shared
+  catalog query as chat and embeddings. Reuse catalog_snapshot,
+  indexes_snapshot and catalog_queries. Keep the model_info.id supplied
+  by B9946's deployment_identity throughout selection and dispatch.
+  Do not add a selector or derive another ID.
+
+  In file_read_route/production/catalog.rs:94-102, replace the first
+  matching config.model_list row and its positional slot. Resolve the
+  authorized deployment with the router's deployment_credentials helpers
+  and the current credential list. Reuse B034's vertex_fields in
+  file_content_route/catalog.rs to resolve the active ID. Pass the
+  account, project and bucket privately to file_deployment for metadata.
+  A named credential overrides inline values. A missing deployment must
+  never fall back to a startup row.
+
+  In batch_list_route/credentials.rs:53-54, use the same live resolution
+  for model-based listing, including litellm_credential_name. Keep the
+  selected account, project, location and API base together. In
+  batch_list_route/dispatch.rs:85-95, use lookup.get_model_list for the
+  first target_model_names group. Dispatch each eligible deployment by
+  its own ID and merge successful pages in catalog order. Keep the
+  existing authorization, pagination, ID encoding and error behavior.
+  An empty startup executor cannot tell whether the router is installed.
+
+  In vertex_service_dispatch/gateway.rs:51,132, inject the local timezone
+  for batch timestamp conversion and a generator for create display IDs.
+  Pass the zone to LocalTimeContext and draw one fresh UUID per create.
+  Preserve the system zone and UUID v4 in production. Keep these runtime
+  inputs independent of deployment selection.
+scope:
+  paths:
+    - "crates/betterlite-router/src/routing_read_batch/tests/boundaries.rs"
+    - "crates/betterlite-provider/src/gateway_provider_dispatch/tests/adapter.rs"
+    - "crates/betterlite-server/src/routes/tests.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/tests.rs"
+    - "crates/betterlite-server/src/api/batch_list_route.rs"
+    - "crates/betterlite-server/src/api/file_read_route/ports.rs"
+    - "crates/betterlite-server/src/api/file_read_route/retrieve.rs"
+    - "crates/betterlite-router/src/deployment_credentials/resolve.rs"
+    - "crates/betterlite-core/src/api/model_credentials.rs"
+    - "crates/betterlite-server/src/routes/file_read.rs"
+    - "crates/betterlite-server/src/api/file_read_route/production.rs"
+    - "crates/betterlite-server/src/api/file_content_route/catalog.rs"
+    - "crates/betterlite-provider/src/vertex_service_dispatch/files.rs"
+    - crates/betterlite-server/src/api/file_read_route/production/catalog.rs
+    - crates/betterlite-server/src/api/file_read_route/tests.rs
+    - crates/betterlite-server/src/api/file_read_route/tests/live_catalog.rs
+    - crates/betterlite-server/src/api/batch_list_route/{credentials,dispatch}.rs
+    - crates/betterlite-server/src/api/batch_list_route/credentials/tests/vertex_routes.rs
+    - crates/betterlite-provider/src/vertex_service_dispatch/gateway.rs
+    - crates/betterlite-provider/src/vertex_service_dispatch/tests/gateway.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1313-L1339
+    why: File metadata uses the router's credentials and passes internal fields to retrieval.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L681-L706
+    why: The encoded file model takes precedence over a request model and both require authorization.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L378-L391
+    why: The shared credential lookup asks the router and distinguishes a missing router from a missing model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10562-L10570
+    why: ID, group, team and wildcard resolution share the blocked deployment check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10628-L10657
+    why: The selected deployment supplies the provider and named credentials overlay inline fields.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9030-L9037
+    why: A deployment excluded by supported_environments never enters the active list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9934-L9967
+    why: An upsert replaces the old row by ID or adds a deployment to the running router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L918-L956
+    why: Model listing uses authorized credentials and target listing delegates the first group to the router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6528-L6562
+    why: The router queries the group, lists each deployment and merges successful pages.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12051-L12078
+    why: The shared model list query includes aliases, routing groups and wildcard matches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/batches/transformation.py#L158-L158
+    why: Each create generates a UUID v4 with the litellm-vertex-batch- prefix.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/batches/transformation.py#L182-L186
+    why: Batch created_at comes from the job's createTime.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/common_utils.py#L979-L984
+    why: Parsing a literal Z leaves a naive datetime whose timestamp uses local time.
+dod:
+  - text: >-
+      live_file_metadata starts with an inactive same-name row first.
+      Change the active deployment's named credential reference on the
+      installed router after startup. Retrieve metadata through the
+      existing route. Capture the private dispatch arguments and assert
+      the new named account and bucket override the inline values.
+      Neither the inactive nor the previous account may be used.
+    proof: [vertex-file-metadata]
+  - text: >-
+      live_batch_model adds a Vertex deployment after startup. List
+      batches by model on the running server and assert the upstream
+      account and project come from its named credential, distinct from
+      the inline values. Check the returned job's encoded ID.
+    proof: [vertex-batch-model]
+  - text: >-
+      live_batch_targets starts with two same-group rows, the first
+      excluded by supported_environments. Add a third after startup.
+      List by target_model_names and assert one call to each active
+      account, none to the inactive account and both jobs in order.
+    proof: [vertex-batch-targets]
+  - text: >-
+      batch_local_time converts the same mock createTime through the
+      gateway in two injected zones with different offsets. Assert
+      both exact created_at values without changing the process timezone.
+    proof: [vertex-batch-time]
+  - text: >-
+      batch_display_ids injects two distinct UUIDs and captures two
+      create requests. Assert each displayName is litellm-vertex-batch-
+      followed by the next supplied UUID.
+    proof: [vertex-batch-ids]
+checks:
+  optional: []
+  commands:
+    - id: vertex-file-metadata
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::file_read_route::tests::live_catalog::live_file_metadata$/)'
+      why: A positional slot can send a metadata request to the wrong bucket.
+    - id: vertex-batch-model
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::batch_list_route::credentials::tests::vertex_routes::live_batch_model$/)'
+      why: A startup-only lookup misses the new model and its named account.
+    - id: vertex-batch-targets
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::batch_list_route::credentials::tests::vertex_routes::live_batch_targets$/)'
+      why: Checking the merged page alone misses attempts to contact inactive accounts.
+    - id: vertex-batch-time
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^vertex_service_dispatch::tests::gateway::batch_local_time$/)'
+      why: A host timezone cannot satisfy both expected timestamps.
+    - id: vertex-batch-ids
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^vertex_service_dispatch::tests::gateway::batch_display_ids$/)'
+      why: A prefix check alone accepts a hardwired UUID source or a reused ID.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B034 owns native service assembly and lifecycle fixtures. B10684 owns provider-only batch credential handoff, vector search and GCS credential loading.
+  - B9946 owns deployment identity. Leave router selection rules, chat, embeddings and non-Vertex behavior unchanged.
+pitfalls:
+  - Mutate the installed catalog after constructing the routes. Rebuilding the server also refreshes startup rows and hides the bug.
+  - B034 constructs ConfigCatalog in file_read_route/production.rs and Gateway in batch_create_route/provider.rs. Check the merged wiring before changing either type.
+  - A numeric deployment ID can be mistaken for a startup index. Resolve trusted fields before file_deployment sees the private slot.
+budget: {max_changed_lines: 650, max_new_expects: 0}
+review_level: security

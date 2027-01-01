@@ -29,7 +29,7 @@ use crate::api::response_id_traversal::response_id::transcode;
 use crate::operation::text_completion::{
     ChatCallAnswer, TextCompletionCallInput, TextCompletionFailure as Failure, TextCompletionResult,
 };
-use crate::operation::text_stream::TextStreamAnswer;
+use crate::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_openai::codestral_call::error::CodestralCallError;
 use betterlite_openai::codestral_call::execute::CodestralCall;
@@ -143,13 +143,13 @@ async fn answer(call: CodestralCall, plan: Plan) -> Result<ChatCallAnswer, Failu
     if plan.wrapper.is_some() {
         let stream = call.stream(plan, source, Box::new(FimLog))?;
         let body = stream
-            .map_err(Failure::from)
+            .map_err(|error| TextStreamFailure::Codestral(Box::new(error)))
             .try_filter_map(|item| async move {
                 item.original_chunk
                     .as_ref()
                     .map(transcode)
                     .transpose()
-                    .map_err(|error| Failure::internal(&error.to_string()))
+                    .map_err(TextStreamFailure::from)
             })
             .boxed();
         return Ok(ChatCallAnswer::Streamed(TextStreamAnswer {

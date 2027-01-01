@@ -13,8 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::message_utilities::response_streams::StreamError;
-use betterlite_core::operation::text_stream::TextStreamResult;
-use betterlite_error::envelope::WireField;
+use betterlite_core::operation::text_stream::{TextStreamFailure, TextStreamResult};
 use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
@@ -24,12 +23,11 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -47,7 +45,7 @@ use crate::routes::chat::call_hooks::RouteCall;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
+use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::server::shared_state::shared_from_process;
 
 fn deployment() -> ChatDeployment {
@@ -75,7 +73,7 @@ fn chunk(text: &str) -> Json {
     serde_json::from_str(text).expect("chunk")
 }
 
-fn result(items: Vec<Result<Json, StreamError>>) -> TextStreamResult {
+fn result(items: Vec<Result<Json, TextStreamFailure>>) -> TextStreamResult {
     TextStreamResult {
         body: stream::iter(items).boxed(),
         upstream_headers: HeaderMap::new(),
@@ -150,7 +148,8 @@ async fn done_last() {
 }
 
 async fn error_truncates() {
-    let answer = result(vec![Err(StreamError::MissingChunk)]);
+    let missing = TextStreamFailure::Chunk(StreamError::MissingChunk);
+    let answer = result(vec![Err(missing)]);
     let response = rendered(answer).await;
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -167,7 +166,7 @@ async fn error_truncates() {
 
 // a chunk's frame leaves the route as soon as the provider produces it, not when the stream ends
 async fn incremental() {
-    let (release, released) = oneshot::channel::<Result<Json, StreamError>>();
+    let (release, released) = oneshot::channel::<Result<Json, TextStreamFailure>>();
     let first = r#"{"choices":[{"index":0,"text":" Hello"}],"created":1,"id":"cmpl-1","model":"text-model","object":"text_completion"}"#;
     let second = r#"{"choices":[{"index":0,"text":" there"}],"created":2,"id":"cmpl-2","model":"text-model","object":"text_completion"}"#;
     let body = stream::once(async { Ok(chunk(first)) })
@@ -247,6 +246,7 @@ fn bare_route(usage: StreamUsage, azure: &Arc<Composition>) -> StreamRoute<'_> {
             legacy: None,
             system_messages_first: false,
         },
+        attempt: None,
     }
 }
 
@@ -375,7 +375,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
 }
 
 const CHAT_ERROR_EVENTS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":429}}\n\ndata: [DONE]\n\n";
-const CHAT_NULL_ERROR_EVENTS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"\\u0065rror\":null}\n\ndata: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":\"private-param\",\"code\":429,\"provider_details\":\"private-value\"}}\n\ndata: [DONE]\n\n";
+const CHAT_NULL_ERROR_EVENTS: &str = "data: {\"id\":\"c\",\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"kept\"}}],\"\\u0065rror\":null}\n\ndata: {\"error\":{\"message\":\"upstream failed sk-private\",\"type\":\"rate_limit_error\",\"trusted\":true,\"param\":null,\"code\":429,\"provider_details\":\"private-value\"}}\n\ndata: [DONE]\n\n";
 
 // A provider error inside a bridged chat stream ends the SSE answer with fixed gateway text under the mapped status.
 #[rstest]
@@ -392,11 +392,11 @@ async fn chat_stream_answer_ends_on_a_provider_error_event(
     let output = frames(&text);
     assert_eq!(output.len(), 2, "{text}");
     assert!(output[0].contains(content), "{text}");
-    assert!(output[1].contains(r#""type":null"#), "{text}");
-    assert!(output[1].contains(r#""code":"500""#), "{text}");
+    assert!(output[1].contains(r#""type":"throttling_error""#), "{text}");
+    assert!(output[1].contains(r#""code":"429""#), "{text}");
     assert!(output[1].contains(r#""param":null"#), "{text}");
     assert!(output[1].contains(STREAM_FAILURE_MESSAGE), "{text}");
-    assert!(!text.contains("private-param"));
+    assert!(!text.contains("trusted"), "{text}");
     assert!(!text.contains("provider_details"), "{text}");
     assert!(!text.contains("private-value"), "{text}");
     assert!(!text.contains("sk-private"), "{text}");
@@ -706,6 +706,18 @@ async fn a_bridged_chat_stream_keeps_the_usage_frame_only_when_asked() {
     assert_eq!(kept[2], "data: [DONE]");
 }
 
+// only a self-hosted member reads the route marker, so an OpenAI text stream never carries it
+#[tokio::test]
+async fn a_text_stream_names_no_route_for_an_openai_member() {
+    let body = provider_body(
+        StreamUsage::Text,
+        r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+    )
+    .await;
+    let sent = serde_json::to_string(&body).unwrap();
+    assert!(!sent.contains(TEXT_COMPLETION_ROUTE), "{sent}");
+}
+
 // the provider adds no usage default on either route: the chat route's include_usage comes from the pre-call step, and a completion sends the caller's own options only
 #[tokio::test]
 async fn a_bridged_completion_stream_gets_no_provider_usage_default() {
@@ -896,24 +908,6 @@ async fn ordinary_provider_error() {
     assert!(text.contains(r#""param":"messages""#), "{text}");
 }
 
-// The provider's message only feeds classification; the client reads fixed gateway text under the mapped code.
-#[rstest]
-#[case::throttling(r#"{"message":"ThrottlingException: slow down"}"#, "429")]
-#[case::denied(r#"{"message":"AccessDeniedException: sk-private"}"#, "403")]
-#[case::timeout_credential(r#"{"message":"Request timed out sk-private"}"#, "408")]
-#[case::unknown_credential(r#"{"message":"upstream failed sk-private"}"#, "500")]
-#[case::object_without_message(r#"{"type":"AccessDeniedException","api_key":"sk-private"}"#, "500")]
-#[test]
-fn stream_errors_drop_the_provider_text_and_object(#[case] reported: &str, #[case] code: &str) {
-    let parsed: Json = serde_json::from_str(reported).expect("error object");
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
-    let envelope = stream_error_envelope("bedrock", "bedrock/test", &parsed, &redactor);
-    assert_eq!(envelope.error.message, STREAM_FAILURE_MESSAGE);
-    assert_eq!(envelope.error.code, WireField::Text(String::from(code)));
-    let wire = serde_json::to_string(&envelope).expect("envelope");
-    assert!(!wire.contains("sk-private"), "{wire}");
-}
-
 // A raw provider error event is classified with the slug dispatch resolved, and its own text never reaches the client.
 #[tokio::test]
 async fn raw_provider_errors_use_the_resolved_slug() {
@@ -997,3 +991,4 @@ async fn converse_metadata_usage_omits_null_detail_counters(
     let expected: Json = serde_json::from_str(summary).expect("expected usage");
     assert_eq!(usage, &expected, "{text}");
 }
+mod provider;

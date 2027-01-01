@@ -1,0 +1,13 @@
+id: B10709
+milestone: R2 bug fixes
+title: Preserve text completion chunks and report iteration errors with the caller's model
+status: done
+depends_on: [B10649]
+file: tasks/B10709-text-completion-stream-errors.yaml
+covers: []
+parent: null
+split_from: B10649
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4952

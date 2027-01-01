@@ -28,7 +28,7 @@ pub(super) fn run(runtime: &Runtime, case: &Case) -> HelperResult {
         secrets: &secrets,
         environment: &env,
     };
-    let (url, headers) = stream_target(case, source)?;
+    let (url, headers) = runtime.block_on(stream_target(case, source))?;
     let transport = Scripted::with_stream(stream_head(case));
     let data = Json::Object(Object::new());
     let outcome = runtime.block_on(drain(
@@ -47,13 +47,13 @@ pub(super) fn run(runtime: &Runtime, case: &Case) -> HelperResult {
 }
 
 // the OCI chat config decides the url and the headers the stream wrapper sends
-fn stream_target(
+async fn stream_target(
     case: &Case,
     source: EnvironmentSource<'_>,
 ) -> Result<(String, HeaderMap), Box<HelperError>> {
     let optional_params = case.optional_params()?;
     let explicit = oci_explicit_params(&optional_params).or_value_error()?;
-    let oci_environment = source.oci().or_value_error()?;
+    let oci_environment = source.oci().await.or_value_error()?;
     let credentials = resolve_oci_credentials(&explicit, &oci_environment);
     let mut headers = HeaderMap::new();
     let messages = chat_messages(&case.messages)?;

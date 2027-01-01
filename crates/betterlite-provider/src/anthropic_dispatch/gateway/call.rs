@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Error as IoError;
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::anthropic_http_stream::error::StreamFailure;
@@ -19,6 +20,7 @@ use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_tokenizer::engine::Engine;
 use chrono::Utc;
 use indexmap::IndexMap;
+use serde_json::Error as JsonError;
 use uuid::Uuid;
 
 use crate::anthropic_dispatch::base::Surface;
@@ -44,7 +46,7 @@ pub(crate) struct Request {
     pub(crate) messages: Vec<Json>,
     pub(crate) params: IndexMap<String, JsonValue>,
     pub(crate) stream: bool,
-    pub(crate) supplied_headers: Option<Headers>,
+    pub(crate) supplied_headers: Headers,
 }
 
 pub(crate) async fn execute(
@@ -64,7 +66,11 @@ pub(crate) async fn execute(
         .and_then(serde_json::from_value)
         .map_err(|source| OperationError::Encode { source })?;
     let chat_request = &inner.chat.request;
-    let supplied_headers = chat_request.supplied_headers().map_err(supplied_error)?;
+    let entries = chat_request
+        .supplied_header_entries()
+        .map_err(supplied_error)?;
+    let supplied_headers = live_credentials::caller_headers(entries)
+        .map_err(|source| supplied_error(JsonError::io(IoError::other(source))))?;
     let request = Request {
         messages,
         params: fields.params,
@@ -85,7 +91,8 @@ async fn run(
     deployment: &Deployment,
     request: Request,
 ) -> Result<ChatOutcome<StreamFailure, Counter>, OperationError> {
-    let resolution = context::resolution(runtime);
+    let loaded = context::catalogs(runtime, runtime.catalog_store.load());
+    let resolution = loaded.resolution();
     let mut keys = ModelCostKeys::default();
     let Mapped {
         capabilities,
@@ -93,8 +100,9 @@ async fn run(
         parameters,
         messages,
         stream,
-    } = mapped_request(runtime, &resolution, &mut keys, deployment, request).await?;
-    let credentials = live_credentials::environment(runtime, deployment).await?;
+    } = mapped_request(&loaded, &resolution, &mut keys, deployment, request).await?;
+    let credentials =
+        live_credentials::environment(runtime, deployment, &parameters.headers).await?;
     let fetched = files::prefetch(&runtime.fetcher, &messages).await;
     let media = files::Files {
         fetcher: &runtime.fetcher,
@@ -104,7 +112,7 @@ async fn run(
     let matrix = runtime.beta.matrix().await;
     let mut native = Handler::from(Deps {
         runtime,
-        settings: &runtime.settings,
+        settings: &credentials.settings,
         deployment,
         client,
         matrix: &matrix,
@@ -128,7 +136,7 @@ struct Mapped<'call> {
 }
 
 async fn mapped_request<'call>(
-    runtime: &'call AnthropicRuntime,
+    loaded: &'call context::Catalogs<'_>,
     resolution: &'call ResolutionContext<'call>,
     keys: &'call mut ModelCostKeys,
     deployment: &'call Deployment,
@@ -140,16 +148,16 @@ async fn mapped_request<'call>(
         stream,
         supplied_headers,
     } = request;
-    let catalogs = context::catalogs(runtime);
-    let mut capabilities = context::capability_environment(runtime, resolution, keys);
+    let catalogs = loaded.sources();
+    let mut capabilities = loaded.capability_environment(resolution, keys);
     let parameters = {
         let mut sources = Sources {
-            runtime,
+            runtime: loaded.runtime,
             deployment,
             environment: &mut capabilities,
             catalogs: &catalogs,
             model: &deployment.model,
-            supplied_headers: supplied_headers.as_ref(),
+            supplied_headers: Some(&supplied_headers),
         };
         map(&mut sources, params, stream).await?
     };

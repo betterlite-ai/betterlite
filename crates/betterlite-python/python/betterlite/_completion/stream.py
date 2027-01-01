@@ -1,7 +1,11 @@
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from typing import Protocol, TypeAlias
 
+from pydantic import JsonValue
+
+from betterlite._completion.arguments import JSON_OBJECT
 from betterlite._completion.wire import (
+    CHAT,
     CHUNK,
     WireChoice,
     WireChunk,
@@ -11,6 +15,7 @@ from betterlite._completion.wire import (
     WireStreamChoice,
     WireUsage,
 )
+from betterlite._native import NativeRouterChatStream
 from betterlite.types.utils import (
     Choices,
     Delta,
@@ -31,13 +36,8 @@ class ChunkSource(Protocol):
 
 
 def usage_from_wire(usage: WireUsage) -> Usage:
-    return Usage(
-        prompt_tokens=usage.get("prompt_tokens"),
-        completion_tokens=usage.get("completion_tokens"),
-        total_tokens=usage.get("total_tokens"),
-        prompt_tokens_details=usage.get("prompt_tokens_details"),
-        completion_tokens_details=usage.get("completion_tokens_details"),
-    )
+    fields = {name: value for name, value in usage.items() if value is not None}
+    return Usage.model_validate(fields)
 
 
 def message_from_wire(message: WireMessage) -> Message:
@@ -65,7 +65,10 @@ def choice_from_wire(choice: WireChoice) -> Choices:
     )
 
 
-def response_from_wire(wire: WireResponse) -> ModelResponse:
+def response_from_wire(reply: WireResponse) -> ModelResponse:
+    if reply.get("object") == "chat.completion.chunk" or "model_response_stream" in reply:
+        return ModelResponse.model_validate(reply)
+    wire = CHAT.validate_python(reply)
     raw_usage = wire.get("usage")
     usage = None if raw_usage is None else usage_from_wire(raw_usage)
     return ModelResponse(
@@ -101,7 +104,7 @@ def streaming_choice(choice: WireStreamChoice, *, first: bool) -> StreamingChoic
 def chunk_from_wire(wire: WireChunk, *, first: bool) -> ModelResponseStream:
     extras: dict[str, InitValue] = {
         "model": wire["model"], "system_fingerprint": wire.get("system_fingerprint"),
-        "moderation": None, "service_tier": None,
+        "moderation": None, "service_tier": wire.get("service_tier"),
     }
     usage = wire.get("usage")
     if usage is not None:
@@ -125,23 +128,70 @@ class CustomStreamWrapper:
         self.source = source
         self.closed = False
         self.sent_first = False
+        self.pending: tuple[dict[str, InitValue], str, InitValue] | None = None
+        self._finish: dict[str, JsonValue] | None = None
 
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
+
+    def _settle(self) -> None:
+        if self.pending is not None:
+            params, name, value = self.pending
+            params[name] = value
+            self.pending = None
+
+    def _updated(self, text: str | None) -> bool:
+        if self._finish is None or text is None:
+            return False
+        if (usage := JSON_OBJECT.validate_json(text).get("_router_text_finish_usage")) is None:
+            return False
+        self._finish["usage"] = usage
+        self._finish = None
+        return True
 
     def _chunk(self, text: str) -> ModelResponseStream:
         # only the first chunk carries the assistant role LiteLLM writes
         first = not self.sent_first
         self.sent_first = True
-        return chunk_from_wire(CHUNK.validate_json(text), first=first)
+        wire = CHUNK.validate_json(text)
+        if "usage" in wire:
+            self._settle()
+        if "hidden_params" in wire and "response_cost" in wire["hidden_params"]:
+            return self._mock_chunk(wire, first=first)
+        chunk = chunk_from_wire(wire, first=first)
+        params = wire.get("hidden_params")
+        if params is not None and "usage" in params:
+            match self.source, chunk:
+                case NativeRouterChatStream() as source, ModelResponseStream(_hidden_params=hidden):
+                    route = JSON_OBJECT.validate_json(source.hidden_params())
+                    if "_router_text_stream_options" in route:
+                        hidden["usage"] = params["usage"]
+                        self._finish = hidden
+                case object(), object():
+                    pass
+        return chunk
+
+    def _mock_chunk(self, wire: WireChunk, *, first: bool) -> ModelResponseStream:
+        params: dict[str, InitValue] = dict(wire.pop("hidden_params"))
+        for key in ("usage", "initial_usage"):
+            if params.get(key) is not None:
+                params[key] = Usage.model_validate(params[key])
+        if first:
+            field = "usage" if "initial_usage" in params else "response_cost"
+            self.pending = params, field, params[field]
+            params[field] = params.pop("initial_usage", None)
+        response = ModelResponseStream.model_validate(wire)
+        response["_hidden_params"] = params
+        return response
 
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
-        text = self.source.next_chunk()
-        if text is None:
-            raise StopIteration
-        return self._chunk(text)
+        for text in iter(self.source.next_chunk, None):
+            if not self._updated(text):
+                return self._chunk(text)
+        self._settle()
+        raise StopIteration
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStream]:
         return self
@@ -150,7 +200,10 @@ class CustomStreamWrapper:
         if self.closed:
             raise StopAsyncIteration
         text = await self.source.anext_chunk()
+        while self._updated(text):
+            text = await self.source.anext_chunk()
         if text is None:
+            self._settle()
             raise StopAsyncIteration
         return self._chunk(text)
 

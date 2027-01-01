@@ -4,7 +4,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::sandbox_dispatch::sandbox_tool_entries;
 use betterlite_provider::sandbox_dispatch::registry::SandboxToolRegistry;
 use betterlite_provider::sandbox_dispatch::request::SandboxContainer;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use pyo3_async_runtimes::tokio::get_runtime;
 
 use super::super::convert::{Arguments, CallWire, ConvertError, encode};
 use super::super::error::SessionFailure;
@@ -12,6 +12,7 @@ use super::super::sandbox::container::{container_answer, container_of};
 use super::super::sandbox::run::run_request;
 use super::super::sandbox::{create_request, delete_request, network_policy, tool_answer};
 use super::{CODE_INTERPRETER, CREATE, DELETE, RUN, SessionCore};
+use crate::user_secret_manager::session_lookup;
 
 pub(super) fn register_tools(
     core: &SessionCore,
@@ -20,8 +21,14 @@ pub(super) fn register_tools(
     let arguments = &wire.arguments;
     let entries = sandbox_tool_entries(arguments.tools.clone())?;
     let environment = arguments.environment.clone().unwrap_or_default();
-    let lookup = SecretLookup::environment_only();
-    let resolved = SandboxToolRegistry::resolve_tool_entries(&entries, &lookup, &environment)?;
+    // read at registration, so the client the user set before this call answers its os.environ/ values
+    let lookup = session_lookup();
+    // the sync Python call is the boundary where the async secret reads are driven
+    let resolved = get_runtime().block_on(SandboxToolRegistry::resolve_tool_entries(
+        &entries,
+        &lookup,
+        &environment,
+    ))?;
     let mut tools = core.tools.lock().unwrap_or_else(PoisonError::into_inner);
     tools.tools = resolved;
     drop(tools);

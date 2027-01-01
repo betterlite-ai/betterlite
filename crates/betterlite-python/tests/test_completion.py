@@ -2,7 +2,7 @@ import asyncio
 import inspect
 import json
 import logging
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Mapping, Sequence
 from pathlib import Path
 from typing import Final, Protocol, TypedDict
 
@@ -31,11 +31,12 @@ from completion_server import (
     litellm_plain,
     model_response,
     normalized,
+    stream_response,
 )
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 import betterlite
-from betterlite import _native
+from betterlite import Router, _native
 from betterlite._completion import arguments
 from betterlite._completion.arguments import timeout_value
 from betterlite._completion.completion import settle_outcome
@@ -62,7 +63,7 @@ from betterlite.main import (
     config_completion,
     valid_model,
 )
-from betterlite.types.utils import Message, ModelResponse
+from betterlite.types.utils import Message, ModelResponse, ModelResponseStream
 
 MESSAGES: Final[list[dict[str, JsonValue] | Message]] = [{"role": "user", "content": "hi"}]
 COUNTED_MODEL: Final = "gpt-3.5-turbo"
@@ -83,6 +84,11 @@ MOCK_ID: Final = "mock"
 MOCK_CREATED: Final = 5
 MOCK_CONTENT: Final = "mocked"
 MOCK_TEXT: Final = "hello mock"
+STREAM_MODEL: Final = "openai/gpt-4o"
+SENTINEL: Final = "litellm.RateLimitError"
+STREAM_OPTIONS: Final[list[dict[str, JsonValue] | None]] = [
+    None, {}, {"include_usage": False}, {"include_usage": True},
+]
 PLAIN_ERROR_TEXT: Final = "plain bad"
 TEAPOT_STATUS: Final = 418
 TEAPOT_TEXT: Final = "teapot"
@@ -95,27 +101,22 @@ OPENAI_API_ERROR: Final[type[BaseException]] = OPENAI.APIError(
 ADAPTER_ID: Final = "values-adapter"
 CONFIG_NAME: Final = "config.json"
 
-
 class Answer(BaseModel):
     answer: str
-
 
 class MockMessage(TypedDict):
     role: str
     content: str
-
 
 class MockChoice(TypedDict):
     index: int
     finish_reason: str
     message: MockMessage
 
-
 class MockUsage(TypedDict):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
-
 
 class MockResponseView(TypedDict):
     object: str
@@ -123,33 +124,34 @@ class MockResponseView(TypedDict):
     choices: list[MockChoice]
     usage: MockUsage
 
-
 MOCK_RESPONSE_VIEW: Final[TypeAdapter[MockResponseView]] = TypeAdapter(MockResponseView)
-
 
 class TeapotError(Exception):
     status_code: int = TEAPOT_STATUS
     text: str = TEAPOT_TEXT
     llm_provider: str = "custom"
 
-
 class RatelimitedError(Exception):
     status_code: int = RATE_LIMIT_STATUS
     text: str = RATE_LIMIT_TEXT
-
 
 class ProxyAuth:
     # ast-grep-ignore: no-one-line-functions
     def get_auth_headers(self) -> Mapping[str, str]:
         return {PROXY_HEADER: PROXY_VALUE}
 
-
 class BrokenProxyAuth:
     # ast-grep-ignore: no-one-line-functions
     def get_auth_headers(self) -> Mapping[str, str]:
         raise ValueError("boom")
 
-
+PROVIDER_CHARGES: Final[list[tuple[str, int, dict[str, JsonValue], float]]] = [
+    ("claude-sonnet-4-6", 100, {"inference_geo": "us"}, 0.0003465),
+    ("claude-opus-4-8", 100, {"speed": "fast"}, 0.00105),
+    ("claude-opus-4-8", 100, {"speed": "fast", "inference_geo": "us"}, 0.001155),
+    ("claude-sonnet-4-5", 8, {"server_tool_use": {"web_search_requests": 1}}, 0.010039),
+    ("claude-sonnet-4-5", 8, {"server_tool_use": {"web_search_requests": 2}, "cost": 0.25}, 0.25),
+]
 MOCK_VALUES: Final[list[tuple[str | Exception, type[BaseException]]]] = [
     ("litellm.RateLimitError", RateLimitError),
     ("litellm.ContextWindowExceededError", ContextWindowExceededError),
@@ -160,7 +162,6 @@ MOCK_VALUES: Final[list[tuple[str | Exception, type[BaseException]]]] = [
     (TeapotError("fake"), APIError),
     (RatelimitedError(RATE_LIMIT_TEXT), RateLimitError),
 ]
-
 
 class DefaultView(Protocol):
     @property
@@ -402,6 +403,427 @@ def test_python_values_entries(tmp_path: Path) -> None:
     assert adapted.choices[0].message.content == CONTENT
 
 
+def stream_mock(model: str | None = "custom") -> ModelResponseStream:
+    choices: list[JsonValue] = [{"delta": {"content": SENTINEL}}]
+    return ModelResponseStream(
+        model=model, id=MOCK_ID, created=MOCK_CREATED, choices=choices,
+    )
+
+
+class SerializedChunk(Protocol):
+    created: int
+    _hidden_params: dict[str, JsonValue]
+
+    def model_dump_json(self, *, exclude_none: bool) -> str: ...
+
+
+def check_stream_mock(
+    chunks: Sequence[SerializedChunk], options: dict[str, JsonValue] | None,
+) -> None:
+    created = chunks[0].created
+    assert created != MOCK_CREATED
+    common: dict[str, JsonValue] = {
+        "id": MOCK_ID, "model": GOOD_MODEL, "created": created, "object": "chat.completion.chunk",
+    }
+    delta: dict[str, JsonValue] = {"role": "assistant", "content": SENTINEL}
+    expected: list[dict[str, JsonValue]] = [
+        {**common, "choices": [{"index": 0, "delta": delta}]},
+        {**common, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+    if options == {"include_usage": True}:
+        usage: dict[str, JsonValue] = {
+            "prompt_tokens": 8, "completion_tokens": 7, "total_tokens": 15,
+            "completion_tokens_details": {"reasoning_tokens": 0, "text_tokens": 7},
+            "cost": 0.00009,
+        }
+        expected.append({**common, "choices": [{"index": 0, "delta": {}}], "usage": usage})
+    actual = [
+        arguments.JSON.validate_json(chunk.model_dump_json(exclude_none=True))
+        for chunk in chunks
+    ]
+    assert actual == expected
+
+
+async def async_mock_chunks(
+    mock: ModelResponseStream, options: dict[str, JsonValue] | None,
+    *, merge: bool = False, model: str = STREAM_MODEL,
+) -> list[ModelResponseStream]:
+    result = await acompletion(
+        model, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+        merge_reasoning_content_in_choices=merge,
+    )
+    return [chunk async for chunk in stream_response(result)]
+
+
+@pytest.mark.parametrize("options", STREAM_OPTIONS)
+def test_mock_stream(options: dict[str, JsonValue] | None) -> None:
+    mock = stream_mock()
+    result = completion(
+        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+    )
+    check_stream_mock(list(stream_response(result)), options)
+    check_stream_mock(asyncio.run(async_mock_chunks(mock, options)), options)
+
+
+def test_mock_stream_string_error() -> None:
+    with pytest.raises(RateLimitError) as caught:
+        completion(STREAM_MODEL, MESSAGES, stream=True, mock_response=SENTINEL)
+    assert caught.value.status_code == RATE_LIMIT_STATUS
+    with pytest.raises(RateLimitError):
+        asyncio.run(acompletion(STREAM_MODEL, MESSAGES, stream=True, mock_response=SENTINEL))
+
+
+def mock_dict_replies(
+    data: dict[str, JsonValue], *, stream: bool,
+) -> tuple[ModelResponse, ModelResponse]:
+    sync = completion(STREAM_MODEL, MESSAGES, stream=stream, mock_response=data)
+    call = acompletion(STREAM_MODEL, MESSAGES, stream=stream, mock_response=data)
+    return model_response(sync), model_response(asyncio.run(call))
+
+
+def test_mock_chunk_dictionary() -> None:
+    mock = stream_mock()
+    data = mock.model_dump(exclude_none=True)
+    for chunks in mock_sequences(mock):
+        check_stream_mock(chunks, None)
+    for reply in mock_dict_replies(data, stream=True):
+        assert reply.object == "chat.completion"
+        assert reply.model == "custom"
+        assert reply.id == MOCK_ID
+        assert reply.created == MOCK_CREATED
+        assert reply.choices[0].get("delta") == {"content": SENTINEL}
+
+
+def test_mock_dict_no_model() -> None:
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    data = ModelResponseStream(choices=choices).model_dump()
+    assert "model" not in data
+    replies = mock_dict_replies(data, stream=True)
+    assert [reply.model for reply in replies] == [None, None]
+    expected = {
+        "content": "hi", "role": None, "function_call": None, "tool_calls": None, "audio": None,
+    }
+    assert [reply.choices[0].get("delta") for reply in replies] == [expected, expected]
+
+
+@pytest.mark.parametrize("nullable", [False, True])
+def test_mock_dict_defaults(*, nullable: bool) -> None:
+    marker: dict[str, JsonValue] = {"model_response_stream": {"choices": []}}
+    if nullable:
+        marker = {"model_response_stream": {}, "object": None}
+    for reply in mock_dict_replies(marker, stream=True):
+        assert reply.object == "chat.completion"
+        assert reply.get("model_response_stream") == marker["model_response_stream"]
+    data: dict[str, JsonValue] = {"object": "chat.completion.chunk"}
+    for reply in mock_dict_replies(data, stream=True):
+        (choice,) = reply.choices
+        assert choice.message.role == "assistant"
+        assert choice.finish_reason == "stop"
+        assert choice.index == 0
+    data.update(
+        choices=[{"message": {"content": "hello"}}], usage=None,
+        provider_specific_fields={"region": "west"},
+    )
+    for reply in mock_dict_replies(data, stream=True):
+        assert reply.choices[0].message.role == "assistant"
+        assert reply.choices[0].message.content == "hello"
+        assert reply.get("usage") is None
+        assert reply.get("provider_specific_fields") == {"region": "west"}
+
+
+def nonstream_replies(choices: list[JsonValue]) -> tuple[ModelResponse, ModelResponse]:
+    data: dict[str, JsonValue] = {
+        "object": "chat.completion.chunk", "model": "custom", "choices": choices,
+    }
+    replies = mock_dict_replies(data, stream=False)
+    assert all(reply.model == "custom" for reply in replies)
+    assert all(reply.object == "chat.completion" for reply in replies)
+    return replies
+
+
+@pytest.mark.parametrize("count", [0, 129])
+def test_mock_dict_nonstream(count: int) -> None:
+    choices: list[JsonValue] = [
+        {"index": index, "message": {"role": "assistant", "content": "reply"}}
+        for index in range(count)
+    ]
+    for reply in nonstream_replies(choices):
+        assert [choice.index for choice in reply.choices] == list(range(count))
+
+def test_mock_dict_native_finish() -> None:
+    choices: list[JsonValue] = [{
+        "index": 0, "finish_reason": "end_turn",
+        "message": {"role": "assistant", "content": "done"},
+    }]
+    for reply in nonstream_replies(choices):
+        (choice,) = reply.choices
+        assert choice.message.content == "done"
+        assert choice.finish_reason == "stop"
+        assert choice.get("provider_specific_fields") == {"native_finish_reason": "end_turn"}
+
+def mock_sequences(
+    mock: ModelResponseStream, options: dict[str, JsonValue] | None = None,
+    *, model: str = STREAM_MODEL,
+) -> tuple[list[ModelResponseStream], list[ModelResponseStream]]:
+    result = completion(
+        model, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+    )
+    return list(stream_response(result)), asyncio.run(async_mock_chunks(mock, options, model=model))
+
+def test_mock_empty_stream() -> None:
+    for finish, closing in mock_sequences(ModelResponseStream(), {"include_usage": True}):
+        assert finish.choices[0].finish_reason == "stop"
+        assert "usage" not in closing.model_dump(exclude_none=True)
+        assert closing.choices[0].delta.model_dump(exclude_none=True) == {}
+        assert closing.choices[0].finish_reason is None
+
+def test_mock_finish_only() -> None:
+    choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
+    for chunks in mock_sequences(ModelResponseStream(choices=choices)):
+        (finish,) = chunks
+        assert finish.choices[0].finish_reason == "length"
+        assert finish.choices[0].delta.model_dump(exclude_none=True) == {}
+
+def test_mock_multiple_choices() -> None:
+    choices: list[JsonValue] = [
+        {"index": 0, "delta": {"content": "first"}},
+        {"index": 1, "delta": {"content": "second"}},
+    ]
+    for chunks in mock_sequences(ModelResponseStream(choices=choices)):
+        initial, finish = chunks
+        first, second = initial.choices
+        assert first.delta.role == "assistant"
+        assert second.delta.role is None
+        assert [first.delta.content, second.delta.content] == ["first", "second"]
+        assert finish.choices[0].finish_reason == "stop"
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_mock_reasoning(*, merge: bool) -> None:
+    choices: list[JsonValue] = [{"delta": {"reasoning_content": "think"}}]
+    mock = ModelResponseStream(choices=choices)
+    result = completion(
+        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock,
+        merge_reasoning_content_in_choices=merge,
+    )
+    asynchronous = asyncio.run(async_mock_chunks(mock, None, merge=merge))
+    for initial, finish in (list(stream_response(result)), asynchronous):
+        expected = {"content": "<think>think"} if merge else {"reasoning_content": "think"}
+        delta = initial.choices[0].delta.model_dump(exclude_none=True)
+        assert delta == {"role": "assistant", **expected}
+        assert finish.choices[0].finish_reason == "stop"
+
+def test_mock_reasoning_language() -> None:
+    choices: list[JsonValue] = [{"delta": {"reasoning_content": "你好世界"}}]
+    mock = ModelResponseStream(choices=choices)
+    for chunks in mock_sequences(mock, {"include_usage": True}):
+        counts = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        assert counts["completion_tokens_details"] == {"reasoning_tokens": 5, "text_tokens": 0}
+        assert [counts["prompt_tokens"], counts["completion_tokens"], counts["total_tokens"]] == [
+            8, 5, 13,
+        ]
+
+@pytest.mark.parametrize("reported", [True, False])
+def test_mock_provider_model(*, reported: bool) -> None:
+    model = "claude-3-5-sonnet-20241022"
+    selected = f"anthropic/{model}"
+    options: dict[str, JsonValue] = {"include_usage": True}
+    mock = stream_mock()
+    if reported:
+        mock["usage"] = {"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34}
+    result = completion(selected, MESSAGES, stream=True, mock_response=mock, stream_options=options)
+    asynchronous = asyncio.run(async_mock_chunks(mock, options, model=selected))
+    for chunks in (list(stream_response(result)), asynchronous):
+        initial = selected if reported else model
+        assert [chunk.model for chunk in chunks] == [initial, selected, selected]
+        assert all(chunk.id == MOCK_ID for chunk in chunks)
+        usage = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        expected = [21, 7, 28] if reported else [8, 7, 15]
+        tokens = [usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"]]
+        assert tokens == expected
+
+def test_mock_served_tier() -> None:
+    items: list[JsonValue] = [{"type": "reasoning", "id": "a"}]
+    choices: list[JsonValue] = [{"delta": {"reasoning_items": items, "content": "hello"}}]
+    mock = ModelResponseStream(choices=choices, service_tier="priority")
+    for initial, finish, usage in mock_sequences(mock, {"include_usage": True}):
+        assert initial.choices[0].delta.reasoning_items == items
+        assert initial.get("service_tier") == "priority"
+        assert finish.get("service_tier") is None
+        assert usage.get("service_tier") == "priority"
+        counts = arguments.JSON_OBJECT.validate_python(usage.model_dump()["usage"])
+        assert counts["cost"] == pytest.approx(0.000051)
+
+@pytest.mark.parametrize(
+    ("model", "tier", "details", "cost"),
+    [
+        (STREAM_MODEL, "priority", {"cached_tokens": 80}, 0.000272),
+        ("anthropic/claude-sonnet-4-5", None, {
+            "cache_write_tokens": 80,
+            "cache_creation_token_details": {"ephemeral_1h_input_tokens": 80},
+        }, 0.000555),
+        ("anthropic/claude-sonnet-4-5", None, {
+            "cache_write_tokens": 80,
+            "cache_creation_token_details": {
+                "ephemeral_5m_input_tokens": 40, "ephemeral_1h_input_tokens": 40,
+            },
+        }, 0.000465),
+        ("openai/gpt-audio", None, {
+            "text_tokens": 60, "audio_tokens": 40, "cached_tokens": 20,
+            "cached_tokens_details": {"audio_tokens": 20},
+        }, 0.00085),
+    ],
+)
+def test_mock_cache_breakdown(
+    model: str, tier: str | None, details: dict[str, JsonValue], cost: float,
+) -> None:
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    mock = ModelResponseStream(
+        choices=choices, service_tier=tier, usage={
+            "prompt_tokens": 100, "completion_tokens": 1, "total_tokens": 101,
+            "prompt_tokens_details": details,
+        },
+    )
+    for chunks in mock_sequences(mock, {"include_usage": True}, model=model):
+        closing = chunks[-1].model_dump(exclude_none=True)
+        usage = arguments.JSON_OBJECT.validate_python(closing["usage"])
+        prompt = arguments.JSON_OBJECT.validate_python(usage["prompt_tokens_details"])
+        assert {key: prompt[key] for key in details} == details
+        assert usage["cost"] == pytest.approx(cost)
+
+@pytest.mark.parametrize(("served", "cost"), [(None, 0.000153), ("default", 0.00009)])
+def test_mock_requested_tier(served: str | None, cost: float) -> None:
+    mock = stream_mock()
+    if served is not None:
+        mock["service_tier"] = served
+    options: dict[str, JsonValue] = {"include_usage": True}
+    result = completion(
+        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+        service_tier="priority",
+    )
+    _, _, closing = stream_response(result)
+    usage = arguments.JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+    assert usage["cost"] == pytest.approx(cost)
+
+@pytest.mark.parametrize(
+    ("model", "reported", "prompt", "cost"),
+    [
+        ("mistral/mistral-small-latest", None, 100, 0.0000156),
+        ("openai/gpt-5.4", None, 300_000, 1.5000225),
+        (STREAM_MODEL, "gpt-4o-mini", 100, 0.0000156),
+        (STREAM_MODEL, "custom", 100, 0.00026),
+        ("dashscope/qwen-flash", None, 100, 0.0000054),
+    ],
+)
+def test_mock_catalog_cost(model: str, reported: str | None, prompt: int, cost: float) -> None:
+    mock = stream_mock(reported)
+    mock["usage"] = {"prompt_tokens": prompt, "completion_tokens": 1, "total_tokens": prompt + 1}
+    chunks = asyncio.run(async_mock_chunks(mock, {"include_usage": True}, model=model))
+    usage = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+    assert usage["cost"] == pytest.approx(cost)
+
+@pytest.mark.parametrize(
+    ("model", "kind", "cost"),
+    [
+        ("dashscope/qwen-plus-2025-07-14", "reasoning_tokens", 0.0000744),
+        (STREAM_MODEL, "audio_tokens", 0.00035),
+    ],
+)
+def test_mock_output_cost(model: str, kind: str, cost: float) -> None:
+    mock = stream_mock(None)
+    expected: dict[str, JsonValue] = {kind: 8, "text_tokens": 2}
+    mock["usage"] = {
+        "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110,
+        "completion_tokens_details": expected,
+    }
+    chunks = asyncio.run(async_mock_chunks(mock, {"include_usage": True}, model=model))
+    closing = chunks[-1].model_dump(exclude_none=True)
+    counts = arguments.JSON_OBJECT.validate_python(closing["usage"])
+    details = arguments.JSON_OBJECT.validate_python(counts["completion_tokens_details"])
+    assert {key: details[key] for key in expected} == expected
+    assert counts["cost"] == pytest.approx(cost)
+
+@pytest.mark.parametrize(("model", "tokens", "extra", "price"), PROVIDER_CHARGES)
+def test_mock_provider_charges(
+    model: str, tokens: int, extra: dict[str, JsonValue], price: float,
+) -> None:
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    usage: dict[str, JsonValue] = {"prompt_tokens": tokens, "completion_tokens": 1, **extra}
+    mock = ModelResponseStream(choices=choices, usage=usage)
+    for _, _, closing in mock_sequences(mock, {"include_usage": True}, model=f"anthropic/{model}"):
+        counts = arguments.JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+        assert [counts["prompt_tokens"], counts["completion_tokens"]] == [tokens, 1]
+        assert counts["cost"] == pytest.approx(price)
+
+async def rated_cost(
+    *, sync: bool, rates: tuple[float | None, float | None] = (None, None), router: bool = False,
+    reported: str | None = None,
+) -> JsonValue:
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    mock = ModelResponseStream(choices=choices, model=reported)
+    options: dict[str, JsonValue] = {"include_usage": True}
+    info: dict[str, JsonValue] = {"id": "isolated", "input_cost_per_token": 0.3}
+    info["output_cost_per_token"] = 0.4
+    deployment: dict[str, JsonValue] = {"model_name": "isolated", "model_info": info}
+    deployment["litellm_params"] = {"model": STREAM_MODEL}
+    if router:
+        routed = Router(model_list=[deployment], num_retries=0).completion(
+            "isolated", MESSAGES, stream=True, mock_response=mock, stream_options=options,
+        )
+        chunks = list(stream_response(routed))
+    elif sync:
+        result = completion(
+            STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+            input_cost_per_token=rates[0], output_cost_per_token=rates[1],
+        )
+        chunks = list(stream_response(result))
+    else:
+        response = await acompletion(
+            STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+            input_cost_per_token=rates[0], output_cost_per_token=rates[1],
+        )
+        chunks = [chunk async for chunk in stream_response(response)]
+    return arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])["cost"]
+
+def test_mock_timeout_alias() -> None:
+    # The read phase is valid. Even if the connect sleep fails, the pair has registered.
+    delay = httpx.Timeout(NO_TIMEOUT, connect=-1.0)
+    with pytest.raises(ValueError, match="sleep"):
+        completion(
+            "openai/priced-base", MESSAGES, timeout=delay, mock_timeout=True,
+            input_cost_per_token=0.1, output_cost_per_token=0.2,
+        )
+    for sync in (True, False):
+        price = asyncio.run(rated_cost(sync=sync, reported="alias/priced-base"))
+        assert price == pytest.approx(1.0)
+
+def test_mock_token_rates() -> None:
+    # litellm.model_cost keeps registrations for the process, so the catalog pair goes back
+    try:
+        assert asyncio.run(rated_cost(sync=True)) == pytest.approx(0.00003)
+        assert asyncio.run(rated_cost(sync=True, rates=(0.1, 0.2))) == pytest.approx(1.0)
+        assert asyncio.run(rated_cost(sync=False)) == pytest.approx(1.0)
+        assert asyncio.run(rated_cost(sync=True, reported="custom")) == pytest.approx(1.0)
+        assert asyncio.run(rated_cost(sync=False, rates=(0.5, None))) == pytest.approx(1.0)
+        assert asyncio.run(rated_cost(sync=True, rates=(None, 0.5))) == pytest.approx(1.0)
+        assert asyncio.run(rated_cost(sync=True, router=True)) == pytest.approx(2.8)
+        assert asyncio.run(rated_cost(sync=False)) == pytest.approx(1.0)
+    finally:
+        asyncio.run(rated_cost(sync=True, rates=(2.5e-6, 1e-5)))
+    assert asyncio.run(rated_cost(sync=False)) == pytest.approx(0.00003)
+
+def test_mock_metadata_and_cost() -> None:
+    mock = ModelResponseStream(
+        choices=[], provider_specific_fields={"region": "a"},
+        usage={"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34, "cost": 0.25},
+    )
+    for initial, finish, usage in mock_sequences(mock, {"include_usage": True}):
+        assert initial.provider_specific_fields == {"region": "a"}
+        assert initial.get("region") == "a"
+        assert initial.get("usage") is None
+        assert finish.choices[0].finish_reason == "stop"
+        counts = arguments.JSON_OBJECT.validate_python(usage.model_dump()["usage"])
+        assert counts["cost"] == pytest.approx(0.25)
+
 def test_mock_errors_match_litellm() -> None:
     for value, expected in MOCK_VALUES:
         with pytest.raises(expected) as ours_caught:
@@ -411,7 +833,6 @@ def test_mock_errors_match_litellm() -> None:
         with pytest.raises(OPENAI_API_ERROR) as reference_caught:
             litellm_plain(model=GOOD_MODEL, messages=MESSAGES, mock_response=value)
         assert error_view(ours_caught.value) == error_view(reference_caught.value)
-
 
 def test_mock_raises_supplied() -> None:
     ours_error = APIError(
@@ -425,7 +846,6 @@ def test_mock_raises_supplied() -> None:
     with pytest.raises(openai_error.__class__) as supplied_caught:
         completion(model=GOOD_MODEL, messages=MESSAGES, mock_response=openai_error)
     assert supplied_caught.value is openai_error
-
 
 def test_mock_text_matches_litellm() -> None:
     # LiteLLM's mock answer has no provider_specific_fields; the native answer always writes it
@@ -452,7 +872,6 @@ def test_mock_text_matches_litellm() -> None:
     ]
     assert ours_rows == reference_rows
 
-
 def test_mock_timeout_matches() -> None:
     with pytest.raises(Timeout) as ours_caught:
         completion(
@@ -464,7 +883,6 @@ def test_mock_timeout_matches() -> None:
         )
     assert error_view(ours_caught.value) == error_view(reference_caught.value)
 
-
 def test_mock_timeout_async() -> None:
     pending = completion(
         model=GOOD_MODEL, messages=MESSAGES, mock_timeout=True, timeout=NO_TIMEOUT,
@@ -475,7 +893,6 @@ def test_mock_timeout_async() -> None:
         asyncio.run(settle_outcome(pending))
     assert caught.value.status_code == TIMEOUT_STATUS
 
-
 def plain_response(server: CompletionServer) -> ModelResponse:
     return model_response(
         completion(
@@ -483,7 +900,6 @@ def plain_response(server: CompletionServer) -> ModelResponse:
             api_key=GOOD_KEY,
         )
     )
-
 
 def test_settings_take_effect(caplog: pytest.LogCaptureFixture) -> None:
     with CompletionServer() as server:

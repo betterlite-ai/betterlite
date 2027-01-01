@@ -19,6 +19,7 @@ use betterlite_server::spend::runtime::parts::{SpendFlushParts, SpendRuntimePart
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use betterlite_server::state::cost_service::{CostInputs, SlotError, build_cost_service};
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
 use super::Runner;
 use super::redis::{RedisSelection, Selecting};
@@ -44,6 +45,8 @@ pub(super) struct SpendInstall<'run> {
     pub(super) runner: &'run Runner<'run>,
     pub(super) selecting: &'run Selecting<'run>,
     pub(super) redis: &'run RedisSelection,
+    // the stored litellm_settings the cost adjustments read, the one store the server's cost service reads too
+    pub(super) overrides: &'run Arc<RuntimeOverrides>,
 }
 
 // DBSpendUpdateWriter's one set of queues at update_values' position; with a database the flush parts every commit reads
@@ -69,7 +72,7 @@ pub(super) async fn install_spend_runtime(
         .map_err(|_installed| Box::new(SpendRuntimeError::AlreadyInstalled))?;
     if let Some(handle) = selecting.database {
         runtime
-            .attach_flush(flush_parts(inputs, handle)?)
+            .attach_flush(flush_parts(inputs, handle).await?)
             .map_err(Box::new)?;
     }
     Ok(())
@@ -79,11 +82,11 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
     let runner = inputs.runner;
     let (config, environment) = (&runner.inputs.config, &runner.inputs.environment);
     let chat = inputs.selecting.chat;
-    let snapshot = chat.model_cost.load();
     let cost_inputs = CostInputs {
         environment,
-        bundled_catalog: &snapshot.catalog,
+        model_cost: &chat.model_cost,
         http: &chat.client,
+        overrides: inputs.overrides,
     };
     let pricing = build_cost_service(config, cost_inputs, runner.inputs.startup.timezones())
         .map_err(Box::new)?;
@@ -112,17 +115,18 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
 }
 
 // one SpendFlushParts over the opened store, the gateway key cache, start's spend counters and its failure alerts
-fn flush_parts(
+async fn flush_parts(
     inputs: &SpendInstall<'_>,
     handle: &DatabaseHandle,
 ) -> Result<Arc<SpendFlushParts>, SpendInstallError> {
     let (runner, selecting) = (inputs.runner, inputs.selecting);
     let first = selecting.first;
     let canceller = statement_canceller(
-        &runner.inputs.config,
+        &runner.inputs.config.sections.database_urls,
         &runner.inputs.environment,
         &selecting.shared.secrets,
-    );
+    )
+    .await;
     let store = &handle.store;
     Ok(Arc::new(SpendFlushParts {
         store: Arc::clone(store),

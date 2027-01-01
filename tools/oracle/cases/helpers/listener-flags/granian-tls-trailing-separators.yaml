@@ -1,0 +1,5 @@
+kind: helper
+name: granian-tls-trailing-separators
+call: {"b121": {"argv": ["--run_granian", "--ssl_certfile_path", "cert.pem/", "--ssl_keyfile_path", "key.pem/"], "env": {}}}
+env: {}
+compare: {ignore: []}

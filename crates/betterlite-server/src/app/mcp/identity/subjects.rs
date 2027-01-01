@@ -1,0 +1,160 @@
+mod tests;
+use super::{BuildError, Callers, admission::Users};
+use crate::app::mcp::oauth_flows::cipher::StoredSealCipher;
+use crate::state::central_auth_checks::build::GatewayCache;
+use crate::state::shared::{Shared, shared_stores};
+use betterlite_auth::auth_invalidation::AuthInvalidation;
+use betterlite_auth::auth_invalidation::clock::SystemClock;
+use betterlite_auth::auth_invalidation::transport::PubSubTransport;
+use betterlite_auth::auth_key_lookup::KeyLookups;
+use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
+use betterlite_auth::identity_store::{IdentityStore, ports::Dependencies};
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::mcp::table_access::store::McpTableStore;
+use betterlite_db::mcp_stored_contracts::JsonValue;
+use betterlite_db::mcp_user_credentials::store::get_user_oauth_credential;
+use betterlite_http::proxy::{
+    ProxiedClient,
+    outbound::{OutboundRequest, RequestBody},
+};
+use betterlite_mcp::oauth_identity_binding::{
+    ActiveUserEmail, CredentialReadError, JsonGet, JsonGetError, StoredOAuthCredential,
+    UserCredentialStore,
+};
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_server_mcp::mcp::active_subjects::{
+    UserRowSource, live_store::LiveSubjectStore, user_reload::ActiveUserLoad as _,
+};
+use betterlite_server_mcp::mcp::outbound_credentials::SystemWallClock;
+use http::{HeaderMap, Method};
+use std::fmt::Display;
+use std::sync::Arc;
+use std::time::Duration;
+use url::Url;
+pub(super) fn stores(
+    users: &Users,
+    config: &Config,
+    shared: &Shared,
+) -> Result<[LiveSubjectStore; 2], BuildError> {
+    let limits = &config.sections.database_failures;
+    let tasks = &shared.http.tracker;
+    let reader = shared_stores(shared)
+        .zip(shared.db_reconnect.as_ref())
+        .map(|(stores, reconnect)| shared.key_reader(limits, stores, reconnect, tasks))
+        .transpose()?;
+    let cache = &shared.auth_cache;
+    let writer = Arc::new(AuthInvalidation {
+        auth: Arc::<GatewayCache>::clone(cache),
+        usage: None,
+        spend: Arc::<DualCache<LocalMemoryOps>>::clone(&shared.spend_counter_cache),
+        transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
+            tasks: PublishTasks::default(),
+            endpoint: None,
+        }),
+        clock: Arc::new(SystemClock),
+        access_group_ttl: config.sections.auth_invalidation.access_group_ttl,
+    });
+    let permissions = Arc::new(users.clone());
+    let keys = Arc::new(KeyLookups {
+        reader: reader.clone(),
+        cache: Arc::<GatewayCache>::clone(cache),
+        writer: Arc::<AuthInvalidation>::clone(&writer),
+        permissions: Some(Arc::<Users>::clone(&permissions)),
+    });
+    let dependencies = Dependencies {
+        reader,
+        cache: Arc::<GatewayCache>::clone(cache),
+        permissions,
+        writer,
+    };
+    let identities = IdentityStore::new(dependencies, None, false);
+    let store = || LiveSubjectStore {
+        key_lookups: Arc::clone(&keys),
+        user_lookup: Arc::clone(&users.lookup),
+        identities: identities.clone(),
+        database: shared.db.clone(),
+        clock: Arc::new(SystemWallClock),
+    };
+    Ok([store(), store()])
+}
+impl ActiveUserEmail for Callers {
+    async fn active_user_email(&self, user_id: &str) -> Option<String> {
+        self.bridge
+            .subjects
+            .load_active_user(user_id, UserRowSource::Cache)
+            .await
+            .ok()?
+            .user_email
+    }
+}
+pub struct Credentials {
+    pub(super) stores: Option<RoutedStores>,
+    pub(super) cipher: Arc<StoredSealCipher>,
+}
+impl UserCredentialStore for Credentials {
+    async fn oauth_credential(
+        &self,
+        user_id: &str,
+        server_id: &str,
+    ) -> Result<Option<StoredOAuthCredential>, CredentialReadError> {
+        let Some(stores) = &self.stores else {
+            return Ok(None);
+        };
+        let failed = |error: &dyn Display| CredentialReadError {
+            message: error.to_string(),
+        };
+        let rows = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))
+            .map_err(|error| failed(&error))?;
+        let row = get_user_oauth_credential(&rows, &self.cipher.cipher, user_id, server_id)
+            .await
+            .map_err(|error| failed(&error))?;
+        Ok(row.map(|payload| StoredOAuthCredential {
+            refresh_token: payload.refresh_token,
+            identity_binding_proof: payload.identity_binding_proof,
+        }))
+    }
+}
+pub struct Documents {
+    pub(super) client: ProxiedClient,
+    pub(super) deadline: Duration,
+}
+impl JsonGet for Documents {
+    async fn get_json(&self, url: &str) -> Result<JsonValue, JsonGetError> {
+        let failure = |error: &dyn Display| JsonGetError {
+            message: error.to_string(),
+        };
+        let request = OutboundRequest {
+            method: Method::GET,
+            url: Url::parse(url).map_err(|error| failure(&error))?,
+            query: Vec::new(),
+            headers: HeaderMap::new(),
+            body: RequestBody::Empty,
+            deadline: self.deadline,
+        };
+        let stream = self
+            .client
+            .send_following(request)
+            .await
+            .map_err(|error| failure(&error))?;
+        let response = stream
+            .buffered(self.client.limits.body_bytes)
+            .await
+            .map_err(|error| failure(&error))?;
+        if !(200..300).contains(&response.status) {
+            return Err(failure(&format!("HTTP {}", response.status)));
+        }
+        serde_json::from_slice(&response.body).map_err(|error| failure(&error))
+    }
+}
+
+pub(super) fn deadline(config: &Config) -> Duration {
+    let timeout = config.sections.routing_timeouts.global;
+    if timeout.explicitly_set {
+        Duration::try_from_secs_f64(timeout.seconds).unwrap_or_default()
+    } else {
+        Duration::from_secs(600)
+    }
+}

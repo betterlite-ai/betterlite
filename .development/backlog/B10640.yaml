@@ -1,0 +1,13 @@
+id: B10640
+milestone: R2 bug fixes
+title: "Server app-layer tests red on main since 12-25: inference, pass-through, callbacks, agents and MCP"
+status: done
+depends_on: []
+file: tasks/B10640-server-app-layer-red-tests.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4742

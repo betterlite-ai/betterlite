@@ -2,18 +2,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
+use betterlite_core::operation::chat::text_failure;
 use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCallInput, TextCompletionFailure,
     TextCompletionResult,
 };
-use betterlite_core::operation::text_stream::TextStreamAnswer;
-use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
+use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamFailure};
+use betterlite_http::error::StreamReadError;
+use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::{ChatRequest, response::ChatResponse};
 use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionSend, failure::CompletionFailure,
-    log::TracingCompletionLog,
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
@@ -22,14 +23,17 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use betterlite_provider::regional_host_dispatch::gateway::{Regional, RegionalResult};
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
-use futures_util::stream::StreamExt as _;
+use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 
 use super::CompletionCalls;
 use super::error::chat_call_failure;
+use super::hidden::DumpLog;
 use super::options::chat_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
-use super::streaming::chunks::{chat_stream_answer, frames_answer};
+use super::streaming::chunks::{Origin, chat_stream_answer, frames_answer};
+use super::streaming::system_first::system_messages_first;
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
+use crate::routes::completions::streaming::frames::failure_envelope;
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat};
 
 pub(super) const MISMATCHED: &str = "the provider answered a different operation";
@@ -106,7 +110,10 @@ pub(super) async fn chat_bridge(
         azure: &calls.state.azure_runtime.composition,
         logging: call.logging,
         legacy: Some(&calls.state.shared.legacy_providers),
-        system_messages_first: content.openai_system_messages_first,
+        system_messages_first: system_messages_first(
+            &calls.state.shared.config_sync.runtime_overrides,
+            content.openai_system_messages_first,
+        ),
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
     if matches!(mode, ChatCallMode::Streamed) {
@@ -147,6 +154,7 @@ async fn streamed_answer(
     let route = StreamRoute {
         usage: StreamUsage::Text,
         runtimes,
+        attempt: None,
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
@@ -180,7 +188,7 @@ fn answered_stream(
             return Err(TextCompletionFailure::internal(MISMATCHED));
         };
     let chunks = ChatChunks {
-        bytes: frames,
+        bytes: frames.map_err(StreamReadError::from).boxed(),
         parser: SseParser::default(),
         model: model.unwrap_or_default().to_owned(),
         usage: chunk_usage,
@@ -218,16 +226,25 @@ pub(super) async fn text_stream(
     let CompletionCallAnswer::Streamed(answer) = text_send(calls, call, true).await? else {
         return Err(TextCompletionFailure::internal(MISMATCHED));
     };
-    let named = call.request.model.as_deref().unwrap_or_default().to_owned();
+    let named = call.request.model.clone().unwrap_or_default();
+    let origin = Origin::from(&call.deployment);
+    let executor = Arc::clone(&calls.state.executor);
+    let mut sent = false;
     let body = answer
         .stream
         .map(move |item| {
-            let chunk =
-                item.map_err(|error| TextCompletionFailure::new(500, None, error.to_string()))?;
-            let value = shaped_chunk(chunk, &named)
-                .map_err(|source| TextCompletionFailure::new(500, None, source.to_string()))?;
-            serde_json::from_value::<Json>(value)
-                .map_err(|source| TextCompletionFailure::new(500, None, source.to_string()))
+            let chunk = match item.map_err(text_failure) {
+                Ok(chunk) => chunk,
+                Err(StreamReadError::Provider(cause)) if sent => {
+                    let redactor = Some(&executor.redactor);
+                    let frame = failure_envelope(&cause, &named, &origin, redactor)?;
+                    return serde_json::from_str(&frame).map_err(TextStreamFailure::from);
+                }
+                Err(error) => return Err(TextStreamFailure::Read(error)),
+            };
+            let converted = serde_json::from_value(shaped_chunk(chunk, &named)?)?;
+            sent = true;
+            Ok(converted)
         })
         .boxed();
     Ok(TextStreamAnswer {
@@ -251,7 +268,9 @@ async fn text_send(
         .agent_hosts;
     let transport = execution.text_transport(&call.deployment, call.request, streamed, agent_hosts);
     let built = transport.await.map_err(bridge_failure)?;
-    let mut logger = TracingCompletionLog;
+    let mut logger = DumpLog {
+        logging: call.logging,
+    };
     let sent = execution.send(CompletionSend {
         deployment: &call.deployment,
         request: built,

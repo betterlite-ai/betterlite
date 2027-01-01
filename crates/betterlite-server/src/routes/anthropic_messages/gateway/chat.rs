@@ -1,7 +1,9 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use super::bridge::logging::ChatLog;
 use super::chunk_source::GatewayChunkSource;
+use crate::app::inference::success_logging::chat_reply;
 use crate::routes::chat::provider_fields::provider_body;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_weights::strip_untrusted_root_controls;
@@ -10,8 +12,7 @@ use betterlite_core::api::messages_chat_call::records::CompletionArguments;
 use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
-use betterlite_http::error::HttpError;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_http::error::StreamReadError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
@@ -56,8 +57,7 @@ pub(crate) struct GatewayChatCompletion {
 
 pub(super) struct ChatCallContext {
     pub(super) api_key: Option<SecretString>,
-    // the /v1/messages pre-call state, which an xAI failure posts on
-    pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
+    pub(super) logging: Option<ChatLog>,
 }
 
 enum CallMode {
@@ -66,7 +66,7 @@ enum CallMode {
 }
 enum Exchange {
     Complete(Vec<u8>),
-    Stream(BoxStream<'static, Result<Vec<u8>, HttpError>>),
+    Stream(BoxStream<'static, Result<Vec<u8>, StreamReadError>>),
 }
 struct ChatOverrides {
     api_base: Option<String>,
@@ -105,7 +105,8 @@ impl GatewayChatCompletion {
             logging: self
                 .context
                 .as_ref()
-                .and_then(|context| context.logging.as_deref()),
+                .and_then(|context| context.logging.as_ref())
+                .map(|log| log.state.as_ref()),
         };
         let exchange = match mode {
             CallMode::Complete => {
@@ -128,14 +129,34 @@ impl ChatCompletion for GatewayChatCompletion {
         let Exchange::Complete(body) = exchange else {
             return Err(GatewayChatError::Mode);
         };
-        serde_json::from_slice(&body).map_err(GatewayChatError::Decode)
+        let record = serde_json::from_slice(&body).map_err(GatewayChatError::Decode)?;
+        if let Some(log) = self
+            .context
+            .as_ref()
+            .and_then(|context| context.logging.as_ref())
+            && let Some(exit) = &log.exit
+        {
+            let reply =
+                chat_reply(&body, exit.handler.clock.now()).map_err(GatewayChatError::Decode)?;
+            *log.reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(reply);
+        }
+        Ok(record)
     }
     async fn stream(&self, arguments: &CompletionArguments) -> Result<Self::Source, Self::Error> {
         let (request, exchange) = self.exchange(arguments, CallMode::Stream).await?;
         let Exchange::Stream(body) = exchange else {
             return Err(GatewayChatError::Mode);
         };
-        Ok(GatewayChunkSource::new(&arguments.fields, &request, body))
+        let logging = self
+            .context
+            .as_ref()
+            .and_then(|context| context.logging.as_ref());
+        Ok(GatewayChunkSource::new(
+            &arguments.fields,
+            &request,
+            body,
+            logging,
+        ))
     }
 }
 

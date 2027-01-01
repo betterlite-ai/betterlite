@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::resolution::{ProviderIdentity, ResolutionRequest, resolve};
+use betterlite_models::source::CatalogStore;
 use jiff::tz::TimeZoneDatabase;
 
 use super::transport;
@@ -20,12 +21,13 @@ fn json_endpoint_the_cortecs_base_names_cortecs() {
     .load("{}")
     .expect("an empty config loads");
     let environment = BTreeMap::new();
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let http = transport();
     let inputs = CostInputs {
         environment: &environment,
-        bundled_catalog: &catalog,
+        model_cost: &model_cost,
         http: &http,
+        overrides: &Arc::default(),
     };
     let service = build_cost_service(&config, inputs, TimeZoneDatabase::from_env())
         .expect("the bundled catalog builds the cost service");
@@ -35,8 +37,11 @@ fn json_endpoint_the_cortecs_base_names_cortecs() {
         api_base: Some(CORTECS),
         api_key: None,
     };
-    let resolved = resolve(&request, &service.lookup.resolution())
-        .expect("the cortecs endpoint names its provider");
+    let resolved = resolve(
+        &request,
+        &service.lookup.resolution(&service.lookup.model_cost.load()),
+    )
+    .expect("the cortecs endpoint names its provider");
     assert_eq!(
         resolved.provider,
         ProviderIdentity::Known(ProviderId::Cortecs)

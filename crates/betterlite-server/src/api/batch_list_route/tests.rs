@@ -49,6 +49,7 @@ use tokio::task::JoinSet;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
+use crate::api::batch_create_route::tests::routed_state;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes;
 use crate::routes::tests::state_for;
@@ -196,7 +197,7 @@ async fn batch_list_provider_page() {
         &format!("http://{address}/v1"),
         &[("list-model", "sk-batch-list")],
     );
-    let server_state = state_for(&config);
+    let server_state = routed_state(&config);
     assert_route_catalog(&server_state);
     let response = run_list_request(
         server_state,
@@ -359,7 +360,7 @@ async fn batch_list_provider_fallback_uses_the_configured_credential_catalog() {
     );
     let (address, mut upstream_tasks) = start_upstream(upstream).await;
     let response = run_list_request(
-        state_for(&configured_deployments(
+        routed_state(&configured_deployments(
             &format!("http://{address}/v1"),
             &[("list-model", "sk-batch-list")],
         )),
@@ -611,7 +612,7 @@ async fn target_model_names_merge_all_deployments_without_encoding_ids() {
             ("list-model", "sk-batch-two"),
         ],
     );
-    let application = configured_route(state_for(&config));
+    let application = configured_route(routed_state(&config));
     assert_target_pages(application, requests).await;
     upstream_tasks.abort_all();
 }
@@ -900,7 +901,7 @@ async fn batch_list_model_grant_denial_is_forbidden() {
             ("forbidden-model", "sk-batch-list-forbidden"),
         ],
     );
-    let server = state_for(&config);
+    let server = routed_state(&config);
     Box::pin(assert_route_denies_target(&server, caller.principal, rule)).await;
 }
 

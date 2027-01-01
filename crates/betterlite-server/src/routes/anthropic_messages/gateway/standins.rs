@@ -1,7 +1,8 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::Arc;
 
+use super::bridge::logging::BridgeLogging;
+use super::bridge::summary;
 use async_trait::async_trait;
 use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::model_budget_limiter::enforcement::BudgetSubject;
@@ -25,39 +26,62 @@ use betterlite_db::resource_rows::project::ProjectTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_error::error::ErrorClass;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_router::model_catalog_lookup::alias::AliasMap;
 
 // access, budget and rate seams answer allow: this route has no principal or database rows to read
 pub(super) struct GatewayStandins;
 
-// the editor's fallback completion, over the deployment the summary model names in this executor
-pub(super) struct GatewayCompletion {
-    pub(super) executor: Arc<ChatExecutor>,
-    pub(super) summary_model: Option<String>,
+pub(super) struct SummaryTarget {
+    pub(super) index: usize,
+    pub(super) api_base: Option<String>,
+}
+
+// The router and direct editor paths use the same deployment and its declared base.
+pub(super) struct GatewayCompletion<'call> {
+    pub(super) executor: &'call ChatExecutor,
+    pub(super) target: Option<&'call SummaryTarget>,
+    pub(super) aliases: &'call AliasMap,
+    pub(super) logging: Option<&'call BridgeLogging>,
 }
 #[async_trait]
-impl SummaryCompletion for GatewayCompletion {
+impl SummaryCompletion for GatewayCompletion<'_> {
     async fn complete(
         &self,
         call: SummaryCall<'_>,
     ) -> Result<CompletionAnswer, SummaryCallFailure> {
-        let Some(group) = self.summary_model.as_deref() else {
-            return Err(SummaryCallFailure {
-                message: String::from("no summary model is configured"),
-            });
-        };
-        let Some(deployment) = self.executor.deployments.iter().find(|deployment| {
-            deployment.model_group == group || deployment.litellm_model == group
+        let Some((deployment, api_base)) = self.target.and_then(|target| {
+            self.executor
+                .deployments
+                .get(target.index)
+                .map(|row| (row, target.api_base.as_deref()))
         }) else {
             return Err(SummaryCallFailure {
-                message: format!("no model_list entry serves the summary model {group}"),
+                message: format!(
+                    "no model_list entry serves the summary model {}",
+                    call.model
+                ),
             });
         };
-        ExecutorCompletion {
-            executor: self.executor.as_ref(),
+        let completion = ExecutorCompletion {
+            executor: self.executor,
             deployment,
+        };
+        let Some(logging) = self.logging else {
+            return completion.complete(call).await;
+        };
+        let started = summary::start(logging, &call, deployment, api_base, self.aliases);
+        let answer = match completion.complete(call).await {
+            Ok(answer) => answer,
+            Err(failure) => {
+                summary::log_failure(logging, started, &failure).await;
+                return Err(failure);
+            }
+        };
+        if let Err(error) = started.and_then(|state| summary::log(&logging.success, state, &answer))
+        {
+            tracing::warn!(%error, "the compaction summary could not be logged");
         }
-        .complete(call)
-        .await
+        Ok(answer)
     }
 }
 

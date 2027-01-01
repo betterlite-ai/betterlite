@@ -1,30 +1,38 @@
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::moderation::ModerationFailure;
 use betterlite_error::envelope::error_body_call_id;
-use betterlite_error::proxy_exception::openai_error_type_for;
-use betterlite_redact::secret::Redactor;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
+use super::hooks::Failure;
+use crate::app::inference::handler_hooks::handler_error;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::messages_call::MessagesCallError;
+use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 
-pub(super) fn render_failure(
-    failure: &ModerationFailure,
-    call_id: &str,
-    include_call_id: bool,
-) -> Response {
-    let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+pub(super) fn render_failure(failure: Failure, call_id: &str, include_call_id: bool) -> Response {
+    let problem = match failure {
+        Failure::Call(problem) => problem,
+        Failure::Hook(ProxyHookError::Provider { status, message }) => {
+            ModerationFailure::plain(status, Some("None"), &message)
+        }
+        Failure::Hook(error) => {
+            let exception = hook_exception(handler_error(error), RaisedAt::Clause);
+            return exception_response(&exception, Some(call_id), include_call_id);
+        }
+    };
+    let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = ErrorBody {
         error: ErrorObject {
-            message: failure.message.clone(),
-            error_type: failure.error_type.clone(),
-            param: failure.param.clone(),
-            code: failure
-                .code
-                .clone()
-                .unwrap_or_else(|| failure.status.to_string()),
+            message: problem.message,
+            error_type: problem.error_type,
+            param: problem.param,
+            code: problem.code.unwrap_or_else(|| problem.status.to_string()),
             provider_specific_fields: None,
             litellm_call_id: error_body_call_id(include_call_id, Some(call_id)).map(str::to_owned),
         },
@@ -37,63 +45,42 @@ pub(super) fn render_failure(
         .into_response()
 }
 
-// the plan's model-less refusal and the router's unknown-model refusal share the 400 shape
-pub(super) fn refusal(model: Option<&str>) -> ModerationFailure {
-    model.map_or_else(
-        || ModerationFailure {
-            status: 400,
-            error_type: Some(String::from("invalid_request_error")),
-            param: Some(String::from("model")),
-            code: Some(String::from("moderation_model_required")),
-            message: String::from(
-                "the request names no moderation model and general_settings.moderation_model is not set",
-            ),
-        },
-        |served| ModerationFailure {
-            status: 400,
-            error_type: Some(String::from("invalid_request_error")),
-            param: None,
-            code: None,
-            message: format!("no model_list entry serves the model {served}"),
-        },
-    )
-}
-
-pub(super) fn dispatch_failure(error: DispatchError, redactor: &Redactor) -> ModerationFailure {
-    match error {
-        DispatchError::MissingDeployment { model_id } => refusal(Some(&model_id)),
-        DispatchError::Rejected {
-            status,
-            error_type,
-            param,
-            code,
-            message,
-        } => ModerationFailure {
-            status,
-            error_type: (!error_type.is_empty()).then_some(error_type),
-            param,
-            code: Some(code),
-            message,
-        },
-        DispatchError::Native { status, source } => ModerationFailure {
-            status,
-            error_type: Some(openai_error_type_for(status).to_owned()),
-            param: None,
-            code: Some(status.to_string()),
-            message: source.to_string(),
-        },
-        DispatchError::DeadlineExpired { .. } => {
-            ModerationFailure::plain(408, None, "the moderation call passed its deadline")
-        }
-        other @ (DispatchError::NotBuilt { .. }
-        | DispatchError::UnknownOperation { .. }
-        | DispatchError::MismatchedOperation { .. }
-        | DispatchError::Rules { .. }
-        | DispatchError::Chat { .. }
-        | DispatchError::Embedding { .. }) => ModerationFailure::plain(
-            500,
-            Some("internal_server_error"),
-            &redactor.redact_internal_details(&other.to_string()),
+// the handler's except over route_request: ProxyException(message, type, param, code=status_code), whose code a router with no deployment turns into 429
+pub(super) fn routed_failure(error: &MessagesCallError) -> ModerationFailure {
+    let (status, error_type, param) = match error {
+        // RouterRateLimitError, the one failure the router's cooldown marks, has no param attribute, so getattr answers "None"
+        MessagesCallError::Call(call) => (
+            call.status.unwrap_or(500),
+            call.error_type.clone(),
+            call.cooldown
+                .map_or_else(|| call.param.clone(), |_seconds| Some(String::from("None"))),
         ),
+        // PermissionDeniedError sets type and param to None, which the envelope writes as null
+        MessagesCallError::Blocked => (error.status(), None, None),
+        MessagesCallError::Steps(_)
+        | MessagesCallError::Context(_)
+        | MessagesCallError::MissingModel
+        | MessagesCallError::NotFound(_)
+        | MessagesCallError::UserConfig => (
+            error.status(),
+            Some(String::from("None")),
+            Some(String::from("None")),
+        ),
+    };
+    let raised = ProxyException::new(ProxyExceptionInit {
+        message: error.to_string(),
+        error_type: error_type.clone().unwrap_or_default(),
+        param: param.clone(),
+        code: ExceptionCode::Status(i64::from(status)),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    });
+    ModerationFailure {
+        status: raised.code.parse().unwrap_or(status),
+        error_type,
+        param,
+        code: Some(raised.code),
+        message: raised.message,
     }
 }

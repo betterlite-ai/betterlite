@@ -19,6 +19,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::endpoints::passthrough_config_writes::initialize::InitializeError;
@@ -132,6 +133,7 @@ fn overlay_with(
         );
     }
     Arc::new(AsyncMutex::new(OverlayState {
+        policy: Arc::new(RunningSettings::from(&config)),
         config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(
             SecretLookup::environment_only(),
@@ -306,6 +308,7 @@ async fn install_preserves_config_routes_and_trims_stale_stored_routes() {
         &secrets,
         &BTreeMap::new(),
     )
+    .await
     .unwrap();
     let environment = environment_map(&[]);
     let config_entries = vec![json(
@@ -352,6 +355,7 @@ async fn install_preserves_config_subpath_and_resolved_headers() {
         &secrets,
         &first_env,
     )
+    .await
     .unwrap();
     let environment = environment_map(&[("CONFIG_TOKEN", "second-token")]);
     let config_entries = vec![json(
@@ -419,6 +423,7 @@ async fn install_keeps_config_origin_and_distinct_method_sets_after_database_col
         &secrets,
         &BTreeMap::new(),
     )
+    .await
     .unwrap();
     let config_entries = vec![
         json(

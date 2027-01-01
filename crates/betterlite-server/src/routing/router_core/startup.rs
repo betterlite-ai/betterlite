@@ -17,6 +17,7 @@ use betterlite_router::io_token_reservations::service::IoTokenReservations;
 use betterlite_router::io_token_reservations::usage::ReconcileUsage;
 use betterlite_router::model_rate_limits::service::IoTokenReservationHook;
 use betterlite_router::prompt_affinity::service::{CountingGate, InjectionDefaults};
+use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_tokenizer::count::Counter;
@@ -72,11 +73,18 @@ pub fn startup_services(
     let Some(routing) = runtime else {
         return Ok(services);
     };
-    Ok(
-        services.with_rpm_counters(Arc::<RouterCounters<RoutingStateStore>>::clone(
+    Ok(services
+        .with_cooldowns(
+            Arc::clone(&routing.cooldowns),
+            Arc::clone(&state.shared.router),
+        )
+        .with_rpm_counters(Arc::<RouterCounters<RoutingStateStore>>::clone(
             &routing.counters,
-        )),
-    )
+        ))
+        .with_strategy_state(
+            Arc::clone(&routing.strategies),
+            state.routing.services().least_busy(),
+        ))
 }
 
 fn prompt_affinity_inputs(
@@ -120,7 +128,7 @@ fn model_rate_limits_inputs(
     let reservations = IoTokenReservations {
         counter: io,
         estimator: Arc::new(TokenizerInputCounter { counter, pool }),
-        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
+        model_cost: Arc::clone(&state.shared.model_cost),
         clock: Arc::new(SystemTime::now),
     };
     let stores = ModelRateLimitStores {

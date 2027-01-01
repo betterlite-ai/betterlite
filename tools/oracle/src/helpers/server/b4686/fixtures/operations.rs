@@ -67,6 +67,7 @@ impl McpOperations for Fakes<'_> {
         call: ToolExecution<'_>,
     ) -> Result<ToolOutcome, SearchPortError> {
         let arguments = serde_json::to_value(call.arguments).map_err(|error| SearchPortError {
+            gateway: None,
             detail: error.to_string(),
         })?;
         let record = json!({

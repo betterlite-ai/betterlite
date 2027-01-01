@@ -1,6 +1,7 @@
 use super::RuntimeInputs;
 use super::cost::B068Costs;
 use super::rates::CatalogSpeechRates;
+use crate::cost_service::{Bound, view::ChargeView};
 use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::background_tasks::BackgroundTasks;
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
@@ -25,15 +26,14 @@ use betterlite_core::api::media_relay_logging::deepgram::DeepgramListenRequest;
 use betterlite_core::cost::completion::args::{
     CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
 };
-use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_core::cost::completion::lookup::LoadedLookup;
 use betterlite_core::cost::completion::reading;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::tool_fees::prices::ToolPrices;
-use betterlite_provider::pricing::grounding::{GroundingPricing, ProviderFormulas};
+use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_provider::pricing::image::ProviderImagePricing;
 use betterlite_server_passthrough::media_relay_logging::deepgram;
 use betterlite_transcribe::live::{LiveDeps, price_transcription_job_live};
@@ -135,36 +135,34 @@ impl RunTransport for TinyfishTransport {
 // B3606's Deepgram listen leaf: the one-call calculator over the shared cost service's own collaborators.
 fn calculator<'call>(
     costs: &'call B068Costs,
-    image: &'call SyncImage<'call, ProviderImagePricing<'call>>,
-    tools: &'call GroundingPricing<'call, ProviderFormulas>,
-    resolution: &'call ResolutionContext<'call>,
+    bound: &'call Bound<'call, ProviderFormulas>,
 ) -> CostCalculator<
     'call,
-    CatalogLookup,
+    LoadedLookup<'call>,
     SyncImage<'call, ProviderImagePricing<'call>>,
-    CatalogLookup,
+    LoadedLookup<'call>,
 > {
     CostCalculator {
         special: SpecialBorrows {
-            lookup: &costs.service.lookup,
-            resolver: &costs.service.lookup,
-            image_policy: image,
+            lookup: &bound.view.lookup,
+            resolver: &bound.view.lookup,
+            image_policy: &bound.image,
             special_policy: &*costs.service.policies.special,
             size_pattern: &costs.service.pattern,
             database: &costs.service.database,
-            replicate_models: &costs.service.models,
+            replicate_models: &bound.view.models,
             replicate_price: Decimal::from_parts(14, 0, 0, false, 4),
-            discount: &costs.service.discount,
-            margin: &costs.service.margin,
+            discount: &bound.adjustments.discount,
+            margin: &bound.adjustments.margin,
         },
-        catalog: &costs.service.lookup,
-        inference: &costs.service.lookup,
+        catalog: &bound.view.lookup,
+        inference: &bound.view.lookup,
         counter: costs.counter.as_ref(),
         price_policy: &*costs.service.policies.price,
-        resolution,
+        resolution: &bound.resolution,
         tools: ToolBorrows {
-            source: &costs.service.lookup,
-            policy: tools,
+            source: &bound.view.lookup,
+            policy: &bound.tools,
             prices: &ToolPrices::PINNED,
         },
     }
@@ -179,22 +177,9 @@ impl DeepgramListenLogger for B068Costs {
         let mut clock = SystemTime::now;
         let moment = reading(&mut clock)
             .map_err(|error| ProviderLogError::handler(ProviderBranch::DeepgramListen, error))?;
-        let resolution = self.service.lookup.resolution();
-        let image = SyncImage {
-            build: |lookup, database, at| ProviderImagePricing {
-                lookup,
-                database,
-                moment: at,
-            },
-            lookup: &self.service.lookup,
-            database: &self.service.database,
-            moment,
-        };
-        let tools = GroundingPricing {
-            formulas: self.service.policies.formulas,
-            model_key: None,
-        };
-        let pricer = calculator(self, &image, &tools, &resolution);
+        let view = ChargeView::load(&self.service);
+        let bound = self.service.bound_at(None, moment, &view);
+        let pricer = calculator(self, &bound);
         let outcome =
             // ast-grep-ignore: no-long-names - B3606's Deepgram handler name
             deepgram::deepgram_listen_passthrough_handler(logging_obj, request, &pricer, &mut clock)

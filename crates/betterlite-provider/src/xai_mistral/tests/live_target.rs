@@ -4,7 +4,7 @@ use super::{
     ChatOperation, ChatRequest, ControlOptions, Deployment, OperationError, OperationRequest,
     PreparedHttp, PreparedRequest, SelfHostedRuntime, SubscriptionRuntime, XaiMistral,
     XaiMistralPrepared, XaiMistralRequest, catalog, environment_secrets, listed,
-    shared_environment,
+    shared_environment, target,
 };
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::compatible_providers::tests::live_credentials::{config, embedding, entry};
@@ -14,7 +14,7 @@ use crate::regional_host_dispatch::gateway::tests::live_gigachat::{
 };
 use http::header::AUTHORIZATION;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -100,7 +100,11 @@ async fn live_xai_stream_uses_only_the_provider_setting(
     let runtime = regional(&settings, &reader, None, BTreeMap::new());
     let (_, client, _) = shared_environment(BTreeMap::new());
     let mut call = entry(XAI, None, &runtime);
-    call.subscription = Some(Arc::new(SubscriptionRuntime::new(&settings, &client)));
+    call.subscription = Some(Arc::new(SubscriptionRuntime::new(
+        &settings,
+        &client,
+        Arc::default(),
+    )));
     let sent = prepare(&mut call, &OperationRequest::Stream(chat(XAI)))
         .await
         .unwrap();
@@ -206,7 +210,11 @@ async fn live_empty_answers_ignore_startup_values(
     let runtime = regional(&settings, &reader, None, BTreeMap::new());
     let mut call = entry(model, None, &runtime);
     call.self_hosted = Some(Arc::new(startup));
-    call.subscription = Some(Arc::new(SubscriptionRuntime::new(&settings, &client)));
+    call.subscription = Some(Arc::new(SubscriptionRuntime::new(
+        &settings,
+        &client,
+        Arc::default(),
+    )));
     let sent = prepare(&mut call, &OperationRequest::Chat(chat(model)))
         .await
         .unwrap();
@@ -307,4 +315,30 @@ async fn live_without_regional_runtime_only_mistral_uses_startup(
             .map(|value| value.to_str().unwrap()),
         bearer
     );
+}
+
+#[tokio::test]
+async fn live_xai_uses_account_key_only() {
+    let (mut settings, client, _) = shared_environment(BTreeMap::from([(
+        "XAI_API_BASE".to_owned(),
+        "https://old.example".to_owned(),
+    )]));
+    settings.sections.xai_identity.xai_key = Some(SecretString::from("configured"));
+    let mut deployment = listed("xai/grok");
+    deployment.subscription = Some(Arc::new(SubscriptionRuntime::new(
+        &settings,
+        &client,
+        Arc::default(),
+    )));
+    deployment.api_key = None;
+    deployment.api_base.clear();
+    let secrets = environment_secrets(BTreeMap::from([(
+        "XAI_API_KEY".to_owned(),
+        "live".to_owned(),
+    )]));
+    let resolved = target::resolve_live(&deployment, "xai", &secrets)
+        .await
+        .unwrap();
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "configured");
+    assert_eq!(resolved.api_base.as_deref(), Some("https://api.x.ai/v1"));
 }

@@ -1,0 +1,34 @@
+name: vault-held-redis-host-source
+native_feature_eligibility: true
+# Load Vault at lifespan, after the eligibility hook runs.
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-coordination-source
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys: [REDIS_HOST]
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+  REDIS_PORT: "6399"
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {data: {data: {key: "127.0.0.1"}}}
+request:
+  method: GET
+  path: /coordination_redis/settings
+  headers: {authorization: Bearer oracle-coordination-source}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-vault-token]
+  ignore:
+    - pointer: /fields
+      why: The field catalog is independent of which source supplies the Redis host.

@@ -1,4 +1,3 @@
-use super::lifecycle::LifecycleEvent;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,14 +9,27 @@ use serde::de::DeserializeOwned;
 
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
-use crate::callback_logger::event::LoggerEvent;
+use crate::callback_logger::event::{LoggerEvent, SuccessCall};
+use crate::callback_logger::hook_call::LoggingHookCall;
 use crate::fields::payload::StandardLoggingPayload;
+use crate::logging_privacy::PrivacySource;
+use crate::otel::legacy_attributes::dispatch::CALL_DETAIL_VENDORS;
 use crate::otel::legacy_policy::capture::LoggingFlags;
 use crate::otel::legacy_policy::error_recording::RecordedException;
 use crate::otel::legacy_policy::span_time::SpanTime;
 use crate::otel::model::metadata::wire::MetadataMap;
+use crate::otel::model::utils::coercion::OtelModelValue;
+use crate::spend_bodies::redaction::text_object;
 
-use super::lifecycle::{DEFAULT_CALLBACK_NAME, LegacyLifecycle, LifecycleCall};
+use super::embeddings::{Embedding, SyncEmbeddings};
+use super::lifecycle::{DEFAULT_CALLBACK_NAME, LegacyLifecycle, LifecycleCall, LifecycleEvent};
+
+#[derive(Clone, Copy)]
+enum Delivery<'call> {
+    SyncSuccess,
+    AsyncSuccess(Option<&'call SuccessCall>),
+    Failure,
+}
 
 #[derive(Serialize)]
 struct EventKwargs<'event> {
@@ -42,29 +54,36 @@ struct RequestParams<'event> {
 // the legacy OpenTelemetry logger as the callback trait sees it: one event payload per lifecycle call
 pub struct LegacyOtelLogger {
     lifecycle: Arc<LegacyLifecycle>,
+    privacy: Arc<dyn PrivacySource>,
     callback_name: String,
+    sync_embeddings: SyncEmbeddings,
 }
 
 impl LegacyOtelLogger {
     #[must_use]
-    pub fn new(lifecycle: Arc<LegacyLifecycle>) -> Self {
+    pub fn new(lifecycle: Arc<LegacyLifecycle>, privacy: Arc<dyn PrivacySource>) -> Self {
         let callback_name = lifecycle
             .callback_name
             .clone()
             .unwrap_or_else(|| DEFAULT_CALLBACK_NAME.to_owned());
         Self {
             lifecycle,
+            privacy,
             callback_name,
+            sync_embeddings: SyncEmbeddings::default(),
         }
     }
 
-    fn run(&self, event: &LoggerEvent, failure: bool) -> Result<(), LoggerError> {
-        let kwargs = self.event_kwargs(event)?;
-        let response = match &event.payload.response {
-            Some(value) => Some(self.encoded(value)?),
-            None => None,
+    fn run(&self, event: &LoggerEvent, delivery: Delivery<'_>) -> Result<(), LoggerError> {
+        let kind = match delivery {
+            Delivery::SyncSuccess | Delivery::AsyncSuccess(_) => LifecycleEvent::Success,
+            Delivery::Failure => LifecycleEvent::Failure,
         };
-        let exception = failure_exception(event, failure);
+        let kwargs = self.event_kwargs(event)?;
+        let response = self.event_response(&event.payload, delivery)?;
+        let exception = failure_exception(event, kind == LifecycleEvent::Failure);
+        // The success handler may have redacted the call before the live setting changed.
+        let already_redacted = matches!(delivery, Delivery::AsyncSuccess(Some(details)) if details.message_logging_redacted);
         let call = LifecycleCall {
             kwargs: &kwargs,
             response: response.as_ref(),
@@ -80,22 +99,57 @@ impl LegacyOtelLogger {
                 .map_or(SpanTime::Missing, SpanTime::Seconds),
             exception: exception.as_ref(),
             flags: LoggingFlags {
-                turn_off_message_logging: dynamic_turn_off(event),
+                turn_off_message_logging: self.privacy.current().turn_off_message_logging
+                    || (self.reads_call_details() && already_redacted),
                 // CustomLogger's deprecated flag defaults to true, and the class never overrides it
                 message_logging: true,
             },
         };
-        let lifecycle_event = if failure {
-            LifecycleEvent::Failure
-        } else {
-            LifecycleEvent::Success
-        };
         self.lifecycle
-            .handle(&call, lifecycle_event)
+            .handle(&call, kind)
             .map_err(|error| LoggerError::Delivery {
                 callback: self.callback_name.clone(),
                 message: error.to_string(),
             })
+    }
+
+    fn event_response(
+        &self,
+        payload: &StandardLoggingPayload,
+        delivery: Delivery<'_>,
+    ) -> Result<Option<OtelModelValue>, LoggerError> {
+        if self.reads_call_details()
+            && matches!(payload.call_type.as_str(), "embedding" | "aembedding")
+            && let Some(result) = self.embedding_response(payload, delivery)
+        {
+            return self.encoded(&result).map(Some);
+        }
+        payload
+            .response
+            .as_ref()
+            .map(|value| self.encoded(value))
+            .transpose()
+    }
+
+    fn embedding_response<'call>(
+        &self,
+        payload: &StandardLoggingPayload,
+        delivery: Delivery<'call>,
+    ) -> Option<Embedding<'call>> {
+        let marker = payload.response.as_ref() == Some(&text_object());
+        let supplied = match delivery {
+            Delivery::Failure => return None,
+            Delivery::SyncSuccess => self.sync_embeddings.take(payload),
+            Delivery::AsyncSuccess(Some(call)) if call.message_logging_redacted || marker => {
+                Embedding::from_result(&call.response)
+            }
+            // Excluding the standard payload field leaves the separate callback result visible.
+            Delivery::AsyncSuccess(Some(call)) if payload.response.is_none() => {
+                Embedding::visible(&call.response)
+            }
+            Delivery::AsyncSuccess(_) => None,
+        };
+        supplied.or_else(|| marker.then(|| Embedding::from_payload(payload)))
     }
 
     // LiteLLM hands its callbacks the request kwargs; the typed event carries the same fields
@@ -142,20 +196,39 @@ impl CallbackLogger for LegacyOtelLogger {
         &self.callback_name
     }
 
+    fn logging_hook(&self, call: LoggingHookCall<'_>) -> Result<(), LoggerError> {
+        if self.reads_call_details() && matches!(call.call_type, "embedding" | "aembedding") {
+            self.sync_embeddings.remember(&call);
+        }
+        Ok(())
+    }
+
     fn log_success_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.run(event, false)
+        self.run(event, Delivery::SyncSuccess)
     }
 
     fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.run(event, true)
+        self.run(event, Delivery::Failure)
+    }
+
+    fn reads_call_details(&self) -> bool {
+        CALL_DETAIL_VENDORS.contains(&self.callback_name.as_str())
+    }
+
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        self.run(&event, Delivery::AsyncSuccess(Some(&call)))
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.run(&event, false)
+        self.run(&event, Delivery::AsyncSuccess(None))
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.run(&event, true)
+        self.run(&event, Delivery::Failure)
     }
 }
 
@@ -177,15 +250,4 @@ fn failure_exception(event: &LoggerEvent, failure: bool) -> Option<RecordedExcep
             .unwrap_or_default(),
         stacktrace: information.traceback.clone().flatten().unwrap_or_default(),
     })
-}
-
-// the request-level kill switch redacts the payload before the span carries any content
-fn dynamic_turn_off(event: &LoggerEvent) -> bool {
-    match &*event.dynamic_params {
-        Json::Object(fields) => matches!(
-            fields.get("turn_off_message_logging"),
-            Some(Json::Bool(true))
-        ),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => false,
-    }
 }

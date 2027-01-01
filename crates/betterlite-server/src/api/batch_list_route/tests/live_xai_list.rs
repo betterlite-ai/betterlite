@@ -11,6 +11,7 @@ use crate::state::ServerState;
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -40,8 +41,18 @@ litellm_settings: {settings}"
     let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let names = Some(vec![BASE.to_owned(), KEY.to_owned()]);
     shared.live_secrets = live_with_reader(Arc::clone(reader), names, Arc::default());
-    let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
-    configured_route(Arc::new(server))
+    let server = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let installed = server
+        .shared
+        .router
+        .install_from_config(&config, false, RouterConstruction::default())
+        .unwrap();
+    assert!(installed, "the config lists models");
+    configured_route(server)
 }
 
 fn upstream(reader: &RecordingReader, key: &str) -> Serving {

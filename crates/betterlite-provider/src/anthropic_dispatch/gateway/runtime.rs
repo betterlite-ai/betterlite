@@ -2,9 +2,7 @@ use betterlite_tokenizer::count::{Counter, error::CountError, runtime::runtime_c
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_completion::OptionValues;
@@ -19,13 +17,16 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::reload::CatalogInput;
+use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
+use betterlite_openai::completion_chat_bridge::reasoning::KeyCache;
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -39,15 +40,17 @@ use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use super::context;
+use super::context::{self, CatalogLookup};
 use crate::anthropic_dispatch::base::Globals;
 use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
-use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
+use crate::bedrock_dispatch::runtime::BedrockRuntime;
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
 use crate::operation::OperationError;
+use crate::self_hosted_dispatch::runtime::MediaSource;
 
 pub struct AnthropicBases {
     pub globals: Globals,
+    pub use_bearer_for_custom_base: bool,
 }
 
 impl AnthropicBases {
@@ -61,6 +64,7 @@ impl AnthropicBases {
                 anthropic_key: credentials.anthropic_key.clone(),
                 api_key: sdk.api_key.clone(),
             },
+            use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
         }
     }
 }
@@ -69,16 +73,47 @@ pub struct RequestFlags {
     pub modify_params: bool,
     pub disable_add_prefix_to_prompt: bool,
 }
+
+// LiteLLM's finalized litellm.model_cost, each alias a key of its own, and the case-folded key index it keeps until the next swap
+#[derive(Debug, Default)]
+pub struct LiveCostMap {
+    pub map: Arc<ModelCostMap>,
+    pub keys: Mutex<ModelCostKeys>,
+}
+
+pub struct CapabilityCatalogs {
+    pub raw: CatalogDerived<RawCatalog>,
+    pub cost: CatalogDerived<LiveCostMap>,
+    pub packaged: Arc<RawCatalog>,
+    pub packaged_snapshot: Arc<CatalogSnapshot>,
+}
+
+pub struct RuntimeCatalogs {
+    pub model_cost: Arc<CatalogStore>,
+    pub capabilities: Arc<CapabilityCatalogs>,
+}
+
+impl<Source: CatalogInput> From<Arc<Source>> for RuntimeCatalogs {
+    fn from(source: Arc<Source>) -> Self {
+        Self {
+            model_cost: source.into_store(),
+            capabilities: Arc::default(),
+        }
+    }
+}
+
 pub struct AnthropicRuntime {
     pub counter: Counter,
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
-    pub settings: AnthropicSettings,
     pub beta: Arc<BetaConfigLoader>,
-    pub catalog: Arc<ModelCatalog>,
-    pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
-    pub source: RawCatalog,
+    pub catalog_store: Arc<CatalogStore>,
+    // Azure's case-insensitive lookup needs the declaration order of the active catalog.
+    pub catalog_keys: KeyCache,
+    pub catalogs: Arc<CapabilityCatalogs>,
+    // the Bedrock credentials stage routes on the map the runtime was built with (docs/deviations/B10413.yaml)
+    pub map: Arc<ModelCostMap>,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -110,42 +145,46 @@ impl fmt::Debug for AnthropicRuntime {
 
 impl AnthropicRuntime {
     #[rustfmt::skip]
-    pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
-        let mut resolution = context::resolution(self);
+    pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, snapshot: &Arc<CatalogSnapshot>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
+        let loaded = context::catalogs(self, Arc::clone(snapshot));
+        let mut resolution = loaded.resolution();
         resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
-        let catalogs = context::catalogs(self);
-        let mut capabilities = context::capability_environment(self, &resolution, &mut keys);
-        assemble(inputs, self, &mut capabilities, &catalogs).await
+        let lookup = CatalogLookup { sources: loaded.sources(), metadata: loaded.metadata(&resolution), hf: &self.hf, keys: &loaded.cost.keys };
+        let mut capabilities = loaded.capability_environment(&resolution, &mut keys);
+        assemble(inputs, self, &mut capabilities, &lookup).await
     }
 
-    pub fn new(
+    pub fn new<Source>(
         config: &Config,
-        client: &ProxiedClient,
-        catalog: Arc<ModelCatalog>,
+        media_source: &dyn MediaSource,
+        catalog: Source,
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
-    ) -> Result<Self, RuntimeError> {
-        let (map, source, patterns) = bundled_catalogs()?;
+    ) -> Result<Self, RuntimeError>
+    where
+        RuntimeCatalogs: From<Source>,
+    {
+        let media = media_source.media_client(config);
+        let sources = RuntimeCatalogs::from(catalog);
         let options = &config.sections.anthropic_option_primitives;
-        let defaults = option_defaults(&options.litellm_settings);
+        let built = sources.model_cost.load();
         Ok(Self {
-            counter: runtime_counter(config, &Arc::new(client.clone()), &catalog)?,
+            counter: runtime_counter(config, &media.client, &built.catalog)?,
+            map: Arc::clone(&sources.capabilities.model_cost(&built).map),
             bedrock: None,
             bases: AnthropicBases::new(config),
-            settings: settings(config),
             beta,
-            catalog,
-            map,
-            patterns,
-            source,
+            catalog_store: sources.model_cost,
+            catalog_keys: KeyCache::default(),
+            patterns: CandidatePatterns::new()?,
+            catalogs: sources.capabilities,
             provider_catalog: Catalog::new(),
             environment: environment(config),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             credentials: GlobalCredentials::from(config),
-            fetcher: fetcher(config, client)?,
-            defaults,
+            defaults: option_defaults(&options.litellm_settings),
             legacy_defaults: legacy_defaults(config),
             budgets: config.sections.anthropic_capability_catalog,
             max_tokens: options.default_chat_max_tokens,
@@ -158,7 +197,8 @@ impl AnthropicRuntime {
             hf: hf(),
             stream_logger: TracingStreamLogger,
             max_event_bytes: ApiLimits::default().max_event_bytes,
-            max_error_body_bytes: client.limits.body_bytes,
+            max_error_body_bytes: media.client.limits.body_bytes,
+            fetcher: media.fetcher(config)?,
             secrets,
         })
     }
@@ -206,24 +246,6 @@ fn hf() -> HfConfigClient<NoHfConfig> {
     }
 }
 
-fn settings(config: &Config) -> AnthropicSettings {
-    let credentials = &config.sections.anthropic_credentials;
-    AnthropicSettings {
-        api_key: credentials.api_key.clone(),
-        auth_token: credentials.auth_token.clone(),
-        api_base: credentials.api_base.clone(),
-        use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-        anthropic_version: AnthropicSettings::default().anthropic_version,
-    }
-}
-
-fn bundled_catalogs() -> Result<(ModelCostMap, RawCatalog, CandidatePatterns), RuntimeError> {
-    let bytes = (BundledCatalog::default().asset)()?;
-    let source = serde_json::from_slice(&bytes)?;
-    let patterns = CandidatePatterns::new()?;
-    Ok((ModelCostMap::parse(&bytes)?, source, patterns))
-}
-
 fn engine() -> Result<Engine, RuntimeError> {
     let encoding = Encoding::Cl100kBase;
     let vocabulary = bundled(encoding).ok_or(RuntimeError::MissingVocabulary)?;
@@ -241,23 +263,6 @@ fn environment(config: &Config) -> BTreeMap<String, String> {
                 .map(|secret| (name.clone(), secret.expose_secret().to_owned()))
         })
         .collect()
-}
-
-fn fetcher(
-    config: &Config,
-    client: &ProxiedClient,
-) -> Result<Fetcher<SystemResolver>, RuntimeError> {
-    let max_download_size_mb = config.sections.image_url_download.max_download_size_mb;
-    Ok(Fetcher::new(
-        client.clone(),
-        user_urls(config),
-        max_download_size_mb,
-        Arc::new(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-        }),
-    )?)
 }
 
 fn option_defaults(values: &PrimitiveOptionValues) -> OptionDefaults {
@@ -278,12 +283,6 @@ mod tests;
 pub enum RuntimeError {
     #[error(transparent)]
     Count(#[from] CountError),
-    #[error(transparent)]
-    CostMap(#[from] ModelCostMapError),
-    #[error(transparent)]
-    Catalog(#[from] CatalogError),
-    #[error(transparent)]
-    CatalogJson(#[from] serde_json::Error),
     #[error(transparent)]
     Patterns(#[from] CatalogLookupError),
     #[error(transparent)]
