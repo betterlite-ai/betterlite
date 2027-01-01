@@ -1,0 +1,6 @@
+task: B141
+deviations:
+  - what: An A2A agent whose Entra params need Azure to mint the token (tenant_id with client_id and client_secret, client_id with azure_username and azure_password, or an oidc/ azure_ad_token with tenant_id and client_id) answers -32603 "Internal error: no client secret source is configured" (or the username and password or OIDC equivalent) with status 500. LiteLLM mints the token through azure-identity and forwards it as the hop's bearer. A raw azure_ad_token, literal or os.environ/, works as in LiteLLM.
+    why: The hop adapter hands B549's resolver its NoSources, as most of the server's Azure callers do. Minting the token is B549's per the task's out_of_scope, and the server's Azure grant runtime is built for the embedding route. The call fails closed, so no request reaches the agent without the bearer it expects.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure_ai/common_utils.py#L73-L111
+kept_bugs: []

@@ -1,0 +1,37 @@
+# A token endpoint that answers 401 raises the token request ValueError with the status, answered as -32603 with
+# status 500, and the agent is never called.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/databricks_oauth.py#L170-L191
+name: a2a-invoke-databricks-token-401
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        name: oracle-agent
+        url: "{{upstream}}"
+      litellm_params:
+        databricks_oauth:
+          client_id: oracle-client
+          client_secret: oracle-dbx-secret
+          workspace_url: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: oracle-get
+    method: tasks/get
+    params: {id: task-1}
+upstream:
+  # POST /oidc/v1/token
+  - status: 401
+    headers: {content-type: application/json}
+    body: {error: invalid_client}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []
