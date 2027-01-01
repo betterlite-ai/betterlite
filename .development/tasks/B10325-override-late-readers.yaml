@@ -62,6 +62,9 @@ description: >-
   `db_override_hub_public_model_groups_links`, so they differ from B10324's /model_group/info tests); a stored mcp_tool_search reaches the next tool search.
 scope:
   paths:
+    - "crates/betterlite-server-mcp/src/mcp/tool_search/settings.rs"
+    - "crates/betterlite-server-mcp/src/mcp/tool_search/settings/**"
+    - "crates/betterlite-server-mcp/src/mcp/search_handlers/ports.rs"
     - "crates/betterlite/src/lifespan/startup/runner.rs"
     - "crates/betterlite/src/lifespan/startup/non_llm.rs"
     - "crates/betterlite/src/lifespan/startup/sync.rs"
