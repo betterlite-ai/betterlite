@@ -238,11 +238,7 @@ impl FallbackSuccessors for Successors {
     {
         let active = Cursor::advance(&self.nested.active, failed.request);
         let pending = take_pending(self, &mut failed.error);
-        let decision = if self.source.chains.disabled {
-            Ok(Next::Stop)
-        } else {
-            self.next(&mut failed, walk).await
-        };
+        let decision = self.next(&mut failed, walk).await;
         let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
         let was_retaining = select_failure(self, &failed.error, retain, pending);
         let (ordered, shared) = match decision? {
