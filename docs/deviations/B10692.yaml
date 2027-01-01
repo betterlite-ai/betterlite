@@ -6,4 +6,7 @@ deviations:
   - what: Omit credentials from the aiohttp_openai extra_headers body option.
     why: A credential in the JSON body can be retained as ordinary request data.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2428-L2436
+  - what: The Anthropic pre-call log masks every caller-supplied header value.
+    why: Callbacks read additional_args and LiteLLM records the live request headers, including Cookie and x-mcp-auth.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/chat/handler.py#L383-L389
 kept_bugs: []
