@@ -74,8 +74,9 @@ impl OcrExecutor {
 fn failed(server: &ServerState, target: (&str, Option<&str>), error: OcrError) -> GenericError {
     let (model, explicit) = target;
     let status = error.http_status_code().unwrap_or(500);
+    // an unprefixed model with no explicit provider is the default, Mistral
     let provider =
-        explicit.unwrap_or_else(|| model.split_once('/').map_or(model, |(name, _)| name));
+        explicit.unwrap_or_else(|| model.split_once('/').map_or("mistral", |(name, _)| name));
     let raw = provider_failure(status, &error.to_string(), model, provider, "Exception");
     let class = dispatch(
         &DispatchInput::Raw(Box::new(raw)),

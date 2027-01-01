@@ -26,6 +26,7 @@ pub(super) struct SkillDirect {
     pub(super) operation: SkillOperation,
     pub(super) base: Option<JsonValue>,
     pub(super) uploads: Arc<Uploads>,
+    pub(super) logging: Arc<Mutex<LoggingState>>,
 }
 
 fn provider_failure(error: SkillCallError) -> MessagesCallError {
@@ -86,19 +87,15 @@ impl MessagesDispatch for SkillDirect {
             call_id.as_deref(),
         )
         .map_err(generic_failure)?;
-        let handle = logging.map(|state| LoggingHandle {
-            state,
+        // an agent route dispatches without a logging state, so the request's own serves
+        let handle = LoggingHandle {
+            state: logging.unwrap_or_else(|| Arc::clone(&self.logging)),
             correlation: Arc::default(),
             deferred: Arc::default(),
-        });
-        let mut own = match &handle {
-            Some(shared) => swapped(shared, placeholder).map_err(generic_failure)?,
-            None => placeholder,
         };
+        let mut own = swapped(&handle, placeholder).map_err(generic_failure)?;
         let reply = self.run(args, blobs, &mut own).await;
-        if let Some(shared) = &handle {
-            let _placeholder = swapped(shared, own).map_err(generic_failure)?;
-        }
+        let _placeholder = swapped(&handle, own).map_err(generic_failure)?;
         let answer = reply.map_err(provider_failure)?;
         Ok(MessagesOutcome::Message {
             body: converted(&answer).map_err(|class| class_failure(&class))?,
