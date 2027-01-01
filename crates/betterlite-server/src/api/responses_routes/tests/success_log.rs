@@ -51,6 +51,8 @@ const CHAT_STREAM: &str = concat!(
     "data: [DONE]\n\n",
 );
 
+const OPENED: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o","output":[]}"#;
+
 const UPSTREAM_ERROR: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
 
 // the server's Shared assembles a Responses terminal event into the logged response; state_for's chat assembler leaves it a stream event
@@ -165,7 +167,7 @@ async fn responses_success_log_full_create_reaches_the_logger_once_with_the_resp
 #[tokio::test]
 async fn responses_typed_log_streamed_create_still_logs_the_terminal_response_once() {
     let stream = format!(
-        "data: {{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{RESPONSE}}}\n\ndata: {{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{RESPONSE}}}\n\n"
+        "data: {{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{OPENED}}}\n\ndata: {{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{RESPONSE}}}\n\n"
     );
     let (status, body, logged) = logged_exchange(
         ("200 OK", "text/event-stream", &stream),
@@ -186,7 +188,13 @@ async fn responses_typed_log_streamed_create_still_logs_the_terminal_response_on
     };
     let response = logged_response(&logged);
     assert_eq!(response.get("id"), answered.get("id"));
-    assert_eq!(response.get("status"), answered.get("status"));
+    let completed = Json::Text(String::from("completed"));
+    assert_eq!(response.get("status"), Some(&completed));
+    // the opening event's response has no output, so only the terminal one logs the message
+    let Some(Json::List(output)) = response.get("output") else {
+        panic!("the logged response should carry its output: {response:?}");
+    };
+    assert_eq!(output.len(), 1_usize, "{output:?}");
 }
 
 #[rstest]
@@ -394,24 +402,35 @@ async fn responses_typed_log_full_create_carries_the_deployment_and_the_answered
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!body.contains("_hidden_params"), "{body}");
-    let events = seen.0.lock().unwrap().clone();
+    let events = seen.0.lock().unwrap();
     let [event] = events.as_slice() else {
         panic!("expected one success log, got {}", events.len());
     };
     let hidden = &event.payload.hidden_params;
     assert_eq!(hidden.model_id.as_deref(), Some(DEPLOYMENT_ID));
-    let Some(Json::Number(hidden_cost)) = &hidden.response_cost else {
-        panic!("the hidden params should carry the answered cost: {hidden:?}");
-    };
-    let answered = parse_decimal_lexeme(&hidden_cost.to_string()).unwrap();
+    let api_base = hidden.api_base.as_deref().unwrap();
+    assert!(api_base.starts_with("http://127.0.0.1:"), "{api_base}");
+    assert!(api_base.ends_with("/v1"), "{api_base}");
+    // the route priced the answer before the log, and the client got the same cost in its header
+    let header = headers["x-litellm-response-cost"].to_str().unwrap();
+    let answered = parse_decimal_lexeme(header).unwrap();
     assert_eq!(answered, Decimal::new(35, 6));
     assert_eq!(event.payload.response_cost, answered);
-    let header = headers["x-litellm-response-cost"].to_str().unwrap();
-    assert_eq!(parse_decimal_lexeme(header).unwrap(), answered);
-    // the success step merges only a typed result's hidden params into the call's metadata
+    // the success step merges only a typed result's hidden params into the call's metadata, the answered cost with them
     let Some(Json::Object(merged)) = event.litellm_metadata.get("hidden_params") else {
         panic!("no hidden params in {:?}", event.litellm_metadata);
     };
+    let Some(Json::Number(merged_cost)) = merged.get("response_cost") else {
+        panic!("the merged hidden params should carry the answered cost: {merged:?}");
+    };
+    assert_eq!(
+        parse_decimal_lexeme(&merged_cost.to_string()).unwrap(),
+        answered
+    );
     let deployment = Json::Text(DEPLOYMENT_ID.to_owned());
     assert_eq!(merged.get("model_id"), Some(&deployment));
+    assert_eq!(
+        merged.get("api_base"),
+        Some(&Json::Text(api_base.to_owned()))
+    );
 }

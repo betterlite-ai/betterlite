@@ -27,7 +27,7 @@ use crate::app::inference::response_cache::{Found, cache_step};
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::routes::chat::call_hooks::RouteCall;
 
-use super::answer::completion_answer;
+use super::answer::{completion_answer, deployment_hidden};
 use super::error::internal_failure;
 use super::{CompletionState, execute, streaming};
 
@@ -54,7 +54,8 @@ pub(super) async fn cached_call(
     match attempt.found().await {
         Found::Hit { answer, cache_key } => {
             let asked_model = request.model;
-            let mut response = Box::pin(hit_response(answer, deployment, call, asked_model)).await;
+            let hit = hit_response(answer, deployment, call, asked_model, state);
+            let mut response = Box::pin(hit).await;
             // get_custom_headers reads the key the handler stamped on the cached result's hidden params
             if let Some(value) = cache_key.and_then(|key| HeaderValue::try_from(key).ok()) {
                 response.headers_mut().insert(CACHE_KEY_HEADER, value);
@@ -139,6 +140,7 @@ async fn hit_response(
     deployment: &ChatDeployment,
     call: RouteCall<'_>,
     asked_model: Option<String>,
+    state: &CompletionState,
 ) -> Response {
     let body = match answer.shape {
         AnswerShape::Body(body) => body,
@@ -167,14 +169,17 @@ async fn hit_response(
         upstream_time: Duration::ZERO,
     };
     if let (Some(exit), Some(step)) = (&call.exit, &call.stepped) {
+        let mut hidden = answer.hidden;
+        deployment_hidden(&mut hidden, deployment);
         // the caching handler answers a text hit as a TextCompletionResponse, so its hidden params reach the log
-        log_hit(exit, &step.logging, answer.hidden, SuccessResult::Typed);
+        log_hit(exit, &step.logging, hidden, SuccessResult::Typed);
     }
     Box::pin(completion_answer(
         replayed,
         CompletionEndpoint::Text,
         deployment,
         call,
+        state,
     ))
     .await
 }

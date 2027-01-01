@@ -264,7 +264,7 @@ async fn execute(
     if let Some(model) = asked_model {
         result.response.model = Some(model);
     }
-    Box::pin(completion_answer(result, endpoint, deployment, call)).await
+    Box::pin(completion_answer(result, endpoint, deployment, call, state)).await
 }
 
 // the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on

@@ -79,6 +79,7 @@ async fn completions_typed_log_stream_still_logs_the_assembled_response_once() {
     assert_eq!(logged[0].call_id, "client-call");
     let response: JsonValue = serde_json::to_value(&logged[0].response).unwrap();
     assert_eq!(response["object"], "chat.completion");
+    assert_eq!(response["choices"][0]["message"]["content"], " hello there");
     assert_eq!(response["usage"]["prompt_tokens"], 3_i64);
     assert_eq!(response["usage"]["completion_tokens"], 2_i64);
     assert_eq!(response["usage"]["total_tokens"], 5_i64);
@@ -160,7 +161,7 @@ const DEPLOYMENT: &str = "    model_info:\n      id: text-deployment\n";
 const ASKED: &str = r#"{"model":"routed","prompt":"hi"}"#;
 
 // what one success log carried: the payload's hidden model id and cost, its cost and cache verdict, and the metadata's merged hidden params
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct TextLogged {
     model_id: Option<String>,
     hidden_cost: Option<Json>,
@@ -207,23 +208,37 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
         exchange.body
     );
     drain_tasks(&state).await;
-    let logs = seen.0.lock().unwrap().clone();
+    let logs = seen.0.lock().unwrap();
     let [logged] = logs.as_slice() else {
         panic!("expected one success log: {logs:?}");
     };
     assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
     // gpt-3.5-turbo-instruct's 1.5e-6 a prompt token and 2e-6 a completion token over 3 and 2 tokens
-    assert_eq!(logged.response_cost, Decimal::new(85, 7));
+    let priced = Decimal::new(85, 7);
+    assert_eq!(logged.response_cost, priced);
     let Some(Json::Number(hidden_cost)) = &logged.hidden_cost else {
         panic!("the hidden params should carry the cost: {logged:?}");
     };
-    let hidden = parse_decimal_lexeme(&hidden_cost.to_string()).unwrap();
-    assert_eq!(hidden, logged.response_cost);
+    assert_eq!(
+        parse_decimal_lexeme(&hidden_cost.to_string()).unwrap(),
+        priced
+    );
+    // the metadata holds the hidden params as the call answered, before the success step prices anything
     let Some(Json::Object(merged)) = &logged.merged else {
         panic!("the metadata should hold the hidden params: {logged:?}");
     };
+    let Some(Json::Number(answered)) = merged.get("response_cost") else {
+        panic!("the answer's hidden params should carry its cost: {merged:?}");
+    };
+    assert_eq!(parse_decimal_lexeme(&answered.to_string()).unwrap(), priced);
     let deployment = Json::Text(String::from("text-deployment"));
     assert_eq!(merged.get("model_id"), Some(&deployment));
+    let call_id = Json::Text(String::from("client-call"));
+    assert_eq!(merged.get("litellm_call_id"), Some(&call_id));
+    let Some(Json::Text(api_base)) = merged.get("api_base") else {
+        panic!("the hidden params should carry the deployment's base: {merged:?}");
+    };
+    assert!(api_base.ends_with("/v1"), "{api_base}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -244,7 +259,7 @@ async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
     assert_eq!(second.status(), StatusCode::OK);
     assert!(second.headers().contains_key("x-litellm-cache-key"));
     drain_tasks(&state).await;
-    let logs = seen.0.lock().unwrap().clone();
+    let logs = seen.0.lock().unwrap();
     assert_eq!(logs.len(), 2_usize, "{logs:?}");
     let hits: Vec<&TextLogged> = logs
         .iter()
@@ -253,8 +268,12 @@ async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
     let [hit] = hits.as_slice() else {
         panic!("expected one logged hit: {logs:?}");
     };
+    assert_eq!(hit.model_id.as_deref(), Some("text-deployment"));
+    assert_eq!(hit.response_cost, Decimal::ZERO);
     let Some(Json::Object(merged)) = &hit.merged else {
         panic!("the hit's metadata should hold its hidden params: {hit:?}");
     };
     assert_eq!(merged.get("cache_hit"), Some(&Json::Bool(true)));
+    let deployment = Json::Text(String::from("text-deployment"));
+    assert_eq!(merged.get("model_id"), Some(&deployment));
 }

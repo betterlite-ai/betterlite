@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::Json;
 use axum::http::header::CONTENT_TYPE;
@@ -12,12 +12,20 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
-use chrono::{DateTime, FixedOffset};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
+use betterlite_sdk::call_wrapper::ports::CallTimes;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
+use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::app::inference::success_logging::FullReply;
-use crate::routes::chat::call_hooks::RouteCall;
+use crate::routes::chat::call_hooks::{Hooked, RouteCall};
 use crate::routes::chat::headers::success_headers;
+use crate::spend::estimates::counter::TokenizerCounter;
+use crate::state::ServerState;
 
+use super::CompletionState;
 use super::blocked::hook_answer;
 use super::error::{FailureAnswer, internal_failure, render};
 
@@ -27,6 +35,7 @@ pub(super) async fn completion_answer(
     endpoint: CompletionEndpoint,
     deployment: &ChatDeployment,
     call: RouteCall<'_>,
+    state: &CompletionState,
 ) -> Response {
     let include = call.include_call_id;
     let (upstream, body) = match encoded(&result, endpoint, &call) {
@@ -44,7 +53,7 @@ pub(super) async fn completion_answer(
         Ok(value) => value,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
     };
-    let reply = match own_reply(&body, deployment, step.answered_at) {
+    let reply = match Box::pin(own_reply(&body, deployment, &step, &state.state)).await {
         Ok(reply) => reply,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
     };
@@ -64,19 +73,92 @@ pub(super) async fn completion_answer(
     Box::pin(hook_answer(refused, false, deployment, unhooked)).await
 }
 
-// the call's own TextCompletionResponse, read before the post-call hook rewrites the body; the router would stamp the picked deployment's id on it
-fn own_reply(
+// the picked deployment's id and base, as the router stamps them, where the hidden params hold none
+pub(super) fn deployment_hidden(hidden: &mut JsonObject, deployment: &ChatDeployment) {
+    hidden
+        .entry("model_id".to_owned())
+        .or_insert_with(|| LogValue::Text(deployment.model_id.clone()));
+    // a regional deployment resolves its base at call time, so it has none to stamp
+    if !deployment.api_base.is_empty() {
+        hidden
+            .entry("api_base".to_owned())
+            .or_insert_with(|| LogValue::Text(deployment.api_base.clone()));
+    }
+}
+
+// the call's own TextCompletionResponse, read before the post-call hook rewrites the body, with the hidden params the router and the call wrapper stamp on it
+async fn own_reply(
     body: &[u8],
     deployment: &ChatDeployment,
-    answered_at: DateTime<FixedOffset>,
+    step: &Hooked,
+    server: &ServerState,
 ) -> Result<FullReply, serde_json::Error> {
-    let mut logged: JsonObject = serde_json::from_slice(body)?;
-    let model_id = LogValue::Text(deployment.model_id.clone());
-    let hidden = JsonObject::from([("model_id".to_owned(), model_id)]);
-    logged.insert("_hidden_params".to_owned(), LogValue::Object(hidden));
+    let mut logged: LogValue = serde_json::from_slice(body)?;
+    if let LogValue::Object(fields) = &mut logged {
+        let mut hidden = JsonObject::new();
+        deployment_hidden(&mut hidden, deployment);
+        fields.insert("_hidden_params".to_owned(), LogValue::Object(hidden));
+    }
+    let mut request: RequestMap = serde_json::from_value(JsonValue::Object(step.data.clone()))?;
+    // the router hands the call the deployment's model_info, and the wrapper prices by its id
+    let id = LogValue::Text(deployment.model_id.clone());
+    let model_info = JsonObject::from([("id".to_owned(), id)]);
+    request.insert("model_info".to_owned(), LogValue::Object(model_info));
+    if let Some(metadata) = text_metadata(server) {
+        Box::pin(stamp_metadata(&metadata, &mut logged, step, &request)).await;
+    }
     Ok(FullReply {
-        result: SuccessResult::Typed(LogValue::Object(logged)),
-        answered_at,
+        result: SuccessResult::Typed(logged),
+        answered_at: step.answered_at,
+    })
+}
+
+// update_response_metadata over the logged copy, as the call wrapper runs it once the call answered
+async fn stamp_metadata(
+    metadata: &AttemptMetadata,
+    logged: &mut LogValue,
+    step: &Hooked,
+    request: &RequestMap,
+) {
+    let (start, model, call_type) = {
+        let state = step.logging.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            state.start_time,
+            state.model.clone(),
+            state.call_type.clone(),
+        )
+    };
+    let handle = LoggingHandle {
+        state: Arc::clone(&step.logging),
+        correlation: Arc::default(),
+        deferred: Arc::default(),
+    };
+    let update = MetadataUpdate {
+        logging: Some(&handle),
+        call_type: &call_type,
+        model: Some(&model),
+        request,
+        times: CallTimes {
+            start,
+            end: step.answered_at,
+        },
+        answer: None,
+    };
+    update_answer(metadata, logged, update).await;
+}
+
+// the router attempts' metadata step over the chat route's token counter; a server whose chat calls failed to build stamps nothing
+fn text_metadata(server: &ServerState) -> Option<AttemptMetadata> {
+    let calls = server.chat_calls().ok()?;
+    let sections = &server.config.sections;
+    Some(AttemptMetadata {
+        service: server.cost_service.service.as_ref().ok().map(Arc::clone),
+        counter: Arc::new(TokenizerCounter {
+            counter: Arc::clone(&calls.counter),
+        }),
+        detailed_timing: sections.detailed_timing.enabled,
+        vertex: sections.vertex_credential_sources.clone(),
+        mantle: attempt_mantle(server),
     })
 }
 
