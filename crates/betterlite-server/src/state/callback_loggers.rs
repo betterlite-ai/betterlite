@@ -2,7 +2,7 @@ pub mod prompts;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};

@@ -279,7 +279,7 @@ impl<I: IdSource> StreamOutputAssembler for LangfuseStreamAssembler<I> {
 }
 
 // ResponseRecord is a read-only projection, so keep the full chat output for the observation.
-struct AnthropicOutput<'a>(i64, &'a dyn IdSource, Mutex<Option<OtelModelValue>>);
+struct AnthropicOutput<'ids>(i64, &'ids dyn IdSource, Mutex<Option<OtelModelValue>>);
 
 impl SseAssembler for AnthropicOutput<'_> {
     async fn assemble(&self, sse_stream: &str, _model: &str) -> Option<ResponseRecord> {
