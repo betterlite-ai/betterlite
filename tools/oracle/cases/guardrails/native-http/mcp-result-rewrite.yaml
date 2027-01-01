@@ -27,6 +27,7 @@ config: |-
         api_key: oracle-guard-key
 env:
   LITELLM_STRICT_GUARDRAIL_MODES: "false"
+  ORACLE_CASE_GROUP: guardrails-native-http-mcp-result-rewrite
 request:
   method: POST
   path: /mcp-rest/tools/call
@@ -60,7 +61,7 @@ upstream:
             inputSchema: {type: object, properties: {email: {type: string}}, required: [email]}
             outputSchema:
               type: object
-              properties: {owner: {type: string}, city: {type: string}, visits: {type: integer}}
+              properties: {city: {type: string}, owner: {type: string}, visits: {type: integer}}
   - *initialize
   - *initialized
   - status: 200
@@ -72,14 +73,14 @@ upstream:
         content:
           - {type: text, text: Ana Diaz lives in Paris.}
           - {type: text, text: Phone 555-0100.}
-        structuredContent: {owner: Ana Diaz, city: Paris, visits: 3}
+        structuredContent: {city: Paris, owner: Ana Diaz, visits: 3}
         isError: false
   - *tools
   - status: 200
     headers: {content-type: application/json}
     body:
       action: GUARDRAIL_INTERVENED
-      texts: ["[NAME] lives in [CITY].", "Phone [PHONE].", "[NAME]", "[CITY]", owner, city, visits, "3"]
+      texts: ["[NAME] lives in [CITY].", "Phone [PHONE].", "[CITY]", "[NAME]", city, owner, visits, "3"]
 compare:
   headers: [content-type]
   headers_present: []

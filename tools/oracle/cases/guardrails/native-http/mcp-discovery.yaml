@@ -27,6 +27,7 @@ config: |-
         api_key: oracle-guard-key
 env:
   LITELLM_STRICT_GUARDRAIL_MODES: "false"
+  ORACLE_CASE_GROUP: guardrails-native-http-mcp-discovery
 request:
   method: GET
   path: /mcp-rest/tools/list?server_id=toolsrv
@@ -35,14 +36,17 @@ request:
     x-litellm-trace-id: oracle-trace-mcp-discovery
   body: null
 upstream:
-  - status: 200
+  # startup discovery opens the first session, and the REST list opens a second one before the scan
+  - &initialize
+    status: 200
     headers: {content-type: application/json}
     body:
       jsonrpc: "2.0"
       id: $mcp_request_id
       result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: toolsrv, version: "1"}}
-  - {status: 202, headers: {}, events: []}
-  - status: 200
+  - &initialized {status: 202, headers: {}, events: []}
+  - &tools
+    status: 200
     headers: {content-type: application/json}
     body:
       jsonrpc: "2.0"
@@ -61,6 +65,9 @@ upstream:
                   properties:
                     region: {type: string, description: Region code like EU}
               required: [email]
+  - *initialize
+  - *initialized
+  - *tools
   - status: 200
     headers: {content-type: application/json}
     body:
@@ -75,5 +82,7 @@ compare:
   headers_present: []
   upstream_headers: [x-api-key]
   ignore:
-    - {pointer: /upstream/0/body, why: initialize carries each SDK's own clientInfo}
-    - {pointer: /upstream/2/body/params, why: the first tools/list has no cursor and rmcp supplies progress metadata}
+    - {pointer: /upstream/0/body, why: &client initialize carries each SDK's own clientInfo}
+    - {pointer: /upstream/2/body/params, why: &list the tools/list has no cursor and rmcp supplies progress metadata}
+    - {pointer: /upstream/3/body, why: *client}
+    - {pointer: /upstream/5/body/params, why: *list}
