@@ -185,6 +185,7 @@ async fn own_log_a_cached_transcription_logs_its_hit_at_no_cost() {
     assert_eq!(hit_event.cost, Decimal::ZERO);
     assert_eq!(hit_event.call_id.as_deref(), Some(CALL_ID));
     assert_eq!(hit_event.call_type, "atranscription");
+    assert_eq!(hit_event.model_id.as_deref(), Some("routed-one"));
     // the lookup records the provider it resolved and its read on the call's own object, and the metadata reads both
     assert_eq!(hit_event.provider.as_deref(), Some("openai"));
     assert!(hit_event.overhead.is_some());
