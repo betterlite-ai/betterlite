@@ -24,9 +24,18 @@ use url::Url;
 use super::{Supported, checked_request};
 use crate::anthropic_dispatch::gateway::logging::{self, TracingSink};
 use crate::compatible_embedding_call::{SharedEmbedding, send_shared, shared_plan};
-use crate::openai_dispatch::headers::{checked_input, is_row_option, merged_request};
+use crate::compatible_providers::Compatible;
+use crate::compatible_providers::tests::live_credentials::{
+    catalog, config, embedding, entry as live_entry,
+};
+use crate::openai_dispatch::headers::{Transport, checked_input, is_row_option, merged_request};
 use crate::operation::{EmbeddingOperation, OperationError};
+use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
+use crate::provider::{Adapter as _, Provider};
+use crate::regional_host_dispatch::gateway::tests::live_gigachat::{live_runtime, manager};
+use crate::self_hosted_dispatch::SelfHosted;
+use crate::self_hosted_dispatch::gateway::params::embedding::embedding_options;
 
 const OLDER: &str = "text-embedding-ada-002";
 const NEWER: &str = "text-embedding-3-small";
@@ -766,7 +775,7 @@ fn the_operation_debug_names_the_model_and_the_passthrough_keys_alone() {
 }
 
 #[tokio::test]
-async fn shared_headers_reach_the_post_but_neither_logging_callback() {
+async fn lm_studio_filters_credentials_before_the_post_and_both_logging_callbacks() {
     let reply_body = r#"{"object":"list","data":[],"model":"embed","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
     let upstream = serve(reply("200 OK", &[], reply_body), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1", upstream.address);
@@ -785,20 +794,36 @@ async fn shared_headers_reach_the_post_but_neither_logging_callback() {
     let ready = shared_plan(shared_call(&base), &mut preview, &preview_env).unwrap();
     let printed = format!("{ready:?}");
     assert!(printed.contains("EmbeddingPlan"));
+    assert!(printed.contains("native"));
+    assert_no_credentials(&printed);
     assert!(!printed.contains("hidden-value"));
     let (mut state, mut env) =
         logging::state(&TracingSink, &redactor, "embed", "call", now).unwrap();
     env.logger_fn = Some(&record);
     send_shared(call, &client, &mut state, &env).await.unwrap();
     let sent = upstream.finish().unwrap();
+    assert_no_credentials(&sent.body);
+    assert!(sent.body.contains(r#""extra_body":{"native":true}"#));
     assert!(
         sent.body
             .contains(r#""extra_headers":{"x-api-key":"hidden-value"}"#)
     );
     assert!(!sent.head.to_lowercase().contains("x-api-key"));
-    let logs = records.lock().unwrap();
+    assert_shared_logs(&records.lock().unwrap());
+}
+
+fn assert_no_credentials(text: &str) {
+    assert!(!text.contains("aws_secret_access_key"));
+    assert!(!text.contains("vertex_credentials"));
+    assert!(!text.contains("private-aws"));
+    assert!(!text.contains("private-vertex"));
+}
+
+fn assert_shared_logs(logs: &[String]) {
     assert_eq!(logs.len(), 2);
+    assert!(logs.iter().all(|record| record.contains("native")));
     let text = logs.join("");
+    assert_no_credentials(&text);
     assert!(text.contains("pre_api_call"));
     assert!(text.contains("post_api_call"));
     assert!(!text.contains("extra_headers"));
@@ -806,19 +831,70 @@ async fn shared_headers_reach_the_post_but_neither_logging_callback() {
 }
 
 fn shared_call(base: &str) -> EmbeddingCall {
+    let given = request(
+        r#"{"input":"abc","native":true,"aws_secret_access_key":"private-aws","vertex_credentials":"private-vertex"}"#,
+    );
+    let selected = deployment("embed");
+    let member = SelfHosted::LmStudio;
+    let operation = EmbeddingOperation {
+        model: selected.model.clone(),
+        request: checked_input(given, member.slug(), &selected, false).unwrap(),
+    };
+    let options = embedding_options(member, &operation, &selected).unwrap();
     let headers = Headers::from([(String::from("x-api-key"), String::from("hidden-value"))]);
     SharedEmbedding {
-        model: "embed",
-        input: &Json::Text(String::from("abc")),
+        model: &operation.model,
+        input: &convert(&operation.request.input).unwrap(),
         api_base: Some(base),
         api_key: Some(&SecretString::from("own-key")),
-        optional_params: &IndexMap::new(),
+        optional_params: &convert(options).unwrap(),
         headers: Some(&headers),
         custom_endpoint: false,
         timeout: Duration::from_secs(5),
         mode: Mode::Async,
     }
     .handler_call()
+}
+
+#[rstest]
+#[case::explicit(Some("https://api.openai.com/v1"), Some("https://other.invalid"))]
+#[case::environment(None, Some("https://api.openai.com/v1"))]
+#[case::missing(None, None)]
+#[tokio::test]
+async fn openai_like_distinguishes_a_supplied_openai_base_from_an_absent_one(
+    #[case] explicit: Option<&str>,
+    #[case] variable: Option<&str>,
+) {
+    let environment = variable
+        .map(|base| (String::from("OPENAI_LIKE_API_BASE"), base.to_owned()))
+        .into_iter()
+        .collect();
+    let runtime = live_runtime(
+        &config("model_list: []\n"),
+        &manager(&[]),
+        Some(Vec::new()),
+        environment,
+    );
+    let mut selected = live_entry("embed", Some("own"), &runtime);
+    if let Some(base) = explicit {
+        base.clone_into(&mut selected.api_base);
+    }
+    let provider = Provider::Compatible(Compatible::from_slug("openai_like").unwrap());
+    let prepared = Transport::default()
+        .prepare(&provider, &embedding("embed"), &mut selected, &catalog())
+        .await;
+    if let Some(expected) = explicit.or(variable) {
+        prepared.unwrap();
+        assert_eq!(selected.api_base, expected);
+    } else {
+        let Err(OperationError::Parameters {
+            source: ParameterError::Encode { source },
+        }) = prepared
+        else {
+            panic!("a missing base must fail validation");
+        };
+        assert!(source.to_string().contains("Missing API Base"));
+    }
 }
 
 #[rstest]

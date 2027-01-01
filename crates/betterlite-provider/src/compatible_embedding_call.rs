@@ -31,7 +31,8 @@ use url::Url;
 use crate::compatible_providers::error::BindingError;
 use crate::openai_dispatch::{EMBEDDING_BODY_LIMIT, compose::NEVER_SENT};
 use crate::operation::{EmbeddingOperation, OperationError};
-use crate::prepared::body::{convert, headers::supplied_error, parse};
+use crate::prepared::body::headers::{supplied_error, url_authorization};
+use crate::prepared::body::{convert, parse};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
@@ -130,11 +131,13 @@ pub(crate) fn openai_like_embedding(
         call.custom_endpoint,
     )
     .map_err(|error| supplied_error(serde_json::Error::custom(error)))?;
+    let mut headers = header_map(&auth).map_err(BindingError::from)?;
+    url_authorization(&mut headers, deployment)?;
     let data = request_body(call.model, &call.input, call.options);
     let http = PreparedHttp {
         method: Method::POST,
         url: Url::parse(&url).map_err(BindingError::from)?,
-        headers: header_map(&auth).map_err(BindingError::from)?,
+        headers,
         body: serde_json::to_vec(&data).map_err(|source| OperationError::Encode { source })?,
         deadline: call.timeout,
         body_limit: Some(EMBEDDING_BODY_LIMIT),
@@ -203,14 +206,13 @@ async fn post_with_headers(
         data: &plan.data,
         extra_headers,
     };
-    let encoded = serde_json::to_vec(&payload).map_err(EmbeddingError::Encode)?;
     let post = OutboundRequest {
         method: Method::POST,
         url: Url::parse(&plan.url).map_err(EmbeddingError::Url)?,
         headers: header_map(&plan.headers).map_err(EmbeddingError::Header)?,
         query: Vec::new(),
         deadline: plan.timeout,
-        body: RequestBody::Json(encoded),
+        body: RequestBody::Json(serde_json::to_vec(&payload).map_err(EmbeddingError::Encode)?),
     };
     let failure = |source| {
         if matches!(

@@ -132,7 +132,7 @@ impl Adapter for Compatible {
                 chat::prepare(self.provider, chat, &effective, catalog)?
             }
             RequestKind::Embedding(embedding) if self.provider == ProviderId::OpenaiLike => {
-                openai_like_embedding(embedding, &effective)?
+                openai_like_embedding(embedding, deployment)?
             }
             RequestKind::Embedding(_) => OpenAi.prepare(request, &effective, catalog)?,
             RequestKind::Other => {

@@ -134,6 +134,26 @@ async fn openai_like_requires_both_settings_before_dispatch(
 
 #[rstest]
 #[tokio::test]
+async fn openai_like_url_credentials_replace_the_bearer_key(#[values(false, true)] routed: bool) {
+    let upstream = json_server(AZURE_ANSWER);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: openai_like/embed, api_key: own, api_base: 'http://user:pass@{}/v1'}}\n",
+        upstream.address
+    );
+    let body = r#"{"model":"emb","input":"hello"}"#;
+    assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let mut auth = sent.head.lines().filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("authorization")
+            .then(|| value.trim())
+    });
+    assert_eq!(auth.next(), Some("Basic dXNlcjpwYXNz"));
+    assert_eq!(auth.next(), None);
+}
+
+#[rstest]
+#[tokio::test]
 async fn hosted_vllm_sends_only_caller_headers_and_accepts_free_text(
     #[values(false, true)] routed: bool,
 ) {
