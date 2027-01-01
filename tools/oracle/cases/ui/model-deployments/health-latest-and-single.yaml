@@ -1,0 +1,74 @@
+# HealthCheckComponent reads GET /health/latest (latest_health_checks keyed by model id, and total_models) and checks one deployment at a time with GET /health?model_id=<id>, reading healthy_count, unhealthy_count and unhealthy_endpoints[0].error; a targeted check with no healthy endpoint answers 503 with the same body, and each check is stored as that model's latest row.
+name: ui-model-deployments-health-latest-and-single
+# health-down points at a closed loopback port, so its check fails without reaching the mock or the network.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: health-ok
+      litellm_params:
+        model: openai/health-ok-backend
+        api_base: "{{upstream}}"
+        api_key: sk-health-ok-1234abcd
+      model_info: {id: id-health-ok, mode: chat}
+    - model_name: health-down
+      litellm_params:
+        model: openai/health-down-backend
+        api_base: http://127.0.0.1:9/v1
+        api_key: sk-health-down-1234abcd
+        max_retries: 0
+      model_info: {id: id-health-down, mode: chat}
+env:
+  STORE_MODEL_IN_DB: "true"
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-health-ok
+      object: chat.completion
+      created: 1700000000
+      model: health-ok-backend
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Healthy., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 4, completion_tokens: 2, total_tokens: 6}
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # no check has run yet, so the table is empty
+  - request: {method: GET, path: &latest /health/latest, headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/health?model_id=id-health-ok", headers: *session, body: null}
+    compare: *same
+  - request: {method: GET, path: "/health?model_id=id-health-down", headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /unhealthy_endpoints/0/error, why: each gateway words the connection failure and its trace itself}
+        - {pointer: /unhealthy_endpoints/0/raw_request_typed_dict, why: each gateway records its own raw request for the failed call}
+  # HealthStatusPanel reloads its model list before the table, without exclude_auto_routers
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50", headers: *session, body: null}
+    compare: *same
+  # one row per checked model id, the failing one with its stored error
+  - request: {method: GET, path: *latest, headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /latest_health_checks/id-health-ok/health_check_id, why: each database mints its own row id}
+        - {pointer: /latest_health_checks/id-health-ok/response_time_ms, why: each gateway times its own check}
+        - {pointer: /latest_health_checks/id-health-ok/checked_at, why: each database stamps the check with its proxy's clock}
+        - {pointer: /latest_health_checks/id-health-ok/created_at, why: each database stamps the row itself}
+        - {pointer: /latest_health_checks/id-health-down/health_check_id, why: each database mints its own row id}
+        - {pointer: /latest_health_checks/id-health-down/response_time_ms, why: each gateway times its own check}
+        - {pointer: /latest_health_checks/id-health-down/checked_at, why: each database stamps the check with its proxy's clock}
+        - {pointer: /latest_health_checks/id-health-down/created_at, why: each database stamps the row itself}
+        - {pointer: /latest_health_checks/id-health-down/error_message, why: the stored text is each gateway's own failure message}

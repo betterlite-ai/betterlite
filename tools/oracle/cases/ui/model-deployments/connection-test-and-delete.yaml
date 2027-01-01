@@ -1,0 +1,117 @@
+# The detail view's Test Connection posts {litellm_params: {custom_llm_provider, model}, model_info: {id, mode}, mode} (an unset litellm_credential_name drops out of the JSON), and a provider failure still answers 200 with status "error"; the table and the detail delete with POST /model/delete {id}, a config-only model keeps the server's refusal for both the pause PATCH and the delete, and a stored model's delete reads back as gone.
+name: ui-model-deployments-connection-test-and-delete
+# conn-broken points at a closed loopback port, so its probe fails without reaching the mock or the network.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: conn-config
+      litellm_params:
+        model: openai/conn-config-backend
+        custom_llm_provider: openai
+        api_base: "{{upstream}}"
+        api_key: sk-conn-config-1234abcd
+      model_info: {id: id-conn-config, mode: chat}
+    - model_name: conn-broken
+      litellm_params:
+        model: openai/conn-broken-backend
+        custom_llm_provider: openai
+        api_base: http://127.0.0.1:9/v1
+        api_key: sk-conn-broken-1234abcd
+        max_retries: 0
+      model_info: {id: id-conn-broken, mode: chat}
+# The stored deployment stays inactive for this pod's environment, as in model-create-success.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-conn-config
+      object: chat.completion
+      created: 1700000000
+      model: conn-config-backend
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Reachable., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 4, completion_tokens: 2, total_tokens: 6}
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # the probe finds the deployment by model_info.id and answers the displayed params with status success
+  - request:
+      method: POST
+      path: &probe /health/test_connection
+      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        litellm_params: {custom_llm_provider: openai, model: openai/conn-config-backend}
+        model_info: {id: id-conn-config, mode: chat}
+        mode: chat
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the page reads status "error" on a 200 as a failed test
+  - request:
+      method: POST
+      path: *probe
+      headers: *session
+      body:
+        litellm_params: {custom_llm_provider: openai, model: openai/conn-broken-backend}
+        model_info: {id: id-conn-broken, mode: chat}
+        mode: chat
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /result/error, why: each gateway words the connection failure and its trace itself}
+        - {pointer: /result/raw_request_typed_dict, why: each gateway records its own raw request for the failed call}
+  # a config-only model keeps the server's refusal on the pause switch and on delete
+  - request: {method: PATCH, path: /model/id-conn-config/update, headers: *session, body: {blocked: true}}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request: {method: POST, path: &delete /model/delete, headers: *session, body: {id: id-conn-config}}
+    compare: *refused
+  - request:
+      method: POST
+      path: /model/new
+      headers: *session
+      body:
+        model_name: conn-stored
+        litellm_params: {model: conn-stored-backend, custom_llm_provider: openai, api_key: sk-conn-stored-5678}
+        model_info: {mode: chat, supported_environments: [staging]}
+    captures: [{name: stored, source: {body: {pointer: /model_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+        - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+  - request: {method: GET, path: &detail "/v2/model/info?modelId={{capture:stored:query}}", headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}]
+  - request: {method: POST, path: *delete, headers: *session, body: {id: "{{capture:stored:raw}}"}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /message, why: the message names the deployment id each gateway minted}]
+  # the deleted row no longer reads back, and the table still lists both config deployments
+  - request: {method: GET, path: *detail, headers: *session, body: null}
+    compare: *same
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50&exclude_auto_routers=true", headers: *session, body: null}
+    compare: *same
