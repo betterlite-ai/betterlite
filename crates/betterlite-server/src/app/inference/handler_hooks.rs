@@ -79,15 +79,13 @@ impl HandlerHooks {
         &self,
         data: &mut JsonMap,
         key: &UserAPIKeyAuth,
-        mut body: JsonValue,
+        body: JsonValue,
         hidden: &mut JsonMap,
         logging: Option<&Mutex<LoggingState>>,
     ) -> Result<JsonValue, ProxyHookError> {
-        if let JsonValue::Object(fields) = &mut body {
-            fields.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden.clone()));
-        }
+        let sent = with_hidden(body, hidden);
         let before = metadata_snapshot(data);
-        let hooked = post_call_success_hook(&self.logging, data, key, body).await;
+        let hooked = post_call_success_hook(&self.logging, data, key, sent).await;
         if let Some(state) = logging {
             write_back_edits(state, &before, data);
         }
@@ -135,6 +133,14 @@ impl HandlerHooks {
         };
         let _replacement = Box::pin(hook_step(&self.logging, step, None)).await;
     }
+}
+
+// the typed response keeps _hidden_params for the hooks, and the client body never carries it
+pub(crate) fn with_hidden(mut body: JsonValue, hidden: &JsonMap) -> JsonValue {
+    if let JsonValue::Object(fields) = &mut body {
+        fields.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden.clone()));
+    }
+    body
 }
 
 // Limiter callbacks and built-in hooks encode ProxyRateLimitError as two kinds of proxy 429, even without headers.

@@ -32,6 +32,7 @@ use crate::api::response_tail::{finish_body, header_cost, header_input, header_v
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::inference::handler_hooks::logging::RequestLog;
 use crate::app::inference::handler_hooks::settlement::{SettleGuard, settle_guard};
+use crate::app::inference::handler_hooks::with_hidden;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::images::steps;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
@@ -178,7 +179,8 @@ async fn complete(
         finish_body(fields, &answer.data);
     }
     let request_headers = &incoming.parts.headers;
-    let added = hooks.headers_hook(&answer.data, key, &final_body, request_headers);
+    let view = with_hidden(final_body.clone(), &hidden);
+    let added = hooks.headers_hook(&answer.data, key, &view, request_headers);
     response_headers.extend(added.await);
     Ok((StatusCode::OK, response_headers, AxumJson(final_body)).into_response())
 }

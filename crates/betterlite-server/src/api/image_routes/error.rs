@@ -178,7 +178,6 @@ pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {
     )
 }
 
-// the hook failures a route raises before or around the call, all rendered as the pre-call step renders them
 pub(super) fn pre_call_failure(failure: &PreCallFailure) -> ImageRouteFailure {
     match failure {
         PreCallFailure::Http { status, detail } => {

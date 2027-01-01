@@ -9,6 +9,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use super::{Answer, ImageResult};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::handler_hooks::logging::{deferred, snapshot};
+use crate::app::inference::handler_hooks::with_hidden;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::success_logging::FullReply;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -34,11 +35,7 @@ pub(super) async fn called(
         let outcome = call.await?;
         completed = true;
         if let MessagesOutcome::Message { body, hidden } = &outcome {
-            let mut typed = body.clone();
-            typed.insert(
-                String::from("_hidden_params"),
-                JsonValue::Object(hidden.clone()),
-            );
+            let typed = with_hidden(JsonValue::Object(body.clone()), hidden);
             let logged = converted(typed).map_err(|class| class_failure(&class))?;
             let full = FullReply {
                 result: SuccessResult::Typed(logged),

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -8,6 +8,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_logging::payload::response::record_served_output_texts;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -21,6 +22,7 @@ use crate::api::responses_read_routes::processor::{
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::app::inference::handler_hooks::logging::{RequestLog, deferred, snapshot};
 use crate::app::inference::handler_hooks::settlement::{SettleGuard, settle_guard};
+use crate::app::inference::handler_hooks::with_hidden;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::pre_call::step_port::PreCallOutput;
 use crate::routes::chat::call_hooks::{CallFailure, RouteHooks};
@@ -40,7 +42,6 @@ pub(super) async fn finish_provider(
         Ok(outcome) => outcome,
         Err(response) => return *response,
     };
-    // the pending log drops with read after this, so a slow callback never holds the state the route still reads
     Box::pin(body_response(&BodyResponse {
         state,
         key: completion.key,
@@ -83,6 +84,20 @@ struct ReadCall<'call> {
     settle: SettleGuard,
 }
 
+impl ReadCall<'_> {
+    // The copy logs at once, so no callback holds the state the route still reads for its headers.
+    fn log_success(&mut self) {
+        let Some(reply) = self.pending.reply.take() else {
+            return;
+        };
+        let callbacks = Arc::clone(&self.pending.exit.handler);
+        match snapshot(callbacks, &self.logging.state, &self.state.server.redactor) {
+            Some(copy) => self.pending.exit.log_full_reply(&copy, reply),
+            None => tracing::error!("could not isolate the read's success log"),
+        }
+    }
+}
+
 async fn read_call<'call>(
     state: &'call ResponsesReadState,
     completion: &ProviderCompletion<'call>,
@@ -99,11 +114,10 @@ async fn read_call<'call>(
     data.entry(String::from("litellm_call_id"))
         .or_insert_with(|| JsonValue::String(call_id.to_owned()));
     if let Err(error) = authorize(state, completion.context, &mut data, completion.operation) {
-        let response = state
+        let denied = state
             .processor
-            .denied(error, data, completion.auth, logging)
-            .await;
-        return Err(Box::new(response));
+            .denied(error, data, completion.auth, logging);
+        return Err(Box::new(denied.await));
     }
     data.entry(String::from("model")).or_insert(JsonValue::Null);
     exit.defer_for_guardrails(&logging, false).await;
@@ -129,10 +143,8 @@ async fn served(
 ) -> Result<ProviderOutcome, Box<Response>> {
     let state = read.state;
     let auth = read.auth;
-    let sent = read.data.clone();
-    let call = state
-        .processor
-        .invoke(operation, sent, auth, &read.logging.state);
+    let processor = &state.processor;
+    let call = processor.invoke(operation, read.data.clone(), auth, &read.logging.state);
     let invoked = async {
         let outcome = call.await?;
         capture_reply(&mut read.pending, &outcome).map_err(|error| {
@@ -147,12 +159,8 @@ async fn served(
         Ok(outcome) => outcome,
         Err(CallFailure::Call(failure)) => return Err(refused(read, failure).await),
         Err(CallFailure::Hook(hook)) => {
-            if read.pending.reply.is_none()
-                && !read
-                    .logging
-                    .after_cancel(&read.pending.exit, &state.server)
-                    .await
-            {
+            let (log, exit) = (&mut read.logging, &read.pending.exit);
+            if read.pending.reply.is_none() && !log.after_cancel(exit, &state.server).await {
                 return Err(Box::new(internal("could not isolate the cancelled read")));
             }
             return Err(refused(read, LlmApiFailure::from(hook)).await);
@@ -163,23 +171,16 @@ async fn served(
         Ok(hooked) => outcome.body = hooked,
         Err(failure) => return Err(refused(read, failure).await),
     }
-    read.pending.armed = true;
+    read.log_success();
     read.settle.settled = true;
     Ok(outcome)
 }
 
 async fn refused(read: &mut ReadCall<'_>, failure: LlmApiFailure) -> Box<Response> {
-    let server = &read.state.server;
-    let pending = &mut read.pending;
-    if pending.armed && pending.reply.is_some() {
-        let callbacks = Arc::clone(&pending.exit.handler);
-        if let Some(copy) = snapshot(callbacks, &read.logging.state, &server.redactor) {
-            pending.logging = copy;
-        } else {
-            tracing::error!("could not isolate the refused read's success log");
-            pending.armed = false;
-        }
+    if read.pending.armed {
+        read.log_success();
     }
+    let server = &read.state.server;
     let data = read.data.clone();
     let response =
         ServerProcessor::failed(server, failure, data, read.auth, Some(&read.logging)).await;
@@ -203,16 +204,35 @@ async fn post_call(
 ) -> Result<ProviderBody, LlmApiFailure> {
     let sent = provider_json(body)
         .map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))?;
-    let logging = Some(Arc::as_ref(&read.logging.state));
+    let logging = Arc::as_ref(&read.logging.state);
     let hooks = &read.state.hooks;
-    let hooked = hooks.post_success(&mut read.data, read.auth, sent, hidden, logging);
+    let hooked = hooks.post_success(&mut read.data, read.auth, sent, hidden, Some(logging));
     let answered = hooked.await?;
+    let mut held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    record_served_output_texts(&mut held, served_text(&answered));
+    drop(held);
     let reparsed = match body {
         ProviderBody::Response(_) => transcode(&answered).map(ProviderBody::Response),
         ProviderBody::Delete(_) => transcode(&answered).map(ProviderBody::Delete),
         ProviderBody::InputItems(_) => transcode(&answered).map(ProviderBody::InputItems),
     };
     reparsed.map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))
+}
+
+// served_output_texts: the output_text blocks of the message items, joined, for a Responses object
+fn served_text(answered: &JsonValue) -> Option<Vec<Option<String>>> {
+    let texts: Vec<&str> = answered
+        .get("output")?
+        .as_array()?
+        .iter()
+        .filter(|item| item.get("type").and_then(JsonValue::as_str) == Some("message"))
+        .filter_map(|item| item.get("content")?.as_array())
+        .flatten()
+        .filter(|block| block.get("type").and_then(JsonValue::as_str) == Some("output_text"))
+        .filter_map(|block| block.get("text")?.as_str())
+        .collect();
+    let response = answered.get("object").and_then(JsonValue::as_str) == Some("response");
+    (response && !texts.is_empty()).then(|| vec![Some(texts.concat())])
 }
 
 pub(super) fn provider_json(body: &ProviderBody) -> Result<JsonValue, ResponseRewriteError> {
@@ -227,22 +247,14 @@ fn capture_reply(
     pending: &mut Pending,
     outcome: &ProviderOutcome,
 ) -> Result<(), ResponseRewriteError> {
-    let answered_at = pending.exit.handler.clock.now();
-    let mut logged: Json = match &outcome.body {
-        ProviderBody::Response(response) => transcode(response)?,
-        ProviderBody::Delete(result) => transcode(result)?,
-        ProviderBody::InputItems(items) => items.clone(),
-    };
-    if let Json::Object(fields) = &mut logged {
-        fields.insert(String::from("_hidden_params"), transcode(&outcome.hidden)?);
-    }
+    let logged: Json = transcode(&with_hidden(provider_json(&outcome.body)?, &outcome.hidden))?;
     let result = match &outcome.body {
         ProviderBody::Response(_) => SuccessResult::Typed(logged),
         ProviderBody::Delete(_) | ProviderBody::InputItems(_) => SuccessResult::Other(logged),
     };
     pending.reply = Some(FullReply {
         result,
-        answered_at,
+        answered_at: pending.exit.handler.clock.now(),
     });
     Ok(())
 }

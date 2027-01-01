@@ -107,6 +107,9 @@ fn build_payload(handler: &SuccessHandler<'_>, state: &mut LoggingState, prepare
 fn store_without_step(state: &mut LoggingState, request: &SuccessRequest) {
     if let Some(payload) = request.standard_logging_object.as_ref() {
         store_payload(state, Some(payload));
+    } else if DELETE_CALL_TYPES.contains(&state.call_type.as_str()) && state.stream != Some(true) {
+        // the delete's own answer, which builds no payload, replaces what a failed attempt stored
+        store_payload(state, None);
     } else {
         state
             .model_call_details

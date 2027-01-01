@@ -19,6 +19,7 @@ use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome,
 };
 use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::app::inference::handler_hooks::with_hidden;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -191,7 +192,8 @@ async fn answer(
         finish_body(fields, data);
     }
     let hooks = &input.state.hooks;
-    let added = hooks.response_headers(data, input.auth, &sent, input.request_headers);
+    let view = with_hidden(sent.clone(), &input.outcome.hidden);
+    let added = hooks.response_headers(data, input.auth, &view, input.request_headers);
     headers.extend(added.await);
     let mut response = Json(sent).into_response();
     response.headers_mut().extend(headers);
