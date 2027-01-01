@@ -13,18 +13,24 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
+use betterlite_config::types::Config;
 use betterlite_logging::logging_failure::FailureClock;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::router_completion::types::Deployment;
+use serde_json::Number;
 
 use self::attempt_row::{resolve_row, startup_attempt};
 use self::picked_row::row_of;
+use super::identity::catalog::{installed_rows, selection};
 use super::identity::r#override;
+use super::identity::{STARTUP_INDEX, startup_ids};
 use super::{RouterPortError, RouterSeam, attempt_exit};
 use crate::app::inference::attempt_logging::AttemptLogging;
 // the fine-tuning executors still stamp their attempt through this path
@@ -33,6 +39,7 @@ use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick,
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::default_keys::{AttemptCall, AttemptContext, attempt_deployment};
 use crate::app::inference::failure_logging::FailureExit;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
@@ -137,6 +144,22 @@ impl DeploymentPick for ChatTarget {
 }
 
 impl ChatTarget {
+    // the deployment picker that reads a routed attempt's row over these calls and the config's rows
+    pub(crate) fn new(state: &ServerState, config: &Config, calls: &Arc<ChatCalls>) -> Self {
+        let runtimes = state.embedding_runtimes();
+        let rows = RowInputs::new(
+            config,
+            state.shared.environment.clone(),
+            Arc::clone(&calls.executor.model_cost),
+            Arc::clone(runtimes.azure),
+        );
+        Self {
+            client: Arc::new(Client::over_calls(state, Arc::clone(calls))),
+            rows: Arc::new(rows),
+            leg: Leg::Async,
+        }
+    }
+
     async fn invoke(
         &self,
         request: RequestMap,
@@ -193,6 +216,19 @@ impl ChatTarget {
         }
         Ok(picked)
     }
+}
+
+// TimedClients' marker for a row the router selected: its file position, or null when no startup row is its twin
+pub(crate) fn startup_marker(
+    config: &Config,
+    router: &ProxyRouter,
+    row: &Deployment,
+    request: &RequestMap,
+) -> (String, Json) {
+    let startup = installed_rows(config, &router.catalog_snapshot(), &startup_ids(config));
+    let index = selection(&startup, router, row, request);
+    let marker = index.map_or(Json::Null, |value| Json::Number(Number::from(value)));
+    (STARTUP_INDEX.to_owned(), marker)
 }
 
 fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {

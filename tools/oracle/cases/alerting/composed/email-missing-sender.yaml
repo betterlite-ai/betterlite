@@ -1,0 +1,23 @@
+# Email alerting is on but SMTP_SENDER_EMAIL is unset, so the key-created email to TEST_EMAIL_ADDRESS fails inside the
+# producer and returns False. No SMTP host is configured, and the probe still answers success.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L571-L594
+name: alerting-composed-email-missing-sender
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [email]
+  model_list: []
+env:
+  TEST_EMAIL_ADDRESS: receiver@example.test
+request:
+  method: GET
+  path: /health/services?service=email
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

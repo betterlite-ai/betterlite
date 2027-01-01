@@ -55,6 +55,7 @@ pub(super) async fn chat_entry(
     let services = editor.completion.logging;
     let chat = GatewayChatCompletion {
         calls: Arc::clone(&shared_chat.calls),
+        target: Arc::clone(&shared_chat.target),
         context: Some(ChatCallContext {
             api_key: call.api_key.clone(),
             logging: logging.map(|state| ChatLog {

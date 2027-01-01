@@ -15,9 +15,11 @@ use betterlite_server_management::key_block::error::KeyBlockError;
 use betterlite_server_management::key_block::ports::{KeyBlockTeams, KeyCacheInvalidation};
 use betterlite_server_management::key_events::audit::KeyEventAudit;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
+use betterlite_server_management::model_alerts::key_event::KeyEventAlerts;
 use tokio_util::task::TaskTracker;
 
 use super::health::{BufferCapture, CipherDecryptor, CompletionProbe, TokioTimer};
+use crate::alerting::bindings::ports::RuntimeAlertSender;
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
@@ -35,6 +37,7 @@ pub(in crate::routes) struct KeyBlockState {
     pub(super) timer: TokioTimer,
     pub(super) notices: Arc<BugReportNotices>,
     pub(super) include_call_id_in_error_body: bool,
+    pub(super) alerts: KeyEventAlerts<RuntimeAlertSender>,
 }
 
 // get_team_object(check_db_only=True): the writer row, with no cache in front of it
@@ -119,6 +122,11 @@ pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
             .sections
             .error_body_call_id
             .include_call_id_in_error_body,
+        alerts: KeyEventAlerts {
+            sender: RuntimeAlertSender {
+                runtime: state.shared.proxy_logging.slack_alerting(),
+            },
+        },
     })
 }
 

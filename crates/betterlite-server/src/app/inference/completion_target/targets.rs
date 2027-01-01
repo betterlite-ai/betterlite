@@ -4,8 +4,16 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_mcp_selection::tools::should_use_mcp_gateway;
+use betterlite_core::operation::chat::{
+    ChatCall, ChatCallInput, ChatCompletionAnswer as Buffered, ChatFailure, ChatResult,
+    ChatStreamAnswer as Streamed, TextCallMode,
+};
+use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatError;
+use betterlite_openai::completion_chat_bridge::ChatEndpoint;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, field_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
@@ -123,7 +131,7 @@ where
     deployment.model_id = dispatch_model_id(&request, &deployment.model_id);
     let deadline = Deadline(deployment.timeout);
     let bridge = client.bridge();
-    let calls = Arc::<ChatCalls>::clone(&client.calls);
+    let calls = headed_calls(&client.calls, &request);
     let inner = client.target(deployment, &bridge, &deadline, calls)?;
     let attempt = match kind {
         CallKind::AsyncCall | CallKind::BlockingCall => Attempt::Call,
@@ -141,6 +149,78 @@ where
         CallKind::BlockingCall | CallKind::BlockingRetry => {
             dispatch(&inner, request, logging, attempt).await
         }
+    }
+}
+
+// the SDK's chat body leaves the caller's headers out, so each provider request carries them in its header passthrough
+fn headed_calls(calls: &Arc<ChatCalls>, request: &RequestMap) -> Arc<dyn ChatCall> {
+    let mut headers = Vec::new();
+    for name in ["headers", "extra_headers"] {
+        if let Some(Json::Object(entries)) = request.get(name) {
+            headers.push((name, entries.clone()));
+        }
+    }
+    if headers.is_empty() {
+        return Arc::<ChatCalls>::clone(calls);
+    }
+    let inner = Arc::clone(calls);
+    Arc::new(HeaderedCalls { inner, headers })
+}
+
+type Answer<T> = Result<T, ChatFailure>;
+type Headers = [(&'static str, RequestMap)];
+
+struct HeaderedCalls {
+    inner: Arc<ChatCalls>,
+    headers: Vec<(&'static str, RequestMap)>,
+}
+
+// the headed request lives in the caller's slot for as long as the call borrows it
+fn headed<'call>(
+    call: ChatCallInput<'call>,
+    slot: &'call mut Option<ChatRequest>,
+    headers: &Headers,
+) -> Answer<ChatCallInput<'call>> {
+    let mut headed = call.request.clone();
+    for (name, entries) in headers {
+        // ChatRequest keeps an ordered header map as its JSON text
+        let text = serde_json::to_string(entries).and_then(serde_json::to_value);
+        let value = text.map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
+        headed.passthrough.insert((*name).to_owned(), value);
+    }
+    let request = slot.insert(headed);
+    Ok(ChatCallInput { request, ..call })
+}
+
+#[async_trait]
+impl ChatCall for HeaderedCalls {
+    fn prepare(&self, request: &ChatRequest) -> Answer<ControlOptions> {
+        self.inner.prepare(request)
+    }
+
+    async fn complete(&self, call: ChatCallInput<'_>, control: ControlOptions) -> Answer<Buffered> {
+        let mut slot = None;
+        let input = headed(call, &mut slot, &self.headers)?;
+        self.inner.complete(input, control).await
+    }
+
+    async fn stream(&self, call: ChatCallInput<'_>, control: ControlOptions) -> Answer<Streamed> {
+        let mut slot = None;
+        let input = headed(call, &mut slot, &self.headers)?;
+        self.inner.stream(input, control).await
+    }
+
+    fn endpoint(&self, deployment: &ChatDeployment) -> ChatEndpoint {
+        self.inner.endpoint(deployment)
+    }
+
+    async fn text(&self, call: ChatCallInput<'_>, mode: TextCallMode) -> Answer<ChatResult> {
+        // text_completion takes one header map, the extra_headers updating the headers
+        let entries = self.headers.iter().flat_map(|(_, map)| map.clone());
+        let merged = [("extra_headers", entries.collect::<RequestMap>())];
+        let mut slot = None;
+        let input = headed(call, &mut slot, &merged)?;
+        self.inner.text(input, mode).await
     }
 }
 

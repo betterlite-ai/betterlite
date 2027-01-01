@@ -6,6 +6,7 @@ pub mod failure;
 pub(crate) mod images;
 pub(crate) mod realtime;
 pub(crate) mod responses;
+pub(crate) mod selection;
 pub(crate) mod single;
 mod target;
 mod tests;
