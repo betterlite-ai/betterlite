@@ -1,4 +1,5 @@
 pub mod agents;
+pub(crate) mod audio;
 pub mod batch;
 pub mod completion;
 pub mod failure;
@@ -26,7 +27,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure, stream_failure};
+use self::failure::{class_failure, stream_failure};
 use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
 use crate::app::inference::google_sdk_call::converted;
@@ -214,8 +215,7 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: None,
         };
-        let outcome = self.dispatch(request, &scope).await;
-        routed(outcome.map_err(generic_failure)?)
+        self.dispatch(request, &scope).await
     }
 
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
