@@ -539,11 +539,13 @@ async fn native_connection() -> (TextStreamAnswer, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let route = completion_state(&state(&format!("http://{address}/v1")));
+    let anthropic = route.state.anthropic_runtime.runtime.clone();
     let calls = CompletionCalls {
         state: route.state,
         execution: route.execution,
+        catalog_keys: route.catalog_keys,
         counter: route.counter,
-        anthropic: route.anthropic,
+        anthropic,
         exits: None,
     };
     let request = CompletionRequest::parse(

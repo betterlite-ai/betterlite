@@ -26,11 +26,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, io, iter};
 
 use super::completion;
-use crate::bedrock_dispatch::frames::projection::UsageMode;
+use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields};
 use crate::stream_frames::frames as provider_frames;
-use crate::stream_frames::reported_usage::{Accumulator, ClosingError, reported_totals};
+use crate::stream_frames::reported_usage::closing::ClosingError;
+use crate::stream_frames::reported_usage::{Accumulator, reported_totals};
 use async_trait::async_trait;
 use betterlite_http::error::HttpError;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::Provider;
@@ -483,7 +485,7 @@ fn later_counts_keep_provider_fields_and_cache_breakdown() {
 #[case::role(r#"{"role":"assistant"}"#)]
 #[case::refusal(r#"{"refusal":"denied"}"#)]
 #[case::reasoning(r#"{"reasoning_content":"why"}"#)]
-#[case::tools(r#"{"tool_calls":[{"index":0,"id":"tool"}]}"#)]
+#[case::tools(r#"{"tool_calls":[{"index":0,"id":"tool","type":"function","function":{"name":"draw","arguments":"{}"}}]}"#)]
 #[case::function(r#"{"function_call":{"arguments":"args"}}"#)]
 #[case::thinking(r#"{"thinking_blocks":[{"type":"thinking","thinking":"why"}]}"#)]
 #[case::extension(r#"{"provider_specific_fields":{"citations":["a"]}}"#)]
@@ -496,9 +498,14 @@ fn only_usage_leaves_a_meaningful_delta(#[case] delta: &str) {
         .unwrap()
         .0
         .unwrap();
-    let expected: JsonObject = serde_json::from_str(&format!(
+    let mut expected: JsonObject = serde_json::from_str(&format!(
         r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":{choices}}}"#
     )).unwrap();
+    let Some(Json::List(sent)) = expected.get_mut("choices") else {
+        panic!("the expected frame has no choices");
+    };
+    let opening = sent.first_mut().and_then(delta_fields).unwrap();
+    opening.insert("role".to_owned(), Json::Text("assistant".to_owned()));
     assert_eq!(visible, expected);
 }
 
@@ -673,7 +680,7 @@ fn report_supplies_reasoning_and_cache_details() {
 
 #[rstest]
 #[case::reasoning(r#"{"reasoning_content":"hello"}"#, Some(1))]
-#[case::tools(r#"{"tool_calls":[{"id":"call","index":0}]}"#, None)]
+#[case::tools(r#"{"tool_calls":[{"id":"call","index":0,"type":"function","function":{"name":"draw","arguments":"{}"}}]}"#, None)]
 fn grafted_details_observe_the_delta(#[case] delta: &str, #[case] expected: Option<i64>) {
     let mut usage = Accumulator::default();
     let choices = format!(r#"[{{"index":0,"delta":{delta}}}]"#);
@@ -787,10 +794,33 @@ fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: 
 }
 
 #[test]
-fn empty_extensions_do_not_make_a_priced_delta_visible() {
+fn an_empty_extension_object_opens_a_priced_delta() {
     let mut usage = Accumulator::default();
     let chunk = event(
-        r#"[{"index":0,"delta":{"provider_specific_fields":{},"annotations":[],"audio":null}}]"#,
+        r#"[{"index":0,"delta":{"provider_specific_fields":{},"audio":null}}]"#,
+        r#"{"cost":0.1}"#,
+    );
+    let (visible, _) = usage
+        .push(chunk.as_bytes(), "up", UsageMode::Typed)
+        .unwrap();
+    let opening: Json = serde_json::from_str(
+        r#"[{"index":0,"delta":{"role":"assistant","provider_specific_fields":{}}}]"#,
+    )
+    .unwrap();
+    assert_eq!(visible.unwrap()["choices"], opening);
+}
+
+#[test]
+fn empty_extensions_do_not_make_a_priced_later_delta_visible() {
+    let mut usage = Accumulator::default();
+    let opening = event(r#"[{"index":0,"delta":{"content":"a"}}]"#, "null");
+    usage
+        .push(opening.as_bytes(), "up", UsageMode::Typed)
+        .unwrap()
+        .0
+        .unwrap();
+    let chunk = event(
+        r#"[{"index":0,"delta":{"provider_specific_fields":{},"images":[],"audio":null}}]"#,
         r#"{"cost":0.1}"#,
     );
     assert!(

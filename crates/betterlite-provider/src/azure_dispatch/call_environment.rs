@@ -8,7 +8,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use super::call::{Composition, Operation, Request};
 use super::error::AzureProviderError;
 use super::resolve::environment_reads;
-use super::{Azure, call_request, prepared};
+use super::{Azure, call_request, prepared, text_headers};
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
@@ -92,7 +92,7 @@ impl PrepareWithSecrets for Provider {
         };
         Box::pin(async move {
             let composition = azure.call_composition(&call).await?;
-            prepared(&composition, call, request)
+            prepared(&composition, call, text_headers(request))
         })
     }
 }

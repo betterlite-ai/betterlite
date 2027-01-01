@@ -2,19 +2,24 @@ use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
 };
-use crate::prepared::body::chat_request_fields;
+use crate::prepared::body;
 use crate::prepared::body::headers::{insert_sources, text_sources};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::transform_retry::{TransformOnUnprocessable, send_with_retry};
+use betterlite_azure::azure_chat_base_policy::{SUPPORTED_OPENAI_PARAMS, mapping};
+use betterlite_azure::chat_params::error::ChatParamsError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_openai::completion_chat_bridge::overrides;
+use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_prompts::arguments::json::{Json, Object};
-use betterlite_prompts::message_content::Message;
 use error::AzureProviderError;
 use http::HeaderName;
+use reasoning::{map_reasoning, supported, unsupported};
 use secrecy::SecretString;
 use serde::Deserialize;
 pub mod call;
@@ -22,6 +27,7 @@ pub mod call_environment;
 pub mod compose;
 pub mod error;
 pub mod fixtures;
+mod reasoning;
 // operation.rs names the dispatch outcome, and the fixture module holds the type
 pub(crate) use fixtures::types::AzureResult;
 mod reply;
@@ -64,11 +70,8 @@ impl Adapter for Azure {
         if self.composition.0.live_secrets.is_some() {
             return Err(OperationError::from(AzureProviderError::UnreadEnvironment));
         }
-        prepared(
-            &self.composition.0,
-            call_request(request, deployment)?,
-            request,
-        )
+        let call = call_request(request, deployment)?;
+        prepared(&self.composition.0, call, text_headers(request))
     }
     async fn execute(
         &self,
@@ -87,32 +90,66 @@ impl Adapter for Azure {
     }
 }
 impl TransformOnUnprocessable for Azure {}
-fn prepared(
+pub fn prepared(
     composition: &call::Composition,
-    request: call::Request,
-    operation: &OperationRequest,
+    mut request: call::Request,
+    text: Option<&TextHeaders>,
 ) -> Result<PreparedRequest, OperationError> {
-    let text = match operation.kind() {
-        RequestKind::Chat(chat) | RequestKind::Stream(chat) => chat.request.text_headers.as_deref(),
-        RequestKind::Embedding(_) | RequestKind::Other => None,
-    };
-    if matches!(&request, call::Request::Chat(_))
-        && let Some(headers) = text
-        && !headers.merged.is_empty()
+    if let call::Request::Chat(chat) = &mut request
+        && let Some(policy) = overrides::take_policy(&mut chat.optional)
+            .map_err(|source| OperationError::Encode { source })?
     {
-        // Azure falls back to global headers only in the absence of caller headers.
-        let mut local = composition.clone();
-        local.globals.headers = None;
-        let mut plan = compose::prepare(&local, request)?;
-        for name in headers.merged.keys() {
-            HeaderName::try_from(name.as_str()).map_err(AzureProviderError::HeaderName)?;
+        let credentials = &mut chat.credentials;
+        let model = credentials.base_model.as_deref().unwrap_or(&chat.model);
+        let operation = call::Operation::Chat;
+        let resolved = resolve::resolve(composition, credentials.clone(), operation, Some(model))?;
+        let version = resolved.api_version.as_deref();
+        let settings = mapping::MapPolicy {
+            model,
+            api_version: version.unwrap_or(&resolved.default_api_version),
+            drop_params: policy.drop_params,
+            global_drop_params: false,
+        };
+        let mapped = &mut chat.optional;
+        let input = overrides::take_standard(mapped);
+        mapping::map_openai_params(&input, mapped, &settings)
+            .map_err(|error| unsupported(model, &ChatParamsError::from(error)))?;
+        overrides::restore(mapped, input, &policy);
+        if let Some(extra) = credentials.extra_body.take() {
+            mapped.insert("extra_body".to_owned(), extra);
         }
-        insert_sources(&mut plan.http.headers, text_sources(headers))?;
-        return Ok(compose::prepared_request(plan));
+        body::drop_nested_paths(mapped, &policy.additional_drop_params)?;
+        credentials.extra_body = mapped.shift_remove("extra_body");
+    }
+    if matches!(&request, call::Request::Chat(_))
+        && let Some(headers) = text.filter(|headers| !headers.merged.is_empty())
+    {
+        return with_text_headers(composition, request, headers);
     }
     compose::prepare(composition, request)
         .map(compose::prepared_request)
         .map_err(OperationError::from)
+}
+// Azure falls back to global headers only in the absence of caller headers.
+fn with_text_headers(
+    composition: &call::Composition,
+    request: call::Request,
+    headers: &TextHeaders,
+) -> Result<PreparedRequest, OperationError> {
+    let mut local = composition.clone();
+    local.globals.headers = None;
+    let mut plan = compose::prepare(&local, request)?;
+    for name in headers.merged.keys() {
+        HeaderName::try_from(name.as_str()).map_err(AzureProviderError::HeaderName)?;
+    }
+    insert_sources(&mut plan.http.headers, text_sources(headers))?;
+    Ok(compose::prepared_request(plan))
+}
+fn text_headers(operation: &OperationRequest) -> Option<&TextHeaders> {
+    match operation.kind() {
+        RequestKind::Chat(chat) | RequestKind::Stream(chat) => chat.request.text_headers.as_deref(),
+        RequestKind::Embedding(_) | RequestKind::Other => None,
+    }
 }
 // LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
 fn call_request(
@@ -120,41 +157,79 @@ fn call_request(
     deployment: &Deployment,
 ) -> Result<call::Request, OperationError> {
     match request.kind() {
-        RequestKind::Chat(chat) => Ok(call::Request::Chat(Box::new(chat_call(
-            chat,
-            deployment,
-            Some(false),
-        )?))),
-        RequestKind::Stream(chat) => Ok(call::Request::Chat(Box::new(chat_call(
-            chat,
-            deployment,
-            Some(true),
-        )?))),
+        RequestKind::Chat(chat) => chat_call(chat, deployment, false, None),
+        RequestKind::Stream(chat) => chat_call(chat, deployment, true, None),
         RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
             embedding_call(embedding, deployment)?,
         ))),
         RequestKind::Other => Err(reply::unsupported()),
     }
 }
-fn chat_call(
+pub fn chat_call(
     chat: &ChatOperation,
     deployment: &Deployment,
-    stream: Option<bool>,
-) -> Result<call::ChatCall, OperationError> {
-    let fields = chat_request_fields(&chat.request)?;
-    let messages: Vec<Message> = resolve::convert(&fields.messages)?;
-    let mut optional: Object = resolve::convert(&fields.params)?;
-    let credentials = credentials(&mut optional, deployment)?;
-    Ok(call::ChatCall {
+    stream: bool,
+    flags: Option<Capabilities<'_>>,
+) -> Result<call::Request, OperationError> {
+    let mut fields = body::chat_request_fields(&chat.request)?;
+    let (optional, credentials) = chat_options(&mut fields, deployment, &chat.model, flags)?;
+    Ok(call::Request::Chat(Box::new(call::ChatCall {
         model: chat.model.clone(),
         client_model: chat.request.model.clone(),
-        messages,
+        messages: resolve::convert(&fields.messages)?,
         optional,
         credentials,
-        stream,
+        stream: Some(stream),
         supplied: None,
         openai_system_messages_first: deployment.openai_system_messages_first,
-    })
+    })))
+}
+fn chat_options(
+    fields: &mut body::ChatRequestFields,
+    deployment: &Deployment,
+    target: &str,
+    flags: Option<Capabilities<'_>>,
+) -> Result<(Object, call::Credentials), OperationError> {
+    let hint: Option<String> = body::convert(fields.params.shift_remove("base_model"))?;
+    let base = hint.filter(|name| !name.is_empty());
+    let mut optional: Object = resolve::convert(&fields.params)?;
+    overrides::validation_fields(&mut fields.params);
+    let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
+    let model = base.as_deref().unwrap_or(target);
+    let live = deployment
+        .anthropic
+        .as_ref()
+        .filter(|_| flags.is_none())
+        .map(|runtime| (runtime.catalog_store.load(), &runtime.catalog_keys));
+    let catalog = flags.or_else(|| {
+        live.as_ref()
+            .map(|(snapshot, keys)| Capabilities::live(snapshot, keys))
+    });
+    let reasoning = catalog.and_then(|capabilities| Reasoning::azure(model, capabilities));
+    let names = reasoning.as_ref().map_or_else(
+        || SUPPORTED_OPENAI_PARAMS.to_vec(),
+        |config| supported(config, model),
+    );
+    let mut accepted = names.clone();
+    if let Some(config) = reasoning.as_ref().filter(|_| model != target) {
+        accepted.extend(supported(config, target));
+    }
+    let listed = body::listed_parameters(&fields.params, &accepted, target, deployment)?;
+    optional.retain(|name, _| name != "metadata" && !listed.dropped_fields.contains(name));
+    if let Some(config) = &reasoning {
+        let input = overrides::take_standard(&mut optional);
+        optional.extend(map_reasoning(config, input, &policy, &names)?);
+    }
+    overrides::merge_extras(&mut optional, &policy.additional_drop_params);
+    if reasoning.is_some() {
+        body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
+    }
+    let mut credentials = credentials(&mut optional, deployment)?;
+    if reasoning.is_none() {
+        optional.extend(body::convert::<_, Object>(policy)?);
+    }
+    credentials.base_model = base;
+    Ok((optional, credentials))
 }
 fn embedding_call(
     embedding: &EmbeddingOperation,
