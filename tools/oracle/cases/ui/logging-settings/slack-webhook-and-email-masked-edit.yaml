@@ -1,28 +1,25 @@
 # Two forms on the alerting tab write general_settings through POST /config/update. The Slack form sends
 # alert_to_webhook_url with every alert key it lists, blank inputs as empty strings, and alert_types as the switch
-# state it loaded from GET /get/config/callbacks with the admin's toggles applied. The email form sends
+# state it loaded from GET /get/config/callbacks with the admin's toggles applied. While Slack is not a destination
+# the read has no slack entry, so the page never loads alert_types and the body holds only the webhook map; the
+# update then stores alerting = ["slack"], or appends "slack" to a stored list without it. The email form sends
 # general_settings.alerting = ["email"], which replaces the whole destination list, plus only the environment
 # fields the admin changed: an untouched SMTP_PASSWORD shows its mask and stays out of the body, so the stored
-# secret survives an edit of another field. The page's callbacks read follows each save.
+# secret survives an edit of another field. The GETs after each save are acceptance readbacks; the save handlers
+# only show a toast. The webhook URLs point at the local upstream, captured through EMAIL_LOGO_URL.
 name: ui-logging-settings-slack-webhook-and-email-masked-edit
 config: |
   general_settings: {master_key: oracle-master, store_model_in_db: true}
-env: {ORACLE_CASE_GROUP: ui-logging-settings-slack-webhook-and-email-masked-edit}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-slack-webhook-and-email-masked-edit, EMAIL_LOGO_URL: "{{upstream}}"}
 upstream: []
 database:
   seed:
     users: [{user_id: alerts-admin, user_email: admin@example.com}]
     keys: [{token: sk-alerts-admin, user_id: alerts-admin, role: proxy_admin}]
 steps:
-  # setup: the alerting tab's switch turned Slack on, so the settings page renders the Slack alert table
-  - request:
-      method: POST
-      path: /config/field/update
-      headers: &admin {authorization: Bearer sk-alerts-admin, content-type: application/json}
-      body: {field_name: alerting, field_value: [slack], config_type: general_settings}
-    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
-  # the page's mount read: the Slack entry holds the active alert types and the per-type webhooks
-  - request: &callbacks {method: GET, path: /get/config/callbacks, headers: *admin, body: null}
+  # the page's mount read: nothing is stored, so the first alerts entry is email and no destination is active
+  - request: &callbacks {method: GET, path: /get/config/callbacks, headers: &admin {authorization: Bearer sk-alerts-admin, content-type: application/json}, body: null}
+    captures: [{name: upstream, source: {body: {pointer: /alerts/0/variables/EMAIL_LOGO_URL}}}]
     compare:
       headers: [content-type]
       headers_present: []
@@ -30,11 +27,16 @@ steps:
       ignore: []
       expected_difference:
         - pointer: /active_alerting_destinations
-          reference: [slack]
-          rust: [slack]
-          why: the stored alerting list is the destination list the page reads
+          reference: []
+          rust: []
+          why: no alerting list is stored or configured
           link: &read "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19141-L19306"
-  # Slack save: two webhooks filled, llm_too_slow and llm_requests_hanging switched off, user_spend_anomalies on
+        - pointer: /alerts/0/name
+          reference: email
+          rust: email
+          why: the slack entry is only listed while slack is a destination
+          link: *read
+  # first Slack save from that page: alert_types is absent because the page only loads it from a slack entry
   - request:
       method: POST
       path: /config/update
@@ -45,11 +47,59 @@ steps:
             llm_exceptions: ""
             llm_too_slow: ""
             llm_requests_hanging: ""
-            budget_alerts: "https://hooks.slack.example.test/services/budget"
+            budget_alerts: "{{capture:upstream:raw}}/services/budget"
             user_spend_thresholds: ""
             user_spend_anomalies: ""
             db_exceptions: ""
-            daily_reports: "https://hooks.slack.example.test/services/reports"
+            daily_reports: ""
+            outage_alerts: ""
+            region_outage_alerts: ""
+            model_deprecation_warnings: ""
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /message
+          reference: Config updated successfully
+          rust: Config updated successfully
+          why: the save merges the sent general_settings keys into the stored row
+          link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
+  # the webhook map alone made slack the stored destination list, so the reloaded page shows the Slack alert table
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /active_alerting_destinations
+          reference: [slack]
+          rust: [slack]
+          why: with no alerting list stored, a webhook map stores alerting = ["slack"]
+          link: *update
+        - pointer: /alerts/0/name
+          reference: slack
+          rust: slack
+          why: slack is a destination now, so its entry comes first
+          link: *read
+  # Slack save from the reloaded page: two webhooks filled, llm_too_slow and llm_requests_hanging switched off, user_spend_anomalies on
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        general_settings:
+          alert_to_webhook_url:
+            llm_exceptions: ""
+            llm_too_slow: ""
+            llm_requests_hanging: ""
+            budget_alerts: "{{capture:upstream:raw}}/services/budget"
+            user_spend_thresholds: ""
+            user_spend_anomalies: ""
+            db_exceptions: ""
+            daily_reports: "{{capture:upstream:raw}}/services/reports"
             outage_alerts: ""
             region_outage_alerts: ""
             model_deprecation_warnings: ""
@@ -70,17 +120,7 @@ steps:
             - mcp_tool_description_blocked
             - mcp_pinned_tools_changed
             - user_spend_anomalies
-    compare: &saved
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
-      expected_difference:
-        - pointer: /message
-          reference: Config updated successfully
-          rust: Config updated successfully
-          why: the save merges the sent general_settings keys into the stored row
-          link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
+    compare: *saved
   - request: *callbacks
     compare:
       headers: [content-type]
@@ -106,7 +146,7 @@ steps:
           SMTP_PASSWORD: oracle-smtp-password
           SMTP_SENDER_EMAIL: alerts@example.test
     compare: *saved
-  # the reload: email replaced Slack in the destination list and the SMTP secrets come back masked
+  # email replaced Slack in the destination list and the SMTP secrets come back masked
   - request: *callbacks
     compare:
       headers: [content-type]
@@ -128,9 +168,9 @@ steps:
         general_settings: {alerting: [email]}
         environment_variables: {SMTP_HOST: smtp2.example.test}
     compare: *saved
-  # the reload keeps the stored password next to the new host
+  # the stored password stays next to the new host
   - request: *callbacks
-    compare: *json
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   # a save with nothing edited still sends the destination list and an empty variable map
   - request:
       method: POST
@@ -142,3 +182,41 @@ steps:
     compare: *saved
   - request: *callbacks
     compare: *json
+  # a Slack save from a page loaded now: alerts[0] is email again, so alert_types is absent again
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        general_settings:
+          alert_to_webhook_url:
+            llm_exceptions: ""
+            llm_too_slow: ""
+            llm_requests_hanging: ""
+            budget_alerts: ""
+            user_spend_thresholds: ""
+            user_spend_anomalies: ""
+            db_exceptions: ""
+            daily_reports: "{{capture:upstream:raw}}/services/reports"
+            outage_alerts: ""
+            region_outage_alerts: ""
+            model_deprecation_warnings: ""
+    compare: *saved
+  # slack joins email instead of replacing it
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /active_alerting_destinations
+          reference: [email, slack]
+          rust: [email, slack]
+          why: a stored list without slack gets slack appended after its entries
+          link: *update
+        - pointer: /alerts/0/name
+          reference: slack
+          rust: slack
+          why: the slack entry leads whenever slack is a destination
+          link: *read
