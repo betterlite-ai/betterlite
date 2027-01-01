@@ -42,7 +42,7 @@ async fn shared_registry() {
     let upstream = Arc::new(Upstream::default());
     let mut tasks = JoinSet::new();
     let address = serve_upstream(&upstream, &mut tasks).await;
-    let booted = boot(&alpha(address, ""), BTreeMap::new()).await;
+    let booted = boot(&alpha(address, ""), BTreeMap::new(), "").await;
     let area = McpState::shared(&booted.state);
     assert!(Arc::ptr_eq(&area, &McpState::shared(&booted.state)));
     assert!(Arc::ptr_eq(
@@ -72,7 +72,7 @@ async fn denied_parameter_sends_no_call() {
     let mut tasks = JoinSet::new();
     let address = serve_upstream(&upstream, &mut tasks).await;
     let allowed = r#","allowed_params":{"echo":["text"]}"#;
-    let booted = boot(&alpha(address, allowed), BTreeMap::new()).await;
+    let booted = boot(&alpha(address, allowed), BTreeMap::new(), "").await;
     booted.warmed().await;
     let denied = send(
         &booted.app,
@@ -116,7 +116,7 @@ async fn debug_headers_mask_the_key() {
     let upstream = Arc::new(Upstream::default());
     let mut tasks = JoinSet::new();
     let address = serve_upstream(&upstream, &mut tasks).await;
-    let booted = boot(&alpha(address, ""), BTreeMap::new()).await;
+    let booted = boot(&alpha(address, ""), BTreeMap::new(), "").await;
     booted.warmed().await;
     let plain = send(
         &booted.app,
@@ -174,7 +174,7 @@ async fn startup_warning_once() {
     let messages = Arc::new(Mutex::new(Vec::new()));
     let guard = set_default(registry().with(WarningLog(Arc::clone(&messages))));
     let lookup = BTreeMap::from([("MCP_TOOL_PREFIX_SEPARATOR".to_owned(), "::".to_owned())]);
-    let booted = boot("", lookup).await;
+    let booted = boot("", lookup, "").await;
     let _remounted = mount_public(Router::new(), &booted.state);
     start_area(&booted.state).await;
     let listed = send(
@@ -246,7 +246,7 @@ async fn sse_session_lifetime() {
     let upstream = Arc::new(Upstream::default());
     let mut tasks = JoinSet::new();
     let address = serve_upstream(&upstream, &mut tasks).await;
-    let booted = boot(&alpha(address, ""), BTreeMap::new()).await;
+    let booted = boot(&alpha(address, ""), BTreeMap::new(), "").await;
     booted.warmed().await;
     let (mut events, target) = connect_sse(&booted.app).await;
     let mut seen = String::new();

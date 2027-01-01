@@ -1,0 +1,122 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
+use betterlite_logging::otel::content_projections::{
+    OutputResponse, StreamOutputAssembler, response_output,
+};
+use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
+use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
+use betterlite_logging::registry::error::RegistryError;
+use tokio::task::JoinSet;
+
+use super::support::boot;
+use crate::routes::tests::state_in;
+
+const OTEL: &str = "litellm_settings:\n  callbacks: [otel]\n";
+const CHAT: &str = r#"[{"id":"demo","model":"gpt-4o","object":"chat.completion.chunk","created":1700000000,"choices":[{"index":0,"delta":{"role":"assistant","content":"or"}}]},{"choices":[{"index":0,"delta":{"content":"chid"},"finish_reason":"stop"}]}]"#;
+const FRAMES: &str = r#"data: {"type":"message_start","message":{"id":"msg-1","type":"message","role":"assistant","model":"claude","usage":{"input_tokens":10,"output_tokens":1}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"iris"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}
+
+data: {"type":"message_stop"}
+
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configured_otel_runtime() {
+    let lookup = BTreeMap::from([
+        ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
+        ("OTEL_EXPORTER".to_owned(), "in_memory".to_owned()),
+    ]);
+    let booted = boot("", lookup, OTEL).await;
+    let slot = &booted.state.callback_loggers;
+    let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
+    let callback = slot.existing("otel").unwrap();
+    let again = slot.resolve("otel", &BTreeMap::new()).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&callback, &again));
+    let loggers = runtime.loggers.lock().unwrap();
+    let [only] = loggers.as_slice() else {
+        panic!("one configured callback must build one logger")
+    };
+    assert!(Arc::ptr_eq(&only.callback, &callback));
+    assert!(matches!(
+        only.hooks.as_ref(),
+        Some(CallbackHooks::Generic(_))
+    ));
+    drop(loggers);
+    assert!(runtime.published.lock().unwrap().is_some());
+    stream_outputs(runtime.assembler.as_ref());
+    booted.stop(&mut JoinSet::new()).await;
+}
+
+fn stream_outputs(assembler: &dyn StreamOutputAssembler) {
+    let chunks: Vec<OtelModelValue> = serde_json::from_str(CHAT).unwrap();
+    let messages =
+        serde_json::from_str::<Vec<OtelModelValue>>(r#"[{"role":"user","content":"flower"}]"#)
+            .unwrap();
+    let answer = assembler.assemble_chat(&chunks, Some(&messages)).unwrap();
+    let chat = response_output(&OutputResponse::ModelResponse(&answer)).unwrap();
+    assert!(chat.contains(r#""content":"orchid""#), "{chat}");
+    assert!(assembler.assemble_chat(&[], None).is_none());
+    let frames = FRAMES
+        .as_bytes()
+        .chunks(31)
+        .map(<[u8]>::to_vec)
+        .collect::<Vec<_>>();
+    let raw = assembler.assemble_sse(&frames).unwrap();
+    let sse = response_output(&OutputResponse::ModelResponse(&raw)).unwrap();
+    assert!(sse.contains(r#""content":"iris""#), "{sse}");
+    assert!(
+        assembler
+            .assemble_sse(&[b"data: {}\n\n".to_vec()])
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabled_v2_keeps_legacy() {
+    let lookup = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
+    let booted = boot("", lookup, OTEL).await;
+    let slot = &booted.state.callback_loggers;
+    assert!(slot.runtime.as_ref().unwrap().is_none());
+    assert!(slot.existing("otel").is_some());
+    assert!(slot.management.is_some());
+    booted.stop(&mut JoinSet::new()).await;
+}
+
+#[tokio::test]
+async fn invalid_v2_rejects_resolution() {
+    let lookup = BTreeMap::from([
+        ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
+        (
+            "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT".to_owned(),
+            "bad".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(OTEL)
+    .unwrap();
+    let state = state_in(&config, lookup);
+    let slot = &state.callback_loggers;
+    let Err(error) = &slot.runtime else {
+        panic!("expected invalid attribute limit")
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT")
+    );
+    let result = slot.resolve("otel", &BTreeMap::new());
+    assert!(matches!(result, Err(RegistryError::UnavailableAdapter { name }) if name == "otel"));
+    assert!(slot.existing("otel").is_none());
+}

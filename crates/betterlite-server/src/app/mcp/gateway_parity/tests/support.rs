@@ -114,7 +114,7 @@ async fn observe(
     next: Next,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let bytes = to_bytes(body, usize::MAX).await.unwrap();
+    let bytes = to_bytes(body, 0x0040_0000).await.unwrap();
     let method = serde_json::from_slice::<Envelope>(&bytes)
         .ok()
         .and_then(|envelope| envelope.method)
@@ -163,16 +163,19 @@ pub(super) struct Booted {
 }
 
 // the production application and its start, over the test's own config, environment and servers
-pub(super) async fn boot(servers: &str, lookup: BTreeMap<String, String>) -> Booted {
-    let source = format!("general_settings:\n  master_key: {MASTER_KEY}\n");
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
-    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(136)).unwrap();
-    let values = shared(
-        Arc::clone(&chat.model_cost),
-        chat.client.clone(),
-        BTreeMap::new(),
-    )
+pub(super) async fn boot(
+    servers: &str,
+    lookup: BTreeMap<String, String>,
+    settings: &str,
+) -> Booted {
+    let source = format!("general_settings:\n  master_key: {MASTER_KEY}\n{settings}");
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(&source)
     .unwrap();
+    let chat = chat_executor(&config, &lookup, StdRng::seed_from_u64(136)).unwrap();
+    let values = shared(Arc::clone(&chat.model_cost), chat.client.clone(), lookup).unwrap();
     if !servers.is_empty() {
         let configured: JsonValue = serde_json::from_str(servers).unwrap();
         let registry = &values.mcp_registry;
