@@ -27,7 +27,6 @@ use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_provider::vertex_dispatch::VertexAiResult;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as TextChunk;
 use betterlite_tokenizer::count::Counter;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{StreamExt as _, TryStreamExt as _};
@@ -114,18 +113,10 @@ impl FrameSource<StreamReadError> for TextSource {
             return Ok(true);
         };
         let chunk = item.map_err(text_failure)?;
-        pending.extend(text_frame(&chunk, &self.model, self.include_usage)?);
+        let frame = chat_chunk(&chunk, &self.model, self.include_usage)?;
+        pending.extend(frame.map(|value| Bytes::from(format!("data: {value}\n\n"))));
         Ok(false)
     }
-}
-
-fn text_frame(
-    chunk: &TextChunk,
-    model: &str,
-    include_usage: bool,
-) -> serde_json::Result<Option<Bytes>> {
-    Ok(chat_chunk(chunk, model, include_usage)?
-        .map(|value| Bytes::from(format!("data: {value}\n\n"))))
 }
 
 pub(super) fn relay_bytes(
@@ -166,12 +157,13 @@ pub(super) fn answered_result(
             buffered_result(&answer, convert, request.model.as_deref(), created)
         }
         (TextCallMode::Streamed, CompletionCallAnswer::Streamed(answer)) => {
-            let include_usage = request
-                .stream_options
-                .as_ref()
-                .is_some_and(|chosen| chosen.include_usage == Some(true));
+            let options = request.stream_options.as_ref();
+            let include = options.is_some_and(|chosen| chosen.include_usage == Some(true));
             let model = request.model.clone().unwrap_or_default();
-            Ok(streamed_result(answer, model, include_usage))
+            let ChatResult::Stream(stream) = streamed_result(answer, model, include) else {
+                return Err(ChatFailure::Mismatched);
+            };
+            Ok(ChatResult::Stream(super::live::capture(stream, executor)))
         }
         _ => Err(ChatFailure::Mismatched),
     }
