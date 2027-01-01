@@ -299,6 +299,16 @@ async fn jev_log_a_custom_base_logs_one_typesafe_success_at_its_masked_url(
     let details = serde_json::to_string(&call.call_details).unwrap();
     assert!(!details.contains("user:token"), "{details}");
     assert!(!details.contains("jev-signed-secret"), "{details}");
+    let upstream = call
+        .upstream
+        .as_ref()
+        .map(|exchange| exchange.request.url.to_string());
+    assert!(
+        upstream
+            .as_deref()
+            .is_none_or(|url| !url.contains("user:token") && !url.contains("jev-signed-secret")),
+        "{upstream:?}"
+    );
 }
 
 #[tokio::test]
