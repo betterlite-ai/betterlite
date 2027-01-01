@@ -9,23 +9,29 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
-use betterlite_models::source::CatalogStore;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
 use crate::app::inference::default_keys::managed_environment::ManagedEnvironment;
 
-// get_llm_provider reads every provider default through get_secret, so both rerank passes ask the live reader
-#[derive(Clone)]
-pub(super) struct LiveIdentity {
-    // each rerank resolves its provider over the map this store holds when the call starts
+// what every rerank call resolves over, built once with the routes
+pub(super) struct IdentityTables {
     pub(super) model_cost: Arc<CatalogStore>,
-    pub(super) known_model_names: Arc<BTreeSet<String>>,
-    pub(super) custom_providers: Arc<BTreeSet<String>>,
+    pub(super) known_model_names: BTreeSet<String>,
+    pub(super) custom_providers: BTreeSet<String>,
     pub(super) registry: JSONProviderRegistry,
     pub(super) globals: GlobalCredentials,
     pub(super) secrets: LiveSecrets,
+}
+
+// get_llm_provider reads every provider default through get_secret, so both rerank passes ask the live reader
+#[derive(Clone)]
+pub(super) struct LiveIdentity {
+    // both passes of one call resolve over the cost map the call started with
+    pub(super) snapshot: Arc<CatalogSnapshot>,
+    pub(super) tables: Arc<IdentityTables>,
 }
 
 impl RerankIdentity for LiveIdentity {
@@ -37,13 +43,8 @@ impl RerankIdentity for LiveIdentity {
         let custom_llm_provider = request.custom_llm_provider.map(str::to_owned);
         let api_base = request.api_base.map(str::to_owned);
         let api_key = request.api_key.cloned();
-        let environment = ManagedEnvironment {
-            secrets: self.secrets.clone(),
-            runtime: Handle::current(),
-            withheld: None,
-            asked: AtomicBool::new(false),
-        };
         let identity = self.clone();
+        let runtime = Handle::current();
         let mut jobs = JoinSet::new();
         // ManagedEnvironment blocks on the runtime, which panics on a worker thread
         jobs.spawn_blocking(move || {
@@ -53,7 +54,7 @@ impl RerankIdentity for LiveIdentity {
                 api_base: api_base.as_deref(),
                 api_key: api_key.as_ref(),
             };
-            resolve_blocking(identity, &owned, &environment)
+            resolve_blocking(&identity, &owned, runtime)
         });
         match jobs.join_next().await {
             Some(Ok(resolved)) => resolved.map_err(IdentityError::from),
@@ -64,19 +65,25 @@ impl RerankIdentity for LiveIdentity {
 }
 
 fn resolve_blocking(
-    identity: LiveIdentity,
+    identity: &LiveIdentity,
     request: &ResolutionRequest<'_>,
-    environment: &ManagedEnvironment,
+    runtime: Handle,
 ) -> Result<ResolvedModel, ResolutionError> {
-    let snapshot = identity.model_cost.load();
+    let tables = identity.tables.as_ref();
+    let environment = ManagedEnvironment {
+        secrets: tables.secrets.clone(),
+        runtime,
+        withheld: None,
+        asked: AtomicBool::new(false),
+    };
     let context = ResolutionContext {
-        catalog: snapshot.catalog.as_ref(),
-        known_model_names: identity.known_model_names.as_ref(),
-        custom_providers: identity.custom_providers.as_ref(),
-        environment,
-        registry: identity.registry,
+        catalog: identity.snapshot.catalog.as_ref(),
+        known_model_names: &tables.known_model_names,
+        custom_providers: &tables.custom_providers,
+        environment: &environment,
+        registry: tables.registry.clone(),
         policies: ProviderPolicies::default(),
-        globals: identity.globals,
+        globals: tables.globals.clone(),
     };
     resolve(request, &context)
 }

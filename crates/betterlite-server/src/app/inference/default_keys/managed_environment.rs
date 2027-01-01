@@ -40,4 +40,9 @@ impl EnvironmentLookup for ManagedEnvironment {
         }
         self.runtime.block_on(read_default(&self.secrets, name))
     }
+
+    // get_llm_provider's plain endpoint branches overwrite dynamic_api_key with get_secret_str, so the call's key loses
+    fn endpoint_key(&self, _key: Option<&SecretString>, names: &[&str]) -> Option<SecretString> {
+        self.first_secret(names)
+    }
 }

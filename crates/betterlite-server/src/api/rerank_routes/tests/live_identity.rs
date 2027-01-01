@@ -1,10 +1,15 @@
 use std::sync::Arc;
 
 use axum::extract::Extension;
+use betterlite_core::api::rerank_provider_plan::plan::RerankIdentity as _;
+use betterlite_models::resolution::ResolutionRequest;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
+use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
+use crate::api::rerank_routes::direct::DirectRerank;
+use crate::api::rerank_routes::live_identity::LiveIdentity;
 use crate::api::rerank_routes::routes;
 use crate::state::ServerState;
 
@@ -20,6 +25,17 @@ const DEEPINFRA_REPLY: &str =
 // DirectRerank's startup map takes the config's environment_variables, and the live map never sees them
 const STALE_STARTUP_KEY: &str =
     "model_list: []\nenvironment_variables:\n  DEEPINFRA_API_KEY: startup-stale-key\n";
+
+// a server whose LiveSecrets asks the recording reader, for every name when hosted is None
+fn reader_state(recording: &Arc<RecordingReader>, hosted: Option<Vec<String>>) -> Arc<ServerState> {
+    let (config, executor, mut shared_state) = loaded("model_list: []\n");
+    shared_state.live_secrets = live_with_reader(Arc::clone(recording), hosted, Arc::default());
+    Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared_state),
+    ))
+}
 
 #[tokio::test]
 async fn live_identity_sends_the_manager_key_over_the_startup_one() {
@@ -61,13 +77,7 @@ async fn live_identity_sends_a_changed_answer_on_the_next_call() {
 #[tokio::test]
 async fn live_identity_reads_the_base_then_the_key_in_the_keyless_first_pass() {
     let recording = Arc::new(RecordingReader::default());
-    let (config, executor, mut shared_state) = loaded("model_list: []\n");
-    shared_state.live_secrets = live_with_reader(Arc::clone(&recording), None, Arc::default());
-    let state = Arc::new(ServerState::new(
-        &config,
-        Arc::new(executor),
-        Arc::new(shared_state),
-    ));
+    let state = reader_state(&recording, None);
     let body = format!(r#"{{"model":"{DEEPINFRA}","query":"q","documents":["a","b"]}}"#);
     routes(&state, None)
         .layer(Extension(master_caller()))
@@ -101,4 +111,33 @@ async fn live_identity_reads_the_key_name_when_the_call_names_a_key() {
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
     assert_eq!(authorization(serving).as_deref(), Some("Bearer call-key"));
     assert_eq!(live.reads(), [DEEPINFRA_API_KEY]);
+}
+
+// get_llm_provider's deepinfra endpoint branch overwrites the call's key with get_secret_str, on the second pass too
+#[tokio::test]
+async fn live_identity_reads_the_endpoint_key_over_the_call_key() {
+    let recording = Arc::new(RecordingReader::default());
+    recording.answers.lock().unwrap().insert(
+        DEEPINFRA_API_KEY.to_owned(),
+        String::from("vault-deepinfra-key"),
+    );
+    let state = reader_state(&recording, Some(vec![DEEPINFRA_API_KEY.to_owned()]));
+    let rerank = DirectRerank::from_server(&state);
+    let identity = LiveIdentity {
+        snapshot: rerank.tables.model_cost.load(),
+        tables: Arc::clone(&rerank.tables),
+    };
+    let call_key = SecretString::from("call-key");
+    let request = ResolutionRequest {
+        model: "rerank-model",
+        custom_llm_provider: None,
+        api_base: Some("https://api.deepinfra.com/v1/openai"),
+        api_key: Some(&call_key),
+    };
+    let resolved = identity.resolve(&request).await.unwrap();
+    assert_eq!(resolved.provider.slug(), "deepinfra");
+    let key = resolved.api_key.expect("the endpoint key");
+    assert_eq!(key.expose_secret(), "vault-deepinfra-key");
+    let reads = recording.reads.lock().unwrap().clone();
+    assert_eq!(reads.first().map(String::as_str), Some(DEEPINFRA_API_KEY));
 }

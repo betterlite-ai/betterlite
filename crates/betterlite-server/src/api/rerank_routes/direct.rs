@@ -20,7 +20,7 @@ use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
 use super::RerankRouter;
-use super::live_identity::LiveIdentity;
+use super::live_identity::{IdentityTables, LiveIdentity};
 use super::operations::{ProxyOperations, RerankContext};
 
 // The no-router branch: litellm.arerank runs directly with the request's model string
@@ -31,7 +31,7 @@ pub(crate) struct DirectRerank {
     host: jina_infinity_rerank::Settings,
     // the hosted_vllm leaf and the Watsonx branch still read the startup map
     environment: BTreeMap<String, String>,
-    pub(super) identity: LiveIdentity,
+    pub(super) tables: Arc<IdentityTables>,
     vertex_mint: CredentialCache,
 }
 
@@ -55,20 +55,18 @@ impl DirectRerank {
             cohere: config.sections.cohere_rerank_settings.clone(),
             host: config.sections.jina_infinity_rerank.clone(),
             environment,
-            identity: LiveIdentity {
+            tables: Arc::new(IdentityTables {
                 model_cost: Arc::clone(&state.shared.model_cost),
-                known_model_names: Arc::new(
-                    config
-                        .model_list
-                        .iter()
-                        .map(|deployment| deployment.model_name.clone())
-                        .collect(),
-                ),
-                custom_providers: Arc::new(BTreeSet::new()),
+                known_model_names: config
+                    .model_list
+                    .iter()
+                    .map(|deployment| deployment.model_name.clone())
+                    .collect(),
+                custom_providers: BTreeSet::new(),
                 registry: JSONProviderRegistry::load(),
                 globals: GlobalCredentials::from(config),
                 secrets: state.shared.live_secrets.clone(),
-            },
+            }),
             vertex_mint: vertex_credential_cache(state),
         }
     }
@@ -78,6 +76,10 @@ impl DirectRerank {
 impl RerankRouter for DirectRerank {
     async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException> {
         let redactor = &self.server.executor.redactor;
+        let identity = LiveIdentity {
+            snapshot: self.tables.model_cost.load(),
+            tables: Arc::clone(&self.tables),
+        };
         let call_id = args
             .kwargs
             .get("litellm_call_id")
@@ -94,7 +96,7 @@ impl RerankRouter for DirectRerank {
             vertex_mint: &self.vertex_mint,
         });
         let plan = RerankPlan {
-            identity: &self.identity,
+            identity: &identity,
             operations: &operations,
             settings: &self.settings,
             secrets: &self.server.shared.live_secrets,
@@ -102,7 +104,7 @@ impl RerankRouter for DirectRerank {
         };
         let entry = PlanEntry { plan: &plan };
         let async_plan = AsyncRerankPlan {
-            identity: &self.identity,
+            identity: &identity,
             entry: &entry,
             redactor,
         };
