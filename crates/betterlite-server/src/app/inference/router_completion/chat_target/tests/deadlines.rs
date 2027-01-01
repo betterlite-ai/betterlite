@@ -31,7 +31,7 @@ use tokio::time::Instant;
 #[cfg(target_os = "linux")]
 use tokio::time::{sleep, timeout};
 
-use super::{ANSWER, answering, assert_bearer, attempt, installed, target, upsert};
+use super::{ANSWER, answering, assert_bearer, attempt, installed, live_state, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::{
@@ -298,6 +298,7 @@ fn file_timeout_router(address: SocketAddr, wait: &str) -> (Arc<ServerState>, St
     .unwrap();
     let exported = BTreeMap::from([("WAIT".to_owned(), "5".to_owned())]);
     let state = Arc::new(loaded_state(&config, &exported));
+    *state.shared.live_secrets.environment.try_lock().unwrap() = exported.clone();
     let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let entry = &mut parts.entries[0];
     entry
@@ -508,11 +509,11 @@ fn tls_sources(ca: &Path) -> (UserRouterSource, UserRouterSource) {
     let mut variables = BTreeMap::from([("SSL_VERIFY".to_owned(), "false".to_owned())]);
     let config = "model_list: [{model_name: chat, litellm_params: {model: openai/gpt-4o}}]";
     let clean = UserRouterSource {
-        state: state_from(config, &variables),
+        state: live_state(config, &variables),
     };
     variables.insert("SSL_CERT_FILE".to_owned(), ca.to_str().unwrap().to_owned());
     let blocked = UserRouterSource {
-        state: state_from(config, &variables),
+        state: live_state(config, &variables),
     };
     (blocked, clean)
 }
@@ -591,7 +592,7 @@ model_list:
   - model_name: chat
     model_info: {id: shared}
     litellm_params: {model: openai/gpt-4o, ssl_verify: false}";
-    let state = state_from(source, &variables);
+    let state = live_state(source, &variables);
     let chat = target(&state);
     let mut request = attempt(r#","model_info":{"id":"shared"},"ssl_verify":true"#);
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));

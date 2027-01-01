@@ -177,19 +177,16 @@ fn parameters(
 }
 
 impl TextExecutor {
-    async fn dispatch(&self, request: &GenericRequest) -> Result<Answer, GenericError> {
-        let server = self
-            .state
-            .upgrade()
-            .ok_or_else(|| plain_error("the server has stopped"))?;
-        let call = if request.call_type == COMPLETION {
+    // the attempt's row, resolved over the live default keys of the call's own LiteLLM entry
+    async fn attempt_row(&self, request: &GenericRequest) -> Result<ChatDeployment, GenericError> {
+        let attempt_kind = if request.call_type == COMPLETION {
             let execution = &self.target.client.calls.completion;
             AttemptCall::TextCompletion { execution }
         } else {
             AttemptCall::Embedding
         };
-        let picked = attempt_deployment(&self.target, request.args.clone(), call).await;
-        let row = picked
+        let picked = attempt_deployment(&self.target, request.args.clone(), attempt_kind).await;
+        picked
             .and_then(|(ready, arguments)| ready.pick(&arguments))
             .map_err(|error| {
                 if request.call_type == EMBEDDING && request.args.contains_key("model_info") {
@@ -197,7 +194,15 @@ impl TextExecutor {
                 } else {
                     GenericError::from(error.class)
                 }
-            })?;
+            })
+    }
+
+    async fn dispatch(&self, request: &GenericRequest) -> Result<Answer, GenericError> {
+        let server = self
+            .state
+            .upgrade()
+            .ok_or_else(|| plain_error("the server has stopped"))?;
+        let row = self.attempt_row(request).await?;
         let context = Context::current();
         // An embedding for a nested cache lookup has its own inputs.
         let intake = context.get::<Intake>().filter(|sent| {

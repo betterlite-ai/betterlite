@@ -94,8 +94,15 @@ fn installed(address: SocketAddr) -> Arc<ServerState> {
         (String::from("MAX_RETRY_DELAY"), String::from("0")),
         (String::from("JITTER"), String::from("0")),
     ]);
-    let state = state_from(&config(address), &environment);
+    let state = live_state(&config(address), &environment);
     assert!(install_router(&state, false));
+    state
+}
+
+// an attempt reads Shared.live_secrets' map, which the process environment seeds at startup
+fn live_state(source: &str, environment: &BTreeMap<String, String>) -> Arc<ServerState> {
+    let state = state_from(source, environment);
+    *state.shared.live_secrets.environment.try_lock().unwrap() = environment.clone();
     state
 }
 
@@ -960,7 +967,7 @@ async fn failure_callback_masks_the_provider_resolved_base() {
     let upstream = provider_error("500 Internal Server Error", FAILURE);
     let base = format!("http://{}/v1?key=", upstream.address);
     let env = BTreeMap::from([("GROQ_API_BASE".to_owned(), format!("{base}hidden1234"))]);
-    let state = state_from(&config(upstream.address), &env);
+    let state = live_state(&config(upstream.address), &env);
     let seen = delivery(&state);
     let handle = logging(0.0);
     let request = serde_json::from_str(r#"{"model":"groq/llama-3","model_info":{"id":"live"},"api_key":"test-key","messages":[{"role":"user","content":"hi"}]}"#).unwrap();

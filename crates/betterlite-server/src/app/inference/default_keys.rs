@@ -45,22 +45,25 @@ pub(crate) async fn attempt_deployment(
     request: RequestMap,
     call: AttemptCall<'_>,
 ) -> Result<(ChatTarget, RequestMap), CallError> {
-    let mut picker = target.clone();
     // embedding() reads litellm.organization and then OPENAI_ORGANIZATION, never the call's own
-    if !matches!(call, AttemptCall::Embedding)
-        && let Some(Json::Text(org)) = request.get("organization")
-    {
+    let (own_organization, withheld, bridged, deferred) = match call {
+        AttemptCall::Completion => (true, None, true, None),
+        AttemptCall::Embedding => (false, None, false, None),
+        AttemptCall::TextCompletion { execution } => {
+            (true, Some(OPENAI_ORGANIZATION), false, Some(execution))
+        }
+    };
+    let mut picker = target.clone();
+    if own_organization && let Some(Json::Text(org)) = request.get("organization") {
         Arc::make_mut(&mut picker.rows).defaults.organization = Some(org.clone());
     }
     let secrets = &target.client.calls.anthropic.secrets;
-    let text_call = matches!(call, AttemptCall::TextCompletion { .. });
     let environment = ManagedEnvironment {
         secrets: secrets.clone(),
         runtime: Handle::current(),
-        withheld: text_call.then_some(OPENAI_ORGANIZATION),
+        withheld,
         asked: AtomicBool::new(false),
     };
-    let bridged = matches!(call, AttemptCall::Completion);
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || resolve_attempt(picker, request, environment, bridged));
     let Some(Ok(resolved)) = jobs.join_next().await else {
@@ -69,7 +72,7 @@ pub(crate) async fn attempt_deployment(
     };
     let (mut ready, arguments, asked) = resolved?;
     // _complete_text_completion_openai never reads OPENAI_ORGANIZATION, and the chat chain a chat model runs does
-    if let AttemptCall::TextCompletion { execution } = call
+    if let Some(execution) = deferred
         && asked
         && let Some(Ok(deployment)) = &mut Arc::make_mut(&mut ready.rows).prepared
         && execution.endpoint(deployment) == CompletionEndpoint::Chat

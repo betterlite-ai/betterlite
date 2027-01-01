@@ -394,6 +394,56 @@ async fn default_key_managed_key_reaches_each_call(
     drain_tasks(&served.state).await;
 }
 
+const BASE_URL: &str = "OPENAI_BASE_URL";
+const API_BASE: &str = "OPENAI_API_BASE";
+const REFUSED: &str = "http://127.0.0.1:1/v1";
+const EMBED_CALL: [&str; 4] = [
+    "openai/text-embedding-3-small",
+    "/v1/embeddings",
+    EMBED_BODY,
+    EMBEDDED,
+];
+const TEXT_CALL: [&str; 4] = [
+    "openai/gpt-3.5-turbo-instruct",
+    "/v1/completions",
+    PROMPT_BODY,
+    TEXT_ANSWER,
+];
+
+// a row without api_base sends each attempt to the base the manager or the live map holds at that attempt
+#[rstest]
+#[case::manager_base_url(&[BASE_URL], Some(REFUSED), &[BASE_URL, BASE_URL])]
+#[case::map_api_base_fallback(&[], None, &[])]
+#[tokio::test]
+async fn default_key_base_follows_each_attempt(
+    #[values(EMBED_CALL, TEXT_CALL)] call: [&str; 4],
+    #[case] hosted: &[&str],
+    #[case] fallback: Option<&str>,
+    #[case] names: &[&str],
+) {
+    let [model, path, body, answer] = call;
+    let params = format!("model: {model}, api_key: own");
+    let served = routed(&params, hosted, &[]).await;
+    let mut mocks = Vec::new();
+    for _attempt in 0_u8..2 {
+        let mock = serve(reply("200 OK", &JSON, answer), Duration::ZERO).unwrap();
+        let base = format!("http://{}/v1", mock.address);
+        *served.reader.answers.lock().unwrap() = pairs(&[(BASE_URL, base.as_str())]);
+        let mapped = fallback.unwrap_or(base.as_str());
+        let live = &served.state.shared.live_secrets.environment;
+        *live.lock().await = pairs(&[(BASE_URL, ""), (API_BASE, mapped)]);
+        post(&served, path, body).await;
+        mocks.push(mock);
+    }
+    for mock in mocks {
+        let sent = mock.finish().unwrap();
+        assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
+        assert_eq!(header(&sent.head, "authorization"), Some("Bearer own"));
+    }
+    assert_eq!(*served.reader.reads.lock().unwrap(), names);
+    drain_tasks(&served.state).await;
+}
+
 #[rstest]
 #[case::outside_hosted_keys("openai/text-embedding-3-small", "", &[NEBIUS], "Bearer live-key", &[])]
 #[case::row_key("openai/text-embedding-3-small", ", api_key: own", &[KEY], "Bearer own", &[])]
