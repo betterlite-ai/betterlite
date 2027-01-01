@@ -21,7 +21,6 @@ use futures_util::stream::BoxStream;
 use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling as Billing};
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::app::inference::chat_stream::logging::finish_billing;
-use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::frames::failure_envelope;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -139,11 +138,7 @@ impl Reader {
         {
             let _logged = self.logged_chunk(body, None);
             if let Some(exit) = &mut self.source.end.failure {
-                *exit = Arc::new(FailureExit {
-                    runtime: Arc::clone(&exit.runtime),
-                    proxy_logging: Arc::clone(&exit.proxy_logging),
-                    costs: Some(Arc::new(PartialCharge(cost))),
-                });
+                *exit = exit.with_costs(Arc::new(PartialCharge(cost)));
             }
         }
         Box::pin(fail_stream(&self.source.end, failure)).await;
