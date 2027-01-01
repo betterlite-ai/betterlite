@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::app::callbacks::catalog::prompt_factory::PromptLoggerFactory;
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
@@ -64,6 +65,8 @@ pub struct Slot {
     pub(crate) catalog: Arc<LoggerCatalog>,
     // the two dynamic limiter builds, which hooks::hook_for and this resolver share
     pub(crate) limiters: Arc<LimiterHandlers>,
+    // the prompt managers' one factory, so every inference path reuses the managers it built
+    pub(crate) prompt_factory: Arc<PromptLoggerFactory>,
     server: Arc<ServerLoggers>,
 }
 
@@ -149,6 +152,8 @@ impl Slot {
                 aws: Arc::new(shared.aws_credentials.clone()),
             },
         };
+        let callbacks = CallbackLoggers::new(config, shared);
+        let prompt_factory = prompts::prompt_factory(config, shared, &callbacks, &sources.inputs);
         let transport = management.as_ref().ok().and_then(Option::as_deref);
         let (catalog, runtime, legacy) = catalog(sources, shared, transport, otel_v2_enabled);
         Self {
@@ -158,8 +163,9 @@ impl Slot {
             otel_v2_enabled,
             catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
+            prompt_factory,
             server: Arc::new(ServerLoggers {
-                callbacks: CallbackLoggers::new(config, shared),
+                callbacks,
                 agent: Arc::new(HookLogger { name: AGENT_NAME }),
                 // CallbackLoggers already reports errors reading the embedded table.
                 compatible: CompatibleCallbacks::embedded().unwrap_or_default(),
@@ -178,6 +184,7 @@ impl Slot {
             runtime: self.runtime.clone(),
             catalog: Arc::clone(&self.catalog),
             limiters: Arc::clone(&self.limiters),
+            prompt_factory: Arc::clone(&self.prompt_factory),
             server: Arc::clone(&self.server),
         })
     }
