@@ -5,6 +5,9 @@ use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::openai::{OpenaiSdkBody, sdk_body};
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
+use betterlite_models::call_helpers::headers::{
+    AdditionalHeaders, HeaderSource, process_response_headers,
+};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::router_core::no_deployment::NoDeploymentType;
@@ -31,13 +34,13 @@ struct FailedItem<'error> {
     failed_deployment_id: Option<&'error str>,
     // exception_type stamps the provider's answer headers on what it raises
     #[serde(skip_serializing_if = "Option::is_none")]
-    litellm_response_headers: Option<JsonMap>,
+    litellm_response_headers: Option<AdditionalHeaders>,
     // the async wrapper stamps the call's timeout on the exception
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout: Option<&'error Json>,
 }
 
-// openai.APIError's body: the provider's error object as sent, or its type, param and code where the class kept no answer
+// The SDK redacts the provider body before the router sees it. Some classes keep only type, param and code.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ItemBody<'error> {
@@ -89,13 +92,6 @@ pub(super) fn failed_item(error: &RouterError) -> Result<JsonMap, serde_json::Er
     let class = &error.class;
     let metadata = class.metadata();
     let message = class_message(class);
-    let answered = error.response_headers.as_ref().map(|headers| {
-        headers
-            .0
-            .iter()
-            .map(|(name, value)| (name.clone(), JsonValue::String(value.clone())))
-            .collect()
-    });
     let item = FailedItem {
         status_code: metadata.status_code,
         message: message.clone(),
@@ -112,11 +108,22 @@ pub(super) fn failed_item(error: &RouterError) -> Result<JsonMap, serde_json::Er
         code: metadata.openai_code,
         class: class_fields(class, message),
         failed_deployment_id: error.failed_deployment_id.as_deref(),
-        litellm_response_headers: answered,
+        litellm_response_headers: error
+            .response_headers
+            .as_ref()
+            .map(|headers| process_response_headers(HeaderSource::Upstream(&headers.0))),
         timeout: error.timeout.as_deref(),
     };
+    item_fields(item, metadata.param, metadata.error_type)
+}
+
+fn item_fields(
+    item: FailedItem<'_>,
+    param: WireField,
+    error_type: WireField,
+) -> Result<JsonMap, serde_json::Error> {
     let mut fields: JsonMap = serde_json::from_value(serde_json::to_value(item)?)?;
-    for (name, field) in [("param", metadata.param), ("type", metadata.error_type)] {
+    for (name, field) in [("param", param), ("type", error_type)] {
         let value = match field {
             WireField::Text(text) => JsonValue::String(text),
             WireField::Null => JsonValue::Null,

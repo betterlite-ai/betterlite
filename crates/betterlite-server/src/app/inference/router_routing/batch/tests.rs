@@ -19,6 +19,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AttemptScope, NoDeploymentFacts, RouterError, RouterStream,
 };
@@ -40,12 +41,13 @@ use crate::state::ServerState;
 
 const ANSWER: &str = r#"{"id":"chatcmpl-oracle","object":"chat.completion","created":1700000000,"model":"oracle-model","choices":[{"index":0,"message":{"role":"assistant","content":"Hello!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
+const DEPLOYMENT_KEY: &str = "sk-batch-test-placeholder";
 const HELLO: &str = r#"[{"role":"user","content":"hi"}]"#;
 
 // alpha and beta run the same deployment model on the same upstream, each with its own id
 fn two_groups(upstream: SocketAddr) -> Arc<ServerState> {
     routed_state(&format!(
-        "model_list:\n  - model_name: alpha\n    model_info: {{id: alpha-one}}\n    litellm_params: {{model: openai/oracle-model, api_base: 'http://{upstream}/v1', api_key: oracle-key}}\n  - model_name: beta\n    model_info: {{id: beta-one}}\n    litellm_params: {{model: openai/oracle-model, api_base: 'http://{upstream}/v1', api_key: oracle-key}}\nrouter_settings:\n  num_retries: 0\n"
+        "model_list:\n  - model_name: alpha\n    model_info: {{id: alpha-one}}\n    litellm_params: {{model: openai/oracle-model, api_base: 'http://{upstream}/v1', api_key: {DEPLOYMENT_KEY}}}\n  - model_name: beta\n    model_info: {{id: beta-one}}\n    litellm_params: {{model: openai/oracle-model, api_base: 'http://{upstream}/v1', api_key: {DEPLOYMENT_KEY}}}\nrouter_settings:\n  num_retries: 0\n"
     ))
 }
 
@@ -346,13 +348,27 @@ const INVALID: &str = r#"{"error":{"message":"bad temperature","type":"invalid_r
     INVALID,
     r#"{"status_code":400,"llm_provider":"openai","body":{"message":"bad temperature","type":"invalid_request_error","param":"temperature","code":"invalid_value"},"code":"invalid_value","param":"temperature","type":"invalid_request_error","request_id":null}"#
 )]
+#[case::echoed_deployment_key(
+    "400 Bad Request",
+    &format!(r#"{{"error":{{"message":"invalid {DEPLOYMENT_KEY}","param":"{DEPLOYMENT_KEY}","details":[{{"value":"{DEPLOYMENT_KEY}"}},42]}}}}"#),
+    r#"{"body":{"message":"invalid REDACTED","param":"REDACTED","details":[{"value":"REDACTED"},42]},"param":"REDACTED"}"#
+)]
+#[case::plain_text_key(
+    "400 Bad Request",
+    &format!("invalid {DEPLOYMENT_KEY}"),
+    r#"{"body":"invalid REDACTED"}"#
+)]
 #[tokio::test]
 async fn a_provider_failure_keeps_its_class_attributes_and_logs_on_the_request(
     #[case] status: &str,
     #[case] body: &str,
     #[case] expected: &str,
 ) {
-    let upstream = serve(reply(status, &JSON_HEADERS, body), Duration::ZERO).unwrap();
+    let headers = [
+        ("content-type", "application/json"),
+        ("Set-Cookie", "session=private"),
+    ];
+    let upstream = serve(reply(status, &headers, body), Duration::ZERO).unwrap();
     let state = two_groups(upstream.address);
     let handle = logging(0.0_f64);
     let batch = RouterBatch {
@@ -369,6 +385,16 @@ async fn a_provider_failure_keeps_its_class_attributes_and_logs_on_the_request(
     let [BatchAnswer::Failed(item)] = items.as_slice() else {
         panic!("the provider failure stays in its slot");
     };
+    let shown = serde_json::to_string(item).unwrap();
+    assert!(!shown.contains("set-cookie"));
+    assert!(!shown.contains("session=private"));
+    assert!(!shown.contains(DEPLOYMENT_KEY));
+    check_failure(item, expected);
+    check_failure_log(&handle);
+    upstream.finish().unwrap();
+}
+
+fn check_failure(item: &JsonMap, expected: &str) {
     let wanted: JsonMap = serde_json::from_str(expected).unwrap();
     let picked: JsonMap = wanted
         .keys()
@@ -387,9 +413,12 @@ async fn a_provider_failure_keeps_its_class_attributes_and_logs_on_the_request(
     );
     let answered = item.get("litellm_response_headers");
     assert_eq!(
-        answered.and_then(|headers| headers.get("content-type")),
+        answered.and_then(|headers| headers.get("llm_provider-content-type")),
         Some(&JsonValue::from("application/json"))
     );
+}
+
+fn check_failure_log(handle: &LoggingHandle) {
     // the request's logging object records the deployment and the failed attempt on it
     let logged = handle.state.lock().unwrap();
     let Some(Json::Object(model_info)) = logged.litellm_params.get("model_info") else {
@@ -404,8 +433,6 @@ async fn a_provider_failure_keeps_its_class_attributes_and_logs_on_the_request(
             .model_call_details
             .contains_key("standard_logging_object")
     );
-    drop(logged);
-    upstream.finish().unwrap();
 }
 
 #[test]

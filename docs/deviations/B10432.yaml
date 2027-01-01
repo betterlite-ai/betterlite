@@ -12,6 +12,12 @@ deviations:
   - what: A streamed list (stream true) and a streamed fastest_response winner answer only after each upstream stream has ended, where LiteLLM answers on live streams and fails on the list before reading any chunk.
     why: B5656 buffers every router stream into CallOutcome::ChatStream for all router calls, so the route sees finished streams. No task owns live router streams yet; the 500 and the winner's frames are the same once the streams end.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3790-L3812
+  - what: Failed batch items use the same header projection as successful responses. It excludes Set-Cookie and prefixes provider headers with llm_provider-.
+    why: Copying every upstream header into the list would expose the provider's session cookies to the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2724
+  - what: Failed batch items redact string values in the provider's error body and the exception fields derived from it.
+    why: A provider can echo the deployment's API key in an error. Returning the raw text would disclose that key to the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2724
 kept_bugs:
   - what: A streaming request with a comma-separated model answers HTTP 500 with error type "None", param "None" and code "500", since LiteLLM hands the answer list to the stream generator, which fails on it before the first chunk.
     why: A setup that sends stream with a list today gets this answer and nothing else, so betterlite answers the same 500 and drops every stream the list held once it has ended.
