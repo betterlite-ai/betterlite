@@ -44,6 +44,7 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams,
 };
+use crate::app::agents::services::AgentServices;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::auth::auth_key_lookup::tests::master_caller;
@@ -721,11 +722,10 @@ pub(crate) fn harness_with(
         calls: Mutex::new(Vec::new()),
         states: Mutex::new(Vec::new()),
     });
-    let dispatch_port = Arc::clone(&dispatch);
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
     let calls = MessagesCallParts {
-        dispatch: dispatch_port,
+        dispatch: Arc::<FakeDispatch>::clone(&dispatch),
         routing,
         read_through: None,
         mock: MockTestingParams::default(),
@@ -733,6 +733,8 @@ pub(crate) fn harness_with(
     };
     let (server, recorder) = recording_server();
     let parts = MessagesRouteParts {
+        server: Arc::clone(&server),
+        agents: Arc::new(AgentServices::new(&server.config, &server.shared)),
         success: SuccessExit::for_server(&server).unwrap(),
         pre_call: pre_call_port,
         streams: Arc::new(SharedStreamGenerator::<

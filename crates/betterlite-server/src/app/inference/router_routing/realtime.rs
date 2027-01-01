@@ -15,6 +15,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use bytes::Bytes;
+use futures_util::FutureExt as _;
 use tokio::task::JoinError;
 
 use super::failure::{class_failure, generic_failure};
@@ -125,12 +126,11 @@ pub(crate) async fn send(
         Box::new(RealtimeFailure::internal(class_failure(&class).to_string()).proxy_exception())
     })?;
     let minimal;
-    let auth = match key {
-        Some(record) => record,
-        None => {
-            minimal = token_auth(&data)?;
-            &minimal
-        }
+    let auth = if let Some(record) = key {
+        record
+    } else {
+        minimal = token_auth(&data)?;
+        &minimal
     };
     let model = data.get("model").and_then(JsonValue::as_str);
     let name = model.unwrap_or_default();
@@ -150,7 +150,7 @@ pub(crate) async fn send(
         async move { attempt(&routed_server, route_type, &body, proxy_admin, &attempt_log).await }
     };
     // A read-through can install the first router, so rebuild the steps on the retry.
-    let error = match route_with_read_through(model, reader, retry).await {
+    let error = match route_with_read_through(model, reader, retry).boxed().await {
         Ok(answer) => return Ok(answer),
         Err(error) => error,
     };

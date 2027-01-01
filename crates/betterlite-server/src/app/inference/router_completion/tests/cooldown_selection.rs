@@ -43,7 +43,7 @@ fn two_groups(
     )
 }
 
-fn cooldown_state(source: &str) -> Arc<ServerState> {
+pub(super) fn cooldown_state(source: &str) -> Arc<ServerState> {
     let mut raw = server_state(source, &environment());
     // Router assembly can outlast the shortest cooldown on a busy runner.
     let caches = RouterCaches::new(&raw.config, None, Arc::new(|| 0.0_f64)).unwrap();

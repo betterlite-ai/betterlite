@@ -1,4 +1,12 @@
+use super::{ProductionCalls, ProviderCall};
+use crate::api::audio_routes::calls::{
+    AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
+    TranscriptionCallInput, generic_failure,
+};
+use async_trait::async_trait;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
@@ -117,8 +125,19 @@ pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {
 }
 
 // OpenAI and Studio need only the executor. Other providers use the server's shared services.
-pub(super) trait AudioContext: Send + Sync {
+pub(crate) trait AudioContext: Send + Sync {
+    fn server(_source: &Arc<Self>) -> Option<&Arc<ServerState>> {
+        None
+    }
+
     fn resources(&self) -> (&ChatExecutor, Option<&ServerState>);
+
+    fn bound(&self, model: &str) -> Option<(usize, &ChatDeployment)> {
+        let [row] = self.resources().0.deployments.as_slice() else {
+            return None;
+        };
+        (row.model_group == model).then_some((0, row))
+    }
 }
 
 impl AudioContext for ChatExecutor {
@@ -128,7 +147,53 @@ impl AudioContext for ChatExecutor {
 }
 
 impl AudioContext for ServerState {
+    fn server(source: &Arc<Self>) -> Option<&Arc<ServerState>> {
+        Some(source)
+    }
+
     fn resources(&self) -> (&ChatExecutor, Option<&ServerState>) {
         (&self.executor, Some(self))
+    }
+}
+
+#[async_trait]
+impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
+    fn server(&self) -> Option<&Arc<ServerState>> {
+        Context::server(&self.executor)
+    }
+    async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
+        let (provider, row) = self.standalone(call.model)?;
+        provider.speech(row, call).await
+    }
+    async fn transcription(
+        &self,
+        call: TranscriptionCallInput<'_>,
+    ) -> Result<ServedTranscription, AudioFailure> {
+        let (provider, row) = self.standalone(call.model)?;
+        provider.transcription(row, call).await
+    }
+}
+
+impl<Context: AudioContext> ProductionCalls<Context> {
+    fn standalone(
+        &self,
+        model: &str,
+    ) -> Result<(ProviderCall<'_, Context>, &ChatDeployment), AudioFailure> {
+        let Some((index, row)) = self.executor.bound(model) else {
+            let message = format!("no model_list entry is named {model}");
+            let field = Some("model".to_owned());
+            let error = generic_failure(message, None, field, Some(400), None);
+            return Err(AudioFailure::Other(error));
+        };
+        let provider = ProviderCall {
+            shared_base: false,
+            index: Some(index),
+            executor: self.executor.as_ref(),
+            vertex_mint: &self.vertex_mint,
+            cache: &self.cache,
+            headers: OnceLock::new(),
+            completion: OnceLock::new(),
+        };
+        Ok((provider, row))
     }
 }
