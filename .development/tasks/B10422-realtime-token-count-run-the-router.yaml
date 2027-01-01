@@ -24,6 +24,14 @@ description: >-
   HTTP case: a deletion changes no answer, and the moves that changed answers carry their own cases.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/chat/intake.rs"
+  - "crates/betterlite-server/src/api/realtime_websocket_route/session.rs"
+  - "crates/betterlite-server/src/api/video_edit_extension_routes/catalog.rs"
+  - "crates/betterlite-server/src/api/video_character_routes/catalog.rs"
+  - "crates/betterlite-server/src/api/responses_ws_auth/live.rs"
+  - "crates/betterlite-server/src/api/responses_ws_auth/transport.rs"
+  - "crates/betterlite-server/src/app/inference/chat_stream/tests.rs"
+  - "crates/betterlite-server/src/server/chat_setup/provider_call/tests/studio_media.rs"
   - crates/betterlite-server/src/routing.rs
   - crates/betterlite-server/src/routing/simple_shuffle.rs
   - crates/betterlite-server/src/routing/simple_shuffle/**
