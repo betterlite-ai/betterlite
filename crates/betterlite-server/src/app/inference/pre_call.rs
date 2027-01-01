@@ -145,6 +145,30 @@ impl PreCall<UserAPIKeyAuth> for ProductionStep {
 }
 
 impl ProductionStep {
+    // the file routes' LiteLLM handler reads the key's and team's router settings only when llm_router is set
+    fn router_settings(
+        &self,
+        route_type: RouteType,
+        tasks: &TaskTracker,
+    ) -> Arc<dyn RouterSettingsSource<StepKey>> {
+        let file_route = matches!(
+            route_type,
+            RouteType::VectorStoreFileCreate
+                | RouteType::VectorStoreFileList
+                | RouteType::VectorStoreFileRetrieve
+                | RouteType::VectorStoreFileContent
+                | RouteType::VectorStoreFileUpdate
+                | RouteType::VectorStoreFileDelete
+        );
+        if file_route && self.state.shared.router_views.current().is_none() {
+            return Arc::new(NoRouterSettings);
+        }
+        Arc::new(HierarchicalSettings {
+            state: Arc::clone(&self.state),
+            tasks: tasks.clone(),
+        })
+    }
+
     // the runtime guardrail handler is not on the server state, so no compression guardrail is active for arming
     fn ports(
         &self,
@@ -161,29 +185,10 @@ impl ProductionStep {
             },
         };
         let hooks = pre_call_hook_ports::<StepKey>(&self.state, tasks, request);
-        // the file routes' LiteLLM handler reads the key's and team's router settings only when llm_router is set
-        let file_route = matches!(
-            route_type,
-            RouteType::VectorStoreFileCreate
-                | RouteType::VectorStoreFileList
-                | RouteType::VectorStoreFileRetrieve
-                | RouteType::VectorStoreFileContent
-                | RouteType::VectorStoreFileUpdate
-                | RouteType::VectorStoreFileDelete
-        );
-        let router_settings: Arc<dyn RouterSettingsSource<StepKey>> =
-            if file_route && self.state.shared.router_views.current().is_none() {
-                Arc::new(NoRouterSettings)
-            } else {
-                Arc::new(HierarchicalSettings {
-                    state: Arc::clone(&self.state),
-                    tasks: tasks.clone(),
-                })
-            };
         PreCallPorts {
             preparer: Arc::clone(&self.preparer),
             vector_stores: Arc::clone(&self.vector_stores),
-            router_settings,
+            router_settings: self.router_settings(route_type, tasks),
             router: Some(Arc::new(ProxyRouterView {
                 state: Arc::clone(&self.state),
                 router: router.clone(),

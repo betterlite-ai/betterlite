@@ -20,13 +20,14 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Sent;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_sdk::call_setup::RequestMap;
 use futures_util::StreamExt as _;
 use futures_util::stream;
-use opentelemetry::Context;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -35,7 +36,7 @@ use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_file_mutation_routes::routes as mutation_routes;
 use crate::api::vector_file_mutation_routes::state::VectorFileMutationRoutesState;
 use crate::api::vector_file_routes::processing::{
-    ProcessorSettings, VectorFileCall, VectorFileProcessing,
+    ProcessorSettings, VectorFileCall, VectorFileProcessing, VectorFileReply,
 };
 use crate::api::vector_file_routes::routes as read_routes;
 use crate::api::vector_file_routes::state::VectorFileRoutesState;
@@ -46,9 +47,7 @@ use crate::api::vector_file_routes::tests::support::{
 use crate::app::inference::pre_call::{step_over, step_settings};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
-use crate::app::inference::vector_files::calls::FileRoute;
 use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
-use crate::app::inference::vector_files::calls::destination::{TrustedApiBase, resolve};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::CallFailure;
@@ -299,6 +298,59 @@ fn error_field(reply: &Reply, pointer: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+// the processor's answer to one call over the data, with the exception handler's response for a failure
+async fn processed(
+    harness: &Harness,
+    route_type: RouteType,
+    data: &mut JsonObject,
+) -> Result<VectorFileReply, Response> {
+    let caller = context(&harness.caller);
+    let key = caller.principal.source_key.0.as_ref().unwrap();
+    let (parts, ()) = Request::post(CREATE_PATH).body(()).unwrap().into_parts();
+    let route_settings = settings();
+    let call = VectorFileCall {
+        data: &mut *data,
+        request: &parts,
+        key,
+        route_type,
+        model: None,
+        settings: &route_settings,
+    };
+    match harness.processor.process(call).await {
+        Ok(reply) => Ok(reply),
+        Err(failure) => Err(harness
+            .processor
+            .handle_exception(failure, data, key, &route_settings)
+            .await),
+    }
+}
+
+// a stream outcome as the call steps would hand one to the tail, and the logging object a retrieve call holds
+fn stream_outcome() -> MessagesOutcome {
+    let items: ItemStream = stream::empty().boxed();
+    MessagesOutcome::Stream {
+        source: SharedSource {
+            items,
+            snapshot: None,
+            buffered: None,
+        },
+        hidden: JsonMap::new(),
+    }
+}
+
+fn retrieve_logging(harness: &Harness) -> Mutex<LoggingState> {
+    let redactor = &harness.processor.state.redactor;
+    let kwargs = RequestMap::new();
+    let logged = logging_state(
+        redactor,
+        "avector_store_file_retrieve",
+        "",
+        CALL_ID,
+        &kwargs,
+    );
+    Mutex::new(logged.unwrap())
+}
+
 #[tokio::test]
 async fn create_without_model_reaches_the_sdk_with_the_environment_key() {
     let deployed = upstream("200 OK", OK);
@@ -528,28 +580,11 @@ async fn a_stream_outcome_fails_with_a_500() {
         model: None,
         settings: &processor_settings,
     };
-    let items: ItemStream = stream::empty().boxed();
-    let outcome = MessagesOutcome::Stream {
-        source: SharedSource {
-            items,
-            snapshot: None,
-            buffered: None,
-        },
-        hidden: JsonMap::new(),
-    };
     let mut held = JsonMap::new();
-    let logged = logging_state(
-        &harness.processor.state.redactor,
-        "avector_store_file_retrieve",
-        "",
-        CALL_ID,
-        &RequestMap::new(),
-    )
-    .map(Mutex::new)
-    .unwrap();
+    let logged = retrieve_logging(&harness);
     let replied = harness
         .processor
-        .replied(&call, &mut held, &logged, outcome)
+        .replied(&call, &mut held, &logged, stream_outcome())
         .await;
     let Err(LlmApiFailure::Other(plain)) = replied else {
         panic!("a stream outcome is not a vector store file answer");
@@ -861,14 +896,21 @@ async fn a_key_model_group_alias_without_a_router_leaves_the_model() {
         cli_base: None,
     };
     let harness = set_up(deployed.address, direct.address, &setup);
-    let payload = r#"{"file_id":"file_7","model":"vs-alias"}"#;
-    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    let mut data = object(r#"{"vector_store_id":"vs_a","file_id":"file_7","model":"vs-alias"}"#);
+    let Err(response) = processed(&harness, RouteType::VectorStoreFileCreate, &mut data).await
+    else {
+        panic!("no router and no CLI model leave the call without a model");
+    };
+    let answered = read_reply(response).await;
     assert_eq!(
         answered.status,
         StatusCode::BAD_REQUEST,
         "{:?}",
         answered.body
     );
+    let left = serde_json::to_value(&data).unwrap();
+    assert_eq!(left["model"], "vs-alias");
+    assert!(left.get("router_settings_override").is_none());
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }
@@ -879,22 +921,12 @@ async fn a_request_router_override_without_a_router_reaches_the_sdk() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
     let harness = configured(deployed.address, direct.address, false);
-    let caller = context("{}");
-    let key = caller.principal.source_key.0.as_ref().unwrap();
-    let (parts, ()) = Request::post(CREATE_PATH).body(()).unwrap().into_parts();
     let mut data = object(
         r#"{"vector_store_id":"vs_a","file_id":"file_7","router_settings_override":{"num_retries":1}}"#,
     );
-    let processor_settings = settings();
-    let call = VectorFileCall {
-        data: &mut data,
-        request: &parts,
-        key,
-        route_type: RouteType::VectorStoreFileCreate,
-        model: None,
-        settings: &processor_settings,
-    };
-    let reply = harness.processor.process(call).await.unwrap();
+    let reply = processed(&harness, RouteType::VectorStoreFileCreate, &mut data)
+        .await
+        .unwrap();
     assert_eq!(reply.body, json(OK));
     assert_sent(
         &direct.finish().unwrap(),
@@ -904,28 +936,39 @@ async fn a_request_router_override_without_a_router_reaches_the_sdk() {
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }
 
-// the --api_base override applies after the model hint's credentials resolve, so a deployment with another base still passes the check
+// the --api_base override applies after the model hint's credentials resolve: only its endpoint is called, with the deployment's key
 #[tokio::test]
 async fn a_cli_api_base_wins_over_the_hint_deployment_base() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
-    let source = config_source(deployed.address, direct.address, "");
-    let state = state_from(&source, &BTreeMap::new());
-    assert!(install_router(&state, false));
-    let catalog = FileCatalog::from_state(&state).unwrap();
-    let flagged = "http://127.0.0.1:1";
-    let checked = with_resolution(&state, "vs_a", async {
-        let mut args = catalog
+    let flagged = upstream("200 OK", OK);
+    let base = format!("http://{}", flagged.address);
+    let setup = Setup {
+        key: "{}",
+        general: "",
+        routed: true,
+        read_through: false,
+        user_model: None,
+        cli_base: Some(&base),
+    };
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let state = &harness.processor.state;
+    let catalog = FileCatalog::from_state(state).unwrap();
+    let reply = with_resolution(state, "vs_a", async {
+        let mut data = catalog
             .credentials_with_provider("vs-group", None)
             .unwrap()
             .unwrap();
-        args.insert("vector_store_id".to_owned(), Json::Text("vs_a".to_owned()));
-        args.insert("api_base".to_owned(), Json::Text(flagged.to_owned()));
-        let guard = Context::current_with_value(TrustedApiBase(flagged.to_owned())).attach();
-        let checked = resolve(FileRoute::List, &args);
-        drop(guard);
-        checked
+        data.insert("vector_store_id".to_owned(), Json::Text("vs_a".to_owned()));
+        processed(&harness, RouteType::VectorStoreFileList, &mut data).await
     })
     .await;
-    assert!(checked.unwrap().is_some());
+    reply.unwrap();
+    assert_sent(
+        &flagged.finish().unwrap(),
+        "GET /vector_stores/vs_a/files",
+        "sk-deployment",
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }

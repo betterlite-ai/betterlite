@@ -47,6 +47,41 @@ fn overlay(scope: &Resolution, args: &RequestMap) -> Result<RequestMap, GenericE
 // The api_base the operator set with the --api_base flag, which the pre-call step copies into every request's data
 pub(crate) struct TrustedApiBase(pub(crate) String);
 
+// The applied model hint, checked against the store overlay and the request's own fields
+fn selected_hint(
+    op: FileRoute,
+    args: &RequestMap,
+    applied: Option<ModelHint>,
+    store: &RequestMap,
+    flagged: Option<&str>,
+) -> Result<ModelHint, GenericError> {
+    let invalid = || bad_request("invalid resolved vector file credentials".to_owned());
+    let mut hint = applied.ok_or_else(invalid)?;
+    // List resolves its hint after the store overlay. Other routes apply the store last.
+    if op != FileRoute::List && store.contains_key("extra_headers") {
+        hint.headers = None;
+    }
+    let target = text(store, "model").filter(|_| op != FileRoute::List);
+    if let Some(model) = target {
+        model.clone_into(&mut hint.target);
+        hint.concrete_model = None;
+    }
+    hint.base = text(store, "api_base").map(str::to_owned).or(hint.base);
+    // the CLI override applies after the credentials resolve
+    if let Some(flag) = flagged {
+        hint.base = Some(flag.to_owned());
+    }
+    let key = text(store, "api_key").map(SecretString::from);
+    if text(args, "model") != target.or(hint.concrete_model.as_deref())
+        || text(args, "api_base") != hint.base.as_deref()
+        || (key.is_none() && args.contains_key("api_key"))
+    {
+        return Err(invalid());
+    }
+    hint.key = key.or(hint.key);
+    Ok(hint)
+}
+
 pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHint>, GenericError> {
     if args.contains_key("base_url") {
         return Err(bad_request("the request cannot set base_url".to_owned()));
@@ -63,34 +98,9 @@ pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHi
         .get::<TrustedApiBase>()
         .map(|flag| flag.0.as_str())
         .filter(|flag| text(args, "api_base") == Some(*flag));
-    let invalid = || bad_request("invalid resolved vector file credentials".to_owned());
     if let Some(token) = text(args, SELECTION) {
-        let mut hint = resolution
-            .and_then(|scope| scope.take_applied(token))
-            .ok_or_else(invalid)?;
-        // List resolves its hint after the store overlay. Other routes apply the store last.
-        if op != FileRoute::List && store.contains_key("extra_headers") {
-            hint.headers = None;
-        }
-        let target = text(&store, "model").filter(|_| op != FileRoute::List);
-        if let Some(model) = target {
-            model.clone_into(&mut hint.target);
-            hint.concrete_model = None;
-        }
-        hint.base = base.map(str::to_owned).or(hint.base);
-        // the CLI override applies after the credentials resolve
-        if let Some(flag) = flagged {
-            hint.base = Some(flag.to_owned());
-        }
-        let key = text(&store, "api_key").map(SecretString::from);
-        if text(args, "model") != target.or(hint.concrete_model.as_deref())
-            || text(args, "api_base") != hint.base.as_deref()
-            || (key.is_none() && args.contains_key("api_key"))
-        {
-            return Err(invalid());
-        }
-        hint.key = key.or(hint.key);
-        return Ok(Some(hint));
+        let scope = resolution.and_then(|found| found.take_applied(token));
+        return selected_hint(op, args, scope, &store, flagged).map(Some);
     }
     if args.contains_key("api_base")
         && flagged.is_none()
