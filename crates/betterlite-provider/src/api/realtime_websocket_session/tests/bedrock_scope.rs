@@ -56,11 +56,10 @@ async fn missing_credentials_keeps_401() {
 async fn committed_failure_keeps_400() {
     let session = fixture();
     let deps = session.deps();
-    {
-        let mut scope = deps.bedrock_scope.lock().await;
-        scope.commit();
-        scope.record_failure("lost stream".to_owned())
-    };
+    let mut scope = deps.bedrock_scope.lock().await;
+    scope.commit();
+    scope.record_failure("lost stream".to_owned());
+    drop(scope);
     let error = run_realtime_session(connection(), &session.configs, deps)
         .await
         .unwrap_err();
