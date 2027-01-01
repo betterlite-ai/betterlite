@@ -1,14 +1,20 @@
 use std::collections::BTreeMap;
 
+use betterlite_core::api::response_id_codecs::encrypted::{
+    build_encrypted_item_id, wrap_encrypted_content,
+};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::Deployment;
 use secrecy::ExposeSecret as _;
 
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
-use crate::app::inference::router_routing::selection::{routed_row, row_deployment};
+use crate::app::inference::router_routing::selection::{
+    DialCall, routed_row, row_deployment, served,
+};
 
 const SOURCE: &str = "model_list:
   - model_name: named
@@ -107,4 +113,64 @@ async fn row_deployment_dials_a_replacement_that_keeps_the_startup_id() {
         "sk-replaced"
     );
     assert!(deployment.api_base.contains("127.0.0.1:7"));
+}
+
+const AFFINITY: &str = "router_settings:
+  optional_pre_call_checks: [encrypted_content_affinity]
+model_list:
+  - model_name: chat
+    model_info: {id: dep-a}
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:9/v1', api_key: sk-a}
+  - model_name: chat
+    model_info: {id: dep-b}
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:8/v1', api_key: sk-b}
+";
+
+// a Responses follow-up whose reasoning item the origin row minted ahead of a user turn
+fn follow_up(origin: &str) -> Object {
+    let id = build_encrypted_item_id(origin, "r1");
+    let content = wrap_encrypted_content("cipher", origin);
+    let raw = format!(
+        r#"{{"model":"chat","litellm_metadata":{{}},"input":[{{"type":"reasoning","id":"{id}","encrypted_content":"{content}"}},{{"role":"user","content":"next"}}]}}"#
+    );
+    serde_json::from_str(&raw).unwrap()
+}
+
+async fn served_for(origin: &str) -> (String, Option<Json>) {
+    let state = state_from(AFFINITY, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let calls = router_calls(&state).unwrap();
+    let data = follow_up(origin);
+    let dial = DialCall {
+        route_type: "_aresponses_websocket",
+        model: "chat",
+        data: &data,
+        caller: None,
+    };
+    let picked = served(&state, &calls, dial).await.unwrap();
+    let id = text(&picked.row.model_info, "id").unwrap();
+    (id, picked.request.get("input").cloned())
+}
+
+// encrypted_content_affinity pins the origin row, and the pick's kwargs keep the history it can read
+#[tokio::test]
+async fn served_pins_the_origin_of_the_encrypted_history() {
+    let (id, input) = served_for("dep-b").await;
+    assert_eq!(id, "dep-b");
+    let Some(Json::List(items)) = input else {
+        panic!("the input left the kwargs");
+    };
+    assert_eq!(items.len(), 2);
+}
+
+// the origin left the pool, so the provider gets only the history another row can read
+#[tokio::test]
+async fn served_strips_history_no_pool_row_can_read() {
+    let (id, input) = served_for("dep-gone").await;
+    assert!(["dep-a", "dep-b"].contains(&id.as_str()));
+    let turn = JsonObject::from([
+        ("role".to_owned(), Json::Text("user".to_owned())),
+        ("content".to_owned(), Json::Text("next".to_owned())),
+    ]);
+    assert_eq!(input, Some(Json::List(vec![Json::Object(turn)])));
 }
