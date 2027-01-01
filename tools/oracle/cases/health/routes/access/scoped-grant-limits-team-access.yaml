@@ -1,0 +1,35 @@
+# A proxy_admin key whose models grant only probe-a is still restricted: probe-b is a 403 and GET /health probes probe-a alone, api_base shown.
+name: health-routes-access-scoped-grant-limits-team-access
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+    - model_name: probe-b
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key-b}
+      model_info: {id: probe-b-id}
+env: {ORACLE_CASE_GROUP: health-routes-access-scoped-grant-limits-team-access}
+database:
+  seed:
+    users: [{user_id: health-scoped-admin}]
+    keys: [{token: sk-health-scoped, user_id: health-scoped-admin, role: proxy_admin, models: [probe-a]}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-ratelimit-remaining-requests: "99", x-ratelimit-remaining-tokens: "9999"}
+    body: {id: chatcmpl-probe, object: chat.completion, created: 1700000000, model: gpt-4o-mini, choices: [{index: 0, message: {role: assistant, content: ok}, finish_reason: stop}], usage: {prompt_tokens: 5, completion_tokens: 1, total_tokens: 6}}
+steps:
+  - request: {method: GET, path: "/health?model=probe-b", headers: {authorization: Bearer sk-health-scoped}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request: {method: GET, path: /health, headers: {authorization: Bearer sk-health-scoped}, body: null}
+    compare:
+      headers: [content-type, litellm-health-field-notice]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/body, why: LiteLLM draws one of two probe messages at random}

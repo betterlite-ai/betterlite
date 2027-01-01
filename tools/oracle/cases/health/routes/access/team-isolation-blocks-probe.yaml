@@ -1,0 +1,37 @@
+# A key of team-mine may not probe team-other's deployment: targeting its id is a 403, and plain GET /health probes only the shared deployment.
+name: health-routes-access-team-isolation-blocks-probe
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+    - model_name: probe-t
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-t}
+      model_info: {id: probe-t-id, team_id: team-other}
+env: {ORACLE_CASE_GROUP: health-routes-access-team-isolation-blocks-probe}
+database:
+  seed:
+    users: [{user_id: health-member}]
+    teams: [{team_id: team-mine}, {team_id: team-other}]
+    memberships: [{user_id: health-member, team_id: team-mine}]
+    keys: [{token: sk-health-team, user_id: health-member, team_id: team-mine, role: internal_user}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-ratelimit-remaining-requests: "99", x-ratelimit-remaining-tokens: "9999"}
+    body: {id: chatcmpl-probe, object: chat.completion, created: 1700000000, model: gpt-4o-mini, choices: [{index: 0, message: {role: assistant, content: ok}, finish_reason: stop}], usage: {prompt_tokens: 5, completion_tokens: 1, total_tokens: 6}}
+steps:
+  - request: {method: GET, path: "/health?model_id=probe-t-id", headers: {authorization: Bearer sk-health-team}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request: {method: GET, path: /health, headers: {authorization: Bearer sk-health-team}, body: null}
+    compare:
+      headers: [content-type, litellm-health-field-notice]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/body, why: LiteLLM draws one of two probe messages at random}
