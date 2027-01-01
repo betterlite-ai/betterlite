@@ -25,52 +25,70 @@ pub(super) fn capture(mut answer: ChatStreamAnswer, executor: &ChatExecutor) -> 
     let mut body = mem::replace(&mut answer.body, stream::empty().boxed());
     let limit = executor.client.limits.body_bytes;
     let redactor = executor.redactor.clone();
-    let chunks = async_stream::try_stream! {
+    let chunks = async_stream::stream! {
         let mut parser = SseParser::default();
         let mut total = 0_usize;
-        loop {
-            let read = body.next().await.transpose()
-                .map_err(|error| body_failure(error, &redactor))?;
-            let events = if let Some(bytes) = &read {
-                total = total.saturating_add(bytes.len());
-                if total > limit {
-                    Err(read_failure(SseError::Body(HttpError::TooLarge { limit })))?;
+        let mut open = true;
+        while open {
+            let read = body.next().await;
+            open = read.is_some();
+            let events = match read_events(read, &mut parser, &mut total, limit, &redactor) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    yield Err(error);
+                    return;
                 }
-                parser.push(bytes).map_err(read_failure)?
-            } else {
-                parser.finish()
             };
             for event in events {
                 let payload = event.trim_ascii();
                 if payload == b"[DONE]" { return; }
-                if !payload.is_empty() {
-                    yield decode(payload, &redactor)?;
+                if payload.is_empty() { continue; }
+                match decode(payload, &redactor) {
+                    Ok(chunk) => yield Ok(chunk),
+                    Err(error) => {
+                        yield Err(error);
+                        return;
+                    }
                 }
             }
-            if read.is_none() { return; }
         }
     };
     *slot.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(chunks.boxed());
     answer
 }
 
-fn read_failure(error: SseError) -> RouterError {
+fn read_events(
+    read: Option<Result<Vec<u8>, StreamReadError>>,
+    parser: &mut SseParser,
+    total: &mut usize,
+    limit: usize,
+    redactor: &Redactor,
+) -> Result<Vec<Vec<u8>>, ChunkError> {
+    let bytes = match read {
+        None => return Ok(parser.finish()),
+        Some(Err(error)) => return Err(body_failure(error, redactor)),
+        Some(Ok(bytes)) => bytes,
+    };
+    *total = total.saturating_add(bytes.len());
+    if *total > limit {
+        return Err(read_failure(SseError::Body(HttpError::TooLarge { limit })));
+    }
+    parser.push(&bytes).map_err(read_failure)
+}
+
+fn read_failure(error: SseError) -> ChunkError {
     let timeout = matches!(
         error,
         SseError::Timeout(_) | SseError::Body(HttpError::Timeout)
     ) || matches!(&error, SseError::Body(HttpError::Request(source)) if source.is_timeout());
-    classified(timeout, io::Error::other(error))
+    ChunkError::from(classified(timeout, io::Error::other(error)))
 }
 
 fn body_failure(error: StreamReadError, redactor: &Redactor) -> ChunkError {
     match error {
         StreamReadError::Provider(failure) => raised(failure.status, &failure.message, redactor),
-        StreamReadError::Transport(source) => {
-            ChunkError::from(read_failure(SseError::Body(source)))
-        }
-        StreamReadError::Timeout(elapsed) => {
-            ChunkError::from(read_failure(SseError::Timeout(elapsed)))
-        }
+        StreamReadError::Transport(source) => read_failure(SseError::Body(source)),
+        StreamReadError::Timeout(elapsed) => read_failure(SseError::Timeout(elapsed)),
         other @ (StreamReadError::Connection(_)
         | StreamReadError::Encode(_)
         | StreamReadError::Local(_)
@@ -113,14 +131,14 @@ fn decode(payload: &[u8], redactor: &Redactor) -> Result<Json, ChunkError> {
 }
 
 fn raised(status: Option<u16>, message: &str, redactor: &Redactor) -> ChunkError {
-    let message = redactor.redact_internal_details(message);
+    let redacted = redactor.redact_internal_details(message);
     let input = DispatchInput::Raw(Box::new(RawException {
         model: String::new(),
         custom_llm_provider: "openai".to_owned(),
-        error_str: message.clone(),
+        error_str: redacted.clone(),
         status_code: status,
         status_code_is_synthesized: false,
-        message: Some(message),
+        message: Some(redacted),
         body: None,
         exception_type: "OpenAIError".to_owned(),
     }));
