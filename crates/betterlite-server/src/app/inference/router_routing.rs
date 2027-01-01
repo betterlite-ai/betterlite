@@ -3,6 +3,7 @@ pub mod batch;
 pub mod completion;
 pub mod failure;
 pub(crate) mod realtime;
+pub(crate) mod responses;
 mod target;
 mod tests;
 
@@ -44,7 +45,8 @@ const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
 // the route types route_request hands the router's call type table, each under the call type router.py registers for it
-const TABLE_CALL_TYPES: [(&str, &str); 8] = [
+const TABLE_CALL_TYPES: [(&str, &str); 9] = [
+    ("aresponses", "aresponses"),
     ("aget_responses", "aget_responses"),
     ("adelete_responses", "adelete_responses"),
     ("acancel_responses", "acancel_responses"),
@@ -266,7 +268,7 @@ pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
 }
 
 // The router stream's chunks as raw bytes; a failed read ends the stream with its text
-fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
+pub(crate) fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
     stream::unfold(Some(reader), |state| async move {
         let mut current = state?;
         match current.next_chunk().await {
