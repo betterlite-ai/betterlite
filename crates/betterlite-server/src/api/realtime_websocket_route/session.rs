@@ -31,7 +31,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-// the selected row's transport, as the generic call merges the row's litellm_params into the kwargs
+// the transport the generic call's kwargs carry, the row's litellm_params under the request's keys
 #[derive(Deserialize)]
 struct RowTransport {
     api_base: Option<String>,
@@ -39,11 +39,6 @@ struct RowTransport {
     azure_ad_token: Option<SecretString>,
     timeout: Option<f64>,
     realtime_protocol: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct KwargsToken {
-    azure_ad_token: Option<SecretString>,
 }
 
 pub(super) struct Session {
@@ -200,7 +195,7 @@ impl Session {
         Ok((cleanup, result))
     }
 
-    // route_request's plan and the router's pick, then the connect params: _arealtime reads {**row, **kwargs}, so a token the router's defaults put in the kwargs wins over the row's
+    // route_request's plan and the router's pick, then the connect params: _arealtime reads {**row, **kwargs}, so a value the router's defaults put in the kwargs wins over the row's
     async fn connect_setup(
         &self,
         data: &Object,
@@ -215,10 +210,9 @@ impl Session {
             caller: Some(&self.resources.key),
         };
         let picked = Box::pin(served(server, &calls, dial)).await?;
-        let row = serde_json::to_value(&picked.row.litellm_params)?;
-        let mut transport: RowTransport = serde_json::from_value(row)?;
-        let kwargs: KwargsToken = serde_json::from_value(serde_json::to_value(&picked.request)?)?;
-        transport.azure_ad_token = kwargs.azure_ad_token.or(transport.azure_ad_token);
+        let mut kwargs = picked.row.litellm_params.clone();
+        kwargs.extend(picked.request.clone());
+        let transport: RowTransport = serde_json::from_value(serde_json::to_value(&kwargs)?)?;
         let params = self.parameters(data, &picked.deployment, &transport)?;
         Ok((picked.deployment, params))
     }

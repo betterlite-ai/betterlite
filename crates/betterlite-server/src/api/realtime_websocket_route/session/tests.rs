@@ -27,6 +27,8 @@ use secrecy::ExposeSecret as _;
 
 const DEFAULT_TOKEN: &str =
     "router_settings:\n  default_litellm_params: {azure_ad_token: default-token}\n";
+const DEFAULT_TRANSPORT: &str = "router_settings:\n  default_litellm_params: {azure_ad_token: default-token, realtime_protocol: GA, api_version: 2025-04-01-preview}\n";
+const ROW_TRANSPORT: &str = r#"{"azure_ad_token":"row-token","realtime_protocol":"beta"}"#;
 
 #[test]
 fn connection_inputs() {
@@ -99,24 +101,17 @@ async fn row_transport_reaches_the_connect_params() {
     assert_eq!(token.expose_secret(), "ad-token");
 }
 
-// _arealtime reads {**row, **kwargs} after the pick, so an Azure row with no key dials with the router defaults' token, or its own when the defaults carry none; the loader takes neither key on a row, so the live entry gets them
+// _arealtime reads {**row, **kwargs} after the pick, so an Azure row with no key dials with what the router's defaults put in the kwargs over the row's own; the loader takes none of these keys on a row, so the live entry gets them
 #[rstest]
-#[case::row(
-    "",
-    r#"{"azure_ad_token":"row-token","realtime_protocol":"beta"}"#,
-    "row-token"
-)]
-#[case::router_default(DEFAULT_TOKEN, r#"{"realtime_protocol":"beta"}"#, "default-token")]
-#[case::default_over_row(
-    DEFAULT_TOKEN,
-    r#"{"azure_ad_token":"row-token","realtime_protocol":"beta"}"#,
-    "default-token"
-)]
+#[case::row("", ROW_TRANSPORT, ["row-token", "beta", "2024-10-01-preview"])]
+#[case::router_default(DEFAULT_TOKEN, r#"{"realtime_protocol":"beta"}"#, ["default-token", "beta", "2024-10-01-preview"])]
+#[case::default_over_row(DEFAULT_TOKEN, ROW_TRANSPORT, ["default-token", "beta", "2024-10-01-preview"])]
+#[case::default_transport(DEFAULT_TRANSPORT, ROW_TRANSPORT, ["default-token", "GA", "2025-04-01-preview"])]
 #[tokio::test]
-async fn azure_token_reaches_the_connect_through_the_pick(
+async fn azure_transport_reaches_the_connect_through_the_pick(
     #[case] settings: &str,
     #[case] live: &str,
-    #[case] token: &str,
+    #[case] expected: [&str; 3],
 ) {
     let state = loaded(&format!(
         "{settings}model_list:\n  - model_name: voice\n    litellm_params: {{model: azure/gpt-realtime, api_base: 'https://azure.example', api_version: 2024-10-01-preview}}\n"
@@ -136,7 +131,8 @@ async fn azure_token_reaches_the_connect_through_the_pick(
     assert!(deployment.api_key.is_none());
     assert!(params.api_key.is_none());
     let dialed = params.azure_ad_token.as_ref().unwrap();
+    let [token, protocol, version] = expected;
     assert_eq!(dialed.expose_secret(), token);
-    assert_eq!(params.realtime_protocol.as_deref(), Some("beta"));
-    assert_eq!(params.api_version.as_deref(), Some("2024-10-01-preview"));
+    assert_eq!(params.realtime_protocol.as_deref(), Some(protocol));
+    assert_eq!(params.api_version.as_deref(), Some(version));
 }
