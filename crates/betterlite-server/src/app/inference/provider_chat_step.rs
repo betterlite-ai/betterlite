@@ -10,7 +10,7 @@ use betterlite_core::api::provider_chat_hooks::openai::run_openai_chat_hooks;
 use betterlite_openai::chat::deployment::Provider as Adapter;
 
 // only OpenAIChatCompletion.acompletion runs provider hooks here, since no gateway provider reaches BaseLLMHTTPHandler.async_completion yet
-pub(crate) async fn run_provider_hooks<Continuation>(
+pub async fn run_provider_hooks<Continuation>(
     chat: &ChatLoopCall<'_>,
     provider: &Adapter,
     callbacks: &[Arc<dyn AgenticCallback>],
