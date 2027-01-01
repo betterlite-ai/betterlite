@@ -1,0 +1,62 @@
+name: mcp-gateway-parity-managed-auth-protocol
+# both gateways read the same spec file, and each resolves spec_path from its own working directory; the configured OAuth endpoints keep discovery off the mock
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    alpha:
+      server_id: test-alpha
+      transport: http
+      protocol_version: "2025-03-26"
+      auth_type: true_passthrough
+      extra_headers: [Authorization]
+      authorization_url: "{{upstream}}/authorize"
+      token_url: "{{upstream}}/token"
+      url: "{{upstream}}"
+      spec_path: tools/oracle/cases/http/mcp-gateway-parity/fixtures/openapi.json
+      available_on_public_internet: true
+      allow_all_keys: true
+config_files:
+  litellm.yaml: |-
+    model_list: []
+    general_settings:
+      master_key: sk-mcp-master
+    mcp_servers:
+      alpha:
+        server_id: test-alpha
+        transport: http
+        protocol_version: "2025-03-26"
+        auth_type: true_passthrough
+        extra_headers: [Authorization]
+        authorization_url: "{{upstream}}/authorize"
+        token_url: "{{upstream}}/token"
+        url: "{{upstream}}"
+        spec_path: ../../../tools/oracle/cases/http/mcp-gateway-parity/fixtures/openapi.json
+        available_on_public_internet: true
+        allow_all_keys: true
+env: {ORACLE_CASE_GROUP: mcp-gateway-parity-managed-auth-protocol}
+request:
+  method: POST
+  path: /mcp/
+  headers:
+    x-litellm-api-key: sk-mcp-master
+    authorization: Bearer sk-upstream-dummy
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body:
+    jsonrpc: "2.0"
+    id: 2
+    method: tools/call
+    params: {name: alpha-echo, arguments: {body: {text: orchid}}}
+upstream:
+  - status: 401
+    headers: {content-type: application/json, www-authenticate: 'Bearer realm="upstream", error="invalid_token"'}
+    body: {error: invalid_token}
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/result/content/0/text, why: betterlite writes its own message naming the upstream status}
