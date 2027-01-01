@@ -195,7 +195,7 @@ impl ChatContinuation for GatewayContinuation {
         data.insert("messages".to_owned(), converted(messages)?);
         data.insert("model".to_owned(), Json::Text(model.to_owned()));
         let request = self.pre_call(&data).await?;
-        match self.send(request, Attempt::Call).await? {
+        match Box::pin(self.send(request, Attempt::Call)).await? {
             CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
                 Ok(ChatLoopResult::Response(converted(body)?))
             }

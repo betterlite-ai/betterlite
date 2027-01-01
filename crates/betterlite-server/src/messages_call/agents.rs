@@ -21,7 +21,7 @@ use betterlite_proxy::agent_endpoints::a2a_routing::{
     route_a2a_model,
 };
 use betterlite_sdk::{call_setup::RequestMap, call_wrapper::error::plain_error};
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 
 mod completion;
 pub struct AgentRoute {
@@ -30,9 +30,9 @@ pub struct AgentRoute {
     pub(crate) services: Arc<AgentServices>,
     pub(crate) caller: Arc<UserAPIKeyAuth>,
 }
-pub(crate) struct AgentBridge<'a> {
-    route: &'a AgentRoute,
-    params: OnceLock<RegisteredA2aAgent>,
+pub(crate) struct AgentBridge<'call> {
+    route: &'call AgentRoute,
+    params: OnceCell<RegisteredA2aAgent>,
 }
 impl AgentLookup for AgentBridge<'_> {
     type Failure = ResponseRewriteError;
@@ -46,7 +46,7 @@ impl AgentLookup for AgentBridge<'_> {
             litellm_params: transcode(&agent.litellm_params.take().unwrap_or_default())?,
             agent_card_params: transcode(&agent.agent_card_params)?,
         };
-        self.params.get_or_init(|| settings);
+        drop(self.params.set(settings));
         agent.agent_card_params.retain(|name, _| name == "url");
         transcode(&agent).map(Some)
     }
@@ -79,10 +79,10 @@ impl AgentBridge<'_> {
     }
 }
 fn refused(status: u16, message: &str) -> MessagesCallError {
-    match status_class(status, message) {
-        Some(class) => class_failure(&class),
-        None => class_failure(&plain_error(message)),
-    }
+    status_class(status, message).map_or_else(
+        || class_failure(&plain_error(message)),
+        |class| class_failure(&class),
+    )
 }
 impl AgentRoute {
     pub(super) async fn invoke(&self, data: JsonMap, is_proxy_admin: bool) -> Option<DirectResult> {
@@ -98,7 +98,7 @@ impl AgentRoute {
         };
         let bridge = AgentBridge {
             route: self,
-            params: OnceLock::new(),
+            params: OnceCell::new(),
         };
         let error = match route_a2a_model(&bridge, self, &bridge, request).await {
             Ok(answer) => return answer,
