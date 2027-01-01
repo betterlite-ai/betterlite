@@ -34,7 +34,6 @@ use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use jiff::tz::TimeZone;
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
-use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
@@ -45,6 +44,7 @@ use crate::state::central_auth_checks::build::{
     GatewayCache, serving_team_database, serving_users,
 };
 use crate::state::end_user_identity::production_cache;
+use crate::state::health::lookup::tracked_lookup;
 
 mod credentials;
 pub(crate) use credentials::ConfigCredentials;
@@ -71,6 +71,23 @@ pub(crate) struct Stores {
     reads: ReadContext,
 }
 
+fn overlay_teams(
+    state: &ServerState,
+    db: Option<&RoutedStores>,
+    cache: &Arc<GatewayCache>,
+) -> Arc<TeamLookup> {
+    let mut teams = empty_team_lookup();
+    if let Some(stores) = db {
+        teams.database = Some(serving_team_database(
+            state,
+            stores,
+            &state.auth_key_lookup.tasks,
+        ));
+        teams.permission_cache = Arc::<GatewayCache>::clone(cache);
+    }
+    Arc::new(teams)
+}
+
 impl Stores {
     pub(crate) fn new(
         state: &Arc<ServerState>,
@@ -85,11 +102,7 @@ impl Stores {
             .ok_or(RegistryError::Access)?;
         let users =
             serving_users(state, db.as_ref(), &cache, tasks).ok_or(RegistryError::Access)?;
-        let mut teams = empty_team_lookup();
-        if let Some(stores) = &db {
-            teams.database = Some(serving_team_database(state, stores, tasks));
-            teams.permission_cache = Arc::<GatewayCache>::clone(&cache);
-        }
+        let teams = overlay_teams(state, db.as_ref(), &cache);
         Ok(Self {
             registry,
             clients: Clients::default(),
@@ -100,11 +113,11 @@ impl Stores {
                 },
             },
             database: db.map(|stores| PostgresVectorDatabase { stores }),
-            credentials: Arc::clone(&credentials),
+            credentials,
             next_id: state.executor.next_id,
             deadline: Duration::try_from_secs_f64(settings.deadline_seconds)
                 .unwrap_or(Duration::MAX),
-            teams: Arc::new(teams),
+            teams,
             users,
             cache,
             reads: ReadContext {
@@ -127,7 +140,8 @@ impl Stores {
             cache: self.cache.as_ref(),
             rows: self,
         };
-        let managed = timeout(self.deadline, get_managed_vector_store(&lookup, id))
+        let read = get_managed_vector_store(&lookup, id);
+        let managed = tracked_lookup(&self.reads, "vector_store", read)
             .await
             .map_err(|_elapsed| Box::new(super::timeout_response()))?
             .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
@@ -141,7 +155,7 @@ impl Stores {
                 session_teams: self.users.as_ref(),
             };
             let assertion = assert_can_access_vector_store(&access, &store, key, None);
-            timeout(self.deadline, assertion)
+            tracked_lookup(&self.reads, "vector_store_access", assertion)
                 .await
                 .map_err(|_elapsed| Box::new(super::timeout_response()))?
                 .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;

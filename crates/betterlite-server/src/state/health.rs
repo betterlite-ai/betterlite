@@ -18,6 +18,7 @@ use crate::state::ServerState;
 use crate::state::shared::Shared;
 
 mod connection;
+pub(crate) mod lookup;
 mod native;
 mod readiness;
 mod services;
@@ -60,7 +61,7 @@ fn health_status(
 ) -> HealthStatusState {
     let shared = &server.shared;
     let settings = &server.config.sections.health_check_settings;
-    let policy = &server.config.sections.health_probe_policy;
+    let cycle = health_cycle(server, provider);
     HealthStatusState {
         deployments: None,
         router: None,
@@ -78,26 +79,35 @@ fn health_status(
         } else {
             HealthCheckSource::Live
         },
-        skip_disabled_models: if policy.skip_disabled_models {
+        skip_disabled_models: if cycle.policy.skip_disabled_models {
             SkipDisabledModels::Skip
         } else {
             SkipDisabledModels::Keep
         },
         results,
-        rows: shared.db.as_ref().map(|store| {
-            Arc::new(HealthCheckRows {
-                store: store.as_ref().clone(),
-                new_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
-            })
-        }),
+        rows: health_rows(server),
         clock: Arc::new(SystemClock),
         tasks: shared.http.tracker.clone(),
-        cycle: HealthCycleState {
-            provider,
-            models: Arc::clone(&shared.model_cost.load().catalog),
-            policy: policy.clone(),
-            catalog: None,
-            random: Arc::new(SystemRandom),
-        },
+        cycle,
     }
+}
+
+fn health_cycle(server: &ServerState, provider: Arc<dyn ProviderHealth>) -> HealthCycleState {
+    let snapshot = server.shared.model_cost.load();
+    HealthCycleState {
+        provider,
+        models: Arc::clone(&snapshot.catalog),
+        policy: server.config.sections.health_probe_policy.clone(),
+        catalog: None,
+        random: Arc::new(SystemRandom),
+    }
+}
+
+fn health_rows(server: &ServerState) -> Option<Arc<HealthCheckRows>> {
+    let store = server.shared.db.as_deref()?.clone();
+    let next_id = server.executor.next_id;
+    Some(Arc::new(HealthCheckRows {
+        store,
+        new_id: Arc::new(move || next_id().to_string()),
+    }))
 }

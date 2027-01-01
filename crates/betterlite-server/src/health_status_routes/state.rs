@@ -151,6 +151,7 @@ pub struct HealthStatusState {
 
 #[derive(Clone)]
 pub(crate) struct LiveHealth {
+    pub(crate) next_id: fn() -> Uuid,
     pub(crate) router: Arc<RouterHandle>,
     pub(crate) identity_field: String,
     pub(crate) bind: Arc<BindProvider>,
@@ -183,7 +184,7 @@ impl LiveHealth {
             inferred_provider: Arc::new(move |model: &str| (router.inferred)(model)),
         };
         let mut rows = catalog.get_model_list(None, None)?;
-        let identity_field = Uuid::new_v4().to_string();
+        let identity_field = (self.next_id)().to_string();
         for row in &mut rows {
             identify(&identity_field, row);
         }

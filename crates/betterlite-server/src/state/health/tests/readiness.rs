@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -21,7 +22,6 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::team_budget_admission::sources::MembershipSource;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup as _;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -29,12 +29,14 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object;
 use deadpool_postgres::Client;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Deserialize;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 use tracing::Level;
 use tracing::subscriber::set_default;
@@ -161,6 +163,23 @@ enum FixtureMode {
     Ordinary,
     JwtMapping,
     EndUserValidation,
+    ManagedStore,
+    ExhaustedPool,
+}
+
+impl FixtureMode {
+    const fn lock_statement(&self) -> &'static str {
+        match self {
+            Self::ExhaustedPool => "BEGIN",
+            Self::ManagedStore => {
+                r#"BEGIN; LOCK TABLE "LiteLLM_ManagedVectorStoresTable" IN ACCESS EXCLUSIVE MODE"#
+            }
+            Self::Ordinary | Self::JwtMapping | Self::EndUserValidation => {
+                r#"BEGIN; LOCK TABLE "LiteLLM_UserTable", "LiteLLM_EndUserTable", "LiteLLM_ProjectTable",
+                "LiteLLM_TeamTable", "LiteLLM_TeamMembership", "LiteLLM_JWTKeyMapping", "LiteLLM_ObjectPermissionTable" IN ACCESS EXCLUSIVE MODE"#
+            }
+        }
+    }
 }
 
 struct LockedReadiness {
@@ -173,7 +192,12 @@ struct LockedReadiness {
 
 impl LockedReadiness {
     async fn start(mode: FixtureMode, allowed: bool) -> Self {
-        let database = CatalogDatabase::open(3).await;
+        let capacity = if matches!(mode, FixtureMode::ExhaustedPool) {
+            1
+        } else {
+            3
+        };
+        let database = CatalogDatabase::open(capacity).await;
         let settings = lookup_settings(&database, &mode, allowed);
         let state = database.state(&settings);
         if matches!(mode, FixtureMode::JwtMapping) {
@@ -190,12 +214,7 @@ impl LockedReadiness {
             )
             .unwrap();
         let held = database.pool.session().await.unwrap();
-        held.batch_execute(
-            r#"BEGIN; LOCK TABLE "LiteLLM_UserTable", "LiteLLM_EndUserTable", "LiteLLM_ProjectTable",
-            "LiteLLM_TeamTable", "LiteLLM_TeamMembership", "LiteLLM_JWTKeyMapping", "LiteLLM_ObjectPermissionTable" IN ACCESS EXCLUSIVE MODE"#,
-        )
-        .await
-        .unwrap();
+        held.batch_execute(mode.lock_statement()).await.unwrap();
         Self {
             database,
             held,
@@ -236,7 +255,7 @@ fn lookup_settings(fixture: &CatalogDatabase, mode: &FixtureMode, allowed: bool)
     .load(&format!("general_settings:\n  allow_requests_on_db_unavailable: {allowed}\nlitellm_settings:\n  max_budget: 100.0\n"))
     .unwrap();
     match mode {
-        FixtureMode::Ordinary => {}
+        FixtureMode::Ordinary | FixtureMode::ManagedStore | FixtureMode::ExhaustedPool => {}
         FixtureMode::JwtMapping => {
             settings.sections.jwt_verification.issuer = Some("https://issuer.example".to_owned());
             settings
@@ -451,39 +470,44 @@ async fn readiness_reports_entity_membership_deadline() {
         .await;
 }
 
-enum PermissionLookup {
-    VectorRegistry,
-    Rag,
+#[rstest]
+#[case::managed_store(FixtureMode::ManagedStore, "unknown")]
+#[case::access_check(FixtureMode::Ordinary, "restricted")]
+#[tokio::test]
+async fn readiness_reports_overlay_deadlines(#[case] mode: FixtureMode, #[case] id: &str) {
+    let fixture = LockedReadiness::start(mode, false).await;
+    let mut stores = Stores::new(&fixture.state, routed_stores(&fixture.state)).unwrap();
+    let restricted =
+        serde_json::from_str(r#"{"vector_store_id":"restricted","team_id":"owner"}"#).unwrap();
+    stores.registry.add_store(restricted);
+    let response = stores
+        .overlay(&mut Object::new(), id, Some(&permission_key()))
+        .await
+        .unwrap_err();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    drop(stores);
+    fixture
+        .assert_stalled(StatusCode::SERVICE_UNAVAILABLE)
+        .await;
 }
 
 #[rstest]
-#[case::vector_registry(PermissionLookup::VectorRegistry)]
-#[case::rag(PermissionLookup::Rag)]
+#[case::locked_row(FixtureMode::Ordinary)]
+#[case::exhausted_writer(FixtureMode::ExhaustedPool)]
 #[tokio::test]
-async fn readiness_reports_vector_permission_deadlines(#[case] lookup: PermissionLookup) {
-    let fixture = LockedReadiness::start(FixtureMode::Ordinary, false).await;
-    match lookup {
-        PermissionLookup::VectorRegistry => {
-            let registry = Stores::new(&fixture.state, routed_stores(&fixture.state)).unwrap();
-            let permission = registry
-                .load_permission("stalled-permission")
-                .await
-                .unwrap();
-            assert!(permission.is_none());
-        }
-        PermissionLookup::Rag => {
-            let body: JsonObject =
-                serde_json::from_str(r#"{"retrieval_config":{"vector_store_id":"vs-1"}}"#).unwrap();
-            let result = fixture
-                .ports
-                .collaborators
-                .resources
-                .check_vector_stores(&body, Some(&permission_key()), None)
-                .await;
-            assert!(matches!(result, Err(VectorStoreCheckError::Lookup(failure))
-                if matches!(failure.source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_)))));
-        }
-    }
+async fn readiness_reports_vector_permission_deadlines(#[case] mode: FixtureMode) {
+    let fixture = LockedReadiness::start(mode, false).await;
+    let body: JsonObject =
+        serde_json::from_str(r#"{"retrieval_config":{"vector_store_id":"vs-1"}}"#).unwrap();
+    let key = permission_key();
+    let read = fixture
+        .ports
+        .collaborators
+        .resources
+        .check_vector_stores(&body, Some(&key), None);
+    let result = timeout(Duration::from_secs(3), read).await.unwrap();
+    assert!(matches!(result, Err(VectorStoreCheckError::Lookup(failure))
+        if matches!(failure.source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_)))));
     fixture
         .assert_stalled(StatusCode::SERVICE_UNAVAILABLE)
         .await;

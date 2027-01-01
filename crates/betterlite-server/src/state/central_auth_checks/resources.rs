@@ -24,6 +24,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::read_context::session_fault;
+use crate::state::health::lookup::tracked_lookup;
 
 pub(super) struct ObjectPermissions {
     pub(super) stores: Option<RoutedStores>,
@@ -78,25 +79,29 @@ async fn permission_row(
     object_permission_id: &str,
     context: &ReadContext,
 ) -> Result<Option<LiteLLMObjectPermissionTable>, VectorStoreLookupFailure> {
-    let session = writer
-        .session()
+    let failure = |error| VectorStoreLookupFailure {
+        source: Box::new(AuthReadError::<RowError>::Lookup(error)),
+    };
+    let read = async {
+        let session = writer
+            .session()
+            .await
+            .map_err(|error| failure(DbLookupError::Database(session_fault(&error))))?;
+        let rows = open_grant_rows(
+            Arc::new(session),
+            ObjectPermissionTable,
+            AuthReadAdapter::ObjectPermission,
+            ReadContext {
+                default_deadline_seconds: context.default_deadline_seconds,
+                tracker: Arc::clone(&context.tracker),
+                tasks: context.tasks.clone(),
+            },
+        );
+        rows.by_id(object_permission_id).await
+    };
+    tracked_lookup(context, "object_permission", read)
         .await
-        .map_err(|error| VectorStoreLookupFailure {
-            source: Box::new(AuthReadError::<RowError>::Lookup(DbLookupError::Database(
-                session_fault(&error),
-            ))),
-        })?;
-    let rows = open_grant_rows(
-        Arc::new(session),
-        ObjectPermissionTable,
-        AuthReadAdapter::ObjectPermission,
-        ReadContext {
-            default_deadline_seconds: context.default_deadline_seconds,
-            tracker: Arc::clone(&context.tracker),
-            tasks: context.tasks.clone(),
-        },
-    );
-    rows.by_id(object_permission_id).await
+        .map_err(|deadline| failure(DbLookupError::Deadline(deadline)))?
 }
 
 // the row projection's own JSON type, converted once per call so the request keeps its map type

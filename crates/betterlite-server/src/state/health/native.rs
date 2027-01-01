@@ -190,13 +190,14 @@ pub(super) struct Provider {
 
 pub(super) fn probes(server: &Arc<ServerState>) -> (Arc<Provider>, LiveHealth) {
     let provider = Arc::new(Provider {
-        identity_field: Uuid::new_v4().to_string(),
+        identity_field: (server.executor.next_id)().to_string(),
         server: Arc::downgrade(server),
         default: Arc::new(entry(server, None)),
         snapshot: None,
     });
     let base = Arc::clone(&provider);
     let live = LiveHealth {
+        next_id: server.executor.next_id,
         router: Arc::clone(&server.shared.router),
         identity_field: provider.identity_field.clone(),
         bind: Arc::new(move |identity_field, catalog| -> Arc<dyn ProviderHealth> {
