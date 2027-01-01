@@ -6,13 +6,15 @@ use betterlite_openai::completion_chat_bridge::reasoning::Capabilities;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use http::HeaderName;
 
 use super::call::{Composition, Operation, Request};
 use super::error::AzureProviderError;
 use super::resolve::environment_reads;
-use super::{Azure, chat_call, embedding_call, prepared, reply};
+use super::{Azure, chat_call, compose, embedding_call, map_policy, prepared, reply};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::PreparedRequest;
+use crate::prepared::body::headers::{insert_sources, text_sources};
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 
@@ -51,7 +53,7 @@ impl Azure {
     ) -> Result<PreparedRequest, OperationError> {
         let input = chat_call(chat, deployment, stream, Some(flags))?;
         let composition = self.call_composition(&input).await?;
-        prepared(&composition, input, chat.request.text_headers.as_deref())
+        prepared_text(&composition, input, chat.request.text_headers.as_deref())
     }
 }
 
@@ -75,6 +77,26 @@ pub(super) fn text_headers(operation: &OperationRequest) -> Option<&TextHeaders>
         RequestKind::Chat(chat) | RequestKind::Stream(chat) => chat.request.text_headers.as_deref(),
         RequestKind::Embedding(_) | RequestKind::Other => None,
     }
+}
+
+// Azure falls back to global headers only in the absence of caller headers.
+pub(super) fn prepared_text(
+    composition: &Composition,
+    mut request: Request,
+    text: Option<&TextHeaders>,
+) -> Result<PreparedRequest, OperationError> {
+    let Some(headers) = text.filter(|headers| !headers.merged.is_empty()) else {
+        return prepared(composition, request);
+    };
+    map_policy(composition, &mut request)?;
+    let mut local = composition.clone();
+    local.globals.headers = None;
+    let mut plan = compose::prepare(&local, request)?;
+    for name in headers.merged.keys() {
+        HeaderName::try_from(name.as_str()).map_err(AzureProviderError::HeaderName)?;
+    }
+    insert_sources(&mut plan.http.headers, text_sources(headers))?;
+    Ok(compose::prepared_request(plan))
 }
 
 // a text answer is kept as get_secret_str keeps it, empty included, and Python's `or` reads the next name while it is unset or empty
@@ -129,7 +151,7 @@ impl PrepareWithSecrets for Provider {
         };
         Box::pin(async move {
             let composition = azure.call_composition(&call).await?;
-            prepared(&composition, call, text_headers(request))
+            prepared_text(&composition, call, text_headers(request))
         })
     }
 }

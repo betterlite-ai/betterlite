@@ -149,13 +149,17 @@ impl RequestLog {
         Ok(())
     }
 
-    pub(super) fn complete_backup<N: NonceSource, D: SecretDiagnostics>(
+    pub(super) fn complete_backup<N, D>(
         &self,
         bytes: &[u8],
         hidden: JsonObject,
         policy: &ResponsesIdSecurity<'_, N, D>,
         context: Option<&AuthContext>,
-    ) -> Result<StreamItem, stream::EventError> {
+    ) -> Result<StreamItem, stream::EventError>
+    where
+        N: NonceSource,
+        D: SecretDiagnostics,
+    {
         #[derive(serde::Deserialize)]
         struct Completed {
             response: JsonObject,

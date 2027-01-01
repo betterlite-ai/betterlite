@@ -1,7 +1,6 @@
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
-use crate::prepared::body::headers::{insert_sources, text_sources};
 use crate::prepared::{PreparedRequest, Upstream, body, deployment::Deployment};
 use crate::provider::Adapter;
 use crate::transform_retry::{TransformOnUnprocessable, send_with_retry};
@@ -16,17 +15,16 @@ use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoni
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::reasoning_models::DropParams;
-use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_prompts::arguments::json::{Json, Object};
-use call_environment::{call_request, text_headers};
+use call_environment::{call_request, prepared_text, text_headers};
 use error::AzureProviderError;
 use futures_executor::block_on;
-use http::HeaderName;
 use secrecy::SecretString;
 use serde::Deserialize;
 pub mod call;
 pub mod call_environment;
 pub mod compose;
+pub(crate) mod embedding;
 pub mod error;
 pub mod fixtures;
 // operation.rs names the dispatch outcome, and the fixture module holds the type
@@ -37,7 +35,7 @@ mod tests;
 mod wire;
 // The call kwargs LiteLLM reads before the provider body; none of them is sent to Azure
 const DISCARDED_KEYS: &str = "api_type drop_params allowed_openai_params additional_drop_params stream_timeout num_retries organization mock_delay mock_timeout";
-const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata";
+const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata default_headers";
 const OPTION_KEYS: &str = "api_base api_version api_key headers extra_headers max_retries extra_body azure_ad_token timeout";
 #[derive(Deserialize)]
 struct CallOptions {
@@ -72,7 +70,7 @@ impl Adapter for Azure {
             return Err(OperationError::from(AzureProviderError::UnreadEnvironment));
         }
         let call = call_request(request, deployment)?;
-        prepared(&self.composition.0, call, text_headers(request))
+        prepared_text(&self.composition.0, call, text_headers(request))
     }
     async fn execute(
         &self,
@@ -94,9 +92,16 @@ impl TransformOnUnprocessable for Azure {}
 pub fn prepared(
     composition: &call::Composition,
     mut request: call::Request,
-    text: Option<&TextHeaders>,
 ) -> Result<PreparedRequest, OperationError> {
-    if let call::Request::Chat(chat) = &mut request
+    map_policy(composition, &mut request)?;
+    let plan = compose::prepare(composition, request)?;
+    Ok(compose::prepared_request(plan))
+}
+fn map_policy(
+    composition: &call::Composition,
+    request: &mut call::Request,
+) -> Result<(), OperationError> {
+    if let call::Request::Chat(chat) = request
         && let Some(policy) = overrides::take_policy(&mut chat.optional)
             .map_err(|source| OperationError::Encode { source })?
     {
@@ -122,26 +127,7 @@ pub fn prepared(
         body::drop_nested_paths(mapped, &policy.additional_drop_params)?;
         credentials.extra_body = mapped.shift_remove("extra_body");
     }
-    composed(composition, request, text)
-}
-// Azure falls back to global headers only in the absence of caller headers.
-fn composed(
-    composition: &call::Composition,
-    request: call::Request,
-    text: Option<&TextHeaders>,
-) -> Result<PreparedRequest, OperationError> {
-    let Some(headers) = text.filter(|headers| !headers.merged.is_empty()) else {
-        let plan = compose::prepare(composition, request)?;
-        return Ok(compose::prepared_request(plan));
-    };
-    let mut local = composition.clone();
-    local.globals.headers = None;
-    let mut plan = compose::prepare(&local, request)?;
-    for name in headers.merged.keys() {
-        HeaderName::try_from(name.as_str()).map_err(AzureProviderError::HeaderName)?;
-    }
-    insert_sources(&mut plan.http.headers, text_sources(headers))?;
-    Ok(compose::prepared_request(plan))
+    Ok(())
 }
 fn supported(config: &Reasoning<'_>, model: &str) -> Vec<&'static str> {
     let mut flags = &config.flags;
