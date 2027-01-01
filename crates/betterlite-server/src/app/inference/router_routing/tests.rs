@@ -2,6 +2,7 @@
 
 mod a2a_agents;
 mod acompletion_calls;
+mod dispatch_list_cases;
 mod interaction_calls;
 mod tool_calls;
 

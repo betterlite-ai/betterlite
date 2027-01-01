@@ -1,3 +1,4 @@
+mod fields;
 pub(super) mod tests;
 
 use std::sync::{Arc, Weak};
@@ -6,7 +7,6 @@ use std::time::Duration;
 use crate::routes::chat::provider_fields::provider_body;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use betterlite_bedrock::marengo_embeddings::params as marengo;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_intake::handoff::TRUSTED_CALLBACK_VARS_FIELD;
 use betterlite_core::api::rerank_provider_plan::dispatch::provider_failure;
@@ -17,16 +17,9 @@ use betterlite_error::error::message::set_class_message;
 use betterlite_error::{parse::extract_facts, status::status_error_class};
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::{HiddenParams, Json};
-use betterlite_models::projections::parameter_names::EMBEDDING_PARAMETER_NAMES;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
-use betterlite_openai::infinity_embedding::SUPPORTED_OPENAI_PARAMS as INFINITY_PARAMS;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_openai::text_completion_execution::request::accepts;
-use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
-use betterlite_openai::text_completion_request::{
-    CUSTOM_PROMPT_PARAMS, extra_body::EXTRA_BODY_PARAMS,
-};
+use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 use betterlite_provider::provider::Provider;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::router_observations::logged::request_facts;
@@ -41,8 +34,10 @@ use futures_util::StreamExt as _;
 use opentelemetry::Context;
 use serde_json::Number;
 
+use self::fields::{excluded, provider_option};
 use super::{CallExecutors, RouterSeam, chat_target};
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::google_sdk_call::{converted, executors::SourceStream};
 use crate::app::inference::router_completion::chat_target::ChatTarget;
 use crate::app::inference::router_routing::failure::stream_failure;
@@ -52,6 +47,8 @@ use crate::stream_chunks::StreamItem;
 
 pub(crate) const COMPLETION: &str = "atext_completion";
 pub(crate) const EMBEDDING: &str = "aembedding";
+const BLOCKING_EMBEDDING: &str = "embedding";
+const EMBEDDINGS: [&str; 2] = [EMBEDDING, BLOCKING_EMBEDDING];
 pub(crate) const INVALID_ROW: &str = "the embedding deployment could not be decoded";
 
 pub(crate) const CREDENTIALS: &str = "aws_access_key_id aws_secret_access_key aws_session_token aws_web_identity_token \
@@ -75,10 +72,8 @@ pub(super) fn text_executors(
         clock: Arc::clone(&completion.parts.clock),
         metadata: Arc::clone(&completion.parts.metadata),
     });
-    vec![
-        (COMPLETION.to_owned(), Arc::clone(&executor)),
-        (EMBEDDING.to_owned(), executor),
-    ]
+    let names = [COMPLETION, EMBEDDING, BLOCKING_EMBEDDING];
+    Vec::from(names.map(|name| (name.to_owned(), Arc::clone(&executor))))
 }
 
 pub(crate) struct ProviderCall<'call> {
@@ -135,32 +130,6 @@ impl ProviderCall<'_> {
     }
 }
 
-fn provider_option(name: &str) -> bool {
-    const EMBEDDING_OPTIONS: &str = "task_type truncate output_dimensionality title auto_truncate \
-        embeddingDimension embeddingPurpose embedding_dimension embeddingTypes embedding_types normalize wait_for_model use_cache top_k \
-        min_length max_length output_dimension max_time repetition_penalty model_id output_s3_uri";
-    name == "prompt"
-        || EMBEDDING_PARAMETER_NAMES.contains(&name)
-        || INFINITY_PARAMS.contains(&name)
-        || marengo::MARENGO_SHARED_PARAMS.contains(&name)
-        || marengo::MARENGO_2_7_ONLY_PARAMS.contains(&name)
-        || accepts(name)
-        || SUPPORTED_PARAMS.contains(&name)
-        || FIM_PARAMS.contains(&name)
-        || CUSTOM_PROMPT_PARAMS.contains(&name)
-        || EXTRA_BODY_PARAMS.contains(&name)
-        || EMBEDDING_OPTIONS.split_whitespace().any(|key| key == name)
-}
-
-fn excluded(key: &str, route: &str, callback_var: bool) -> bool {
-    const CONTROLS: &str = "api_key api_base model_info litellm_metadata num_retries router_settings_override _router_weights \
-        fallbacks context_window_fallbacks content_policy_fallbacks secret_fields proxy_server_request";
-    callback_var
-        || key == TRUSTED_CALLBACK_VARS_FIELD
-        || CONTROLS.split_whitespace().any(|name| name == key)
-        || (route == EMBEDDING && CREDENTIALS.split_whitespace().any(|name| name == key))
-}
-
 pub(crate) fn intake_fields(source: &JsonMap, route: &str) -> JsonMap {
     let callbacks = source
         .get(TRUSTED_CALLBACK_VARS_FIELD)
@@ -201,25 +170,36 @@ fn parameters(
         .into_iter()
         .chain(options.split_whitespace())
         .chain((route == COMPLETION).then_some("timeout"));
-
     // Keep the provider name until the route applies the client's naming policy.
     let fields = provider_body(&JsonMap::new(), &data, accepted);
     Ok((fields, data))
 }
 
 impl TextExecutor {
+    // the attempt's row, resolved over the live default keys of the call's own LiteLLM entry
+    async fn attempt_row(&self, request: &GenericRequest) -> Result<ChatDeployment, GenericError> {
+        let route = request.call_type.as_str();
+        let completion = (route == COMPLETION).then_some(&self.target.client.calls.completion);
+        let attempt_kind = completion.map_or(AttemptCall::Embedding, |execution| {
+            AttemptCall::TextCompletion { execution }
+        });
+        let picked = attempt_deployment(&self.target, request.args.clone(), attempt_kind).await;
+        let error = match picked.and_then(|(ready, arguments)| ready.pick(&arguments)) {
+            Ok(row) => return Ok(row),
+            Err(error) => error,
+        };
+        if EMBEDDINGS.contains(&route) && request.args.contains_key("model_info") {
+            return Err(failed(500, INVALID_ROW));
+        }
+        Err(GenericError::from(error.class))
+    }
+
     async fn dispatch(&self, request: &GenericRequest) -> Result<Answer, GenericError> {
         let server = self
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the server has stopped"))?;
-        let row = self.target.pick(&request.args).map_err(|error| {
-            if request.call_type == EMBEDDING && request.args.contains_key("model_info") {
-                failed(500, INVALID_ROW)
-            } else {
-                GenericError::from(error.class)
-            }
-        })?;
+        let row = self.attempt_row(request).await?;
         let context = Context::current();
         // An embedding for a nested cache lookup has its own inputs.
         let intake = context.get::<Intake>().filter(|sent| {
@@ -239,7 +219,7 @@ impl TextExecutor {
         };
         match request.call_type.as_str() {
             COMPLETION => Box::pin(call.complete()).await,
-            EMBEDDING => Box::pin(call.embed()).await,
+            EMBEDDING | BLOCKING_EMBEDDING => Box::pin(call.embed()).await,
             name => Err(GenericError::UnknownCallType(name.to_owned())),
         }
     }

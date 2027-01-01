@@ -9,6 +9,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::provider::{Resolved, resolved_provider};
 use super::{OPENAI_API_BASE, OpenAiDefaults, Provider};
 
+pub const OPENAI_ORGANIZATION: &str = "OPENAI_ORGANIZATION";
+
 pub struct Selection(pub(super) Resolved);
 
 pub trait DeploymentContext {
@@ -108,7 +110,7 @@ pub(super) fn apply(
     let organization = defaults
         .organization
         .clone()
-        .or_else(|| first_set(environment, &["OPENAI_ORGANIZATION"]));
+        .or_else(|| first_set(environment, &[OPENAI_ORGANIZATION]));
     resolved.api_key = defaults.key(resolved.api_key.take(), environment);
     organization
 }

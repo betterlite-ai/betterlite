@@ -1,19 +1,17 @@
+use std::sync::{Arc, Mutex};
+
 use axum::Json;
 use axum::extract::Request;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::responses_id_security::ADDRESSED_RESPONSE_ID_FIELD;
-use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
-use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use indexmap::IndexMap;
 
-use super::responses_call;
+use self::authorize::authorize;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::request_payload::{RequestJson, request_json};
-use crate::api::responses_read_routes::error::{denial_response, internal, pre_call_failure};
+use crate::api::responses_read_routes::error::{denial_response, internal};
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome,
 };
@@ -26,6 +24,7 @@ use crate::custom_headers::input::CustomHeadersInput;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 
+mod authorize;
 mod model;
 
 pub(super) async fn provider_flow(
@@ -56,7 +55,7 @@ pub(super) async fn provider_flow(
     };
     let output = match state.pre_call.pre_call(input).await {
         Ok(output) => output,
-        Err(error) => return pre_call_failure(error),
+        Err(error) => return state.processor.rejected(error, &auth).await,
     };
     finish_provider(
         state,
@@ -145,20 +144,18 @@ async fn finish_provider(
         client_model,
     } = completion;
     let call_id = output.logging.litellm_call_id.clone();
-    let routed = match authorize(state, context, output.data, operation) {
-        Ok(routed) => routed,
-        Err(error) => {
-            return denial_response(error.to_string(), error.status_code(), Some(&call_id));
-        }
-    };
-    let mut provider_data = routed.clone();
+    // the request's logging object, shared the way a LoggingHandle holds it
+    let logging = Arc::new(Mutex::new(output.logging));
+    let mut data = output.data;
     // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
-    provider_data
-        .entry(String::from("litellm_call_id"))
+    data.entry(String::from("litellm_call_id"))
         .or_insert_with(|| JsonValue::String(call_id.clone()));
+    if let Err(error) = authorize(state, context, &mut data, operation) {
+        return state.processor.denied(error, data, auth, logging).await;
+    }
     let answered = state
         .processor
-        .invoke(operation, provider_data, auth, output.logging);
+        .invoke(operation, data.clone(), auth, logging);
     let outcome = match answered.await {
         Ok(outcome) => outcome,
         Err(response) => return *response,
@@ -170,7 +167,7 @@ async fn finish_provider(
         context,
         operation,
         outcome: &outcome,
-        request_data: routed,
+        request_data: data,
         client_model,
     })
 }
@@ -190,31 +187,6 @@ fn query_api_version(raw_query: Option<&str>) -> Option<String> {
     let query_text = raw_query?;
     form_urlencoded::parse(query_text.as_bytes())
         .find_map(|(name, value)| (name == "api-version").then(|| value.into_owned()))
-}
-
-fn authorize(
-    state: &ResponsesReadState,
-    context: &AuthContext,
-    mut data: JsonMap,
-    operation: ProviderOperation,
-) -> Result<JsonMap, ResponsesIdSecurityError> {
-    let mut decision = IndexMap::new();
-    for name in ["response_id", ADDRESSED_RESPONSE_ID_FIELD] {
-        if let Some(JsonValue::String(value)) = data.get(name)
-            && !value.is_empty()
-        {
-            decision.insert(String::from(name), DecisionJson::Text(value.clone()));
-        }
-    }
-    state
-        .policy
-        .authorize(responses_call(operation), &mut decision, &context.principal)?;
-    for (name, decision_value) in decision {
-        if let DecisionJson::Text(value) = decision_value {
-            data.insert(name, JsonValue::String(value));
-        }
-    }
-    Ok(data)
 }
 
 struct BodyResponse<'response> {

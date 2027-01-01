@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
@@ -12,6 +12,7 @@ use betterlite_router_ports::completion_ports::metrics::MetricsAdapter;
 use betterlite_router_ports::completion_ports::prompts::{PromptsAdapter, UnmanagedPrompts};
 use betterlite_router_ports::completion_ports::reasoning::ReasoningAdapter;
 use betterlite_router_ports::completion_ports::routing::RoutingAdapter;
+use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_router_ports::completion_ports::scheduler::SchedulerAdapter;
 use betterlite_router_ports::completion_ports::stamps::StampsAdapter;
 use betterlite_router_ports::completion_ports::streams::{StreamHelpersAdapter, StreamsAdapter};
@@ -22,7 +23,7 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletionParts;
 use betterlite_sdk::router_completion::ports::{
     Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    PromptManagement, ReasoningSteps, RouterMetrics, Schedulers, StreamWrappers,
 };
 use betterlite_sdk::silent_experiment::SilentExperiments;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
@@ -34,6 +35,7 @@ use super::inputs::Inputs;
 use super::source::CheckedSource;
 use super::{RouterPortError, RouterSeam};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::gateway_compaction::LoopbackCompaction;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::RouterServices;
 use crate::spend::estimates::counter::TokenizerCounter;
@@ -41,7 +43,7 @@ use crate::state::ServerState;
 
 struct Base {
     source: Arc<dyn RouterSource>,
-    routing: Arc<dyn Routing>,
+    routing: Arc<RoutingAdapter>,
     fallbacks: Arc<dyn FallbackRuns>,
     clients: Arc<dyn DeploymentClients>,
     scheduler: Arc<dyn Schedulers>,
@@ -58,15 +60,14 @@ struct SourcePorts {
     metadata: Arc<dyn ResponseMetadataUpdater>,
 }
 
-fn base_adapters(
+// the production selection adapter, which also answers GroupEligibility for B349's automatic router preview
+fn routing_adapter(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     runtime: &RoutingRuntime,
     inputs: &Inputs,
-) -> Result<Base, RouterPortError> {
-    let router_handle = Arc::clone(&seam.router);
-    let source: Arc<dyn RouterSource> = router_handle;
-    let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
+) -> Result<Arc<RoutingAdapter>, RouterPortError> {
+    let adapter = Arc::new(RoutingAdapter {
         // the selection reads the router through its optional checks, reconciled before each pick
         source: Arc::new(CheckedSource {
             handle: Arc::clone(&seam.router),
@@ -76,6 +77,24 @@ fn base_adapters(
         }),
         config: Arc::new(inputs.routing_config(seam.config, runtime)?),
     });
+    if let Some(hook) = &inputs.pre_routing {
+        *hook
+            .eligibility
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&adapter);
+    }
+    Ok(adapter)
+}
+
+fn base_adapters(
+    state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
+    runtime: &RoutingRuntime,
+    inputs: &Inputs,
+) -> Result<Base, RouterPortError> {
+    let router_handle = Arc::clone(&seam.router);
+    let source: Arc<dyn RouterSource> = router_handle;
+    let routing = routing_adapter(state, seam, runtime, inputs)?;
     let walk = FallbacksAdapter {
         source: Arc::clone(&source),
         config: Arc::new(inputs.fallbacks_config(state, seam.config)),
@@ -89,7 +108,7 @@ fn base_adapters(
     let clients: Arc<dyn DeploymentClients> = Arc::new(timed);
     let prompts: Arc<dyn PromptManagement> = Arc::new(PromptsAdapter {
         source: Arc::clone(&source),
-        routing: Arc::clone(&routing),
+        routing: Arc::<RoutingAdapter>::clone(&routing),
         clients: Arc::clone(&clients),
         compiler: Arc::new(UnmanagedPrompts),
     });
@@ -138,7 +157,9 @@ fn source_ports(
             source: Arc::clone(&base.source),
             params: Arc::clone(&inputs.params),
         }),
-        compaction: Arc::new(inputs.compaction(Arc::clone(&base.source), Arc::clone(summary))),
+        compaction: Arc::new(LoopbackCompaction {
+            adapter: inputs.compaction(Arc::clone(&base.source), Arc::clone(summary)),
+        }),
         metrics: Arc::new(MetricsAdapter {
             source: Arc::clone(&base.source),
             counters: router_counters,
@@ -180,19 +201,28 @@ fn parts_from(
     }
 }
 
+pub(super) struct Built {
+    pub(super) completion: RouterCompletionParts,
+    pub(super) services: Arc<RouterServices>,
+    pub(super) eligibility: Arc<dyn DeploymentHealth>,
+}
+
 pub(super) fn parts(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
     summary: &Arc<RouterSummary>,
-) -> Result<(RouterCompletionParts, Arc<RouterServices>), RouterPortError> {
+) -> Result<Built, RouterPortError> {
     let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
     let inputs = Inputs::load(state, seam)?;
     let base = base_adapters(state, seam, runtime, &inputs)?;
     let ports = source_ports(state, &base, &inputs, runtime, summary);
-    let built = parts_from(base, ports, async_target, sync_target);
-    Ok((built, inputs.router_services))
+    Ok(Built {
+        eligibility: Arc::<RoutingAdapter>::clone(&base.routing),
+        completion: parts_from(base, ports, async_target, sync_target),
+        services: inputs.router_services,
+    })
 }
 
 // resolve_mantle_region's globals: the proxy's Mantle settings over the environment's AWS regions

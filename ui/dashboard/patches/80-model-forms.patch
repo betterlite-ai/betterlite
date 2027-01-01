@@ -83,3 +83,31 @@ diff --git a/ui/litellm-dashboard/src/components/add_model/AddModelForm.tsx b/ui
 +                            <TeamDropdown value={control.value as string | undefined} onChange={control.onChange} />
                            )}
                          </MountedFormField>
+diff --git a/ui/litellm-dashboard/tests/mocks/autoRouterPresets.ts b/ui/litellm-dashboard/tests/mocks/autoRouterPresets.ts
+--- a/ui/litellm-dashboard/tests/mocks/autoRouterPresets.ts
++++ b/ui/litellm-dashboard/tests/mocks/autoRouterPresets.ts
+@@ -4,7 +4,6 @@
+ import { hydratePresets, type AutoRouterPresetsResponse } from "@/lib/autorouter_presets";
+
+-// Derived from the real bundled catalog so a preset edit there flows into test expectations
+-// instead of redding on a stale copy. Exported as vi.fn so a test can override the query state.
+-const CATALOG_PATH = resolve(__dirname, "../../../../litellm/proxy/public_endpoints/autorouter_presets.json");
++// The dashboard-only test image carries the pinned proxy catalog in its fixtures.
++const CATALOG_PATH = resolve(__dirname, "../betterlite/fixtures/autorouter_presets.json");
+
+ export const BUNDLED_PRESETS_RESPONSE = JSON.parse(readFileSync(CATALOG_PATH, "utf8")) as AutoRouterPresetsResponse;
+diff --git a/ui/litellm-dashboard/eslint-suppressions.json b/ui/litellm-dashboard/eslint-suppressions.json
+--- a/ui/litellm-dashboard/eslint-suppressions.json
++++ b/ui/litellm-dashboard/eslint-suppressions.json
+@@ -1548,11 +1548,8 @@
+   "src/components/cloudzero_export_modal.tsx": {
+     "local/filename-pascal-case": {
+       "count": 1
+     },
+-    "no-restricted-syntax": {
+-      "count": 3
+-    },
+     "react-hooks/immutability": {
+       "count": 1
+     }
+   },

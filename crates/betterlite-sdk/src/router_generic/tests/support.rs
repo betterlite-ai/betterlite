@@ -46,9 +46,9 @@ use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSe
 use crate::silent_experiment::SilentExperiments;
 
 use crate::router_generic::ports::{
-    EndpointModels, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
-    GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, MessagesEntry,
-    MessagesEntryCall, MessagesStreamSource, RefusalChecks,
+    AttemptFailure, AttemptSuccess, EndpointModels, FallbackControls, GenericAttempt,
+    GenericDeployments, GenericFallbacks, GenericProviders, MessagesAttempt, MessagesCall,
+    MessagesCallAnswer, MessagesEntry, MessagesEntryCall, MessagesStreamSource, RefusalChecks,
 };
 use crate::router_generic::{RouterGeneric, RouterGenericParts};
 
@@ -846,9 +846,9 @@ impl MessagesAttempt for FakeMessagesAttempt {
         &self,
         request: RequestMap,
         plain: Arc<dyn GenericAttempt>,
-    ) -> Result<GenericOutcome, GenericError> {
+    ) -> Result<AttemptSuccess, AttemptFailure> {
         lock(&self.requests).push(request.clone());
-        plain.call(request).await
+        plain.call_for_retry(request).await
     }
 }
 

@@ -13,10 +13,13 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError, SysRng};
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
-use crate::health_access_and_connections::visibility::HealthRouter;
+use crate::health_access_and_connections::visibility::{HealthRouter, LiveRouter, LookupFailure};
 use crate::health_cycle::ports::ProviderHealth;
 use crate::model_deprecation::clock::UtcClock;
+use crate::proxy_router::handle::RouterHandle;
+use betterlite_router::model_group_lookups::access_groups::{AccessGroupMap, AccessGroups};
 
 // health_check_details: whether a probe's endpoint rows keep the approved detail fields
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,4 +147,128 @@ pub struct HealthStatusState {
     pub clock: Arc<dyn UtcClock + Send + Sync>,
     pub tasks: TaskTracker,
     pub cycle: HealthCycleState,
+}
+
+#[derive(Clone)]
+pub(crate) struct LiveHealth {
+    pub(crate) next_id: fn() -> Uuid,
+    pub(crate) router: Arc<RouterHandle>,
+    pub(crate) identity_field: String,
+    pub(crate) bind: Arc<BindProvider>,
+}
+
+pub(crate) type BindProvider =
+    dyn Fn(String, CycleCatalog) -> Arc<dyn ProviderHealth> + Send + Sync;
+
+fn identify(field: &str, deployment: &mut DeploymentSpec) {
+    if let Some(id) = deployment.id().map(str::to_owned) {
+        deployment
+            .litellm_params
+            .insert(field.to_owned(), Json::Text(id));
+    }
+}
+
+impl LiveHealth {
+    // Pin visibility, target resolution and dependency probes to the same request snapshot.
+    pub(crate) fn refresh(&self, state: &mut HealthStatusState) -> Result<(), LookupFailure> {
+        let Some(router) = self.router.get() else {
+            return Ok(());
+        };
+        let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
+        state.cycle.models = Arc::clone(&router.lookup.model_cost.load().catalog);
+        let catalog = CycleCatalog {
+            handle: Arc::new(CatalogHandle::new(snapshot)),
+            aliases: Arc::new(indexes.aliases.clone()),
+            routing_groups: Arc::new(indexes.routing_groups.clone()),
+            inferred_provider: Arc::new(move |model: &str| (router.inferred)(model)),
+        };
+        let mut rows = catalog.get_model_list(None, None)?;
+        let identity_field = (self.next_id)().to_string();
+        for row in &mut rows {
+            identify(&identity_field, row);
+        }
+        state.deployments = Some(Arc::new(rows));
+        state.cycle.provider = (self.bind)(identity_field, catalog.clone());
+        state.cycle.catalog = Some(catalog.clone());
+        state.router = Some(Arc::new(catalog));
+        Ok(())
+    }
+}
+
+impl CycleCatalog {
+    fn with_view<F, T>(&self, read: F) -> T
+    where
+        F: FnOnce(LiveRouter<'_>) -> T,
+    {
+        read(LiveRouter {
+            catalog: &self.handle,
+            model_group_alias: &self.aliases,
+            routing_groups: &self.routing_groups,
+            access_groups: &AccessGroups::default(),
+            inferred_provider: self.inferred_provider.as_ref(),
+        })
+    }
+}
+
+impl HealthRouter for CycleCatalog {
+    fn get_deployment(&self, id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
+        self.with_view(|view| view.get_deployment(id))
+    }
+
+    fn get_model_list(
+        &self,
+        name: Option<&str>,
+        team: Option<&str>,
+    ) -> Result<Vec<DeploymentSpec>, LookupFailure> {
+        self.with_view(|view| view.get_model_list(name, team))
+    }
+
+    fn get_model_names(&self, team: Option<&str>) -> Result<Vec<String>, LookupFailure> {
+        self.with_view(|view| view.get_model_names(team))
+    }
+
+    fn get_model_access_groups(&self) -> Result<AccessGroupMap, LookupFailure> {
+        self.with_view(|view| view.get_model_access_groups())
+    }
+}
+
+// Connection tests must only get the identity of the row selected by the authorized lookup.
+impl HealthRouter for LiveHealth {
+    fn get_deployment(&self, id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
+        let Some(router) = self.router.get() else {
+            return Ok(None);
+        };
+        let mut found = router.get_deployment(id)?;
+        if let Some(row) = &mut found {
+            identify(&self.identity_field, row);
+        }
+        Ok(found)
+    }
+    fn get_model_list(
+        &self,
+        name: Option<&str>,
+        team: Option<&str>,
+    ) -> Result<Vec<DeploymentSpec>, LookupFailure> {
+        let Some(router) = self.router.get() else {
+            return Ok(Vec::new());
+        };
+        let mut rows = router.get_model_list(name, team)?;
+        for row in &mut rows {
+            identify(&self.identity_field, row);
+        }
+        Ok(rows)
+    }
+    fn get_model_names(&self, team: Option<&str>) -> Result<Vec<String>, LookupFailure> {
+        let Some(router) = self.router.get() else {
+            return Ok(Vec::new());
+        };
+        router.get_model_names(team)
+    }
+    fn get_model_access_groups(&self) -> Result<AccessGroupMap, LookupFailure> {
+        let Some(router) = self.router.get() else {
+            return Ok(AccessGroupMap::new());
+        };
+        router.get_model_access_groups()
+    }
 }

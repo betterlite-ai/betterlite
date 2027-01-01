@@ -1,0 +1,17 @@
+# GET /health/history without a database is _check_prisma_client's 500.
+name: health-routes-status-history-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /health/history
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

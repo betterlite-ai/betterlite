@@ -28,6 +28,7 @@ use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_mcp::wire_compat::result_conversion::GatewayTool;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_redact::secret::Redactor;
+use betterlite_router::semantic_math::DIMENSION_PROBE_TEXT;
 use betterlite_semantic::{EmbedError, Embedder, Vector};
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
@@ -39,10 +40,9 @@ use crate::mcp::outbound_credentials::client_credentials::token_post::{
     M2mTokenEndpointPost, TokenEndpointOutcome,
 };
 use crate::mcp::search_handlers::ports::RouterEmbedders;
-use crate::mcp::semantic_filter::SemanticFilterSettings;
-use crate::mcp::semantic_filter::SemanticMCPToolFilter;
 use crate::mcp::semantic_filter::catalog::ToolCatalog;
 use crate::mcp::semantic_filter::tool::SemanticTool;
+use crate::mcp::semantic_filter::{FilterEncoders, SemanticFilterSettings, SemanticMCPToolFilter};
 use crate::mcp::tool_listing::ToolListing;
 use crate::mcp::tool_listing::error::Failure;
 use crate::mcp::tool_listing::fetch::{FetchedTools, ToolFetcher};
@@ -112,7 +112,11 @@ impl FixedEmbedder {
 
 #[async_trait]
 impl Embedder for FixedEmbedder {
+    // the width probe is answered and left out of the batches; tests/encoders.rs records it
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vector>, EmbedError> {
+        if texts == [DIMENSION_PROBE_TEXT] {
+            return Ok(vec![vec![1.0_f64]]);
+        }
         self.batches.lock().unwrap().push(texts.to_vec());
         if let Some((trigger, failure)) = &self.failure
             && texts.iter().any(|text| text == trigger)
@@ -200,7 +204,13 @@ pub(crate) fn filter_with(
     embedder: FixedEmbedder,
     settings: SemanticFilterSettings,
 ) -> SemanticMCPToolFilter {
-    SemanticMCPToolFilter::new(settings, Arc::new(FakeEmbedders { embedder }))
+    let encoders = FilterEncoders {
+        embedding: Arc::new(FakeEmbedders {
+            embedder: embedder.clone(),
+        }),
+        aembedding: Arc::new(FakeEmbedders { embedder }),
+    };
+    SemanticMCPToolFilter::new(settings, encoders)
 }
 
 pub(crate) fn gateway_tool(name: &str, description: &str) -> GatewayTool {

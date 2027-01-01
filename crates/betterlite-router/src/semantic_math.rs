@@ -3,6 +3,9 @@
     reason = "pinned statistical routing arithmetic"
 )]
 
+// semantic-router's encoders probe the embedding width with this text before they embed any utterance
+pub const DIMENSION_PROBE_TEXT: &str = "test";
+
 // numpy's add.reduce keeps eight lanes up to 128 values and halves a longer input before recursing
 const PAIRWISE_BLOCK_LIMIT: usize = 128;
 

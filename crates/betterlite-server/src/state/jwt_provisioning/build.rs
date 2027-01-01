@@ -5,8 +5,7 @@ use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::central_auth_checks::CentralPorts;
-use crate::state::central_auth_checks::build::tracker;
-use crate::state::end_user_identity::{production_cache, production_end_users, user_lookup};
+use crate::state::end_user_identity::{end_user_rows, production_cache, user_lookup};
 use crate::state::shared::routed_stores;
 use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_cache::AuthCache;
@@ -82,7 +81,7 @@ fn membership_rows(
             reader: Arc::clone(&routed.reader),
             availability: Arc::clone(&routed.availability),
             default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
-            tracker: Arc::new(tracker()),
+            tracker: Arc::clone(&state.lookup_stalls),
             tasks: tasks.clone(),
         })
     })
@@ -102,8 +101,7 @@ fn services(
         orgs,
         identity: Arc::new(identity),
         end_users: Arc::new(EndUsers {
-            rows: stores
-                .map(|routed| production_end_users(routed, settings.deadline_seconds, tasks)),
+            rows: stores.map(|routed| end_user_rows(routed, settings.reads(tasks))),
             stores: stores.cloned(),
             cache: Arc::clone(&cache),
             registry: EndUserRegistry::new(settings.registry.clone()),
