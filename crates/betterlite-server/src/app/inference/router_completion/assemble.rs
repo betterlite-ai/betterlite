@@ -6,6 +6,7 @@ use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
+use betterlite_router_ports::completion_ports::fallback_cooldown::LoggedFallbacks;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_router_ports::completion_ports::metrics::MetricsAdapter;
 use betterlite_router_ports::completion_ports::prompts::{PromptsAdapter, UnmanagedPrompts};
@@ -25,6 +26,7 @@ use betterlite_sdk::router_completion::ports::{
 };
 use betterlite_sdk::silent_experiment::SilentExperiments;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
+use chrono::Utc;
 use tokio::runtime::Handle;
 
 use super::deadlines::TimedClients;
@@ -74,15 +76,17 @@ fn base_adapters(
         }),
         config: Arc::new(inputs.routing_config(seam.config, runtime)?),
     });
-    let fallbacks: Arc<dyn FallbackRuns> = Arc::new(FallbacksAdapter {
+    let walk = FallbacksAdapter {
         source: Arc::clone(&source),
         config: Arc::new(inputs.fallbacks_config(state, seam.config)),
+    };
+    let fallbacks: Arc<dyn FallbackRuns> = Arc::new(LoggedFallbacks {
+        walk,
+        service: Arc::clone(&runtime.cooldowns),
+        clock: Utc::now,
     });
-    let clients: Arc<dyn DeploymentClients> = Arc::new(TimedClients::new(
-        Arc::clone(&source),
-        seam.config,
-        &inputs.timeouts,
-    ));
+    let timed = TimedClients::new(Arc::clone(&source), seam.config, &inputs.timeouts);
+    let clients: Arc<dyn DeploymentClients> = Arc::new(timed);
     let prompts: Arc<dyn PromptManagement> = Arc::new(PromptsAdapter {
         source: Arc::clone(&source),
         routing: Arc::clone(&routing),

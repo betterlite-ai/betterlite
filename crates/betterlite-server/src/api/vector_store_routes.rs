@@ -18,7 +18,6 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::{
 };
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
-use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::request_body::decode_request_body;
@@ -28,13 +27,10 @@ use serde::Deserialize;
 
 use self::executor::Action;
 use super::anthropic_messages_routes::errors::blocked::decision_json;
-use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::detail_response;
 use super::vector_management_read::query::QueryError;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
 use crate::mcp::oauth_routes::body_failure;
-use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation<'path> {
@@ -134,38 +130,6 @@ pub(super) struct Call<'request> {
     pub(super) stores: &'request Stores,
     pub(super) key: &'request UserAPIKeyAuth,
     pub(super) request: &'request Parts,
-}
-
-impl Call<'_> {
-    pub(super) async fn run<Source>(
-        &self,
-        operation: Operation<'_>,
-        body: &[u8],
-        source: Source,
-    ) -> Response
-    where
-        Source: ClientSource<Client: WriteTransport>,
-    {
-        let request_data = operation.data(self.stores, self.key, self.request, body);
-        let (action, data) = match request_data.await {
-            Ok(pair) => pair,
-            Err(response) => return *response,
-        };
-        let input = PreCallInput {
-            request: self.request,
-            key: self.key,
-            data,
-            route_type: RouteType::from(action),
-            version: self.state.version.as_deref(),
-            model: None,
-            skip_guardrails: false,
-        };
-        let prepared = match self.state.step.pre_call(input).await {
-            Ok(output) => output,
-            Err(error) => return pre_call_failure(error),
-        };
-        Box::pin(self.execute(action, prepared, source)).await
-    }
 }
 
 pub(crate) const ACCOUNT_FIELDS: [&str; 2] = ["vertex_credentials", "vertex_ai_credentials"];
