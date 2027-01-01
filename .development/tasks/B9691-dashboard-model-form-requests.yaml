@@ -81,6 +81,8 @@ description: >-
   case lines.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/model_create/ports.rs"
+    - "crates/betterlite-server/src/routes/model_patch/ports.rs"
     - ui/dashboard/patches/80-model-forms.patch
     - ui/dashboard/patches/80-model-forms.json
     - ui/dashboard/tests/model-forms/**
