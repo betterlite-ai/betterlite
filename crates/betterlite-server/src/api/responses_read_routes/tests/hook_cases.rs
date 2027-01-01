@@ -1,8 +1,9 @@
+mod headers;
 mod queued;
 mod served;
 
 use std::collections::BTreeMap;
-use std::future::{Future, pending};
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -385,8 +386,8 @@ async fn read_hooks_get_answers_while_a_slow_success_logger_runs(
 
 // a logger that reads the call details, as LiteLLM's CustomLogger gets kwargs and the response object; a failure event records None
 #[derive(Default)]
-struct CallDetailsLogger {
-    calls: Mutex<Vec<Option<Arc<SuccessCall>>>>,
+pub(super) struct CallDetailsLogger {
+    pub(super) calls: Mutex<Vec<Option<Arc<SuccessCall>>>>,
 }
 
 #[async_trait]
@@ -459,11 +460,16 @@ pub(super) fn install_v3_limiter(server: &ServerState) -> Arc<dyn ProxyCallback>
     proxy_hook
 }
 
-// application()'s order: the limiter, its proxy hook and the extra callbacks as init_callbacks lists them, the alert bindings, the translations, then the hooks service
-pub(super) async fn production_hooks(server: &Arc<ServerState>, extra: Vec<CallbackEntry>) {
+// application()'s order: the limiter, its proxy hook and the extra callbacks as init_callbacks lists them, the alert bindings, the translations, then the hooks service; a case puts `first` ahead of the limiter's hook
+pub(super) async fn production_hooks(
+    server: &Arc<ServerState>,
+    first: Vec<CallbackEntry>,
+    extra: Vec<CallbackEntry>,
+) {
     let limiter_hook = CallbackEntry::Built(install_v3_limiter(server));
     let logging = &server.shared.proxy_logging;
     let mut callbacks = logging.callbacks.write().unwrap();
+    callbacks.extend(first);
     callbacks.push(limiter_hook);
     callbacks.extend(extra);
     drop(callbacks);
@@ -509,8 +515,9 @@ async fn read_hooks_cancellation_frees_the_stash_while_failure_logging_holds_the
     let server = state_for(&master_config());
     let logger = Arc::new(PausedFailure::default());
     register_logger(&server, &logger);
+    // the refusal ends the post-call chain before the limiter's hook, and the paused failure log holds its failure hook, so only the drop frees that half
     let refusing: Arc<dyn ProxyCallback> = Arc::new(RefusingCallback);
-    production_hooks(&server, vec![CallbackEntry::Built(refusing)]).await;
+    production_hooks(&server, vec![CallbackEntry::Built(refusing)], Vec::new()).await;
     let logging = &server.shared.proxy_logging;
     let limiter = logging.limiter.get().unwrap();
     let _claimed = limiter.stashes.claim(Some("read-call"));
@@ -543,7 +550,7 @@ async fn read_hooks_cancellation_frees_the_stash_while_failure_logging_holds_the
 async fn read_hooks_a_refused_delete_still_logs_its_result_and_frees_the_limiter() {
     let server = state_for(&master_config());
     let refusing: Arc<dyn ProxyCallback> = Arc::new(RefusingCallback);
-    production_hooks(&server, vec![CallbackEntry::Built(refusing)]).await;
+    production_hooks(&server, Vec::new(), vec![CallbackEntry::Built(refusing)]).await;
     let logger = Arc::new(CallDetailsLogger::default());
     register_logger(&server, &logger);
     let limiter = server.shared.proxy_logging.limiter.get().unwrap();
@@ -632,7 +639,7 @@ const CALL_ID_EXCLUDED: &str = "general_settings:\n  master_key: sk-master\n\
 #[tokio::test]
 async fn read_hooks_delete_settles_the_limiter_stash_of_its_call(#[case] loaded: Config) {
     let server = state_for(&loaded);
-    production_hooks(&server, Vec::new()).await;
+    production_hooks(&server, Vec::new(), Vec::new()).await;
     let limiter = server.shared.proxy_logging.limiter.get().unwrap();
     let _claimed = limiter.stashes.claim(Some("read-call"));
     let answer = delete_on(&server).await;
@@ -642,19 +649,20 @@ async fn read_hooks_delete_settles_the_limiter_stash_of_its_call(#[case] loaded:
     assert!(limiter.stashes.is_empty());
 }
 
-// which hook the stalled hooks never let return
+// which hook the stalled hooks hold until released
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Stall {
+pub(super) enum Stall {
     PostCall,
     Headers,
     Failure,
 }
 
-// the recording hooks with one hook stalled for good, and a signal once the route reached it
-struct StalledHooks {
-    inner: Arc<RecordingProxyHooks>,
-    stall: Stall,
-    reached: Arc<Notify>,
+// the inner hooks with one hook held until released, and a signal once the route reached it
+pub(super) struct StalledHooks {
+    pub(super) inner: Arc<dyn ProxyHooks>,
+    pub(super) stall: Stall,
+    pub(super) reached: Arc<Notify>,
+    pub(super) release: Arc<Notify>,
 }
 
 impl ProxyHooks for StalledHooks {
@@ -700,8 +708,8 @@ impl ProxyHooks for StalledHooks {
 }
 
 impl StalledHooks {
-    // the recording hook's answer, or one that never comes once the route reached the stalled hook
-    fn stalled<'call, Output: 'call>(
+    // the inner hook's answer, held once the route reached the stalled hook until the case releases it
+    fn stalled<'call, Output: Send + 'call>(
         &'call self,
         hook: Stall,
         recorded: BoxFuture<'call, Output>,
@@ -710,7 +718,10 @@ impl StalledHooks {
             return recorded;
         }
         self.reached.notify_one();
-        Box::pin(pending::<Output>())
+        Box::pin(async move {
+            self.release.notified().await;
+            recorded.await
+        })
     }
 }
 
@@ -720,9 +731,10 @@ type StalledRead<'rig> = Pin<Box<dyn Future<Output = Answer> + 'rig>>;
 async fn read_until_stalled(rig: &Rig, stall: Stall) -> StalledRead<'_> {
     let reached = Arc::new(Notify::new());
     let stalled = StalledHooks {
-        inner: Arc::clone(&rig.test.hooks),
+        inner: Arc::<RecordingProxyHooks>::clone(&rig.test.hooks),
         stall,
         reached: Arc::clone(&reached),
+        release: Arc::new(Notify::new()),
     };
     install_hooks_service(&rig.test.logging, Arc::new(stalled));
     let request: StalledRead<'_> = Box::pin(get(rig));
@@ -950,7 +962,7 @@ async fn read_hooks_delete_settles_the_original_call_after_a_logging_hook(
     #[case] events: usize,
 ) {
     let server = state_for(&config(CALL_ID_EXCLUDED));
-    production_hooks(&server, Vec::new()).await;
+    production_hooks(&server, Vec::new(), Vec::new()).await;
     let logger = Arc::new(ChangedCallId {
         replacement: changed,
         events: AtomicUsize::default(),

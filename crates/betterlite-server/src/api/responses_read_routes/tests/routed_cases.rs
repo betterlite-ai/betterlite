@@ -17,13 +17,13 @@ use rstest::rstest;
 use scopeguard::guard;
 use tokio::sync::Notify;
 use tokio::task::yield_now;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::harness::{
     Answer, CANCEL_BODY, DELETE_REJECTED, GET_BODY, PROVIDER_BUSY, config, error_member,
     no_cache_store, provider_request, read_state, routed_state, router_for, send,
 };
-use super::hook_cases::{install_v3_limiter, refusal, register_logger};
+use super::hook_cases::{Stall, StalledHooks, install_v3_limiter, refusal, register_logger};
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
 use crate::app::inference::handler_hooks::tests::{PausedFailure, WritingHooks};
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
@@ -351,7 +351,7 @@ async fn read_hooks_a_refusal_during_attempt_logging_stays_cancellable() {
     drain_tasks(&server).await;
 }
 
-// the provider's 404 settles the call before the slow refusal, and the one failure event its attempt logged is the only one
+// the refusal comes ready while the provider's 404 holds the proxy failure hook, and the released hook still runs once and answers the 404
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_hooks_a_provider_404_beside_a_slow_refusal_logs_one_failure() {
     let first = upstream(&[]);
@@ -365,13 +365,27 @@ async fn read_hooks_a_provider_404_beside_a_slow_refusal_logs_one_failure() {
     hooks.set_during(Err(refusal()));
     let slow = ScriptedHooks {
         inner: Arc::clone(&hooks),
-        during_delay: Duration::from_millis(300),
+        during_delay: Duration::from_millis(100),
         guardrail_entry: None,
     };
-    install_hooks_service(&server.shared.proxy_logging, Arc::new(slow));
-    let path = format!("/v1/responses/{}", second_id());
-    let request = read(&router, Method::GET, &path, "{}", &master_caller());
-    let answer = timeout(Duration::from_secs(10), request).await.unwrap();
+    let (reached, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let paused = StalledHooks {
+        inner: Arc::new(slow),
+        stall: Stall::Failure,
+        reached: Arc::clone(&reached),
+        release: Arc::clone(&release),
+    };
+    install_hooks_service(&server.shared.proxy_logging, Arc::new(paused));
+    let request = server.shared.http.tracker.spawn(async move {
+        let path = format!("/v1/responses/{}", second_id());
+        read(&router, Method::GET, &path, "{}", &master_caller()).await
+    });
+    let limit = Duration::from_secs(10);
+    timeout(limit, reached.notified()).await.unwrap();
+    // the during hook's 100ms refusal is ready long before the paused failure hook goes on
+    sleep(Duration::from_millis(300)).await;
+    release.notify_one();
+    let answer = timeout(limit, request).await.unwrap().unwrap();
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     drain_tasks(&server).await;
     assert_eq!(hooks.calls().failures, 1);

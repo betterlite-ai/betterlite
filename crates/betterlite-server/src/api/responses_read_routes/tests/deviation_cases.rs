@@ -152,7 +152,7 @@ pub(super) async fn compatibility_deviations() {
 #[tokio::test]
 async fn read_hooks_denied_foreign_id_releases_the_admitted_call() {
     let server = state_for(&master_config());
-    production_hooks(&server, Vec::new()).await;
+    production_hooks(&server, Vec::new(), Vec::new()).await;
     let (owner, stranger) = owner_callers();
     let managed = managed_id(&server, &owner.principal);
     let limiter = server.shared.proxy_logging.limiter.get().unwrap();
