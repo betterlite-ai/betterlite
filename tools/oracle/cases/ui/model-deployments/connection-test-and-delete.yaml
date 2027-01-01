@@ -1,5 +1,7 @@
 # The detail view's Test Connection posts {litellm_params: {custom_llm_provider, litellm_credential_name, model}, model_info: {id, mode}, mode}, dropping an unset credential name from the JSON, and a provider failure still answers 200 with status "error"; the table and the detail delete with POST /model/delete {id}, a config-only model keeps the server's refusal for both the pause PATCH and the delete, and a served stored model leaves the table once deleted.
 name: ui-model-deployments-connection-test-and-delete
+# LiteLLM copies a stored row's audit fields into model_info only for a premium proxy, and B8382 always copies them.
+native_feature_eligibility: true
 # The mock answers conn-config's probe, refuses conn-broken's key with a 401 that no client retries, then answers conn-shared, whose key comes only from the reusable credential.
 config: |
   general_settings:
@@ -31,9 +33,11 @@ config: |
         api_base: "{{upstream}}"
         litellm_credential_name: conn-saved
       model_info: {id: id-conn-shared, mode: chat}
+# The create body holds no upstream placeholder, so the stored deployment reads the mock's address from the env.
 env:
   STORE_MODEL_IN_DB: "true"
   LITELLM_ENVIRONMENT: production
+  ORACLE_MODEL_BASE: "{{upstream}}"
 upstream:
   - status: 200
     headers: {content-type: application/json}
@@ -121,7 +125,7 @@ steps:
       headers: *session
       body:
         model_name: conn-stored
-        litellm_params: {model: openai/conn-stored-backend, custom_llm_provider: openai, api_base: "{{upstream}}", api_key: sk-conn-stored-5678}
+        litellm_params: {model: openai/conn-stored-backend, custom_llm_provider: openai, api_base: os.environ/ORACLE_MODEL_BASE, api_key: sk-conn-stored-5678}
         model_info: {id: id-conn-stored, mode: chat}
     compare:
       headers: [content-type]
@@ -131,10 +135,17 @@ steps:
         - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
         - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
         - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+  # the stored row follows the three config deployments, and its created_by and updated_by stay compared
   - request: {method: GET, path: &table "/v2/model/info?include_team_models=true&page=1&size=50&exclude_auto_routers=true", headers: *session, body: null}
-    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/3/model_info/created_at, why: each database stamps the stored row itself}
+        - {pointer: /data/3/model_info/updated_at, why: each database stamps the stored row itself}
   - request: {method: POST, path: *delete, headers: *session, body: {id: id-conn-stored}}
-    compare: *same
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   # the table drops the deleted row and counts three deployments, and the detail read finds nothing
   - request: {method: GET, path: *table, headers: *session, body: null}
     compare: *same
