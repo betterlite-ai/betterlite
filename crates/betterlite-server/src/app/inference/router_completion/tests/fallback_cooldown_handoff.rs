@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,9 +13,9 @@ use http::{HeaderMap, Method};
 use rstest::rstest;
 use url::Url;
 
-use super::attach;
+use super::super::chat_target::handoff::attach;
+use super::state_from;
 use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::router_completion::tests::state_from;
 
 struct Clock;
 
@@ -47,7 +45,7 @@ async fn probe(client: &ProxiedClient, base: &str, method: Method) {
 #[case::cache_creation(Method::POST, "/locations/us-central1/cachedContents")]
 #[case::custom_proxy(Method::POST, "/models/gemini:cachedContents")]
 #[tokio::test]
-async fn vertex_preparation_and_other_calls_leave_the_attempt_clock_alone(
+async fn fallback_cooldown_ignores_vertex_preparation_and_other_calls(
     #[case] method: Method,
     #[case] path: &str,
 ) {

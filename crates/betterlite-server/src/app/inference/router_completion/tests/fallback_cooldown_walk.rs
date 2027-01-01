@@ -148,11 +148,14 @@ fn assert_override(state: &ServerState, handle: &LoggingHandle, group: &str) {
 }
 
 #[rstest]
-#[case::configured("backup")]
-#[case::aliased("standby")]
+#[case::configured("backup", ", api_key: backup-key", "backup-key")]
+#[case::aliased("standby", ", api_key: backup-key", "backup-key")]
+#[case::provider_default("standby", "", "deployment-key")]
 #[tokio::test]
 async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_available(
     #[case] group: &str,
+    #[case] key_setting: &str,
+    #[case] expected_key: &str,
 ) {
     let upstream = serve_each(vec![
         reply("500 Internal Server Error", &HEADERS, SERVER_ERROR),
@@ -161,8 +164,8 @@ async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_availa
     ])
     .unwrap();
     let target = format!("{{model: {group}, api_key: invalid-override}}");
-    let backup = format!("api_base: 'http://{}/v1'", upstream.address);
-    let groups = config_with_backup(upstream.address, &backup, &target);
+    let backup = format!("api_base: 'http://{}/v1'{key_setting}", upstream.address);
+    let groups = groups_with_backup(upstream.address, "openai/gpt-4o-mini", &backup, &target);
     let source = format!("{groups}  model_group_alias: {{standby: backup}}\n");
     let state = cooldown_state(&source);
     let completion = router_completion(&state).unwrap().completion;
@@ -186,7 +189,7 @@ async fn fallback_cooldown_rejected_override_leaves_the_configured_backup_availa
     let sent = upstream.finish().unwrap();
     assert!(sent[1].head.contains("Bearer invalid-override"));
     assert_eq!(json_request(&sent[1].body)["user"], literal);
-    assert!(sent[2].head.contains("Bearer backup-key"));
+    assert!(sent[2].head.contains(&format!("Bearer {expected_key}")));
 }
 
 async fn backup_accepts_request(listener: TcpListener) -> bool {

@@ -1,5 +1,5 @@
 mod default_keys;
-mod handoff;
+pub(super) mod handoff;
 mod sdk;
 pub(crate) mod tests;
 

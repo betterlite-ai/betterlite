@@ -1,5 +1,3 @@
-mod tests;
-
 use std::fmt;
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
@@ -64,7 +62,7 @@ impl Handoff for ApiStart {
     }
 }
 
-pub(super) fn attach<'call>(
+pub(in crate::app::inference::router_completion) fn attach<'call>(
     calls: Arc<ChatCalls>,
     deployment: &ChatDeployment,
     log: Option<(&'call LoggingHandle, Arc<dyn FailureClock>)>,
