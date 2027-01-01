@@ -1,10 +1,8 @@
 #![cfg(test)]
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
-use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use indexmap::IndexMap;
 use tokio::task::JoinSet;
 
@@ -16,8 +14,7 @@ async fn empty_target() -> (Arc<ServerState>, RerankTarget) {
     let mut loading = JoinSet::new();
     loading.spawn_blocking(empty_config);
     let state = state_for(&loading.join_next().await.unwrap().unwrap());
-    let start = Instant::now();
-    let target = rerank_target(&state, Arc::new(SdkRuntime { start })).unwrap();
+    let target = rerank_target(&state);
     (state, target)
 }
 

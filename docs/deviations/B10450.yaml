@@ -1,8 +1,5 @@
 task: B10450
 deviations:
-  - what: A routed rerank answered from the response cache logs no success on a state of its own, and since the router's deployment callback wrapper around the rerank executor is gone, the hit no longer counts as a success for the deployment.
-    why: The cache lookup runs in route_ports.rs before DirectRerank::arerank, where the call's own state lives, and it records the hit on a lookup object of its own that holds a std mutex the own state does not use.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching_handler.py#L721-L750
   - what: A speech answer is read whole under the client's body_bytes limit before the route relays it, so the logged summary can count its bytes; a speech body over that limit fails the call instead of streaming on.
     why: HttpxBinaryResponseContent holds the whole body before the success log reads its length, and reading an unbounded body into memory is a resource hazard betterlite does not copy.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L6407-L6426

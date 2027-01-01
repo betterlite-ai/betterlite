@@ -26,10 +26,15 @@ pub(super) async fn direct_rerank(
     hooked: &RequestData,
 ) -> Result<RerankResponse, RerankException> {
     let mut attempt = rerank_attempt(state.cache.as_ref(), hooked, &args.model).await;
-    if let Some(cache) = attempt.as_mut()
+    if let Some(route) = state.cache.as_ref()
+        && let Some(cache) = attempt.as_mut()
         && let Found::Hit { answer, cache_key } = cache.found().await
-        && let Some(response) = hit_response(answer, cache_key)
+        && let Some(mut response) = hit_response(answer, cache_key)
     {
+        let hit = route
+            .direct
+            .served_hit(&args.model, hooked, &mut response, None);
+        hit.await?;
         return Ok(response);
     }
     let response = state.sdk.arerank(args).await?;

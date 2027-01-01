@@ -1,6 +1,9 @@
+mod served;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
@@ -12,7 +15,6 @@ use betterlite_core::api::rerank_provider_plan::plan::{
 use betterlite_error::error::message::set_class_message;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
@@ -22,11 +24,14 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
+use tokio::sync::OnceCell;
 
-use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot};
-use crate::pre_call::route_type::RouteType;
+use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
+use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
@@ -48,9 +53,13 @@ pub(crate) struct DirectRerank {
     globals: GlobalCredentials,
     vertex_mint: CredentialCache,
     own: OwnCallLoggingSlot,
+    // update_response_metadata over the server's cost service, built on the first call
+    metadata: OnceCell<AttemptMetadata>,
+    clock: Arc<dyn WrapperClock>,
 }
 
 pub(crate) const HIDDEN_PARAMS: &str = "_hidden_params";
+const ARERANK: &str = "arerank";
 
 impl DirectRerank {
     pub(crate) fn from_server(state: &Arc<ServerState>) -> Self {
@@ -83,6 +92,10 @@ impl DirectRerank {
             globals: GlobalCredentials::from(config),
             vertex_mint: vertex_credential_cache(state),
             own: OwnCallLoggingSlot::default(),
+            metadata: OnceCell::new(),
+            clock: Arc::new(Runtime {
+                start: Instant::now(),
+            }),
         }
     }
 
@@ -106,24 +119,23 @@ impl DirectRerank {
 impl RerankRouter for DirectRerank {
     // litellm.arerank's @client builds the call's OwnCallLogging state, which the provider code writes and the exits log
     async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException> {
+        let model = args.model.clone();
         let mut request = args.kwargs.clone();
-        request.insert("model".to_owned(), Json::Text(args.model.clone()));
-        let server = Arc::downgrade(&self.server);
-        let opened = OwnCall::open(&self.own, &server, &request, RouteType::Rerank).await;
-        let mut own = opened.map_err(|error| logging_failure(&args.model, &error))?;
-        let answered = self.provider_rerank(args, own.state.get_mut()).await;
-        match &answered {
-            Ok(response) => match answer_body(response) {
-                Ok(body) => own.served(SuccessResult::Typed(body)),
-                Err(error) => tracing::warn!(%error, "the rerank answer was not logged"),
-            },
+        request.insert("model".to_owned(), Json::Text(model.clone()));
+        let mut call = self.opened(&model, &request).await?;
+        let mut response = match self.provider_rerank(args, &mut call.state).await {
+            Ok(response) => response,
             Err(exception) => {
                 let mut class = exception.class.clone();
                 set_class_message(&mut class, exception.message.clone());
-                own.failed(&class, None).await;
+                call.own
+                    .failed(call.state, &class, None, self.clock.now())
+                    .await;
+                return Err(exception);
             }
-        }
-        answered
+        };
+        self.served(call, &mut response, None).await?;
+        Ok(response)
     }
 }
 
