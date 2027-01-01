@@ -20,13 +20,13 @@ use betterlite_a2a::watsonx_run::transport::MAX_RESPONSE_BYTES;
 use betterlite_core::agents::json::AgentJson;
 
 use super::agentcore::A2aAgentCore;
+use super::bridge_wire;
 use super::clock::A2aClock;
 use super::completion::A2aCompletion;
 use super::error::A2aProviderError;
 use super::transports::A2aHttp;
 use delivered::Delivered;
 
-mod agentcore_params;
 mod delivered;
 mod owned;
 
@@ -130,8 +130,7 @@ impl A2aProviders {
                 ids: SystemSource,
             },
         };
-        let params =
-            agentcore_params::for_signing(call.params).map_err(A2aProviderError::Params)?;
+        let params = bridge_wire::for_signing(call.params).map_err(A2aProviderError::Params)?;
         let request = AgentCoreCall {
             request_id: call.request_id,
             params: &params,

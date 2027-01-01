@@ -1,4 +1,4 @@
-use betterlite_a2a::client::records::compat::{MessageKind, Role};
+use betterlite_a2a::client::records::compat::{MessageKind, Role, TaskKind, TaskStatus};
 use betterlite_a2a::completion_bridge::wire::MessageSendParams;
 use betterlite_core::agents::json::AgentJson;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -63,6 +63,36 @@ struct Message {
     reference_task_ids: Option<Vec<String>>,
     role: Role,
     task_id: Option<String>,
+}
+
+// The bridge copies the input parts into history but chooses its own message and task fields.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Submission {
+    id: String,
+    jsonrpc: String,
+    result: SubmittedTask,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SubmittedTask {
+    context_id: String,
+    history: Vec<HistoryMessage>,
+    id: String,
+    kind: TaskKind,
+    status: TaskStatus,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HistoryMessage {
+    context_id: String,
+    kind: MessageKind,
+    message_id: String,
+    parts: Vec<Part>,
+    role: Role,
+    task_id: String,
 }
 
 #[derive(Deserialize, Serialize)]

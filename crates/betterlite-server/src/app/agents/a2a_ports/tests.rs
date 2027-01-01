@@ -44,11 +44,12 @@ use super::clock::A2aClock;
 use super::completion::A2aCompletion;
 use super::error::{A2aCompletionError, A2aPortError};
 use super::transports::A2aHttp;
-use crate::app::agents::a2a::state::a2a_providers;
+use crate::app::agents::a2a::runtime;
 use crate::app::inference::completion_target::Client;
 use crate::routes::tests::{empty_config, state_for};
 
 mod agentcore_runtime;
+mod bridge_stream;
 mod provider_dispatch;
 
 const AGENT_ANSWER: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"id":"task-1"}}"#;
@@ -695,8 +696,8 @@ async fn agentcore_deadline_follows_the_request_timeout(
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     let config = ConfigLoader { lookup }.load(yaml).unwrap();
-    let providers = a2a_providers(&state_for(&config)).unwrap();
-    assert_eq!(providers.agentcore.timeout, expected);
+    let mounted = runtime::agentcore(&state_for(&config));
+    assert_eq!(mounted.timeout, expected);
 }
 
 fn agentcore(timeout: Duration) -> A2aAgentCore {
