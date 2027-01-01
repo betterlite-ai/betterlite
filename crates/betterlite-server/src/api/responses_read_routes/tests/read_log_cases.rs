@@ -17,6 +17,7 @@ use betterlite_http_fixture::server::serve_each;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
+use betterlite_logging::fields::payload::records::ErrorInformation;
 use betterlite_logging::fields::status::LoggingStatus;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::Registration;
@@ -74,7 +75,7 @@ struct Event {
     api_base: String,
     status: LoggingStatus,
     error_str: Option<String>,
-    error_information: bool,
+    error_information: Option<ErrorInformation>,
 }
 
 // each event the logger got, in the order it arrived
@@ -92,7 +93,7 @@ impl Seen {
             api_base: event.payload.api_base.clone(),
             status: event.payload.status,
             error_str: event.payload.error_str.clone(),
-            error_information: event.payload.error_information.is_some(),
+            error_information: event.payload.error_information.clone(),
         });
     }
 
@@ -454,7 +455,15 @@ async fn read_log_a_retried_delete_logs_its_own_success_payload() {
     assert_eq!(failure.call_id.as_deref(), Some("read-call"));
     assert_eq!(success.call_id.as_deref(), Some("read-call"));
     assert!(success.error_str.is_none());
-    assert!(!success.error_information);
+    // a success builds its error information from no exception, so every text is empty and none is the 500's
+    let information = success.error_information.as_ref().unwrap();
+    let empty = Some(Some(String::new()));
+    assert_eq!(information.error_code, empty);
+    assert_eq!(information.error_class, empty);
+    assert_eq!(information.error_message, empty);
+    assert_eq!(information.llm_provider, empty);
+    let failed = failure.error_information.as_ref().unwrap();
+    assert_ne!(failed.error_code, empty);
     let response = serde_json::to_value(&success.response).unwrap();
     assert_eq!(response["deleted"], JsonValue::Bool(true));
 }

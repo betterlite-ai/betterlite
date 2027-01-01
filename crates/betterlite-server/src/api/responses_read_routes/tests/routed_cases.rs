@@ -17,7 +17,7 @@ use rstest::rstest;
 use scopeguard::guard;
 use tokio::sync::Notify;
 use tokio::task::yield_now;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use super::harness::{
     Answer, CANCEL_BODY, DELETE_REJECTED, GET_BODY, PROVIDER_BUSY, config, error_member,
@@ -351,7 +351,7 @@ async fn read_hooks_a_refusal_during_attempt_logging_stays_cancellable() {
     drain_tasks(&server).await;
 }
 
-// the refusal comes ready while the provider's 404 holds the proxy failure hook, and the released hook still runs once and answers the 404
+// the refusal comes ready only while the provider's 404 holds the proxy failure hook, and the released hook still runs once and answers the 404
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_hooks_a_provider_404_beside_a_slow_refusal_logs_one_failure() {
     let first = upstream(&[]);
@@ -363,14 +363,15 @@ async fn read_hooks_a_provider_404_beside_a_slow_refusal_logs_one_failure() {
     logger.release.notify_one();
     let hooks = Arc::new(RecordingProxyHooks::default());
     hooks.set_during(Err(refusal()));
-    let slow = ScriptedHooks {
+    let refusal_ready = Arc::new(Notify::new());
+    let gated = WritingHooks {
         inner: Arc::clone(&hooks),
-        during_delay: Duration::from_millis(100),
-        guardrail_entry: None,
+        wait_for_log: Some(Arc::clone(&refusal_ready)),
+        metadata: JsonMap::new(),
     };
     let (reached, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let paused = StalledHooks {
-        inner: Arc::new(slow),
+        inner: Arc::new(gated),
         stall: Stall::Failure,
         reached: Arc::clone(&reached),
         release: Arc::clone(&release),
@@ -382,8 +383,8 @@ async fn read_hooks_a_provider_404_beside_a_slow_refusal_logs_one_failure() {
     });
     let limit = Duration::from_secs(10);
     timeout(limit, reached.notified()).await.unwrap();
-    // the during hook's 100ms refusal is ready long before the paused failure hook goes on
-    sleep(Duration::from_millis(300)).await;
+    refusal_ready.notify_one();
+    yield_now().await;
     release.notify_one();
     let answer = timeout(limit, request).await.unwrap().unwrap();
     assert_eq!(answer.status, StatusCode::NOT_FOUND);

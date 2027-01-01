@@ -192,8 +192,8 @@ async fn answer(
         finish_body(fields, data);
     }
     let hooks = &input.state.hooks;
-    // only a typed ResponsesAPIResponse keeps _hidden_params; a delete result or an item page reaches the hook as sent
-    let hidden = matches!(body, ProviderBody::Response(_)).then_some(&input.outcome.hidden);
+    // an input items page is a plain dict, and the typed response or delete result keeps _hidden_params
+    let hidden = (!matches!(body, ProviderBody::InputItems(_))).then_some(&input.outcome.hidden);
     let view = hidden.map_or_else(|| sent.clone(), |params| with_hidden(sent.clone(), params));
     let added = hooks.response_headers(data, input.auth, &view, input.request_headers);
     headers.extend(added.await);

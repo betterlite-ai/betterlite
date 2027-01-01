@@ -72,7 +72,7 @@ impl ProxyCallback for CallInfoHeaders {
     }
 }
 
-// a ResponsesAPIResponse keeps its _hidden_params for the headers hook; a DeleteResponseResult and an input items dict carry none
+// a ResponsesAPIResponse or DeleteResponseResult keeps its _hidden_params for the headers hook, and an input items dict carries none
 #[rstest]
 #[case::get(
     FakeReply::Get,
@@ -80,7 +80,12 @@ impl ProxyCallback for CallInfoHeaders {
     "/v1/responses/MANAGED_ID",
     Some(("dep-read", "https://read.example/v1"))
 )]
-#[case::delete(FakeReply::Delete, Method::DELETE, "/v1/responses/MANAGED_ID", None)]
+#[case::delete(
+    FakeReply::Delete,
+    Method::DELETE,
+    "/v1/responses/MANAGED_ID",
+    Some(("dep-read", "https://read.example/v1"))
+)]
 #[case::input_items(
     FakeReply::Items,
     Method::GET,
@@ -88,7 +93,7 @@ impl ProxyCallback for CallInfoHeaders {
     None
 )]
 #[tokio::test]
-async fn read_hooks_headers_callbacks_read_the_deployment_only_from_a_typed_response(
+async fn read_hooks_headers_callbacks_read_the_deployment_unless_the_answer_is_an_items_page(
     #[case] reply: FakeReply,
     #[case] method: Method,
     #[case] route: &str,

@@ -17,14 +17,15 @@ use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 
 pub(super) const SEEDED_START: &str = "2020-01-02T03:04:05+00:00";
 
-// the hook's answer: two message items of output_text blocks, around an item and blocks served_output_texts skips
+// the hook's answer: two message items of output_text blocks, around items and blocks served_output_texts skips, and an item with no content and a block with null text that still validate
 const REWRITTEN: &str = r#"{"id":"resp_hooked","model":null,"object":"response","created_at":1,"status":"completed","output":[
     {"type":"custom_item","content":[{"type":"output_text","text":"not a message "}]},
+    {"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"none"},
     {"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[
         {"type":"output_text","text":"first ","annotations":[]},{"type":"refusal","refusal":"not output text"},
         {"type":"summary_text","text":"not output text "},{"type":"output_text","text":"and ","annotations":[]}]},
     {"type":"message","id":"msg_2","status":"completed","role":"assistant","content":[
-        {"type":"output_text","text":"second","annotations":[]}]}]}"#;
+        {"type":"output_text","text":null,"annotations":[]},{"type":"output_text","text":"second","annotations":[]}]}]}"#;
 
 // the pre-call step, with the request's logging object started at a fixed instant
 struct SeededStart {
