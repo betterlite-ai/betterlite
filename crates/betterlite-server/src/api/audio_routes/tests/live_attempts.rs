@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -16,6 +17,7 @@ use tower::ServiceExt as _;
 
 use super::support::{authenticated_request, body_json, config_with};
 use crate::app::inference::router_completion::tests::install_router;
+use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
 
@@ -176,7 +178,6 @@ async fn live_attempt_boolean_base_sends_nothing(#[case] model: &str, #[case] ur
         .await
         .extend([key]);
     let response = routes
-        .clone()
         .oneshot(authenticated_request(uri, AUTH))
         .await
         .unwrap();
@@ -226,7 +227,6 @@ async fn live_attempt_live_base_is_sent_but_not_reported(#[case] model: &str, #[
         .await
         .extend(live);
     let response = routes
-        .clone()
         .oneshot(authenticated_request(uri, AUTH))
         .await
         .unwrap();
@@ -242,4 +242,42 @@ async fn live_attempt_live_base_is_sent_but_not_reported(#[case] model: &str, #[
         "{}",
         sent[0].line
     );
+}
+
+// the caching handler runs update_response_metadata again on a hit, so the cached answer reports get_api_base's value too
+#[tokio::test]
+async fn live_attempt_cache_hit_reports_the_public_host() {
+    let mock = serve_each(vec![reply("200 OK", &JSON, TEXT)]).unwrap();
+    let reader = Arc::new(RecordingReader::default());
+    let startup = ("OPENAI_API_KEY", "sk-startup");
+    let (state, routes) = served("openai/whisper-1", None, startup, &[], &reader);
+    let base = format!("http://{}/v1", mock.address);
+    let live = &state.shared.live_secrets.environment;
+    live.lock().await.insert("OPENAI_BASE_URL".to_owned(), base);
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    state.shared.cache_reinit.init_cache(&params).unwrap();
+    let construction = RouterConstruction::default();
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, true, construction);
+    assert!(installed.unwrap());
+    let writes = &state.shared.cache_writes.tasks;
+    let mut hits = Vec::new();
+    for _ in 0_u8..2_u8 {
+        let request = authenticated_request(TRANSCRIPTION, AUTH);
+        let response = routes.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(
+            headers["x-litellm-model-api-base"],
+            "https://api.openai.com"
+        );
+        hits.push(headers.contains_key("x-litellm-cache-key"));
+        writes.close();
+        writes.wait().await;
+        writes.reopen();
+    }
+    assert_eq!(hits, [false, true]);
+    assert_eq!(finished(mock).await.unwrap().len(), 1);
 }

@@ -3,6 +3,7 @@
 use secrecy::SecretString;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use betterlite_http_fixture::reply::reply;
@@ -95,7 +96,9 @@ async fn audio_executors_unindexed_row_sends_to_the_live_base() {
         panic!("expected the speech bytes");
     };
     assert_eq!(bytes, b"ID3");
-    let sent = upstream.finish().unwrap();
+    let mut finishing = JoinSet::new();
+    finishing.spawn_blocking(move || upstream.finish());
+    let sent = finishing.join_next().await.unwrap().unwrap().unwrap();
     assert!(sent.line.starts_with("POST /v1/audio/speech "));
     assert!(sent.head.to_lowercase().contains("bearer row-key"));
 }

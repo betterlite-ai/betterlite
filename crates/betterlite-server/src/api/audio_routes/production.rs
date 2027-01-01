@@ -178,7 +178,13 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         };
         let (_, state) = self.executor.resources();
         let attempt = match cached::lookup(self.cache, state, deployment, &call).await {
-            Lookup::Hit(cached_response) => return Ok(*cached_response),
+            Lookup::Hit(mut cached_response) => {
+                // the caching handler runs update_response_metadata again on a hit
+                if matches!(deployment.provider, Provider::OpenAi { .. }) {
+                    cached_response.api_base = self.reported_base(deployment);
+                }
+                return Ok(*cached_response);
+            }
             Lookup::Call(attempt) => attempt,
         };
         let data = call.data;

@@ -61,6 +61,7 @@ pub(crate) async fn attempt_deployment(
     request: RequestMap,
     call: AttemptCall<'_>,
 ) -> Result<(ChatTarget, RequestMap), CallError> {
+    let audio = matches!(call, AttemptCall::Audio);
     // embedding() reads litellm.organization and then OPENAI_ORGANIZATION, never the call's own
     let (own_organization, withheld, bridged, deferred): Flags<'_> = match call {
         AttemptCall::Completion => (true, &[], true, None),
@@ -71,6 +72,10 @@ pub(crate) async fn attempt_deployment(
         }
     };
     let mut picker = target.clone();
+    // transcription() and speech() read litellm.api_base themselves, so only the row's own base counts as declared
+    if audio {
+        Arc::make_mut(&mut picker.rows).defaults.api_bases.clear();
+    }
     if own_organization && let Some(Json::Text(org)) = request.get("organization") {
         Arc::make_mut(&mut picker.rows).defaults.organization = Some(org.clone());
     }

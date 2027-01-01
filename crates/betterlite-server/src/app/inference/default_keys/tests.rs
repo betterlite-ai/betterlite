@@ -539,10 +539,12 @@ async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
     );
 }
 
-// get_llm_provider reads no OPENAI name, so the attempt leaves base, key and organization to the OpenAI transport
+// get_llm_provider reads no OPENAI name or litellm.api_base, so the attempt leaves base, key and organization to the OpenAI transport
 #[tokio::test]
 async fn default_key_audio_openai_row_leaves_the_transport_reads() {
-    let state = server("model: openai/whisper-1", &[]);
+    let source = "model_list:\n  - model_name: chat\n    model_info: {id: startup}\n    litellm_params: {model: openai/whisper-1}\nlitellm_settings: {api_base: 'https://settings.example/v1'}\n";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
     let answers = [
         ("OPENAI_BASE_URL", "https://managed.example/v1"),
         ("OPENAI_API_KEY", "managed"),
