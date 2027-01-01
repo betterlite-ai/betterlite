@@ -1,12 +1,6 @@
-use betterlite_logging::logging_state::LoggingState;
 use std::mem;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, PoisonError};
 
-use crate::app::inference::router_routing::single::unrouted;
-use axum::http::HeaderMap;
-use axum::response::Response;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::CallResult;
 use betterlite_core::operation::text_completion::TextCompletionResult;
@@ -20,95 +14,53 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
 
 use super::answer::{OwnReply, Source};
-use super::cached;
-use super::error::{FailureAnswer, failure_answer, render, request_failure};
-use super::options::parse_input;
+use super::cached::{self, cached_call};
+use super::error::{FailureAnswer, failure_answer};
 use super::routed::TextStep;
-use super::stepped::with_text_defaults;
-use super::{CompletionState, completion_state, dispatch_operation, execute};
+use super::stepped::{prompt, with_text_defaults};
+use super::{CompletionState, completion_state, dispatch_operation};
 
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
-use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
-use crate::app::inference::router_calls::text_executors::{
-    Answer, COMPLETION, Output, ProviderCall, failed,
-};
+use crate::app::inference::router_calls::text_executors::{Answer, Output, ProviderCall, failed};
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call};
+use crate::routes::chat::call_hooks::{CallFailure, dispatch_call};
 use crate::state::ServerState;
 
 impl ProviderCall<'_> {
-    fn prompt(&mut self) -> Result<CompletionRequest, GenericError> {
-        let mut fields = with_text_defaults(mem::take(&mut self.fields), &self.row);
-        let drop = match fields.remove("drop_params") {
-            None | Some(JsonValue::Null) => self.row.drop_policy.drop_params.unwrap_or(false),
-            Some(JsonValue::Bool(flag)) => flag,
-            Some(_other) => return Err(failed(400, "drop_params must be a boolean")),
-        };
-        let ttl = fields.remove_entry("ttl");
-        let body = serde_json::to_vec(&fields).map_err(|error| failed(500, &error.to_string()))?;
-        let mut parsed = parse_input(&body, self.row.global_drop_params || drop)
-            .map_err(|error| failed(400, &error.to_string()))?;
-        parsed.passthrough.extend(ttl);
-        Ok(parsed)
-    }
-
     pub(crate) async fn complete(mut self) -> Result<Answer, GenericError> {
-        let request = self.prompt()?;
+        let request = prompt(mem::take(&mut self.fields), &self.row)?;
         let context = Context::current();
         let route = self.intake.and_then(|_| context.get::<Arc<TextStep>>());
         let mut state =
             route.map_or_else(|| completion_state(&self.server), |step| step.state.clone());
         state.dispatch = self.attempt_dispatch();
+        let kwargs = with_text_defaults(mem::take(&mut self.data), &self.row);
+        match route {
+            Some(step) => Box::pin(cached_call(&state, request, self, step, &kwargs)).await,
+            None => Box::pin(self.execute(&state, request, None, None)).await,
+        }
+    }
+
+    pub(super) async fn execute(
+        self,
+        state: &CompletionState,
+        request: CompletionRequest,
+        route: Option<&TextStep>,
+        attempt: Option<Box<CacheAttempt>>,
+    ) -> Result<Answer, GenericError> {
         let id = resolve_call_id(self.intake.map(|sent| sent.id.as_str()));
         let endpoint = state.execution.endpoint(&self.row);
         let exits = route.and_then(|step| step.exits.clone());
         let logging = self.request.logging.as_ref().map(|handle| &handle.state);
-        let kwargs = with_text_defaults(mem::take(&mut self.data), &self.row);
-        let mut attempt = cached::lookup(&state, &self.row, route.and(logging), &kwargs).await;
-        if let (Some(cache), Some(step)) = (&mut attempt, route)
-            && let Found::Hit { answer, cache_key } = cache.found().await
-        {
-            return self.replay(step, answer, cache_key, logging.cloned());
-        }
         let inputs = (id.as_str(), logging.cloned());
-        let operation = dispatch_operation(&state, request, &self.row, inputs, exits);
+        let operation = dispatch_operation(state, request, &self.row, inputs, exits);
         let outcome = dispatch_call(&state.dispatch, operation, &id, None).await;
-        answered(self, outcome, endpoint, attempt, route.map(Arc::as_ref))
-    }
-
-    fn replay(
-        self,
-        step: &TextStep,
-        answer: CachedAnswer,
-        key: Option<String>,
-        logging: Option<Arc<Mutex<LoggingState>>>,
-    ) -> Result<Answer, GenericError> {
-        let mut hidden = answer.hidden;
-        if let Some(value) = key {
-            hidden.insert("cache_key".to_owned(), Json::Text(value));
-        }
-        let mut params = self.hidden(&HeaderMap::new(), Duration::ZERO);
-        let output = match answer.shape {
-            AnswerShape::Body(body) => {
-                let source = Source::Cache(hidden.clone());
-                full_reply(Some(step), self.row, source, Json::Object(body))
-            }
-            AnswerShape::Chunks(chunks) => Output::Stream(cached::replay_stream(
-                chunks,
-                step.success.clone(),
-                logging,
-                hidden.clone(),
-            )),
-            AnswerShape::Events(_) => return Err(failed(500, "unexpected cached Messages events")),
-        };
-        params.extend(hidden);
-        Ok((output, params))
+        answered(self, outcome, endpoint, attempt, route)
     }
 }
 
-fn full_reply(
+pub(super) fn full_reply(
     route: Option<&TextStep>,
     deployment: ChatDeployment,
     source: Source,
@@ -170,29 +122,6 @@ fn message(
         }
     };
     Ok((full_reply(route, call.row, source, body), hidden))
-}
-
-pub(super) async fn direct(
-    state: &CompletionState,
-    body: &[u8],
-    path_model: Option<&str>,
-    call: RouteCall<'_>,
-) -> Response {
-    let request = match CompletionRequest::parse(body) {
-        Ok(request) => request,
-        Err(error) => return request_failure(&error, body, call.id, call.include_call_id),
-    };
-    let model = path_model.or(request.model.as_deref());
-    let server = &state.state;
-    let read = server.model_read_through.read_through.as_deref();
-    match unrouted(&server.executor.deployments, model, read, COMPLETION).await {
-        Ok(row) => Box::pin(execute(state, request, row, call)).await,
-        Err(missing) => render(
-            &not_found(server, missing),
-            Some(call.id),
-            call.include_call_id,
-        ),
-    }
 }
 
 pub(super) fn not_found(state: &ServerState, missing: ProxyModelNotFoundError) -> FailureAnswer {

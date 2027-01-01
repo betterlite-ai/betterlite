@@ -3,8 +3,6 @@ pub(super) mod registration;
 use std::mem;
 use std::sync::{Arc, PoisonError};
 
-use crate::app::inference::router_routing::single::unrouted;
-use axum::response::Response;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::embedding::{
     self, EmbeddingCall, EmbeddingCallInput as Input, WireResponse,
@@ -17,7 +15,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
 
 use super::cached::{Served, embedding_attempt, selected_input_type};
-use super::routed::{EmbeddingStep, lookup, not_found, state_for_server};
+use super::routed::{EmbeddingStep, lookup, state_for_server};
 use super::stepped::expanded;
 use super::vertex::{Selected, Settings, startup_settings};
 use super::wildcard::WildcardError;
@@ -26,7 +24,7 @@ use super::{
 };
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::text_executors::{
-    Answer, EMBEDDING, INVALID_ROW, Output, ProviderCall, failed,
+    Answer, INVALID_ROW, Output, ProviderCall, failed,
 };
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::CallFailure;
@@ -162,17 +160,6 @@ impl ProviderCall<'_> {
         };
         Ok(input_type)
     }
-}
-
-pub(super) async fn direct<'state>(
-    state: &'state EmbeddingState,
-    model: Option<&str>,
-    id: &str,
-) -> Result<&'state ChatDeployment, Box<Response>> {
-    let read = state.read_through.as_deref();
-    unrouted(&state.executor.deployments, model, read, EMBEDDING)
-        .await
-        .map_err(|missing| Box::new(not_found(state, missing, id)))
 }
 
 type Outcome = Result<embedding::EmbeddingResult, embedding::EmbeddingFailure>;

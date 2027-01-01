@@ -33,16 +33,18 @@ use tokio::sync::OnceCell;
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::response_cache::CacheStepSlot;
+use crate::app::inference::router_calls::text_executors::COMPLETION;
+use crate::app::inference::router_routing::single::unrouted;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
 
-use self::answer::completion_answer;
+use self::answer::{Answered, completion_answer};
 use self::blocked::hook_answer;
 use self::bridge::{text_answer, text_stream};
-use self::error::{failure_answer, internal_failure, render};
+use self::error::{failure_answer, internal_failure, render, request_failure};
 use self::failed::{call_failed, step_failure};
 use self::stepped::{StepRequest, stepped_completion};
 use self::success_log::{StreamExits, recorded, recorded_chat, stream_exits};
@@ -183,8 +185,7 @@ pub(super) async fn completions(
     body: Bytes,
 ) -> Response {
     state.counter = parts.extensions.get::<Arc<Counter>>().cloned();
-    let started = Instant::now();
-    let path_model = model_in_path.map(|Path(model)| model);
+    let (started, path_model) = (Instant::now(), model_in_path.map(|Path(model)| model));
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     // both routes count the text collections in the raw body, before a hook or a typed request copies them
@@ -203,6 +204,18 @@ pub(super) async fn completions(
         };
         return Box::pin(stepped_completion(&state, request, &caller)).await;
     }
+    let request = match CompletionRequest::parse(&body) {
+        Ok(request) => request,
+        Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
+    };
+    let model = path_model.as_deref().or(request.model.as_deref());
+    let read = state.state.model_read_through.read_through.as_deref();
+    let lookup = unrouted(&state.state.executor.deployments, model, read, COMPLETION);
+    let missing = |error| provider::not_found(&state.state, error);
+    let deployment = match lookup.await.map_err(missing) {
+        Ok(deployment) => deployment,
+        Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
+    };
     let call = RouteCall {
         id: &call_id,
         started,
@@ -210,7 +223,7 @@ pub(super) async fn completions(
         stepped: None,
         exit: None,
     };
-    Box::pin(provider::direct(&state, &body, path_model.as_deref(), call)).await
+    Box::pin(execute(&state, request, deployment, call)).await
 }
 
 async fn execute(
@@ -249,7 +262,8 @@ async fn execute(
             return Box::pin(hook_answer(error, streaming, Some(deployment), call)).await;
         }
     };
-    completion_answer(result, alias, endpoint, deployment, &call)
+    let answer = Answered { result, alias };
+    completion_answer(answer, endpoint, deployment, &call)
 }
 
 // the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on

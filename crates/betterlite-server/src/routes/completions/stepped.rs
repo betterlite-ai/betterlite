@@ -18,6 +18,7 @@ use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
+use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_provider::azure_dispatch;
 use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
@@ -27,9 +28,11 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Adapter as _;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
+use crate::app::inference::router_calls::text_executors::failed;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
@@ -41,7 +44,7 @@ use crate::utility_routes::metadata::MetadataState;
 use super::bridge::{MISMATCHED, chat_bridge};
 use super::error::{chat_call_failure, chat_reply, internal_failure};
 use super::failed::pre_call_failed;
-use super::options::chat_input;
+use super::options::{chat_input, parse_input};
 use super::{CompletionCalls, CompletionEndpoint, CompletionState, routed};
 
 pub(super) struct StepRequest<'req> {
@@ -101,6 +104,32 @@ async fn routed_completion(
         exit,
     };
     Box::pin(routed::completion(state, request, call, streamed)).await
+}
+
+pub(super) fn prompt(
+    data: JsonMap,
+    deployment: &ChatDeployment,
+) -> Result<CompletionRequest, GenericError> {
+    let mut fields = with_text_defaults(data, deployment);
+    // The request overrides the deployment default, but the global flag always enables dropping.
+    let call_drop = match fields.get("drop_params") {
+        None | Some(JsonValue::Null) => deployment.drop_policy.drop_params.unwrap_or(false),
+        Some(JsonValue::Bool(flag)) => *flag,
+        Some(_other) => return Err(failed(400, "drop_params must be a boolean")),
+    };
+    let drop_params = deployment.global_drop_params || call_drop;
+    // Intake controls travel with the request but are outside the text endpoint's parameter list.
+    let intake = ["ttl", "drop_params"].map(|key| fields.remove_entry(key));
+    let encoded = match serde_json::to_vec(&fields) {
+        Ok(encoded) => encoded,
+        Err(error) => return Err(failed(500, &error.to_string())),
+    };
+    let mut parsed = match parse_input(&encoded, drop_params) {
+        Ok(parsed) => parsed,
+        Err(error) => return Err(failed(400, &error.to_string())),
+    };
+    parsed.passthrough.extend(intake.into_iter().flatten());
+    Ok(parsed)
 }
 
 pub(super) fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {

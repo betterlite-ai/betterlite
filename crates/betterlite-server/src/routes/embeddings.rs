@@ -27,6 +27,8 @@ use tokio::sync::OnceCell;
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::router_calls::text_executors::EMBEDDING;
+use crate::app::inference::router_routing::single::unrouted;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
@@ -142,10 +144,11 @@ async fn embeddings(
         Ok(request) => request,
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
-    let model = path_model.or_else(|| request.model.clone());
-    let deployment = match provider::direct(&state, model.as_deref(), &call_id).await {
+    let model = path_model.as_deref().or(request.model.as_deref());
+    let read = state.read_through.as_deref();
+    let deployment = match unrouted(&state.executor.deployments, model, read, EMBEDDING).await {
         Ok(row) => row,
-        Err(reply) => return *reply,
+        Err(missing) => return routed::not_found(&state, missing, &call_id),
     };
     let call = RouteCall {
         id: &call_id,
