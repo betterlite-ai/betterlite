@@ -18,14 +18,15 @@ impl PublicServers for ServerRegistry {
         else {
             return false;
         };
-        let listed = match public_ids {
-            Some(published_ids) => published_ids.iter().any(|id| id.as_str() == server_id),
-            None => self
-                .public
-                .current()
-                .iter()
-                .any(|id| id.as_str() == server_id),
-        };
+        let listed = public_ids.map_or_else(
+            || {
+                self.public
+                    .current()
+                    .iter()
+                    .any(|id| id.as_str() == server_id)
+            },
+            |published_ids| published_ids.iter().any(|id| id.as_str() == server_id),
+        );
         listed || (!self.settings.public_hub_strict && record.fields.available_on_public_internet)
     }
 

@@ -16,6 +16,7 @@ use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::transport::ProxiedTransport;
+use betterlite_mcp::registry::public_list::PublicServersSource;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry_reload::WarnedIds;
@@ -75,12 +76,10 @@ pub(super) fn readers(
     fetcher: &HttpMetadataFetcher,
     discovery: &DiscoverySettings,
     tasks: &TaskTracker,
+    public: Arc<dyn PublicServersSource>,
 ) -> Result<Readers, McpRegistryError> {
-    let servers: SharedRegistry = Arc::new(AsyncRwLock::new(ServerRegistry::new(
-        registry_settings(config),
-        Vec::new(),
-        Vec::new(),
-    )));
+    let registry = ServerRegistry::new(registry_settings(config), Vec::new(), Vec::new());
+    let servers: SharedRegistry = Arc::new(AsyncRwLock::new(registry.with_public_source(public)));
     let slots = Arc::new(DiscoverySlots::new(
         Arc::clone(&servers),
         fetcher.clone(),

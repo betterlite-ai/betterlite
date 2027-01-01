@@ -246,20 +246,22 @@ fn default_settings_carry_litellm_defaults() {
 }
 
 #[rstest]
-#[case::list(json!(["github", "docs"]), &["github", "docs"])]
-#[case::empty(json!([]), &[])]
-#[case::null(json!(null), &[])]
+#[case::list(r#"["github", "docs"]"#, &["github", "docs"])]
+#[case::empty("[]", &[])]
+#[case::null("null", &[])]
 fn a_stored_public_server_list_reads_as_the_config_key(
-    #[case] stored: JsonValue,
+    #[case] stored: &str,
     #[case] expected: &[&str],
 ) {
-    assert_eq!(stored_public_mcp_servers(&stored).unwrap(), expected);
+    let value: JsonValue = serde_json::from_str(stored).unwrap();
+    assert_eq!(stored_public_mcp_servers(&value).unwrap(), expected);
 }
 
 #[rstest]
-#[case::text(json!("docs"))]
-#[case::numbers(json!([1_i32]))]
-#[case::object(json!({"docs": true}))]
-fn a_stored_public_server_list_of_another_type_is_an_error(#[case] stored: JsonValue) {
-    assert!(stored_public_mcp_servers(&stored).unwrap_err().is_data());
+#[case::text(r#""docs""#)]
+#[case::numbers("[1]")]
+#[case::object(r#"{"docs": true}"#)]
+fn a_stored_public_server_list_of_another_type_is_an_error(#[case] stored: &str) {
+    let value: JsonValue = serde_json::from_str(stored).unwrap();
+    assert!(stored_public_mcp_servers(&value).unwrap_err().is_data());
 }
