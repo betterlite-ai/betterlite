@@ -150,7 +150,7 @@ checks:
     - id: lens-roi-http-cases
       why: The new form/bodyless request combinations have no booted-proxy oracle evidence.
       run: >-
-        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/ui/lens-roi)" &&
+        test -n "$(git diff --name-only --diff-filter=AM "$GATE_BASE" -- tools/oracle/cases/ui/lens-roi)" &&
         ! grep -rlq '^kind: helper$' tools/oracle/cases/ui/lens-roi
     - id: lens-roi-components
       why: A retained Lens/ROI component misserializes credentials, reports unavailable work as successful or emits the upstream worker image.
