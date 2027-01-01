@@ -119,7 +119,6 @@ pub(super) async fn execute(
         background: prepared.data.get("background").and_then(WireValue::as_bool) == Some(true),
         client_model: caller.client_model.as_deref(),
         counter: caller.counter.as_ref(),
-        deployment,
     };
     let outcome = Box::pin(hooked::call(planned, prepared, state)).await;
     Box::pin(complete(state, outcome, &mut headers, &request)).await
@@ -244,6 +243,13 @@ pub(crate) fn deployment_hidden(hidden: &mut JsonObject, deployment: &ChatDeploy
         // an answer's own base, or an Anthropic or aiohttp deployment's configured one, can carry credentials
         let masked = Json::Text(mask_api_base(base));
         hidden.insert("api_base".to_owned(), masked);
+    }
+}
+
+// the router stamps the winning row's configured base, and an Anthropic or aiohttp row keeps its credentials
+pub(super) fn mask_hidden_base(hidden: &mut JsonObject) {
+    if let Some(Json::Text(base)) = hidden.get_mut("api_base") {
+        *base = mask_api_base(base);
     }
 }
 

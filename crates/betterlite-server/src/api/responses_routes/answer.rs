@@ -1,7 +1,7 @@
 use super::attempt::{Attempts, events::combine};
 use super::blocked::hook_answer;
 use super::chat::BridgedReply;
-use super::handler::deployment_hidden;
+use super::handler::mask_hidden_base;
 use super::stream::cache::StreamWrite;
 use super::{handler::CreateState, stream};
 use crate::api::anthropic_messages_routes::restamp;
@@ -30,7 +30,6 @@ use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json as LogValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::chat_stream_fallback::usage::UsageError;
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
@@ -44,7 +43,6 @@ pub(super) struct AnswerRequest<'request> {
     pub(super) background: bool,
     pub(super) client_model: Option<&'request str>,
     pub(super) counter: Option<&'request Arc<Counter>>,
-    pub(super) deployment: &'request ChatDeployment,
 }
 
 // the request's logging state after the call, B10346's and B10353's exits that log on it, what a bridged call answered, and the cache write a stream miss ends with
@@ -126,7 +124,6 @@ impl RequestLog {
         &self,
         response: &ResponsesApiResponse,
         hidden: &Object,
-        deployment: &ChatDeployment,
         answered_at: DateTime<FixedOffset>,
     ) -> Result<FullReply, ResponseRewriteError> {
         if let Some(chat) = self.take_bridged() {
@@ -134,8 +131,7 @@ impl RequestLog {
         }
         let mut logged: JsonObject = transcode(response)?;
         let mut params: JsonObject = transcode(hidden)?;
-        // the router stamps the picked deployment on its answer; this route picks it itself, so it fills what the answer lacks
-        deployment_hidden(&mut params, deployment);
+        mask_hidden_base(&mut params);
         // only the logged copy carries the hidden params; the client body stays unchanged
         logged.insert("_hidden_params".to_owned(), LogValue::Object(params));
         Ok(FullReply {
@@ -213,7 +209,7 @@ async fn hooked_reply(
         ..
     } = called;
     let reply = log
-        .full_reply(response, hidden, request.deployment, hooked.answered_at)
+        .full_reply(response, hidden, hooked.answered_at)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let post_call = async {
         let body = plain_body(state, response, request, hidden, &hooked.data)?;
