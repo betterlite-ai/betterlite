@@ -9,6 +9,11 @@
       "path": "ui/litellm-dashboard/src/components/add_model/AddModelForm.tsx",
       "preimage": "cfdedbefb8bf0f1676ae161785b75589866ff65a2b50e3d280cc903d7fe12d28",
       "postimage": "2d2fbcca77baf13d40fdce451c04dffe190e4a92fdec1434b182e7a07b4e6847"
+    },
+    {
+      "path": "ui/litellm-dashboard/tests/mocks/autoRouterPresets.ts",
+      "preimage": "b85f8b41e677c1e4e486b8856355198d5266556bef1fda2f1b0cdd23aea308f5",
+      "postimage": "ee300c3bda8cd28d9e58d95186178b2e0bd7795231c0f88ff06ed944bbe996d3"
     }
   ]
 }
