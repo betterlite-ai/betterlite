@@ -33,8 +33,6 @@ use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::resolution::CatalogTables;
-use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -53,7 +51,7 @@ use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::{CallPorts, call_ports};
-use self::realtime_executors::{credential_order::declared_order, realtime_executors};
+use self::realtime_executors::realtime_executors;
 use self::responses_read_executors::responses_read_executors;
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
@@ -72,7 +70,7 @@ use crate::app::inference::router_completion::{
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
-use crate::state::{ServerState, request_setup::snapshot};
+use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order.
 pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
@@ -96,20 +94,6 @@ pub struct RouterCalls {
     // The cache has a single-text executor and shares the live router's clients and limits.
     pub semantic: Arc<dyn RoutedEmbeddings>,
     pub embedding: Arc<dyn GenericCallExecutor>,
-}
-
-// A credential can change between attempts, and explicit deployment values take precedence.
-pub(crate) fn load_credentials(state: &ServerState, fields: &mut RequestMap) {
-    let Some(name) = text(fields, "litellm_credential_name") else {
-        return;
-    };
-    let Some(item) = state.shared.credentials.find_credential(name) else {
-        tracing::warn!(credential_name = name, "no matching credential found");
-        return;
-    };
-    for (key, value) in declared_order(state, name, snapshot(&[item]).values(name)) {
-        fields.entry(key).or_insert(value);
-    }
 }
 
 // built once per process, so every route shares one router with its counters and scheduler

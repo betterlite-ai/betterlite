@@ -27,10 +27,10 @@ use tracing::subscriber::with_default;
 
 use super::super::tests::{answering_upstream, failing_upstream, fallback_config, installed};
 use super::AttemptFailure;
-use super::credential_order::declared_order;
+use super::credential_order::{declared_order, load_credentials};
 use crate::api::realtime_secret_routes::call::Chosen;
 use crate::api::realtime_secret_routes::errors::Route;
-use crate::app::inference::router_calls::{load_credentials, router_calls};
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::chat_target::tests::upsert;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::router_routing::realtime;

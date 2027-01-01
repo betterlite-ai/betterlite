@@ -3,11 +3,28 @@ use std::mem::take;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_sdk::call_setup::RequestMap;
 
 use crate::state::ServerState;
+use crate::state::request_setup::snapshot;
+
+// A credential can change between attempts, and explicit deployment values take precedence.
+pub(crate) fn load_credentials(state: &ServerState, fields: &mut RequestMap) {
+    let Some(name) = text(fields, "litellm_credential_name") else {
+        return;
+    };
+    let Some(item) = state.shared.credentials.find_credential(name) else {
+        tracing::warn!(credential_name = name, "no matching credential found");
+        return;
+    };
+    for (key, value) in declared_order(state, name, snapshot(&[item]).values(name)) {
+        fields.entry(key).or_insert(value);
+    }
+}
 
 // The credential stores sort nested maps, but LiteLLM sends a credential's extra_headers in the order config.yaml wrote them.
-pub(crate) fn declared_order(
+pub(super) fn declared_order(
     state: &ServerState,
     name: &str,
     mut values: JsonObject,

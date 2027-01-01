@@ -1,4 +1,4 @@
-pub(super) mod credential_order;
+pub(crate) mod credential_order;
 pub(crate) mod tests;
 
 use std::sync::{Arc, Weak};
@@ -19,7 +19,8 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use super::{CallExecutors, load_credentials};
+use self::credential_order::load_credentials;
+use super::CallExecutors;
 use crate::api::realtime_routes::dispatch_error::calls_failure;
 use crate::api::realtime_routes::{
     RealtimeCallsData, RealtimeCallsExchange, RealtimeFailure, RoutedCalls, UpstreamAnswer,
