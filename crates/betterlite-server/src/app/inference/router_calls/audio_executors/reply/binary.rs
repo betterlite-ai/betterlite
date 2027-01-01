@@ -18,6 +18,7 @@ use serde_json::Number;
 use super::super::handoff::Media;
 use crate::api::audio_routes::calls::ServedSpeech;
 use crate::app::inference::attempt_logging::own_call::OwnCall;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 
 // HttpxBinaryResponseContent holds the whole body, so the logged summary counts every byte before the route relays it
 pub(super) async fn speech_outcome(
@@ -45,7 +46,9 @@ pub(super) async fn speech_outcome(
     };
     if let Some((call, state, end)) = own {
         let summary = binary_summary(content_type.as_deref(), bytes.len(), &answer);
-        call.served(state, SuccessResult::Typed(summary), end);
+        let handle = OwnCallLogging::handle(state);
+        call.logging
+            .served(&handle, SuccessResult::Typed(summary), end);
     }
     let Some(slot) = media else {
         return Ok(GenericOutcome::Bytes(bytes));

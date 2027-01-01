@@ -16,6 +16,7 @@ use serde_json::Number;
 use super::{ARERANK, DirectRerank, HIDDEN_PARAMS, answer_body, logging_failure};
 use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnRoute};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::route_ports::router_metadata;
 
 // the call's own object and the metadata step, opened before the provider or the cache answers
@@ -98,7 +99,10 @@ impl DirectRerank {
         {
             response.hidden_params = hidden.clone().into_iter().collect();
         }
-        call.own.served(call.state, SuccessResult::Typed(body), end);
+        let handle = OwnCallLogging::handle(call.state);
+        call.own
+            .logging
+            .served(&handle, SuccessResult::Typed(body), end);
         Ok(())
     }
 }

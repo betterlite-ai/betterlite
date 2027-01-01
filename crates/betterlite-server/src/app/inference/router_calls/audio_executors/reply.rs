@@ -39,6 +39,7 @@ use crate::api::audio_routes::calls::{
 };
 use crate::app::inference::attempt_logging::own_call::OwnCall;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 
 pub(super) enum Answer {
     Speech(
@@ -86,7 +87,9 @@ impl Answer {
         update_answer(&executor.metadata, &mut result, update).await;
         let Self::Speech(speech, _, media, _) = self else {
             if let Some((call, state)) = own {
-                call.served(state, SuccessResult::Typed(result.clone()), times.end);
+                let handle = OwnCallLogging::handle(state);
+                call.logging
+                    .served(&handle, SuccessResult::Typed(result.clone()), times.end);
             }
             return Ok(GenericOutcome::Json(result));
         };

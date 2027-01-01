@@ -22,6 +22,7 @@ use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::processor::calls::ProviderCallFailure;
 use crate::app::inference::attempt_logging::own_call::{OwnCallLoggingSlot, OwnRoute};
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::state::ServerState;
 
 // router.py's amoderation = factory_function(litellm.amoderation, call_type="moderation")
@@ -62,7 +63,9 @@ impl GenericCallExecutor for ModerationExecutor {
         match (sent, own) {
             (Ok(served), Some((call, state))) => {
                 if let GenericOutcome::Json(body) = &served {
-                    call.served(state, SuccessResult::Typed(body.clone()), end);
+                    let handle = OwnCallLogging::handle(state);
+                    call.logging
+                        .served(&handle, SuccessResult::Typed(body.clone()), end);
                 }
                 Ok(served)
             }

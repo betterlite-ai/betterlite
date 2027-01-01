@@ -34,6 +34,7 @@ use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot, OwnRoute};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterSeam;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
@@ -273,7 +274,12 @@ impl ImageExecutor {
         };
         update_answer(&self.metadata, &mut body, update).await;
         if let Some((own, state)) = attempt.own {
-            own.served(state, SuccessResult::Typed(body.clone()), attempt.times.end);
+            let handle = OwnCallLogging::handle(state);
+            own.logging.served(
+                &handle,
+                SuccessResult::Typed(body.clone()),
+                attempt.times.end,
+            );
         }
         Ok(GenericOutcome::Json(body))
     }

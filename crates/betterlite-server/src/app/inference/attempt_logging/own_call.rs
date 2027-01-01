@@ -9,7 +9,6 @@ use betterlite_logging::logging_privacy::request::PrivacyRequest;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::types::Messages;
 use betterlite_logging::logging_state::updates::update_messages;
-use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::CallError;
@@ -43,7 +42,7 @@ pub(crate) enum OwnRoute {
 
 // the exits of the logging object the @client wrapper builds for one call no caller handed one
 pub(crate) struct OwnCall {
-    logging: Arc<OwnCallLogging>,
+    pub(crate) logging: Arc<OwnCallLogging>,
     started: DateTime<FixedOffset>,
 }
 
@@ -155,16 +154,6 @@ impl OwnCall {
             started,
         };
         Ok((call, state))
-    }
-
-    pub(crate) fn served(
-        self,
-        state: LoggingState,
-        result: SuccessResult,
-        end: DateTime<FixedOffset>,
-    ) {
-        let handle = OwnCallLogging::handle(state);
-        self.logging.served(&handle, result, end);
     }
 
     // failure_handler and async_failure_handler on the call's own object, which the router's failure callback cools from
