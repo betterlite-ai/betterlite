@@ -138,7 +138,7 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
         operation: ProviderOperation,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
-        logging: LoggingState,
+        logging: Arc<Mutex<LoggingState>>,
     ) -> Result<ProviderOutcome, Box<Response>>;
 
     // a pre-call refusal is the HTTPException the route's handler catches before any logging object is shared
@@ -152,7 +152,7 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
         error: ResponsesIdSecurityError,
         data: JsonMap,
         _auth: &UserAPIKeyAuth,
-        _logging: LoggingState,
+        _logging: Arc<Mutex<LoggingState>>,
     ) -> Response {
         let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
         denial_response(error.to_string(), error.status_code(), call_id)

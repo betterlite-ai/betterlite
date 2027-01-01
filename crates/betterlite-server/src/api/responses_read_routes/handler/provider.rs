@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use axum::Json;
 use axum::extract::Request;
 use axum::http::request::Parts;
@@ -142,19 +144,18 @@ async fn finish_provider(
         client_model,
     } = completion;
     let call_id = output.logging.litellm_call_id.clone();
+    // the request's logging object, shared the way a LoggingHandle holds it
+    let logging = Arc::new(Mutex::new(output.logging));
     let mut data = output.data;
     // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
     data.entry(String::from("litellm_call_id"))
         .or_insert_with(|| JsonValue::String(call_id.clone()));
     if let Err(error) = authorize(state, context, &mut data, operation) {
-        return state
-            .processor
-            .denied(error, data, auth, output.logging)
-            .await;
+        return state.processor.denied(error, data, auth, logging).await;
     }
     let answered = state
         .processor
-        .invoke(operation, data.clone(), auth, output.logging);
+        .invoke(operation, data.clone(), auth, logging);
     let outcome = match answered.await {
         Ok(outcome) => outcome,
         Err(response) => return *response,

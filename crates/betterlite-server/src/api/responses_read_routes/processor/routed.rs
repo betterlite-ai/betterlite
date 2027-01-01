@@ -35,7 +35,7 @@ impl ResponsesProcessor for ServerProcessor {
         operation: ProviderOperation,
         mut data: JsonMap,
         auth: &UserAPIKeyAuth,
-        logging: LoggingState,
+        shared: Arc<Mutex<LoggingState>>,
     ) -> Result<ProviderOutcome, Box<Response>> {
         // common_processing_pre_call_logic always sets data["model"], so a read the body names no model for routes with None
         data.entry(String::from("model")).or_insert(JsonValue::Null);
@@ -44,7 +44,6 @@ impl ResponsesProcessor for ServerProcessor {
         let success = SuccessExit::for_server(&self.state)
             .map_err(|error| Box::new(internal(&error.to_string())))?;
         // common_processing_pre_call_logic's litellm_logging_obj rides into the call
-        let shared = Arc::new(Mutex::new(logging));
         let routed =
             route_request(&self.state, route_type, data.clone(), admin, Some(&shared)).await;
         match routed.and_then(|outcome| provider_outcome(operation, outcome)) {
@@ -79,9 +78,8 @@ impl ResponsesProcessor for ServerProcessor {
         error: ResponsesIdSecurityError,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
-        logging: LoggingState,
+        shared: Arc<Mutex<LoggingState>>,
     ) -> Response {
-        let shared = Arc::new(Mutex::new(logging));
         let failure =
             LlmApiFailure::from((error.status_code(), JsonValue::String(error.to_string())));
         self.failed(failure, data, auth, Some(&shared)).await
