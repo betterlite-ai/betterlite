@@ -76,11 +76,10 @@ fn rewrapped(original: ProxyException, call_id: &str) -> ProxyException {
         provider_specific_fields: original.provider_specific_fields,
     })
 }
-pub(super) fn detail_response<T: Serialize>(
-    http: &HttpFailure,
-    call_id: &str,
-    detail: T,
-) -> Response {
+pub(super) fn detail_response<Detail>(http: &HttpFailure, call_id: &str, detail: Detail) -> Response
+where
+    Detail: Serialize,
+{
     let mut response = (
         StatusCode::from_u16(http.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         Json(DetailBody { detail }),
