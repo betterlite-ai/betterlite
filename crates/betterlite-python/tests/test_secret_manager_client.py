@@ -245,7 +245,7 @@ class SecretManagers:
         ours = dict(our_members)
         theirs = dict(their_members)
         self.our_client = betterlite.secret_manager_client
-        self.their_client = litellm.secret_manager_client
+        self.their_client: TheirClient = litellm.secret_manager_client
         self.ours = OurAttributes(
             system=OUR_SYSTEM.validate_python(ours["_key_management_system"]),
             settings=OUR_SETTINGS.validate_python(ours["_key_management_settings"]),
