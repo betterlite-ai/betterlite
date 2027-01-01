@@ -116,9 +116,10 @@ pub fn calls_routing(
     router: Arc<RouterHandle>,
     calls: &RouterCalls,
 ) -> Arc<dyn MessagesRouting> {
-    Arc::new(RouterRouting::for_calls(route_type, router, calls, || {
-        RouterTarget::Generic(Arc::clone(&calls.generic))
-    }))
+    match RouterRouting::table(route_type, &router, calls) {
+        Some(routing) => Arc::new(routing),
+        None => router_routing(route_type, router, Arc::clone(&calls.generic)),
+    }
 }
 
 impl DeploymentLookup for RouterRouting {

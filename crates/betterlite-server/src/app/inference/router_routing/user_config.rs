@@ -33,6 +33,7 @@ use crate::app::inference::user_router::{UserRouter, UserRouterSource};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::user_config::UserConfigRouting;
 use crate::messages_call::{CallFailure, MessagesCallError};
+use crate::router_views::RouterViews;
 use crate::state::ServerState;
 
 const ACOMPLETION: &str = "acompletion";
@@ -120,18 +121,17 @@ impl UserConfigRouter {
         data: JsonMap,
         scope: &AttemptScope,
     ) -> Routed {
-        let routing =
-            RouterRouting::for_calls(route_type, Arc::clone(&user.router), &user.calls, || {
-                self.target(route_type, &user.calls)
-            });
+        let routing = RouterRouting::table(route_type, &user.router, &user.calls)
+            .unwrap_or_else(|| self.non_table(route_type, user));
         let _media = self.shared_media(route_type, &data, user)?;
         let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         routing.dispatch(request, scope).await
     }
 
-    // the Router method each route type calls, on the user router's own calls
-    fn target(&self, route_type: &str, calls: &RouterCalls) -> RouterTarget {
-        match route_type {
+    // Image generation and audio need the single-call executors even though they have no call table entry.
+    fn non_table(&self, route_type: &'static str, user: &UserRouter) -> RouterRouting {
+        let calls = &user.calls;
+        let target = match route_type {
             GENERATE => RouterTarget::Generation(
                 Arc::clone(&calls.single),
                 Arc::clone(&calls.completion.settings),
@@ -141,6 +141,16 @@ impl UserConfigRouter {
                 caller: self.caller.clone(),
             }),
             _ => RouterTarget::Generic(Arc::clone(&calls.generic)),
+        };
+        RouterRouting {
+            route_type,
+            views: RouterViews {
+                handle: Arc::clone(&user.router),
+            },
+            target,
+            completion: None,
+            agents: None,
+            single: None,
         }
     }
 

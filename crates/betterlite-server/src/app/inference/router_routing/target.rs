@@ -30,29 +30,26 @@ pub(super) enum RouterTarget {
 }
 
 impl RouterRouting {
-    pub(super) fn for_calls<DefaultTarget>(
+    pub(super) fn table(
         route_type: &'static str,
-        handle: Arc<RouterHandle>,
+        router: &Arc<RouterHandle>,
         calls: &RouterCalls,
-        default_target: DefaultTarget,
-    ) -> Self
-    where
-        DefaultTarget: FnOnce() -> RouterTarget,
-    {
-        let target = table_call_type(route_type).map_or_else(default_target, |call_type| {
-            RouterTarget::Table {
-                call_type,
-                call_types: Arc::clone(&calls.call_types),
-            }
-        });
-        Self {
+    ) -> Option<Self> {
+        let call_type = table_call_type(route_type)?;
+        let target = RouterTarget::Table {
+            call_type,
+            call_types: Arc::clone(&calls.call_types),
+        };
+        Some(Self {
             route_type,
-            views: RouterViews { handle },
+            views: RouterViews {
+                handle: Arc::clone(router),
+            },
             target,
             completion: None,
             agents: None,
             single: None,
-        }
+        })
     }
 
     pub(super) async fn agent_call(
