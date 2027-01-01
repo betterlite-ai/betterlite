@@ -1,0 +1,137 @@
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+use async_trait::async_trait;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
+use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
+use betterlite_logging::logging_privacy::PrivacyContext;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
+use betterlite_server_mcp::lens_billing::completion::{
+    BillingError, InternalAuthorizer, ReservationRelease,
+};
+use betterlite_server_mcp::lens_billing::internal_request::{
+    CHAT_PATH, ClientIp, Incoming, InternalRequest, RequestBuildError,
+};
+use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
+use secrecy::SecretString;
+
+use crate::budget_services::BudgetReleaser;
+use crate::state::ServerState;
+use crate::virtual_key_auth::internal_job::{self, Authorized, Job};
+
+// the Lens ports hand the runner no identity, so the authorizer parks it under the request's own privacy cell
+#[derive(Default)]
+pub struct Identities {
+    held: Mutex<Vec<(Weak<Mutex<PrivacyContext>>, Authorized)>>,
+}
+
+impl Identities {
+    pub fn park(&self, request: &InternalRequest, authorized: Authorized) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        // an entry whose worker request ended without a chat call is dropped here, so the list only holds live requests
+        held.retain(|(owner, _)| owner.strong_count() > 0);
+        held.push((Arc::downgrade(&request.privacy.0), authorized));
+    }
+
+    pub fn take(&self, request: &InternalRequest) -> Option<Authorized> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let position = held.iter().position(|(owner, _)| {
+            owner
+                .upgrade()
+                .is_some_and(|live| Arc::ptr_eq(&live, &request.privacy.0))
+        })?;
+        Some(held.swap_remove(position).1)
+    }
+}
+
+pub(crate) fn header_map(request: &InternalRequest) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (name, value) in &request.headers {
+        if let (Ok(header), Ok(text)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            headers.append(header, text);
+        }
+    }
+    headers
+}
+
+// authorize_internal_virtual_key: the stored key hash, the in-process request and its body
+pub struct JobAuthorizer {
+    pub server: Arc<ServerState>,
+    pub identities: Arc<Identities>,
+}
+
+#[async_trait]
+impl InternalAuthorizer for JobAuthorizer {
+    async fn authorize(
+        &self,
+        key_id: &str,
+        request: &InternalRequest,
+        _data: &AnalysisBody<'_>,
+    ) -> Result<(), BillingError> {
+        let request_data: JsonObject = serde_json::from_slice(&request.body)
+            .map_err(|error| BillingError::Request(RequestBuildError::Body(error)))?;
+        let key_hash = SecretString::from(key_id.to_owned());
+        let master = self
+            .server
+            .config
+            .general_settings
+            .master_key
+            .clone()
+            .unwrap_or_else(|| SecretString::from(String::new()));
+        let headers = header_map(request);
+        let uri = Uri::from_static(CHAT_PATH);
+        let job = Job {
+            key_hash: &key_hash,
+            request_data,
+            uri: &uri,
+            headers: &headers,
+            bytes: &request.body,
+        };
+        let authorized = Box::pin(internal_job::authorize(&self.server, &master, job))
+            .await
+            .map_err(|error| BillingError::Http {
+                status: 401,
+                detail: error.to_string(),
+            })?;
+        self.identities.park(request, authorized);
+        Ok(())
+    }
+}
+
+// release_unbound_budget_reservation over the proxy's one budget releaser
+pub struct BudgetRelease {
+    pub releaser: Arc<BudgetReleaser>,
+}
+
+#[async_trait]
+impl ReservationRelease for BudgetRelease {
+    async fn release(&self, reservation: &ReservationHandle) {
+        if let Err(error) = self.releaser.release(reservation).await {
+            tracing::error!(%error, "the Lens analysis budget reservation could not be released");
+        }
+    }
+}
+
+// IPAddressUtils.get_mcp_client_ip against the worker's own request and the proxy's trusted network settings
+pub struct TrustedClientIp {
+    pub settings: Arc<TrustedNetworkSettings>,
+}
+
+impl ClientIp for TrustedClientIp {
+    fn get_mcp_client_ip(&self, incoming: &Incoming) -> Option<String> {
+        let peer = incoming.client.map(|address| address.ip().to_string());
+        let request = NetworkRequest {
+            peer: peer.as_deref(),
+            x_forwarded_for: incoming.x_forwarded_for.as_deref(),
+            x_forwarded_proto: incoming.x_forwarded_proto.as_deref(),
+            host: incoming.host.as_deref(),
+            scheme: incoming.scheme(),
+        };
+        get_mcp_client_ip(&request, &self.settings)
+    }
+}
