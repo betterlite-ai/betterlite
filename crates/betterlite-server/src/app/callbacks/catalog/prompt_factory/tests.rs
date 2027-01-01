@@ -366,6 +366,9 @@ async fn a_failed_repository_fetch_widens_into_the_factory_error(#[case] name: &
         PromptFactoryError::Dotprompt(_)
         | PromptFactoryError::Humanloop(_)
         | PromptFactoryError::Langfuse(_)
+        | PromptFactoryError::Generic(_)
+        | PromptFactoryError::Admission(_)
+        | PromptFactoryError::Worker(_)
         | PromptFactoryError::CacheControl(_) => "another manager",
     };
     assert_eq!(widened, name);

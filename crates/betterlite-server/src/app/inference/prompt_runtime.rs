@@ -1,6 +1,7 @@
 pub(crate) mod chat;
 mod directory;
 pub mod error;
+mod files;
 pub mod managers;
 pub(crate) mod pre_call;
 pub(crate) mod responses;
@@ -14,6 +15,7 @@ use std::collections::BTreeMap;
 use std::slice;
 use std::sync::{Arc, Mutex, PoisonError, RwLock as CallbackLock, Weak};
 
+use self::files::{CallFactory, Files};
 use betterlite_core::api::prompt_hook_dispatch::PromptHookDispatch;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::{
     AsyncPromptCallRequest, PromptCallRequest, async_completion_prompt, get_chat_completion_prompt,
@@ -27,7 +29,7 @@ use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPromp
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 
 use self::error::PromptRuntimeError;
 use self::managers::SpecManagers;
@@ -44,6 +46,7 @@ pub struct PromptRuntime {
     pub registry: Arc<RwLock<InMemoryPromptRegistry>>,
     pub vector_stores: Arc<VectorStores>,
     pub managers: SpecManagers,
+    files: Files,
 }
 
 enum Hook<'call> {
@@ -62,6 +65,10 @@ impl PromptRuntime {
                 registry: Arc::clone(&state.shared.prompts),
                 vector_stores: Arc::clone(&state.shared.vector_stores),
                 redactor: Arc::clone(&state.redactor),
+                files: Files {
+                    slots: Arc::new(Semaphore::new(2)),
+                    tracker: state.shared.http.tracker.clone(),
+                },
                 managers: SpecManagers {
                     http: state.shared.http.clone(),
                     directory: state
@@ -137,16 +144,25 @@ impl PromptRuntime {
     async fn dispatch(
         &self,
         logging: &mut LoggingState,
-        request: Hook<'_>,
+        mut request: Hook<'_>,
     ) -> Result<ChatCompletionPrompt, PromptRuntimeError> {
-        let input = match &request {
-            Hook::Async(hook) => &hook.call,
+        let input = match &mut request {
+            Hook::Async(hook) => &mut hook.call,
             Hook::Blocking(call) => call,
         };
-        let mut managers = if input.manager.is_some() {
+        let mut managers = if let Some(selected) = &mut input.manager {
+            self.files.check(selected, None).await?;
             Vec::new()
         } else {
-            self.configured().await?
+            let mut configured = self.configured().await?;
+            for candidate in &mut configured {
+                self.files.check(candidate, input.prompt_id).await?;
+            }
+            configured
+        };
+        let factory = CallFactory {
+            factory: &self.factory,
+            files: &self.files,
         };
         let mut callbacks = managers.clone();
         let stores = self.vector_stores.store_snapshot();
@@ -154,7 +170,7 @@ impl PromptRuntime {
             logging,
             &mut managers,
             &mut callbacks,
-            self.factory.as_ref(),
+            &factory,
             stores.as_ref(),
         );
         match request {

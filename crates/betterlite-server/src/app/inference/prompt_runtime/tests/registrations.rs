@@ -156,3 +156,28 @@ async fn a_recreated_row_drops_the_old_manager_but_keeps_its_snapshot() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn directory_load_waits_for_a_permit_without_holding_the_registry() {
+    use futures_util::FutureExt as _;
+    let directory = tempfile::tempdir().unwrap();
+    let state = configured(&format!(
+        "litellm_settings:\n  global_prompt_directory: '{}'\n",
+        directory.path().display()
+    ));
+    add_callback(&state, "dotprompt");
+    let runtime = PromptRuntime::for_server(&state);
+    let held = runtime.files.slots.acquire_many(2).await.unwrap();
+    let mut log = logging_state();
+    let mut data: JsonMap =
+        serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"late"}"#).unwrap();
+    let mut pending = Box::pin(runtime.prepare_chat(&mut log, &mut data));
+    assert!(pending.as_mut().now_or_never().is_none());
+    let writable = state.shared.prompts.try_write().unwrap();
+    drop(writable);
+    fs::write(directory.path().join("late.prompt"), "User: Just in time").unwrap();
+    drop(held);
+    pending.await.unwrap();
+    let received = serde_json::to_string(&data["messages"]).unwrap();
+    assert!(received.contains("Just in time"), "{received}");
+}
