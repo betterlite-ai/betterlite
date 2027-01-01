@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 
 use crate::callback_logger::CallbackLogger as _;
@@ -21,7 +22,7 @@ fn capped(max_queue_size: usize) -> Arc<PointFiveCore> {
         PointFiveInitParams::default(),
         Some(upload_client),
         source,
-        false,
+        Arc::new(Settings::default()),
     );
     core.max_queue_size = max_queue_size;
     Arc::new(core)

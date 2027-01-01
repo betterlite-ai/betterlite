@@ -923,9 +923,9 @@ fn counted_headers(count: usize) -> BTreeMap<String, String> {
 }
 
 fn byte_headers(bytes: usize) -> BTreeMap<String, String> {
-    let second = bytes.checked_sub(32_770).unwrap();
+    let second = bytes.checked_sub(0x8002).unwrap();
     BTreeMap::from([
-        ("x-one".to_owned(), "a".repeat(32_760)),
+        ("x-one".to_owned(), "a".repeat(0x7FF8)),
         ("x-two".to_owned(), "b".repeat(second)),
     ])
 }
@@ -939,8 +939,8 @@ fn with_headers(fields: &BTreeMap<String, String>) -> Request<Body> {
 #[rstest]
 #[case::below_count(counted_headers(255))]
 #[case::at_count(counted_headers(256))]
-#[case::below_bytes(byte_headers(65_535))]
-#[case::at_bytes(byte_headers(65_536))]
+#[case::below_bytes(byte_headers(0xFFFF))]
+#[case::at_bytes(byte_headers(0x0001_0000))]
 #[tokio::test]
 async fn google_generation_accepts_bounded_headers(#[case] fields: BTreeMap<String, String>) {
     let upstream = serve_each(vec![reply("200 OK", &HEADERS, GOOGLE_REPLY)]).unwrap();
@@ -966,13 +966,13 @@ fn full_base_headers() -> String {
 
 #[rstest]
 #[case::above_count("gemini/gemini-2.5-flash-image", with_headers(&counted_headers(257)), String::new())]
-#[case::above_bytes("gemini/gemini-2.5-flash-image", with_headers(&byte_headers(65_537)), String::new())]
+#[case::above_bytes("gemini/gemini-2.5-flash-image", with_headers(&byte_headers(0x0001_0001)), String::new())]
 #[case::protected_header_above_bytes(
     "gemini/gemini-2.5-flash-image",
-    with_headers(&BTreeMap::from([("Content-Type".to_owned(), "x".repeat(65_525))])),
+    with_headers(&BTreeMap::from([("Content-Type".to_owned(), "x".repeat(0xFFF5))])),
     String::new()
 )]
-#[case::above_http_capacity("vertex_ai/gemini-2.5-flash-image", with_headers(&counted_headers(32_769)), String::new())]
+#[case::above_http_capacity("vertex_ai/gemini-2.5-flash-image", with_headers(&counted_headers(0x8001)), String::new())]
 #[case::openai_generation("openai/gpt-image-1", with_headers(&counted_headers(257)), String::new())]
 #[case::merged_edit("gemini/gemini-2.5-flash-image", media_edit(), full_base_headers())]
 #[case::vertex_edit("vertex_ai/gemini-2.5-flash-image", media_edit(), full_base_headers())]

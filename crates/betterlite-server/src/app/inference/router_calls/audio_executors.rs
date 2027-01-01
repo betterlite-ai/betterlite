@@ -1,19 +1,17 @@
 pub(super) mod clients;
 pub(crate) mod handoff;
 mod reply;
+mod resolve;
 
-use std::slice;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
 use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
-use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::api::rerank_operations::logging::logging_state;
-use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
@@ -34,17 +32,18 @@ use crate::api::audio_routes::production::ProviderCall;
 use crate::api::audio_routes::speech::speech_input;
 use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot, OwnRoute};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
-use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
-use crate::server::chat_setup::vertex_embedding::{apply_pins, vertex_credential_cache};
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
 pub(crate) const MEDIA_KEY: &str = "_litellm_audio_key";
 pub(crate) const SPEECH: &str = "aspeech";
 pub(crate) const TRANSCRIPTION: &str = "atranscription";
+// the base openai_chain::apply fills in when neither the row, litellm_settings nor the startup environment names one
+const SYNTHESIZED_BASE: &str = "https://api.openai.com/v1";
 
 pub(crate) struct AudioExecutor {
     state: Weak<ServerState>,
@@ -144,7 +143,7 @@ impl AudioExecutor {
         }
         let opening = self.own.open_unhanded(&self.state, request, route, start);
         let opened = opening.await?;
-        let picked = match self.resolve(request, call_type) {
+        let picked = match self.resolve(request, call_type).await {
             Ok(resolved) => resolved,
             Err(error) => {
                 if let Some((call, state)) = opened {
@@ -176,9 +175,18 @@ impl AudioExecutor {
         call_type: AudioCallType,
         request: &mut GenericRequest,
     ) -> Result<Answer, GenericError> {
-        let (deployment, shared_base) = picked;
+        let (mut deployment, shared_base) = picked;
+        let index = startup_index(state, &deployment.model_id, &request.args);
+        // a row outside the startup list drops the chain's OpenAI default, so the transport reads OPENAI_BASE_URL first
+        if index.is_none()
+            && matches!(deployment.provider, DeploymentProvider::OpenAi { .. })
+            && deployment.api_base == SYNTHESIZED_BASE
+            && text_field(&request.args, "api_base").is_none_or(str::is_empty)
+        {
+            deployment.api_base.clear();
+        }
         let provider = ProviderCall {
-            index: startup_index(state, &deployment.model_id, &request.args),
+            index,
             shared_base,
             executor: state,
             vertex_mint: &self.mint,
@@ -188,43 +196,6 @@ impl AudioExecutor {
             logging,
         };
         self.invoke(&provider, deployment, call_type, request).await
-    }
-
-    fn resolve(
-        &self,
-        request: &mut GenericRequest,
-        call_type: AudioCallType,
-    ) -> Result<(ChatDeployment, bool), GenericError> {
-        let args = &mut request.args;
-        let pick = |params: &RequestMap| self.picker.pick(params).map_err(|error| error.class);
-        let mut deployment = pick(args)?;
-        let shared = text_field(args, "api_base").is_some_and(|base| !base.is_empty())
-            && !deployment.api_base.is_empty();
-        if call_type == AudioCallType::Speech
-            && let Some(Json::Object(fields)) = args.shift_remove(clients::OVERRIDES)
-        {
-            let switch = text_field(&fields, "custom_llm_provider")
-                .filter(|name| !name.is_empty() && *name != Provider::slug(&deployment));
-            if !shared && switch.is_some() {
-                args.shift_remove("api_key");
-                args.shift_remove("extra_headers");
-            }
-            let native = matches!(
-                switch,
-                Some("mistral" | "vertex_ai" | "vertex_ai_beta" | "openai")
-            );
-            args.extend(fields);
-            if native {
-                args.insert("_betterlite_startup_index".to_owned(), Json::Null);
-                deployment = pick(args)?;
-            }
-        }
-        if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {
-            let mut pins = VertexPins::default();
-            pins.deployments.push(PinParams(args.clone()));
-            apply_pins(slice::from_mut(&mut deployment), &pins);
-        }
-        Ok((deployment, shared))
     }
 
     fn speech_media(&self, args: &mut RequestMap) -> Option<Arc<Media>> {

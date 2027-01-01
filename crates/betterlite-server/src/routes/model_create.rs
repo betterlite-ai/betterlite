@@ -29,6 +29,7 @@ use betterlite_server_management::model_create::response::{created_row, failure}
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::route_match::member_write::Submission;
 use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::model_effective_fields::rate_limits::check_rate_limits;
@@ -142,7 +143,7 @@ async fn add_model(
         Ok(request) => request,
         Err(issue) => return issue.into_response(),
     };
-    run(&state, &context, &request).await
+    run(&state, &context, &request, &body).await
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -150,6 +151,7 @@ async fn run(
     state: &ModelCreateState,
     context: &AuthContext,
     request: &CreateModelRequest,
+    body: &[u8],
 ) -> Response {
     let Some(database) = state.database.clone() else {
         return failure(&CreateFailure::http(500, DB_NOT_CONNECTED.to_owned()));
@@ -158,7 +160,13 @@ async fn run(
         Ok(caller) => caller,
         Err(response) => return *response,
     };
-    let ports = Ports::new(state, &database);
+    let submission = context
+        .principal
+        .source_key
+        .0
+        .as_ref()
+        .map(|actor| Submission { actor, body });
+    let ports = Ports::new(state, &database, submission);
     match ports.create(state, &caller, request).await {
         Ok(row) => (
             StatusCode::OK,
@@ -172,8 +180,7 @@ async fn run(
 // default_management_auth and TeamCaller::try_from both answer LiteLLM's 400 Authentication Error, before any storage is touched.
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn caller_of(context: &AuthContext) -> Result<TeamCaller, Box<Response>> {
-    let source_auth = context.principal.source_key.0.clone();
-    let management = match default_management_auth(source_auth.as_ref()) {
+    let management = match default_management_auth(context.principal.source_key.0.as_ref()) {
         Ok(auth) => auth,
         Err(error) => {
             return Err(Box::new(failure(&CreateFailure::http(

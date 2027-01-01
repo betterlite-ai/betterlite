@@ -9,9 +9,7 @@ use async_trait::async_trait;
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::api::rerank_call::{AsyncRerankArgs, AsyncRerankPlan, PlanEntry, arerank};
-use betterlite_core::api::rerank_provider_plan::plan::{
-    CatalogIdentity, RerankException, RerankPlan,
-};
+use betterlite_core::api::rerank_provider_plan::plan::{RerankException, RerankPlan};
 use betterlite_error::error::message::set_class_message;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_state::LoggingState;
@@ -19,10 +17,8 @@ use betterlite_logging::logging_streams::duration::DURATION_KEY;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::{CatalogTables, ResolutionContext};
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
@@ -45,6 +41,7 @@ use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
 use super::RerankRouter;
+use super::live_identity::{IdentityTables, LiveIdentity};
 use super::operations::{ProxyOperations, RerankContext};
 
 // The no-router branch: litellm.arerank runs directly with the request's model string
@@ -53,13 +50,9 @@ pub(crate) struct DirectRerank {
     settings: RerankSettings,
     cohere: cohere_rerank_settings::Settings,
     host: jina_infinity_rerank::Settings,
+    // the hosted_vllm leaf and the Watsonx branch still read the startup map
     environment: BTreeMap<String, String>,
-    // each rerank resolves its provider over the map this store holds when the call starts
-    pub(super) model_cost: Arc<CatalogStore>,
-    known_model_names: BTreeSet<String>,
-    custom_providers: BTreeSet<String>,
-    registry: JSONProviderRegistry,
-    globals: GlobalCredentials,
+    pub(super) tables: Arc<IdentityTables>,
     vertex_mint: CredentialCache,
     own: OwnCallLoggingSlot,
     // update_response_metadata over the server's cost service, built on the first call
@@ -92,15 +85,7 @@ impl DirectRerank {
             cohere: config.sections.cohere_rerank_settings.clone(),
             host: config.sections.jina_infinity_rerank.clone(),
             environment,
-            model_cost: Arc::clone(&state.shared.model_cost),
-            known_model_names: config
-                .model_list
-                .iter()
-                .map(|deployment| deployment.model_name.clone())
-                .collect(),
-            custom_providers: BTreeSet::new(),
-            registry: JSONProviderRegistry::load(),
-            globals: GlobalCredentials::from(config),
+            tables: Arc::new(identity_tables(state)),
             vertex_mint: vertex_credential_cache(state),
             own: OwnCallLoggingSlot::default(),
             metadata: OnceCell::new(),
@@ -112,20 +97,21 @@ impl DirectRerank {
             },
         }
     }
+}
 
-    pub(super) fn resolution<'call>(
-        &'call self,
-        snapshot: &'call CatalogSnapshot,
-    ) -> ResolutionContext<'call> {
-        ResolutionContext {
-            catalog: snapshot.catalog.as_ref(),
-            known_model_names: &self.known_model_names,
-            custom_providers: &self.custom_providers,
-            environment: &self.environment,
-            registry: self.registry.clone(),
-            policies: ProviderPolicies::default(),
-            globals: self.globals.clone(),
-        }
+fn identity_tables(state: &ServerState) -> IdentityTables {
+    let config = &state.config;
+    IdentityTables {
+        model_cost: Arc::clone(&state.shared.model_cost),
+        known_model_names: config
+            .model_list
+            .iter()
+            .map(|deployment| deployment.model_name.clone())
+            .collect(),
+        custom_providers: BTreeSet::new(),
+        registry: JSONProviderRegistry::load(),
+        globals: GlobalCredentials::from(config),
+        secrets: state.shared.live_secrets.clone(),
     }
 }
 
@@ -183,9 +169,10 @@ impl DirectRerank {
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, RerankException> {
         let redactor = &self.server.executor.redactor;
-        let model_cost = self.model_cost.load();
-        let context = self.resolution(&model_cost);
-        let identity = CatalogIdentity { context: &context };
+        let identity = LiveIdentity {
+            snapshot: self.tables.model_cost.load(),
+            tables: Arc::clone(&self.tables),
+        };
         let operations = ProxyOperations::new(RerankContext {
             environment: &self.environment,
             cohere: &self.cohere,

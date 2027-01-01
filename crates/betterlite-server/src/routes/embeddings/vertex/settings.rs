@@ -17,10 +17,13 @@ use super::{Configured, EmbeddingDefaults, RowError, RowSource, Settings};
 type Environment = BTreeMap<String, String>;
 
 // Only an unchanged deployment reference has already been resolved by the config loader.
-struct Fields<'a>(&'a JsonObject, Option<&'a JsonObject>);
+struct Fields<'params>(&'params JsonObject, Option<&'params JsonObject>);
 
-impl<'a> Fields<'a> {
-    fn field<T: From<&'a str>>(&self, key: &str) -> Result<Option<T>, GenericError> {
+impl<'params> Fields<'params> {
+    fn field<T>(&self, key: &str) -> Result<Option<T>, GenericError>
+    where
+        T: From<&'params str>,
+    {
         match self.0.get(key) {
             None | Some(Json::Null) => Ok(None),
             Some(Json::Text(value)) if !value.starts_with("os.environ/") => {
@@ -33,14 +36,21 @@ impl<'a> Fields<'a> {
         }
     }
 
-    fn set<T: From<&'a str>>(&self, key: &str, slot: &mut Option<T>) -> Result<(), GenericError> {
+    fn set<T>(&self, key: &str, slot: &mut Option<T>) -> Result<(), GenericError>
+    where
+        T: From<&'params str>,
+    {
         if let Some(value) = self.field(key)? {
             *slot = Some(value);
         }
         Ok(())
     }
 
-    fn azure(&self, env: &'a Environment, name: &str) -> Result<Option<&'a str>, GenericError> {
+    fn azure(
+        &self,
+        env: &'params Environment,
+        name: &str,
+    ) -> Result<Option<&'params str>, GenericError> {
         let var = format!("AZURE_{}", name.trim_start_matches("azure_").to_uppercase());
         let given = self.field::<&str>(name)?.filter(|value| !value.is_empty());
         Ok(given.or_else(|| env.get(&var).map(String::as_str)))

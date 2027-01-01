@@ -1,4 +1,6 @@
 use super::render::{Batch, close, next_batch, stream_chunk};
+use crate::app::inference::router_routing::user_config::cache::stream::Completed;
+use crate::routes::chat::cached::finish_chat;
 use crate::routes::chat::routed::stream::{RoutedItems, event as routed_event};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
@@ -15,11 +17,10 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
-use futures_util::StreamExt as _;
-use futures_util::stream::BoxStream;
+use futures_util::{StreamExt as _, stream::BoxStream};
 
 use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling as Billing};
-use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream};
 use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::frames::failure_envelope;
@@ -72,12 +73,12 @@ where
     RelaySource: From<Source>,
 {
     let (mut source, billing) = RelaySource::from(input);
-    let routed = take_routed(&mut source);
+    let (routed, completed) = Completed::relay(take_routed(&mut source));
     let header = hidden_response_cost(Some(&source.hidden)).ok().flatten();
     let messages = source.end.log.collected().messages;
     let limit = source.executor.client.limits.body_bytes;
     let model = Some(deployment.provider.clone());
-    let mut reader = Reader {
+    let reader = Reader {
         routed,
         report: None,
         usage: Accumulator::new(billing.pricing.is_none(), &messages, header, limit, model),
@@ -88,26 +89,7 @@ where
         billing,
         sent: false,
     };
-    async_stream::stream! {
-        loop {
-            match reader.read().await {
-                Read::Visible(item) => yield Ok(item),
-                Read::Finished(items) => {
-                    for item in items {
-                        yield item;
-                    }
-                    finish_stream(&reader.source.end).await;
-                    return;
-                }
-                Read::Failed(failure) => {
-                    Box::pin(reader.fail(&failure)).await;
-                    yield Err(failure);
-                    return;
-                }
-            }
-        }
-    }
-    .boxed()
+    reader.into_items(completed)
 }
 
 fn take_routed(source: &mut UpstreamItems) -> Option<ItemStream> {
@@ -132,6 +114,30 @@ struct Reader {
 }
 
 impl Reader {
+    fn into_items(mut self, completed: Arc<Completed>) -> ItemStream {
+        async_stream::stream! {
+            loop {
+                match self.read().await {
+                    Read::Visible(item) => yield Ok(item),
+                    Read::Finished(items) => {
+                        for item in items {
+                            yield item;
+                        }
+                        completed.apply(&mut self.source.end);
+                        finish_chat(&self.source.end, &self.source.hidden).await;
+                        return;
+                    }
+                    Read::Failed(failure) => {
+                        Box::pin(self.fail(&failure)).await;
+                        yield Err(failure);
+                        return;
+                    }
+                }
+            }
+        }
+        .boxed()
+    }
+
     async fn fail(&mut self, failure: &StreamFailure) {
         if self.billing.pricing.is_some()
             && let Some((body, cost)) = finish_billing(&self.billing).await

@@ -378,7 +378,10 @@ fn overrides_skip_zero_and_empty_values() {
 
 #[test]
 fn cli_headers_merge_into_extra_headers() {
-    let mut data = object(&json!({"extra_headers": {"X-Team": "client", "x-keep": "1"}}));
+    let mut data = object(&json!({
+        "headers": {"X-Added": "client", "x-own": "3"},
+        "extra_headers": {"X-Team": "client", "x-keep": "1"}
+    }));
     let headers = BTreeMap::from([
         ("x-team".to_owned(), "cli".to_owned()),
         ("x-added".to_owned(), "2".to_owned()),
@@ -393,7 +396,10 @@ fn cli_headers_merge_into_extra_headers() {
     apply_overrides(&mut data, &overrides);
     assert_eq!(
         Value::Object(data),
-        json!({"extra_headers": {"x-keep": "1", "x-team": "cli", "x-added": "2"}})
+        json!({
+            "headers": {"x-own": "3"},
+            "extra_headers": {"x-keep": "1", "x-team": "cli", "x-added": "2"}
+        })
     );
 }
 

@@ -11,12 +11,15 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_management::model_alerts::key_event::KeyEventAlerts;
 use betterlite_server_management::team_fields::validation::TeamMetadataSchemaRegistry;
 use betterlite_server_management::team_request_contracts::metadata::TeamMetadataFieldSchema;
 use betterlite_server_management::team_state::error::{TeamStateBody, TeamStateError};
 use betterlite_server_management::team_state::metadata::metadata_schema as read_metadata_schema;
 use serde::Serialize;
 
+use crate::alerting::bindings::ports::RuntimeAlertSender;
+use crate::alerting::runtime::AlertRuntime;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::eviction::ManagementCacheEviction;
@@ -80,8 +83,9 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .with_state(routes)
 }
 
-// B865's wrapper around one team handler: the live server injects no alert transport, span hooks or key cache
+// B865's wrapper around one team handler: the runtime's alert transport, with no span hooks or key cache
 pub(crate) async fn manage<'call, R, Call, Fut>(
+    runtime: Arc<AlertRuntime>,
     caller: Option<Extension<AuthContext>>,
     function_name: &'static str,
     data: Option<&'call ManagementData<'call>>,
@@ -98,7 +102,17 @@ where
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
+    let alerts = KeyEventAlerts {
+        sender: RuntimeAlertSender { runtime },
+    };
+    let quiet = no_effect_deps(&body_settings, &limits, &effects, &auth);
+    let deps = ManagementDeps {
+        alert: Some(&alerts),
+        span: quiet.span,
+        cache: quiet.cache,
+        default_auth: quiet.default_auth,
+        clock: quiet.clock,
+    };
     let handler = body(auth.clone());
     let call = ManagementCall {
         function_name,

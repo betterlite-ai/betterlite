@@ -12,14 +12,13 @@ pub(crate) mod upstream;
 mod vertex;
 
 use self::cached::Lookup;
-use self::openai::{run_speech, serve_transcription};
+use self::openai::{declared, run_speech, serve_transcription};
 use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput, TranscriptionCallInput,
     generic_failure,
 };
 use crate::app::inference::response_cache::CacheStepSlot;
-use crate::state::ServerState;
 use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -71,11 +70,33 @@ pub(crate) struct ProviderCall<'call, Context> {
 }
 
 impl<Context: AudioContext> ProviderCall<'_, Context> {
+    fn audio<'call>(&'call self, row: &'call ChatDeployment) -> Result<Audio<'call>, AudioFailure> {
+        let (executor, state) = self.executor.resources();
+        let server = state.ok_or_else(|| unsupported(row))?;
+        Ok(Audio::bind(
+            &executor.client,
+            &executor.redactor,
+            &server.config,
+            row,
+            &server.shared.live_secrets,
+        ))
+    }
+
     fn audio_failure(&self, audio: &Audio<'_>, error: &AudioError) -> AudioFailure {
         if let AudioError::Operation(OperationError::Provider { response }) = error {
             let _previous = self.headers.set(ResponseHeaders::from(&response.headers));
         }
         AudioFailure::Other(audio.failure(error))
+    }
+
+    // get_api_base, which a cache hit runs again, reports an OpenAI row's own base or the public host
+    fn reported_base(&self, deployment: &ChatDeployment) -> String {
+        let (_, state) = self.executor.resources();
+        let (Provider::OpenAi { .. }, Some(server)) = (&deployment.provider, state) else {
+            return deployment.api_base.clone();
+        };
+        let (url, _) = declared(deployment, server, self.index, None);
+        url.unwrap_or("https://api.openai.com").to_owned()
     }
 
     pub(crate) async fn speech(
@@ -126,9 +147,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             options: &call.options,
         };
         let response = if voxtral {
-            let (executor, state) = self.executor.resources();
-            let config = &state.ok_or_else(|| unsupported(deployment))?.config;
-            let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+            let audio = self.audio(deployment)?;
             let reply = audio.speak(request).await;
             reply.map_err(|error| self.audio_failure(&audio, &error))?
         } else {
@@ -139,7 +158,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             content_type: response.content_type,
             body: response.body,
             model_id: deployment.model_id.clone(),
-            api_base: deployment.api_base.clone(),
+            api_base: self.reported_base(deployment),
         })
     }
 
@@ -162,8 +181,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             }
         };
         let (_, state) = self.executor.resources();
-        let found = cached::lookup(self.cache, state, deployment, &call, self.logging);
-        let attempt = match found.await {
+        let attempt = match cached::lookup(self, state, deployment, &call).await {
             Lookup::Hit(cached_response) => return Ok(*cached_response),
             Lookup::Call(attempt) => attempt,
         };
@@ -195,8 +213,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             return vertex::transcription(&audio, deployment, model, call).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
-            let config = &state.ok_or_else(|| unsupported(deployment))?.config;
-            let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+            let audio = self.audio(deployment)?;
             let result = audio.transcribe(call.data, call.upload).await;
             let reply = result.map_err(|error| self.audio_failure(&audio, &error))?;
             return transcription::served(reply, deployment);

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -23,7 +23,9 @@ use betterlite_core::api::responses_create::interception::CreateInterception;
 use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
 use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
-use betterlite_core::api::responses_create_http::service::CreateHooks;
+use betterlite_core::api::responses_create_http::service::{
+    CreateHooks, CreateRequest, CreateTransport, SentReply,
+};
 use betterlite_core::api::responses_hook_policy::callbacks::{
     CallbackLists, CallbackValue, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
 };
@@ -33,8 +35,8 @@ use betterlite_core::api::responses_provider_selection::resolution::ModelResolve
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_error::error::ErrorClass;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_models::decisions::HiddenParams;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -47,7 +49,9 @@ use betterlite_provider::api::responses_provider_contract::records::normalize_re
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::FutureExt as _;
+use http::header::{AUTHORIZATION, HeaderValue};
 use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
@@ -59,6 +63,7 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
+pub(crate) mod bridge;
 mod configs;
 mod databricks;
 mod derived;
@@ -70,7 +75,7 @@ pub(super) struct Provider {
     pub(super) caller: Option<Caller>,
     // Nested model rounds share the attempt's rejection because DispatchError drops its class and headers.
     pub(super) rejection: Arc<OnceCell<(ErrorClass, ResponseHeaders)>>,
-    pub(super) stream_headers: Arc<OnceCell<HiddenParams>>,
+    pub(super) stream_headers: Arc<transport::StreamHeaders>,
     pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
@@ -81,14 +86,37 @@ pub(super) struct Provider {
     pub(super) sdk: Arc<SdkHooks>,
 }
 
+pub(super) struct Authorized(Provider);
+
 impl ClientSource for Provider {
-    type Client = Self;
+    type Client = Authorized;
     fn client(
         &self,
         _verify: Option<bool>,
         _session: Option<SharedSession>,
     ) -> Result<Self::Client, ClientError> {
-        Ok(self.clone())
+        Ok(Authorized(self.clone()))
+    }
+}
+
+// HTTPX builds Basic from the base's userinfo when it sends, over any Authorization the headers carry
+impl CreateTransport for Authorized {
+    async fn send(
+        &self,
+        mut request: CreateRequest,
+        stream: bool,
+    ) -> Result<SentReply, TransportError> {
+        if let Some(basic) = &self.0.deployment.authorization {
+            let mut value = HeaderValue::from_str(basic.expose_secret()).map_err(|source| {
+                TransportError::InvalidHeader {
+                    name: AUTHORIZATION.as_str().to_owned(),
+                    source,
+                }
+            })?;
+            value.set_sensitive(true);
+            request.headers.insert(AUTHORIZATION, value);
+        }
+        self.0.send(request, stream).await
     }
 }
 
@@ -99,13 +127,15 @@ impl ModelResolver for Provider {
     ) -> Result<ResolvedModel, ResolutionError> {
         let names = BTreeSet::new();
         let snapshot = self.server.shared.model_cost.load();
+        // the deployment carries its row's defaults, read live per attempt, so the startup map must not restore one found unset
+        let environment = BTreeMap::<String, String>::new();
         resolve(
             request,
             &ResolutionContext {
                 catalog: &snapshot.catalog,
                 known_model_names: &names,
                 custom_providers: &names,
-                environment: &self.server.shared.environment,
+                environment: &environment,
                 registry: JSONProviderRegistry::load(),
                 policies: ProviderPolicies::default(),
                 globals: GlobalCredentials::from(&self.server.config),
@@ -178,10 +208,10 @@ impl Provider {
             log,
         )
         .await?;
-        Ok(match discovery {
+        Ok(transport::bounded(match discovery {
             Some(app) => app.interleave(answer),
             None => answer,
-        })
+        }))
     }
 
     async fn interception(

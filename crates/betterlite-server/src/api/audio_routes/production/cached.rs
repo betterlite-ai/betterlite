@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -16,6 +15,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use super::super::calls::{ServedTranscription, TranscriptionCallInput};
 use super::super::upload::NoFiles;
 use super::support::lend;
+use super::{AudioContext, ProviderCall};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::AnswerShape;
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
@@ -31,18 +31,18 @@ pub(super) enum Lookup {
 }
 
 // a hit answers from B4302's TranscriptionResponse; anything else calls the provider with the attempt that stores the answer
-pub(super) async fn lookup(
-    slot: &CacheStepSlot,
+pub(super) async fn lookup<Context: AudioContext>(
+    provider: &ProviderCall<'_, Context>,
     server: Option<&ServerState>,
     deployment: &ChatDeployment,
     call: &TranscriptionCallInput<'_>,
-    logging: &Mutex<LoggingState>,
 ) -> Lookup {
-    let Some(mut attempt) = transcription_attempt(slot, server, deployment, call).await else {
+    let Some(mut attempt) = transcription_attempt(provider.cache, server, deployment, call).await
+    else {
         return Lookup::Call(None);
     };
     // _async_get_cache records a hit on the call's own object, lent out around the read and put back after it
-    let blanked = server.map(|live| lend(&live.executor.redactor, logging));
+    let blanked = server.map(|live| lend(&live.executor.redactor, provider.logging));
     let lent = blanked
         .transpose()
         .inspect_err(|error| tracing::warn!(%error, "the transcription lookup lent no state"))
@@ -53,7 +53,10 @@ pub(super) async fn lookup(
     let found = attempt.found().await;
     attempt.logging = None;
     if let Some(back) = lent.and_then(Arc::into_inner) {
-        let mut held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = provider
+            .logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         *held = back.into_inner().unwrap_or_else(PoisonError::into_inner);
     }
     let Found::Hit { answer, cache_key } = found else {
@@ -62,7 +65,7 @@ pub(super) async fn lookup(
     let AnswerShape::Body(body) = answer.shape else {
         return Lookup::Call(Some(attempt));
     };
-    match served(body, deployment, cache_key) {
+    match served(body, deployment, cache_key, provider) {
         Ok(hit) => Lookup::Hit(Box::new(hit)),
         Err(error) => {
             tracing::warn!(%error, "the cached transcription could not be read");
@@ -118,10 +121,11 @@ fn keyed_data(call: &TranscriptionCallInput<'_>) -> Option<JsonMap> {
 }
 
 // the hit goes out with the deployment's headers, as every answer of the route does, and no provider headers
-fn served(
+fn served<Context: AudioContext>(
     body: JsonObject,
     deployment: &ChatDeployment,
     cache_key: Option<String>,
+    provider: &ProviderCall<'_, Context>,
 ) -> Result<ServedTranscription, serde_json::Error> {
     let response = serde_json::to_value(Json::Object(body))
         .and_then(serde_json::from_value::<TranscriptionResponse>)?;
@@ -129,7 +133,7 @@ fn served(
         response,
         additional_headers: AdditionalHeaders::new(),
         model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
+        api_base: provider.reported_base(deployment),
         cache_key,
     })
 }
