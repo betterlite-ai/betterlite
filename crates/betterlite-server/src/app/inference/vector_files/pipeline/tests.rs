@@ -93,6 +93,8 @@ struct Setup<'text> {
     read_through: bool,
     user_model: Option<&'text str>,
     cli_base: Option<&'text str>,
+    // the route's credential catalog holds vs-group, so a body model of vs-group resolves as a hint
+    catalog: bool,
 }
 
 impl<'text> Setup<'text> {
@@ -105,6 +107,7 @@ impl<'text> Setup<'text> {
             read_through: false,
             user_model: None,
             cli_base: None,
+            catalog: false,
         }
     }
 }
@@ -137,8 +140,15 @@ fn config_source(deployed: SocketAddr, direct: SocketAddr, general: &str) -> Str
       model: openai/text-embedding-3-small
       api_key: sk-deployment
       api_base: http://{deployed}
+  - model_name: vs-other
+    model_info: {{id: vs-two}}
+    litellm_params:
+      model: openai/text-embedding-3-large
+      api_key: sk-deployment
+      api_base: http://{deployed}
 litellm_settings:
   api_base: http://{direct}
+  model_alias_map: {{short: vs-group}}
 router_settings:
   num_retries: 0
 {general}"
@@ -204,7 +214,8 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
         built.read_through = Some(Arc::<InstallingReadThrough>::clone(&refreshed));
     }
     let processor = Arc::new(built);
-    let (files, mutations) = route_states(Arc::<VectorFileProcessor>::clone(&processor));
+    let (files, mutations) =
+        route_states(Arc::<VectorFileProcessor>::clone(&processor), setup.catalog);
     Harness {
         files,
         mutations,
@@ -234,12 +245,18 @@ fn recorders(state: &ServerState) -> (Arc<RecordingProxyHooks>, Arc<RecordingSta
 // the route modules' own store and grant fakes, over the processing value under test
 fn route_states(
     processing: Arc<dyn VectorFileProcessing>,
+    catalog: bool,
 ) -> (
     Arc<VectorFileRoutesState<Catalog, Grants>>,
     Arc<VectorFileMutationRoutesState<Catalog, Grants>>,
 ) {
     let files = Arc::new(VectorFileRoutesState {
-        catalog: None,
+        catalog: catalog.then(|| {
+            Arc::new(Catalog::with(&[(
+                "vs-group",
+                r#"{"api_key":"sk-deployment"}"#,
+            )]))
+        }),
         grants: Arc::new(Grants::default()),
         managed_files: None,
         require_managed_files: false,
@@ -348,15 +365,6 @@ async fn processed(
     }
 }
 
-// the processor's answer to a create whose data already names the model, as the route hands it over after its own resolution
-async fn create_named(harness: &Harness, model: &str) -> Result<VectorFileReply, Response> {
-    let wire = format!(
-        r#"{{"vector_store_id":"vs_a","file_id":"file_7","litellm_call_id":"call-7","model":"{model}"}}"#
-    );
-    let mut data = object(&wire);
-    processed(harness, RouteType::VectorStoreFileCreate, &mut data).await
-}
-
 // a stream outcome as the call steps would hand one to the tail, and the logging object a retrieve call holds
 fn stream_outcome() -> MessagesOutcome {
     let items: ItemStream = stream::empty().boxed();
@@ -411,8 +419,12 @@ async fn create_without_model_reaches_the_sdk_with_the_environment_key() {
 async fn create_with_the_group_model_reaches_the_deployment() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
-    let harness = configured(deployed.address, direct.address, true);
-    let answered = create_named(&harness, "vs-group").await.unwrap();
+    let mut setup = Setup::new("{}", "", true);
+    setup.catalog = true;
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
+    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
     assert_eq!(answered.body, json(OK));
     assert_sent(
         &deployed.finish().unwrap(),
@@ -541,11 +553,11 @@ async fn upstream_not_found_keeps_the_provider_error_and_the_call_id() {
 async fn routed_not_found_answers_the_status_without_a_model_id() {
     let deployed = upstream("404 Not Found", MISSING);
     let direct = upstream("200 OK", OK);
-    let harness = configured(deployed.address, direct.address, true);
-    let Err(response) = create_named(&harness, "vs-group").await else {
-        panic!("the deployment's 404 is not an answer");
-    };
-    let answered = read_reply(response).await;
+    let mut setup = Setup::new("{}", "", true);
+    setup.catalog = true;
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
+    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
     assert_eq!(
         answered.status,
         StatusCode::NOT_FOUND,
@@ -825,6 +837,9 @@ async fn a_routed_create_names_the_deployment_model_in_its_headers() {
         header(&answered, "x-litellm-model-name"),
         "openai/text-embedding-3-small"
     );
+    // the router adds both counts on a first-attempt success (router.py L7594-L7597 and L7711)
+    assert_eq!(header(&answered, "x-litellm-attempted-retries"), "0");
+    assert_eq!(header(&answered, "x-litellm-attempted-fallbacks"), "0");
     deployed.finish().unwrap();
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }

@@ -47,7 +47,7 @@ fn overlay(scope: &Resolution, args: &RequestMap) -> Result<RequestMap, GenericE
 // The api_base the operator set with the --api_base flag, which the pre-call step copies into every request's data
 pub(crate) struct TrustedApiBase(pub(crate) String);
 
-// The model the pre-call step wrote from general_settings.completion_model or the --model flag, over whatever the caller sent
+// The model the pre-call step left in the data after its default and alias rewrites, when an operator default set it
 pub(crate) struct TrustedModel(pub(crate) String);
 
 // What the pre-call step wrote into the request from the operator's settings: the --api_base flag's value and the default model
@@ -89,6 +89,12 @@ fn selected_hint(
         || (key.is_none() && args.contains_key("api_key"))
     {
         return Err(invalid());
+    }
+    // the configured default is the routing target, and the hint keeps its credentials and destination
+    let replacing = model.filter(|name| preset.model == Some(*name) && hinted != Some(*name));
+    if let Some(default) = replacing {
+        default.clone_into(&mut hint.target);
+        hint.concrete_model = None;
     }
     hint.key = key.or(hint.key);
     Ok(hint)

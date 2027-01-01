@@ -58,8 +58,8 @@ pub struct VectorFileProcessor {
     read_through: Option<Arc<dyn ModelReadThrough>>,
     mock: MockTestingParams,
     user_model: Option<String>,
-    // the model the pre-call step writes when the request names none: completion_model, else the --model flag
-    model_default: Option<String>,
+    // completion_model or the --model flag is set, so the pre-call step wrote the request's model over the caller's
+    model_defaulted: bool,
     cli_base: Option<String>,
 }
 
@@ -75,13 +75,14 @@ impl VectorFileProcessor {
             read_through: state.model_read_through.read_through.clone(),
             mock: sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
-            model_default: resolve_inference_model(
+            model_defaulted: resolve_inference_model(
                 None,
                 &ModelDefaults::from(&sections.moderation_model),
                 shared.cli.user_model.as_deref(),
                 None,
                 InferenceModelKind::Completion,
-            ),
+            )
+            .is_some(),
             cli_base: shared.cli.cli_overrides.api_base.clone(),
         }
     }
@@ -185,14 +186,14 @@ impl VectorFileProcessor {
         MessagesCallSteps::new(route_type, parts)
     }
 
-    // the operator's values the pre-call step copies into the data: the --api_base flag and the default model, which the destination check lets through
-    fn trusted(&self) -> Context {
+    // the operator's values the pre-call step copies into the data, which the destination check lets through: the --api_base flag and the default model after its alias rewrite
+    fn trusted(&self, model: Option<&str>) -> Context {
         let mut context = Context::current();
         if let Some(base) = &self.cli_base {
             context = context.with_value(TrustedApiBase(base.clone()));
         }
-        if let Some(model) = &self.model_default {
-            context = context.with_value(TrustedModel(model.clone()));
+        if let Some(effective) = model.filter(|_| self.model_defaulted) {
+            context = context.with_value(TrustedModel(effective.to_owned()));
         }
         context
     }
@@ -220,7 +221,7 @@ impl VectorFileProcessor {
         };
         let reader = self.read_through.as_deref();
         let routed = route_with_read_through(model.as_deref(), reader, attempt)
-            .with_context(self.trusted())
+            .with_context(self.trusted(model.as_deref()))
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = route_type
             .parse::<CallType>()

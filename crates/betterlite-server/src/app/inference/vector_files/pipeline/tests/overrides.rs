@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
+use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -8,9 +9,10 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_models::decisions::Json;
 
 use super::{
-    CREATE_PATH, OK, RETRIEVE_PATH, Setup, assert_sent, processed, read_reply, send, set_up,
-    upstream,
+    CREATE_PATH, Harness, OK, RETRIEVE_PATH, Setup, assert_sent, processed, read_reply, send,
+    set_up, upstream,
 };
+use crate::api::vector_file_routes::processing::VectorFileReply;
 use crate::api::vector_file_routes::tests::support::{json, object};
 use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -217,6 +219,21 @@ async fn a_request_router_override_without_a_router_reaches_the_sdk() {
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }
 
+// a list call whose hint is vs-group's deployment, run under the resolution scope the route's model-hint step opens
+async fn hinted_list(harness: &Harness) -> Result<VectorFileReply, Response> {
+    let state = &harness.processor.state;
+    let catalog = FileCatalog::from_state(state).unwrap();
+    with_resolution(state, "vs_a", async {
+        let mut data = catalog
+            .credentials_with_provider("vs-group", None)
+            .unwrap()
+            .unwrap();
+        data.insert("vector_store_id".to_owned(), Json::Text("vs_a".to_owned()));
+        processed(harness, RouteType::VectorStoreFileList, &mut data).await
+    })
+    .await
+}
+
 // the flag's api_base and the default model both land on the request; only the flag's endpoint is called, with the hint's key
 #[tokio::test]
 async fn a_cli_api_base_and_completion_model_win_over_the_hint_deployment() {
@@ -227,18 +244,7 @@ async fn a_cli_api_base_and_completion_model_win_over_the_hint_deployment() {
     let mut setup = Setup::new("{}", COMPLETION_GROUP, true);
     setup.cli_base = Some(&base);
     let harness = set_up(deployed.address, direct.address, &setup);
-    let state = &harness.processor.state;
-    let catalog = FileCatalog::from_state(state).unwrap();
-    let reply = with_resolution(state, "vs_a", async {
-        let mut data = catalog
-            .credentials_with_provider("vs-group", None)
-            .unwrap()
-            .unwrap();
-        data.insert("vector_store_id".to_owned(), Json::Text("vs_a".to_owned()));
-        processed(&harness, RouteType::VectorStoreFileList, &mut data).await
-    })
-    .await;
-    reply.unwrap();
+    hinted_list(&harness).await.unwrap();
     assert_sent(
         &flagged.finish().unwrap(),
         "GET /vector_stores/vs_a/files",
@@ -246,4 +252,50 @@ async fn a_cli_api_base_and_completion_model_win_over_the_hint_deployment() {
     );
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
+}
+
+// model_alias_map rewrites the default model before routing, and the hint accepts the rewritten name
+#[tokio::test]
+async fn a_completion_model_alias_of_the_hinted_group_passes_the_hint() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let general = "general_settings:\n  completion_model: short\n";
+    let harness = set_up(
+        deployed.address,
+        direct.address,
+        &Setup::new("{}", general, true),
+    );
+    let answered = hinted_list(&harness).await.unwrap();
+    assert_eq!(answered.body, json(OK));
+    assert_sent(
+        &deployed.finish().unwrap(),
+        "GET /vector_stores/vs_a/files",
+        "sk-deployment",
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+}
+
+// a default naming another group routes to that group, with the hint's credentials and destination
+#[tokio::test]
+async fn a_completion_model_naming_another_group_routes_to_that_group() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let general = "general_settings:\n  completion_model: vs-other\n";
+    let harness = set_up(
+        deployed.address,
+        direct.address,
+        &Setup::new("{}", general, true),
+    );
+    let answered = hinted_list(&harness).await.unwrap();
+    let name = answered.headers.get("x-litellm-model-name");
+    assert_eq!(
+        name.and_then(|value| value.to_str().ok()),
+        Some("openai/text-embedding-3-large")
+    );
+    assert_sent(
+        &deployed.finish().unwrap(),
+        "GET /vector_stores/vs_a/files",
+        "sk-deployment",
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
