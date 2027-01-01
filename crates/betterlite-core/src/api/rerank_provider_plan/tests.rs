@@ -272,6 +272,7 @@ impl RerankOperations for FakeOps {
 
 struct FakeIdentity {
     resolved: Option<ResolvedModel>,
+    unstarted: bool,
 }
 
 impl FakeIdentity {
@@ -283,11 +284,22 @@ impl FakeIdentity {
                 api_base: base.map(str::to_owned),
                 api_key: key.map(|value| SecretString::from(value.to_owned())),
             }),
+            unstarted: false,
         }
     }
 
     const fn missing() -> Self {
-        Self { resolved: None }
+        Self {
+            resolved: None,
+            unstarted: false,
+        }
+    }
+
+    const fn unstarted() -> Self {
+        Self {
+            resolved: None,
+            unstarted: true,
+        }
     }
 }
 
@@ -296,6 +308,9 @@ impl RerankIdentity for FakeIdentity {
         &self,
         request: &ResolutionRequest<'_>,
     ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send {
+        if self.unstarted {
+            return ready(Err(IdentityError::Unstarted));
+        }
         ready(self.resolved.clone().ok_or_else(|| {
             IdentityError::Rejected(ResolutionError::MissingProvider {
                 model: request.model.to_owned(),

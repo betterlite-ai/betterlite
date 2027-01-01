@@ -14,7 +14,9 @@ use crate::api::rerank_provider_plan::call::{RerankCall, ReturnDocuments};
 use crate::api::rerank_provider_plan::dispatch::{
     RerankOperations, provider_failure, value_failure,
 };
-use crate::api::rerank_provider_plan::plan::{RerankException, RerankIdentity, RerankPlan, rerank};
+use crate::api::rerank_provider_plan::plan::{
+    IdentityError, RerankException, RerankIdentity, RerankPlan, rerank,
+};
 
 mod tests;
 
@@ -125,14 +127,20 @@ where
         })
         .await
         .map(|resolved| resolved.provider.slug().to_owned())
-        // get_llm_provider raises BadRequestError with llm_provider "", so exception_type hands it back unchanged
         .map_err(|error| {
+            // get_llm_provider raises BadRequestError with llm_provider "", so exception_type hands it back unchanged
+            let (status, class) = match &error {
+                IdentityError::Rejected(_) => (400, "BadRequestError"),
+                IdentityError::Interrupted { .. } | IdentityError::Unstarted => {
+                    (500, "InternalServerError")
+                }
+            };
             Box::new(provider_failure(
-                400,
+                status,
                 &error.to_string(),
                 &args.model,
                 "",
-                "BadRequestError",
+                class,
             ))
         })
 }

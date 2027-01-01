@@ -1,9 +1,11 @@
 use super::super::branches::{BranchInput, Credentials, select_credentials};
 use super::super::call::{GenericParams, RerankCall, TimeoutArg};
-use super::super::dispatch::{Headers, OptionsRequest, Params, RerankOperations, value_failure};
+use super::super::dispatch::{
+    Headers, OptionsRequest, Params, RerankOperations, provider_failure, value_failure,
+};
 use super::super::selection::{SelectedConfig, selected_config};
 use super::{
-    RerankException, RerankIdentity, call_headers, present_version_params, raise,
+    IdentityError, RerankException, RerankIdentity, call_headers, present_version_params, raise,
     rerank_litellm_params,
 };
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
@@ -61,7 +63,7 @@ where
         .map_err(|error| {
             raise(
                 redactor,
-                value_failure(&error.to_string(), &call.model, &provider_hint),
+                identity_failure(&error, &call.model, &provider_hint),
             )
         })?;
     let provider = resolved.provider.slug().to_owned();
@@ -74,6 +76,16 @@ where
         resolved,
         provider,
     })
+}
+// get_llm_provider's own refusal is the ValueError LiteLLM raises; a lookup job that died is a server fault
+fn identity_failure(error: &IdentityError, model: &str, provider_hint: &str) -> RawException {
+    let text = error.to_string();
+    match error {
+        IdentityError::Rejected(_) => value_failure(&text, model, provider_hint),
+        IdentityError::Interrupted { .. } | IdentityError::Unstarted => {
+            provider_failure(500, &text, model, provider_hint, "InternalServerError")
+        }
+    }
 }
 pub(super) fn map_options<Operations>(
     settings: &RerankSettings,

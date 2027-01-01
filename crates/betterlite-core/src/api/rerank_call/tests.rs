@@ -52,6 +52,7 @@ struct ResolutionSeen {
 
 struct FakeIdentity {
     resolved: Option<ResolvedModel>,
+    unstarted: bool,
     requests: Mutex<Vec<ResolutionSeen>>,
 }
 
@@ -64,6 +65,7 @@ impl FakeIdentity {
                 api_base: base.map(str::to_owned),
                 api_key: key.map(|value| SecretString::from(value.to_owned())),
             }),
+            unstarted: false,
             requests: Mutex::new(Vec::new()),
         }
     }
@@ -80,7 +82,15 @@ impl FakeIdentity {
     fn missing() -> Self {
         Self {
             resolved: None,
+            unstarted: false,
             requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn unstarted() -> Self {
+        Self {
+            unstarted: true,
+            ..Self::missing()
         }
     }
 
@@ -105,6 +115,9 @@ impl RerankIdentity for FakeIdentity {
                 custom_llm_provider: request.custom_llm_provider.map(str::to_owned),
                 api_base: request.api_base.map(str::to_owned),
             });
+        if self.unstarted {
+            return ready(Err(IdentityError::Unstarted));
+        }
         ready(self.resolved.clone().ok_or_else(|| {
             IdentityError::Rejected(ResolutionError::MissingProvider {
                 model: request.model.to_owned(),
@@ -541,6 +554,28 @@ fn async_rerank_attributes_errors() {
         requests[0].api_base.as_deref(),
         Some("https://caller.test/v1")
     );
+    assert_eq!(entry.begins(), 0);
+}
+
+#[test]
+fn a_lookup_that_never_ran_is_a_server_fault_not_a_bad_request() {
+    let identity = FakeIdentity::unstarted();
+    let entry = FakeEntry::new(Mode::Immediate);
+    let redactor = redactor();
+    let mut logging = logging_state("rerank-context");
+    let mut args = call_args();
+    args.model = String::from("rerank-english-v3.0");
+    let error = run(&identity, &entry, &redactor, args, &mut logging)
+        .expect_err("a lookup that never ran raises");
+    let ErrorClass::InternalServer(context) = error.class else {
+        panic!("a lookup that never ran is an internal server error");
+    };
+    assert!(
+        context
+            .message
+            .contains("the provider lookup never started")
+    );
+    assert_eq!(identity.requests().len(), 1);
     assert_eq!(entry.begins(), 0);
 }
 

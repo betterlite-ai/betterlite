@@ -699,6 +699,31 @@ fn an_unresolvable_provider_raises(ops: &FakeOps) {
 }
 
 #[test]
+fn a_provider_lookup_that_never_ran_raises_a_server_fault() {
+    let ops = FakeOps::default();
+    let error = run_one(
+        &FakeIdentity::unstarted(),
+        &ops,
+        &defaults(),
+        &[],
+        rerank_call("cohere"),
+    )
+    .expect_err("a lookup that never ran raises");
+    assert!(matches!(error.class, ErrorClass::InternalServer(_)));
+    assert!(error.message.contains("the provider lookup never started"));
+    assert!(ops.sends().is_empty());
+    let missing = run_one(
+        &FakeIdentity::missing(),
+        &ops,
+        &defaults(),
+        &[],
+        rerank_call("cohere"),
+    )
+    .expect_err("an unresolvable provider raises");
+    assert!(matches!(missing.class, ErrorClass::ApiConnection(_)));
+}
+
+#[test]
 fn an_empty_environment_snapshot_falls_through() {
     let ops = FakeOps::default();
     let identity = FakeIdentity::new(
