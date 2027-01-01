@@ -58,19 +58,12 @@ impl SearchSettings for RequestSearch<'_> {
     fn mcp_tool_search_settings(&self) -> Result<MCPToolSearchSettings, SettingsError> {
         // tool_search.py validates litellm.mcp_tool_search per call, and a stored row replaces the config value there
         let configured = &self.config.sections.search_settings.mcp_tool_search;
-        let settings: Result<MCPToolSearchSettings, serde_json::Error> =
-            self.overrides.get(MCP_TOOL_SEARCH).map_or_else(
-                || serde_json::to_value(configured).and_then(serde_json::from_value),
-                serde_json::from_value,
-            );
-        settings.map_err(|error| {
-            use SettingsError::{SimilarityThresholdOutOfRange, TopKOutOfRange};
-            if error.to_string() == SimilarityThresholdOutOfRange.to_string() {
-                SimilarityThresholdOutOfRange
-            } else {
-                TopKOutOfRange
-            }
-        })
+        let value = self
+            .overrides
+            .get(MCP_TOOL_SEARCH)
+            .map_or_else(|| serde_json::to_value(configured), Ok)
+            .map_err(SettingsError::Invalid)?;
+        MCPToolSearchSettings::from_json(value)
     }
     fn llm_router(&self) -> Option<&dyn RouterEmbedders> {
         self.embeddings

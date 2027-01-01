@@ -238,6 +238,24 @@ async fn db_override_mcp_tool_search() {
         settings.mcp_tool_search_settings(),
         Err(MCPToolSearchSettingsError::TopKOutOfRange)
     ));
+    let wrong_type = serde_json::from_str(r#"{"top_k": 3, "core_tools": "search"}"#).unwrap();
+    overrides.set("mcp_tool_search", wrong_type);
+    assert!(matches!(
+        settings.mcp_tool_search_settings(),
+        Err(MCPToolSearchSettingsError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn configured_tool_settings_of_the_wrong_type_keep_their_cause() {
+    use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettingsError;
+    let state = configured("litellm_settings: {mcp_tool_search: {top_k: 3, core_tools: search}}");
+    let index = Mutex::new(SemanticTextIndex::default());
+    let settings = RequestSearch::for_caller(&state, &caller(), &index).unwrap();
+    assert!(matches!(
+        settings.mcp_tool_search_settings(),
+        Err(MCPToolSearchSettingsError::Invalid(cause)) if cause.is_data()
+    ));
 }
 
 #[tokio::test]
