@@ -117,7 +117,7 @@ async fn served(
         capture_reply(&mut read.pending, &outcome).map_err(|error| {
             LlmApiFailure::from((500_u16, JsonValue::String(error.to_string())))
         })?;
-        Ok(outcome)
+        Ok::<ProviderOutcome, LlmApiFailure>(outcome)
     };
     let call_type = hook_call_type(operation);
     let logs = &state.hooks.logging;

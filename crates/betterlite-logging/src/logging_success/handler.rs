@@ -98,7 +98,8 @@ async fn run_async_success(
 ) {
     if let Some(mut plan) = begin_async(handler, logging, call).await {
         run_async_logging_hooks(handler, logging, &mut plan).await;
-        let built = OnceCell::new();
+        // boxed, since the payload would otherwise sit in this future across every delivery and pass clippy's large_futures cap
+        let built: Box<OnceCell<Option<StandardLoggingPayload>>> = Box::default();
         let mut shared_call: Option<Arc<SuccessCall>> = None;
         for logger in plan.callbacks.iter().filter_map(callback_logger) {
             if !may_run_callback(logging, logger.as_ref()) {

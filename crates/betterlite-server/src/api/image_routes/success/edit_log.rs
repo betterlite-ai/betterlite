@@ -44,7 +44,7 @@ pub(super) async fn called(
                 tracing::error!("could not isolate the edit's success log");
             }
         }
-        Ok(outcome)
+        Ok::<MessagesOutcome, MessagesCallError>(outcome)
     };
     let call_type = HookCallType::Known(CallType::AimageEdit);
     let hooks = &exit.proxy_logging;
