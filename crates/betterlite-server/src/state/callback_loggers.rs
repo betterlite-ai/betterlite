@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::app::callbacks::catalog::ResolvedLogger::Prometheus;
+use crate::app::callbacks::catalog::ResolvedLogger::{
+    Datadog, GenericApi, LitellmAgent, NewRelicMetrics,
+};
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
@@ -176,9 +178,10 @@ impl Slot {
     #[must_use]
     pub fn prometheus(&self) -> Option<Arc<PrometheusHooks>> {
         let callbacks = &self.server.callbacks;
-        let found = callbacks.resolve("prometheus", &BTreeMap::new())?;
-        let Prometheus(hook) = found else { return None };
-        Some(hook)
+        match callbacks.resolve("prometheus", &BTreeMap::new())? {
+            ResolvedLogger::Prometheus(hooks) => Some(hooks),
+            Datadog(_) | NewRelicMetrics(_) | LitellmAgent(_) | GenericApi(_) => None,
+        }
     }
 }
 
