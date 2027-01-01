@@ -68,7 +68,6 @@ impl SkillOperation {
     }
 }
 
-// what a skill route hands base_process_llm_request: its data with api_base among it, the uploaded files, the key and the request
 pub struct SkillCall<'call> {
     pub operation: SkillOperation,
     pub key: &'call UserAPIKeyAuth,
@@ -135,7 +134,6 @@ impl SkillProcessor {
                 message: error.to_string(),
             })
         })?;
-        // a create's files wait in the router's handoff until the call ends, so every attempt sends the same bytes
         let held_files = (!blobs.is_empty() && call.operation == SkillOperation::Create)
             .then(|| calls.uploads.skills.insert(&call_id, blobs));
         if let Some(guard) = &held_files {
@@ -155,7 +153,6 @@ impl SkillProcessor {
         self.finished(call, held, outcome).await
     }
 
-    // the pre-call step over the route's data; the route's base waits for the direct branch, since a base in the data would skip the route checks
     async fn prepared(
         &self,
         call: &SkillCall<'_>,
@@ -223,7 +220,6 @@ impl SkillProcessor {
         Ok(answer)
     }
 
-    // the headers that read the request's logging state (the deployment name, the response timing) and that the shared tail has no view of; a header the tail or a hook set stays
     fn logged_headers(
         &self,
         call: &SkillCall<'_>,

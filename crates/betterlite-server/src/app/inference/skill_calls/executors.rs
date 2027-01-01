@@ -32,7 +32,6 @@ use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
 use crate::state::ServerState;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
-// where a create's uploaded files wait in the handoff while the router walks its attempts
 pub(crate) const BLOBS_KEY: &str = "_litellm_skill_blobs";
 
 #[derive(Clone, Copy)]
@@ -88,7 +87,6 @@ pub(crate) fn skill_executors(
         .collect())
 }
 
-// the logging object function_setup builds when the call was passed none, which holds the handle's place while the call runs
 pub(crate) fn blank(
     runtime: &Runtime,
     redactor: &Redactor,
@@ -122,7 +120,6 @@ pub(crate) fn swapped(
     Ok(mem::replace(&mut *held, state))
 }
 
-// the provider's exception with its class, so a class-specific retry policy applies, and the headers it answered with
 fn failed(error: SkillCallError) -> GenericError {
     let headers: ResponseHeaders = error.headers.into_iter().collect();
     let failure = GenericError::from(error.class);
@@ -152,7 +149,6 @@ impl SkillExecutor {
         Ok(Blobs::clone(&held))
     }
 
-    // the provider call runs on the handle's state; nothing fails between the two swaps
     async fn logged(
         &self,
         request: &GenericRequest,

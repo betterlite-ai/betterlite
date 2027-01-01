@@ -22,7 +22,6 @@ use crate::state::ServerState;
 
 const ROUTE_TYPE: &str = "aocr";
 
-// the OCR answer and the hidden params the router's attempt wrote beside it, which carry the retry count for the headers
 pub(super) struct Routed {
     pub(super) response: OCRResponse,
     pub(super) hidden: Object,
@@ -58,7 +57,6 @@ impl MessagesDispatch for Direct {
     }
 }
 
-// the answer in the shape the steps carry, with the native payload in the hidden params as the router's executor keeps it
 fn answer(response: &OCRResponse) -> MessagesOutcome {
     let body = serde_json::to_value(response)
         .ok()
@@ -73,7 +71,6 @@ fn answer(response: &OCRResponse) -> MessagesOutcome {
     MessagesOutcome::Message { body, hidden }
 }
 
-// route_request for aocr over the call steps; the upload waits in the router's handoff under the call id until the call ends
 pub(super) async fn route(
     server: &Arc<ServerState>,
     key: &UserAPIKeyAuth,

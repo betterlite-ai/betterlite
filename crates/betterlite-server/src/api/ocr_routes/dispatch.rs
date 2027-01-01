@@ -18,7 +18,6 @@ use secrecy::SecretString;
 use crate::api::ocr_wiring::client;
 use crate::state::ServerState;
 
-// where the deployment comes from: the config row named by the model, or the arguments the router merged from its pick
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Config,
@@ -82,7 +81,6 @@ fn sdk_request(
     Ok((request, slot))
 }
 
-// the api_key and api_base the pre-call step or the router's pick wrote into the arguments, since a caller's own were removed before
 fn routed_connection(data: &Object, connection: &mut OcrConnectionInputs) {
     if let Some(key) = data.get("api_key").and_then(JsonValue::as_str) {
         connection.api_key = Some(SecretString::from(key.to_owned()));
@@ -92,7 +90,6 @@ fn routed_connection(data: &Object, connection: &mut OcrConnectionInputs) {
     }
 }
 
-// the headers a provider answered a failed call with; every other failure has none
 pub(crate) fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> {
     let OcrError::Provider { headers, .. } = error else {
         return None;
@@ -100,7 +97,6 @@ pub(crate) fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> 
     Some(headers)
 }
 
-// the config row of the deployment the router picked, whose model_info id names it
 fn routed_slot(server: &ServerState, data: &Object) -> Option<usize> {
     let id = data.get("model_info")?.get("id")?.as_str()?;
     server

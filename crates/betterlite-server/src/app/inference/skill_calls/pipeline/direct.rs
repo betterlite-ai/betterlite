@@ -28,7 +28,6 @@ pub(super) struct SkillDirect {
     pub(super) uploads: Arc<Uploads>,
 }
 
-// the class's failure, with the provider's own response headers when it answered with some
 fn provider_failure(error: SkillCallError) -> MessagesCallError {
     match class_failure(&error.class) {
         MessagesCallError::Call(mut call) if !error.headers.is_empty() => {
@@ -40,7 +39,6 @@ fn provider_failure(error: SkillCallError) -> MessagesCallError {
 }
 
 impl SkillDirect {
-    // the SDK arguments: the route's base fills in only when the pre-call step wrote none, and a create's files come out of the handoff
     fn arguments(&self, mut data: JsonMap) -> Result<(SkillArgs, Blobs), MessagesCallError> {
         let blobs = if let Some(JsonValue::String(key)) = data.remove(BLOBS_KEY) {
             Blobs::clone(&self.uploads.skills.get(&key).map_err(generic_failure)?)
@@ -88,7 +86,6 @@ impl MessagesDispatch for SkillDirect {
             call_id.as_deref(),
         )
         .map_err(generic_failure)?;
-        // an agent route calls without the request's logging state, so the call keeps a state of its own
         let handle = logging.map(|state| LoggingHandle {
             state,
             correlation: Arc::default(),

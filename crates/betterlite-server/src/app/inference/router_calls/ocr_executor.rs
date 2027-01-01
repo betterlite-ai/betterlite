@@ -37,7 +37,6 @@ struct OcrExecutor {
     runtime: Runtime,
 }
 
-// router.py's aocr factory function over the function the OCR route's direct branch runs
 pub(crate) fn ocr_executors(
     state: &Arc<ServerState>,
     uploads: &Arc<UploadHandoff<OcrDocumentInput>>,
@@ -54,7 +53,6 @@ pub(crate) fn ocr_executors(
 }
 
 impl OcrExecutor {
-    // a multipart document the route left in the handoff under the key its data carries
     fn upload(&self, data: &mut Object) -> Result<Option<OcrDocumentInput>, GenericError> {
         let Some(JsonValue::Object(document)) = data.get("document") else {
             return Ok(None);
@@ -90,7 +88,6 @@ fn failed(server: &ServerState, target: (&str, Option<&str>), error: OcrError) -
     }
 }
 
-// the picked deployment and the native payload the route's native-format answer reads
 fn hidden_params(args: &RequestMap, response: &OCRResponse) -> Result<HiddenParams, GenericError> {
     let mut hidden = HiddenParams::new();
     if let Some(id) = model_info_id(args) {

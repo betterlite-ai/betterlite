@@ -24,7 +24,6 @@ pub(super) struct Routed<'step> {
 }
 
 impl SkillProcessor {
-    // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
     pub(super) async fn call_steps(
         &self,
         call: &SkillCall<'_>,
