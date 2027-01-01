@@ -24,7 +24,7 @@ steps:
         mcp-protocol-version: "2025-03-26"
       body: {jsonrpc: "2.0", id: 1, method: resources/list, params: {}}
     compare: &compare
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore: []
@@ -44,7 +44,7 @@ steps:
         method: resources/read
         params: {uri: "file:///docs/readme.md"}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:

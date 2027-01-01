@@ -68,7 +68,7 @@ upstream:
         isError: false
   - *listing
 compare:
-  headers: [content-type]
+  headers: [content-type, www-authenticate]
   headers_present: []
   upstream_headers: [x-test-route]
   ignore:

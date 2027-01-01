@@ -48,7 +48,7 @@ upstream:
     headers: {content-type: application/json}
     body: {echoed: orchid, ok: true}
 compare:
-  headers: [content-type]
+  headers: [content-type, www-authenticate]
   headers_present: []
   upstream_headers: [content-type]
   ignore: []

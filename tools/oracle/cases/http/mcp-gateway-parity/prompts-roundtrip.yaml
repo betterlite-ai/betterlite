@@ -24,7 +24,7 @@ steps:
         mcp-protocol-version: "2025-03-26"
       body: {jsonrpc: "2.0", id: 1, method: prompts/list, params: {}}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore: []
@@ -38,7 +38,7 @@ steps:
         method: prompts/get
         params: {name: alpha-greet, arguments: {who: Ada, tone: warm}}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:

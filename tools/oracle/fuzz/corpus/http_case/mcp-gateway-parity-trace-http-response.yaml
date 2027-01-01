@@ -67,7 +67,7 @@ upstream:
         isError: false
   - *listing
 compare:
-  headers: [content-type, traceparent]
+  headers: [content-type, www-authenticate, traceparent]
   headers_present: []
   upstream_headers: [traceparent, baggage, x-litellm-trace-id]
   ignore:

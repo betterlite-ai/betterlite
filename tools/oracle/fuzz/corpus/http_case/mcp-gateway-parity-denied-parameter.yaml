@@ -54,7 +54,7 @@ upstream:
               required: [text]
   - *initialize
 compare:
-  headers: [content-type]
+  headers: [content-type, www-authenticate]
   headers_present: []
   upstream_headers: []
   ignore:

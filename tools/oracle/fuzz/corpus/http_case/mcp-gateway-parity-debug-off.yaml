@@ -58,7 +58,7 @@ upstream:
   - *initialized
   - *listing
 compare:
-  headers: [content-type, x-mcp-debug-inbound-auth, x-mcp-debug-oauth2-token, x-mcp-debug-auth-resolution]
+  headers: [content-type, www-authenticate, x-mcp-debug-inbound-auth, x-mcp-debug-oauth2-token, x-mcp-debug-auth-resolution]
   headers_present: []
   upstream_headers: []
   ignore:

@@ -33,7 +33,7 @@ steps:
     captures:
       - {name: session_id, source: {header: {name: mcp-session-id}}}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: [mcp-session-id]
       upstream_headers: []
       ignore: []
@@ -48,7 +48,7 @@ steps:
         mcp-session-id: "{{capture:session_id:raw}}"
       body: {jsonrpc: "2.0", method: notifications/initialized}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore: []
@@ -58,7 +58,7 @@ steps:
       headers: {authorization: Bearer sk-mcp-master}
       body: null
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -71,7 +71,7 @@ steps:
       headers: {authorization: Bearer sk-mcp-master}
       body: null
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -89,7 +89,7 @@ steps:
         mcp-session-id: "{{capture:session_id:raw}}"
       body: {jsonrpc: "2.0", id: 2, method: tools/list, params: {}}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
@@ -100,7 +100,7 @@ steps:
       headers: {authorization: Bearer sk-mcp-master}
       body: null
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:

@@ -23,7 +23,7 @@ request:
   body: {jsonrpc: "2.0", id: 1, method: tools/list, params: {}}
 upstream: []
 compare:
-  headers: [content-type]
+  headers: [content-type, www-authenticate]
   headers_present: []
   upstream_headers: []
   ignore: []

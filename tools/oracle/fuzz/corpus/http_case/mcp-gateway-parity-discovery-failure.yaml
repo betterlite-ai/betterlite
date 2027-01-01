@@ -47,7 +47,7 @@ upstream:
       id: $mcp_request_id
       error: {code: -32603, message: the prompt catalog is unavailable}
 compare:
-  headers: [content-type]
+  headers: [content-type, www-authenticate]
   headers_present: []
   upstream_headers: []
   ignore:
