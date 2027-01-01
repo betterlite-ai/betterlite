@@ -15,7 +15,6 @@ use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionSend, failure::CompletionFailure,
-    log::TracingCompletionLog,
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
@@ -28,6 +27,7 @@ use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 
 use super::CompletionCalls;
 use super::error::chat_call_failure;
+use super::hidden::DumpLog;
 use super::options::chat_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{Origin, chat_stream_answer, frames_answer};
@@ -268,7 +268,9 @@ async fn text_send(
         .agent_hosts;
     let transport = execution.text_transport(&call.deployment, call.request, streamed, agent_hosts);
     let built = transport.await.map_err(bridge_failure)?;
-    let mut logger = TracingCompletionLog;
+    let mut logger = DumpLog {
+        logging: call.logging,
+    };
     let sent = execution.send(CompletionSend {
         deployment: &call.deployment,
         request: built,
