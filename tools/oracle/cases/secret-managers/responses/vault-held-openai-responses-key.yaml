@@ -1,0 +1,41 @@
+# The openai row names no api_key and only Vault holds OPENAI_API_KEY, so the Responses attempt reads it through the manager and the upstream sees it as the bearer key.
+# Vault needs the eligibility hook to run before LiteLLM loads the deployment, so CONFIG_FILE_PATH names the Vault config loaded at lifespan.
+name: vault-held-openai-responses-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    model_list:
+      - model_name: resp-model
+        litellm_params:
+          model: openai/gpt-4o
+          api_base: "{{upstream}}/v1"
+    router_settings: {num_retries: 0}
+    general_settings:
+      master_key: oracle-master
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys: [OPENAI_API_KEY]
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {data: {data: {key: vault-responses-key}}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"id": "resp-fixture", "object": "response", "created_at": 1700000000, "status": "completed", "model": "gpt-4o", "output": [], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 0, "total_tokens": 2}}
+request:
+  method: POST
+  path: /v1/responses
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {model: resp-model, input: hello}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

@@ -1,0 +1,119 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+
+use super::{JSON_TYPE, RESPONSE, answer_for, install};
+use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::routes::tests::router;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::tests::shared_for;
+use crate::state::ServerState;
+
+const KEY: &str = "OPENAI_API_KEY";
+
+// the Responses application over one routed row, with the recording reader as the Vault manager in Shared.secrets
+struct Served {
+    app: Router,
+    state: Arc<ServerState>,
+    reader: Arc<RecordingReader>,
+}
+
+fn served(params: &str, startup: &[(&str, &str)], hosted: &[&str]) -> Served {
+    let source = format!(
+        "general_settings: {{master_key: sk-test-master}}\nmodel_list:\n  - model_name: resp-model\n    litellm_params: {{{params}}}\nrouter_settings: {{num_retries: 0}}\n"
+    );
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let environment: BTreeMap<String, String> = startup
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let model_cost = Arc::clone(&executor.model_cost);
+    let client = executor.client.clone();
+    let shared = shared_for(&config, model_cost, client, environment, None).unwrap();
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    install(&state);
+    let reader = Arc::new(RecordingReader::default());
+    let keys = hosted.iter().map(|name| (*name).to_owned()).collect();
+    let live = live_with_reader(Arc::clone(&reader), Some(keys), Arc::default());
+    *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.read().unwrap().clone();
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    Served { app, state, reader }
+}
+
+fn answer(reader: &RecordingReader, name: &str, value: &str) {
+    reader
+        .answers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(name.to_owned(), value.to_owned());
+}
+
+fn authorization(head: &str) -> Option<&str> {
+    head.lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value)
+}
+
+async fn create(served: &Served) {
+    let response = answer_for(served.app.clone(), "resp-model").await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[rstest]
+#[case::manager_only("openai/gpt-4o", KEY, &[])]
+#[case::over_the_startup_map("openai/gpt-4o", KEY, &[(KEY, "startup-key")])]
+#[case::hosted_vllm("hosted_vllm/test-responses", "HOSTED_VLLM_API_KEY", &[])]
+#[tokio::test]
+async fn live_keys_manager_key_reaches_each_request(
+    #[case] model: &str,
+    #[case] name: &str,
+    #[case] startup: &[(&str, &str)],
+) {
+    let upstream = serve_each(vec![reply("200 OK", &JSON_TYPE, RESPONSE); 2]).unwrap();
+    let params = format!("model: {model}, api_base: 'http://{}/v1'", upstream.address);
+    let served = served(&params, startup, &[name]);
+    answer(&served.reader, name, "manager-key");
+    create(&served).await;
+    answer(&served.reader, name, "rotated-key");
+    create(&served).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].line, "POST /v1/responses HTTP/1.1");
+    assert_eq!(authorization(&sent[0].head), Some("Bearer manager-key"));
+    assert_eq!(authorization(&sent[1].head), Some("Bearer rotated-key"));
+    drain_tasks(&served.state).await;
+}
+
+#[tokio::test]
+async fn live_keys_row_key_reads_no_default_key() {
+    let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: row-key",
+        upstream.address
+    );
+    let served = served(&params, &[], &[KEY]);
+    answer(&served.reader, KEY, "manager-key");
+    create(&served).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(authorization(&sent.head), Some("Bearer row-key"));
+    let reads = served.reader.reads.lock().unwrap().clone();
+    assert!(!reads.iter().any(|read| read == KEY), "{reads:?}");
+    drain_tasks(&served.state).await;
+}
