@@ -16,13 +16,17 @@ use super::failed::{call_failed, step_failure};
 use super::stepped::StepRequest;
 use super::{CompletionState, StreamExits, answer, hook_answer, provider, stream_exits, streaming};
 
-use crate::api::anthropic_messages_routes::restamp::override_model;
+use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 use crate::app::inference::router_calls::text_executors::COMPLETION;
 use crate::app::inference::router_routing::single::{self, ModelName};
 use crate::app::inference::success_logging::SuccessExit;
-use crate::messages_call::{MessagesCallError, outcome::MessagesOutcome, steps::CallStepError};
+use crate::messages_call::{MessagesCallError, outcome::MessagesOutcome};
 use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteCall};
+use crate::sse_data_generator::types::ItemStream;
 use crate::stream_chunks::StreamItem;
+use crate::stream_chunks::fallback::{client_requested_model, fallback_metadata};
+use crate::stream_chunks::restamp::{RestampInput, restamp_chunk_model};
+use betterlite_foundry::model_router::is_model_router_call;
 
 pub(super) struct TextStep {
     pub(super) state: CompletionState,
@@ -95,26 +99,19 @@ fn exception(
             }
             let status = raised.status.unwrap_or(500);
             FailureAnswer {
-                status: if raised.cooldown.is_some() {
-                    429
-                } else {
-                    status
-                },
+                status: raised.cooldown.map_or(status, |_| 429),
                 message: raised.message,
                 error_type: raised.error_type,
                 param: raised.param,
             }
         }
-        disabled @ MessagesCallError::Steps(CallStepError::MockParamsDisabled { .. }) => {
-            FailureAnswer {
-                status: 400,
-                message: disabled.to_string(),
-                error_type: Some("None".to_owned()),
-                param: Some("None".to_owned()),
-            }
-        }
-        other @ (MessagesCallError::Steps(CallStepError::MissingParam { .. })
-        | MessagesCallError::Context(_)
+        MessagesCallError::Steps(step) => FailureAnswer {
+            status: 400,
+            message: step.to_string(),
+            error_type: Some(step.error_type().unwrap_or("None").to_owned()),
+            param: Some(step.param().unwrap_or("None").to_owned()),
+        },
+        other @ (MessagesCallError::Context(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
         | MessagesCallError::UserConfig) => FailureAnswer {
@@ -142,33 +139,50 @@ async fn render(
             Err(error) => internal_failure(&error.to_string(), call.id, call.include_call_id),
         },
         MessagesOutcome::Stream { source, hidden } => {
-            let mut stamp = JsonMap::from_iter([("model".to_owned(), JsonValue::Null)]);
-            if let Some(step) = call.stepped {
-                step.hooks.stream_headers(&step.data, &mut headers).await;
-                let name = client.get("model").and_then(JsonValue::as_str);
-                override_model(&mut stamp, &hidden, &step.data, name);
-            }
-            let text_chunk = move |item| {
-                let mut fields = match item {
-                    Ok(StreamItem::Chunk(chunk)) => chunk.body,
-                    Ok(StreamItem::Bytes(bytes)) => serde_json::from_slice(&bytes)?,
-                    Ok(StreamItem::Text(_)) | Err(_) => {
-                        return Err(TextStreamFailure::from(StreamError::NotAnObject));
-                    }
-                };
-                if let Some(JsonValue::String(model)) = stamp.get("model") {
-                    fields.insert("model".to_owned(), Json::Text(model.clone()));
-                }
-                Ok(Json::Object(fields))
+            let Some(step) = call.stepped else {
+                return internal_failure("missing completion hooks", call.id, call.include_call_id);
             };
-            let body = source.items.map(text_chunk).boxed();
-            let stream = TextStreamResult {
-                body,
-                upstream_headers: HeaderMap::new(),
-                upstream_time: Duration::ZERO,
-            };
+            step.hooks.stream_headers(&step.data, &mut headers).await;
+            let stream = chunks(source.items, client, &step.data, &hidden);
             let done = exits.filter(|_| !headers.contains_key("x-litellm-cache-key"));
             streaming::frames(stream, headers, call.include_call_id, done).await
         }
+    }
+}
+
+fn chunks(
+    items: ItemStream,
+    client: &JsonMap,
+    data: &JsonMap,
+    hidden: &JsonMap,
+) -> TextStreamResult {
+    let request = decision_object(data);
+    let name = client.get("model").and_then(JsonValue::as_str);
+    let requested = name.map_or_else(|| client_requested_model(&request), str::to_owned);
+    let fallback = fallback_metadata(&decision_object(hidden));
+    let mut logged = false;
+    let text_chunk = move |item| {
+        let Ok(mut current) = item else {
+            return Err(TextStreamFailure::from(StreamError::NotAnObject));
+        };
+        let input = RestampInput {
+            requested_model: &requested,
+            request_data: &request,
+            fallback_attempted: fallback.attempted,
+            fallback_model: fallback.model.as_deref(),
+            is_model_router: |model| is_model_router_call(Some(model), None),
+        };
+        if !matches!(&current, StreamItem::Chunk(chunk) if chunk.body.contains_key("error")) {
+            logged = restamp_chunk_model(&mut current, &input, logged);
+        }
+        let StreamItem::Chunk(stamped) = current else {
+            return Err(TextStreamFailure::from(StreamError::NotAnObject));
+        };
+        Ok(Json::Object(stamped.body))
+    };
+    TextStreamResult {
+        body: items.map(text_chunk).boxed(),
+        upstream_headers: HeaderMap::new(),
+        upstream_time: Duration::ZERO,
     }
 }

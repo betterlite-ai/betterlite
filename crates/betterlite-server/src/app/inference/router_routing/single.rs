@@ -18,8 +18,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
-use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
+use betterlite_sdk::router_single_calls::support::JsonStream;
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use opentelemetry::{Context, context::FutureExt as _};
 
@@ -62,6 +63,11 @@ impl MessagesDispatch for Single {
             caller: self.scope.caller.clone(),
         };
         let outcome = self.executor.call(request).await.map_err(generic_failure)?;
+        if let GenericOutcome::Stream(stream) = outcome {
+            let answer = AsyncAnswer::Stream(Box::new(JsonStream(stream)));
+            let tracker = &self.state.shared.http.tracker;
+            return completion_outcome(answer, tracker, &self.state.redactor);
+        }
         routed(outcome)
     }
 }
@@ -202,9 +208,8 @@ pub(crate) async fn unrouted<'rows>(
     read_through: Option<&dyn ModelReadThrough>,
     route: &'static str,
 ) -> Result<&'rows ChatDeployment, ProxyModelNotFoundError> {
-    if let Some(row) = rows
-        .iter()
-        .find(|row| Some(row.model_group.as_str()) == model)
+    if let Some(name) = model
+        && let Some(row) = rows.iter().find(|row| row.model_group == name)
     {
         return Ok(row);
     }

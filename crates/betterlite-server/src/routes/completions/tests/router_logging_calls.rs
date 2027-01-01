@@ -3,6 +3,7 @@ use axum::Extension;
 use axum::body::to_bytes;
 use betterlite_auth::{agent_policy::AgentResponse, agent_registry::AgentRegistryApi as _};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::stream::SseParser;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
 use std::sync::Arc;
@@ -226,6 +227,7 @@ async fn router_stream_fallback_model(#[case] raw: bool, #[case] model: &str) {
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     assert!(primary.finish().unwrap().body.contains("hi"));
     assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
+    assert_eq!(response.headers["x-litellm-model-group"], "backup");
     let stamp = format!(r#""model":"{model}""#);
     assert_eq!(
         response.body.matches(&stamp).count(),
@@ -274,16 +276,15 @@ async fn router_stream_error_envelope() {
     );
     let response = exchanged(app, request, upstream).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    let mut frames = response
-        .body
-        .lines()
-        .filter_map(|line| line.strip_prefix("data: "));
-    let first: JsonValue = serde_json::from_str(frames.next().unwrap()).unwrap();
+    let mut parser = SseParser::default();
+    let mut frames = parser.push(response.body.as_bytes()).unwrap();
+    frames.extend(parser.finish());
+    assert_eq!(frames.len(), 2, "{}", response.body);
+    let first: JsonValue = serde_json::from_slice(&frames[0]).unwrap();
     assert_eq!(first["model"], "routed");
-    let error: JsonValue = serde_json::from_str(frames.next().unwrap()).unwrap();
+    let error: JsonValue = serde_json::from_slice(&frames[1]).unwrap();
     assert_eq!(error["error"]["code"], "429");
     assert_eq!(error.as_object().unwrap().len(), 1);
     assert!(!response.body.contains("sk-private"));
-    assert!(frames.next().is_none());
     drain_tasks(&state).await;
 }
