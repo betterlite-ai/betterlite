@@ -20,7 +20,7 @@ use indexmap::IndexMap;
 use crate::auth::auth_identity::AuthContext;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum EventError {
+pub(in crate::api::responses_routes) enum EventError {
     #[error(transparent)]
     Decode(#[from] ResponseEventDecodeError),
     #[error(transparent)]

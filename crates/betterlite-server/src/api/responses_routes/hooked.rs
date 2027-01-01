@@ -1,115 +1,134 @@
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
-use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::api::responses_create_http::service::CreateLive;
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_logging::logging_failure::FailureClock as _;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::hooks::pre_call_deployment_hook;
-use chrono::{DateTime, FixedOffset, Utc};
+use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
+use betterlite_sdk::router_call_contract::{GenericRequest, error::GenericError};
+use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_sdk::router_completion::types::AttemptScope;
+use opentelemetry::{Context, context::FutureExt as _};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::answer::{CalledRequest, RequestLog};
+use super::attempt::{Attempts, Shape, events::routed_source};
 use super::blocked::hook_answer;
-use super::cached::{self, Lookup, StreamCache};
-use super::dispatch::Dispatched;
 use super::failed::{CreateExit, FailedCreate};
-use super::handler::{Planned, placed, projected};
+use super::handler::{CreateState, Planned, placed, projected};
 use super::provider::Provider;
-use crate::api::responses_read_routes::error::{failure_response, internal};
-use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::app::inference::response_cache::step::ResponseCacheStep;
+use crate::api::responses_read_routes::error::internal;
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
+use crate::app::inference::router_routing::responses::{opened, user_responses};
+use crate::app::inference::router_routing::{calls_routing, routed};
 use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::step_port::PreCallOutput;
-use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteHooks};
+use crate::routes::chat::call_hooks::{CallFailure, Hooked};
+use crate::state::ServerState;
 
-// the request's state is back in the route's hands with the hooks, the data and the id the success or failure exits read
-struct Ended {
-    log: Option<RequestLog>,
-    hooks: RouteHooks,
-    data: Object,
-    call_id: String,
-    stream_cache: StreamCache,
-}
+type Served = Result<(ResponsesResult, CalledRequest, Object), Box<Response>>;
 
-// _process_llm_request around one create: the deferral flag, during_call_hook beside the call, then the success status
-pub(super) async fn call(
-    planned: Planned,
-    mut prepared: PreCallOutput,
-    step: Option<&ResponseCacheStep>,
-) -> Result<(ResponsesResult, CalledRequest), Box<Response>> {
-    let Planned {
-        create: projected_call,
-        provider,
-        exit,
-        hooks,
-        failure,
-    } = planned;
-    let (create, request, hooked_data) =
-        deployment_hooked(&provider, &prepared.data, projected_call).await?;
-    let streaming = create.stream == Some(true);
-    let deferring = Mutex::new(prepared.logging);
-    exit.defer_for_guardrails(&deferring, streaming).await;
-    let lookup = Lookup {
-        step,
-        deployment: &provider.deployment,
-        // the wrapper keys its lookup on the kwargs the pre-call hooks left
-        data: hooked_data.as_ref().unwrap_or(&prepared.data),
-        streaming,
-    };
-    let (looked, logging) = cached::look_up(lookup, deferring).await?;
-    let stream_cache = looked.stream_cache();
-    let call_id = logging.litellm_call_id.clone();
-    let sdk = Arc::clone(&provider.sdk);
-    let dispatched = Dispatched::new(provider, logging);
-    let stamped = async {
-        let answer = cached::create(looked, &dispatched, create, &sdk, &request).await;
-        answer.map(|created| (created, Utc::now().fixed_offset()))
-    };
-    let result = hooks.during(&mut prepared.data, &call_id, stamped).await;
-    let ended = Ended {
-        log: dispatched.logged(exit, Arc::clone(&failure.exit)),
-        hooks,
-        data: prepared.data,
+pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &CreateState) -> Served {
+    let (call_id, mut hooked) = planned.hooks.attach(prepared);
+    let attempts = Arc::new(Attempts {
+        caller: planned.caller,
+        chat: state.chat.clone(),
+        cache: Arc::clone(&state.cache),
+        logging: LoggingHandle {
+            state: Arc::clone(&hooked.logging),
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        },
+        failure: Arc::clone(&planned.failure.exit),
+        state: AsyncMutex::default(),
         call_id,
-        stream_cache,
+    });
+    let streaming = hooked.data.get("stream").and_then(JsonValue::as_bool) == Some(true);
+    let exit = planned.exit;
+    exit.defer_for_guardrails(&hooked.logging, streaming).await;
+    let failure = planned.failure;
+    let outcome = invoke(&mut hooked, &failure, &attempts, streaming).await?;
+    let Some(kept) = attempts.state.lock().await.kept.take() else {
+        return Err(Box::new(internal("missing Responses attempt")));
     };
-    Box::pin(settle(result, ended, &failure, streaming)).await
+    let stream_cache = kept.cache;
+    let log = RequestLog {
+        state: Arc::clone(&hooked.logging),
+        exit,
+        failure: failure.exit,
+        attempts,
+        bridged: kept.bridged,
+        cache: stream_cache.write,
+    };
+    let called = CalledRequest {
+        log,
+        hooked,
+        headers: HeaderMap::new(),
+        cache_key: stream_cache.key,
+    };
+    served(outcome, kept.shape, called)
 }
 
-// a served call goes on to its answer; a failed one answers here, as the create handler's except branches do
-async fn settle(
-    result: Result<(ResponsesResult, DateTime<FixedOffset>), CallFailure<DispatchError>>,
-    ended: Ended,
+async fn invoke(
+    ended: &mut Hooked,
     failure: &CreateExit,
+    attempts: &Arc<Attempts>,
     streaming: bool,
-) -> Result<(ResponsesResult, CalledRequest), Box<Response>> {
-    match result {
-        Ok((created, answered_at)) => Ok((created, served(ended, answered_at)?)),
+) -> Result<MessagesOutcome, Box<Response>> {
+    let id = &attempts.call_id;
+    let (route, scope) = steps(&failure.server, ended, attempts)?;
+    let admin = auth_is_proxy_admin(&ended.hooks.key);
+    let context = Context::current_with_value(Arc::clone(attempts)).with_value(scope);
+    let data = ended.data.clone();
+    let logging = &ended.logging;
+    let stamped = async {
+        let called = route.call(data.clone(), admin, Some(logging)).await;
+        let outcome = match called {
+            Err(MessagesCallError::UserConfig) => user_responses(&failure.server, &data).await?,
+            result => result?,
+        };
+        Ok((opened(outcome).await?, failure.exit.runtime.clock.now()))
+    }
+    .with_context(context);
+    match ended.hooks.during(&mut ended.data, id, stamped).await {
+        Ok((answer, when)) => {
+            ended.answered_at = when;
+            Ok(answer)
+        }
         Err(CallFailure::Hook(error)) => Err(Box::new(hook_answer(error, streaming))),
         Err(CallFailure::Call(error)) => {
             let failed = FailedCreate {
-                logging: ended.log.as_ref().map(|kept| &kept.state),
+                logging: Some(&ended.logging),
                 key: &ended.hooks.key,
                 data: &ended.data,
-                call_id: &ended.call_id,
+                call_id: id,
             };
             Err(Box::new(Box::pin(failure.call_failed(error, failed)).await))
         }
     }
 }
 
-// litellm.aresponses' wrapper before the lookup and the send: the hooks see the request with the deployment merged, the call sends what they leave, and the lookup keys on it once they ran
-async fn deployment_hooked(
+pub(super) async fn deployment_hooked(
     provider: &Provider,
-    data: &Object,
-    create: ResponsesCreateCall,
-) -> Result<(ResponsesCreateCall, RequestMap, Option<Object>), Box<Response>> {
-    let unreadable = |error: ResponseRewriteError| Box::new(internal(&error.to_string()));
-    let mut request: RequestMap = transcode(data).map_err(unreadable)?;
+    args: &RequestMap,
+) -> Result<(ResponsesCreateCall, RequestMap, Object), GenericError> {
+    let unreadable = |error: ResponseRewriteError| plain_error(&error.to_string());
+    let mut request = args.clone();
     let deployment = &provider.deployment;
     request.insert(
         "model".to_owned(),
@@ -119,42 +138,85 @@ async fn deployment_hooked(
         "api_base".to_owned(),
         Json::Text(deployment.api_base.clone()),
     );
-    // with no hooks the call stays the one the route projected, so an empty list sends the request unchanged
-    if provider.sdk.deployment.is_empty() {
-        return Ok((create, request, None));
-    }
     let hooked = pre_call_deployment_hook(&provider.sdk.deployment, &request, CALL_TYPE)
         .await
-        .map_err(|error| {
-            let refused = ProviderFailure::status(500, error.to_string());
-            Box::new(failure_response(&refused, None))
-        })?;
+        .map_err(|error| plain_error(&error.to_string()))?;
     let fields = transcode(&hooked).map_err(unreadable)?;
     let call = projected(&fields)?;
     let hooked_data = transcode(&hooked).map_err(unreadable)?;
-    Ok((placed(call, deployment), hooked, Some(hooked_data)))
+    Ok((placed(call, deployment), hooked, hooked_data))
 }
 
-// a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a cache hit's key
-fn served(
-    ended: Ended,
-    answered_at: DateTime<FixedOffset>,
-) -> Result<CalledRequest, Box<Response>> {
-    let Some(mut log) = ended.log else {
-        let kept = internal("the Responses call kept its logging state");
-        return Err(Box::new(kept));
+fn served(outcome: MessagesOutcome, shape: Shape, called: CalledRequest) -> Served {
+    match (shape, outcome) {
+        (Shape::Body(body), MessagesOutcome::Message { hidden, .. }) => Ok((body, called, hidden)),
+        (Shape::Stream(setup), MessagesOutcome::Stream { source, hidden }) => {
+            let live = CreateLive {
+                setup: Arc::unwrap_or_clone(setup),
+                source: routed_source(source.items, Arc::clone(&called.log.attempts)),
+            };
+            Ok((ResponsesResult::Live(Box::new(live)), called, hidden))
+        }
+        (Shape::Stream(_), MessagesOutcome::Message { .. })
+        | (Shape::Body(_), MessagesOutcome::Stream { .. }) => {
+            Err(Box::new(internal("unexpected Responses answer shape")))
+        }
+    }
+}
+
+struct Direct(Arc<RouterCallTypes>, AttemptScope);
+
+#[async_trait]
+impl MessagesDispatch for Direct {
+    async fn dispatch(
+        &self,
+        mut data: Object,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        // Only a router pick may identify a startup row.
+        data.remove("model_info");
+        let request = GenericRequest {
+            call_type: CALL_TYPE.to_owned(),
+            args: converted(data).map_err(|class| class_failure(&class))?,
+            logging: self.1.logging.clone(),
+            caller: self.1.caller.clone(),
+        };
+        let direct = self
+            .0
+            .executors
+            .executor(CALL_TYPE)
+            .map_err(generic_failure)?;
+        let outcome = direct.call(request).await.map_err(generic_failure)?;
+        routed(outcome)
+    }
+}
+
+fn steps(
+    server: &Arc<ServerState>,
+    hooked: &Hooked,
+    attempts: &Attempts,
+) -> Result<(MessagesCallSteps, AttemptScope), Box<Response>> {
+    let calls = router_calls(server).map_err(|error| Box::new(internal(&error.to_string())))?;
+    let scope = AttemptScope {
+        caller: attempts
+            .caller
+            .as_ref()
+            .map(|caller| Arc::clone(&caller.auth)),
+        logging: Some(attempts.logging.clone()),
     };
-    let hooked = Hooked {
-        hooks: ended.hooks,
-        data: ended.data,
-        logging: Arc::clone(&log.state),
-        answered_at,
+    let shared = &server.shared;
+    let read_through = server.model_read_through.read_through.clone();
+    let direct = ["api_key", "api_base", "router_settings_override"]
+        .iter()
+        .any(|key| hooked.data.contains_key(*key));
+    let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
+        .then(|| calls_routing(CALL_TYPE, Arc::clone(&shared.router), &calls));
+    let parts = MessagesCallParts {
+        dispatch: Arc::new(Direct(calls.call_types, scope.clone())),
+        routing,
+        read_through,
+        mock: server.config.sections.mock_testing_params,
+        user_model: None,
     };
-    log.cache = ended.stream_cache.write;
-    Ok(CalledRequest {
-        log,
-        hooked,
-        headers: HeaderMap::new(),
-        cache_key: ended.stream_cache.key,
-    })
+    Ok((MessagesCallSteps::new(CALL_TYPE, parts), scope))
 }
