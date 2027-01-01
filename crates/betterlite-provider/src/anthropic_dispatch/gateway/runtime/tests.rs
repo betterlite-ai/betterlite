@@ -219,6 +219,32 @@ fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
     );
 }
 
+fn cost_snapshot(source: &[u8]) -> Arc<CatalogSnapshot> {
+    Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(ModelCostMap::parse(source).unwrap()),
+        catalog: Arc::new(ModelCatalog::parse(source, UnknownFields::Warn).unwrap()),
+        provenance: CatalogProvenance::default(),
+    })
+}
+
+// the Bedrock credentials stage reads runtime.map, the expanded map of the snapshot the runtime was built with (docs/deviations/B10413.yaml)
+#[test]
+fn the_build_time_map_keeps_the_first_snapshot_after_a_swap() {
+    let config = config(&[], "litellm_settings: {}\n");
+    let policy =
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
+    let first = cost_snapshot(br#"{"built":{"mode":"chat","aliases":["built-alias"]}}"#);
+    let store = Arc::new(CatalogStore::from(first));
+    let secrets = environment_secrets(BTreeMap::new());
+    let runtime = live_runtime(&config, &client, Arc::clone(&store), secrets);
+    store.store(cost_snapshot(br#"{"swapped":{"mode":"chat"}}"#));
+    let keys: Vec<&str> = runtime.map.entries.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["built", "built-alias"]);
+    let live = runtime.catalogs.model_cost(&store.load());
+    assert!(live.map.entries.contains_key("swapped"));
+}
+
 const EXPANDED_KEYS: [&str; 8] = [
     "first",
     "second",
