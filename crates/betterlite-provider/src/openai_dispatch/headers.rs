@@ -89,6 +89,7 @@ pub const fn present_text(value: Option<&str>) -> Option<&str> {
 pub struct Transport {
     pub token: Option<SecretString>,
     pub headers: Headers,
+    pub extra_headers: Option<Headers>,
 }
 
 pub fn merged_request(
@@ -103,21 +104,24 @@ pub fn merged_request(
     let headers = passthrough_headers(
         fields,
         row.default_headers,
-        [row.headers, row.extra_headers],
+        [row.headers, row.extra_headers.clone()],
     )
     .map_err(supplied_error)?;
-    for key in ["headers", "extra_headers", "default_headers"] {
+    let extra = fields.shift_remove("extra_headers");
+    let supplied: Option<Headers> = extra.map(convert).transpose()?.flatten();
+    for key in ["headers", "default_headers"] {
         fields.shift_remove(key);
     }
     let transport = Transport {
         token: given.map(SecretString::from).or(row.azure_ad_token),
         headers,
+        extra_headers: supplied.or(row.extra_headers),
     };
     Ok((merged, transport))
 }
 
 impl Transport {
-    // main.py passes the merged map as extra_headers to the Studio, Vertex, vLLM, OCI, Bedrock and OpenAI-like branches; the listed adapters merge it themselves and every other branch gets none.
+    // main.py passes the merged map as extra_headers to the Studio, Vertex, vLLM, OCI, Bedrock and OpenAI-like branches and only its extra_headers to the regional ones; the listed adapters merge it themselves and every other branch gets none.
     pub fn route(
         &mut self,
         slug: &str,
@@ -126,6 +130,9 @@ impl Transport {
         let map = match slug {
             "gemini" | "vertex_ai" | "hosted_vllm" | "oci" | "bedrock" | "openai_like"
             | "llamafile" | "lm_studio" => Some(&self.headers),
+            "volcengine" | "dashscope" | "qwencloud" | "qwen_ai_platform" => {
+                self.extra_headers.as_ref()
+            }
             "openai" | "azure" | "together_ai" | "nvidia_nim" | "litellm_proxy" | "cohere"
             | "cohere_chat" | "edenai" | "openrouter" | "vercel_ai_gateway" => None,
             _ => {

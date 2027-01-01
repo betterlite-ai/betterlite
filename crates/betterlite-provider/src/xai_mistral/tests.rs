@@ -148,6 +148,33 @@ fn embedding_uses_openai_transport() {
 }
 
 #[rstest]
+#[case::free_text(
+    br#"{"model":"alias","input":"a","encoding_format":"int8"}"#,
+    Some("int8")
+)]
+#[case::dropped(
+    br#"{"model":"alias","input":"a","encoding_format":"int8","additional_drop_params":["encoding_format"]}"#,
+    None
+)]
+fn embedding_sends_a_free_text_format_unless_dropped(
+    #[case] body: &'static [u8],
+    #[case] sent: Option<&str>,
+) {
+    let operation = embedding("alias", body);
+    let prepared = XaiMistral
+        .prepare(&operation, &listed("mistral/vector"), &catalog())
+        .unwrap();
+    let PreparedRequest::Embedding(plan) = prepared else {
+        panic!("expected embedding")
+    };
+    let wire: Object = serde_json::from_slice(&plan.http.body).unwrap();
+    match sent {
+        Some(text) => assert_eq!(wire.get("encoding_format").unwrap(), text),
+        None => assert!(!wire.contains_key("encoding_format")),
+    }
+}
+
+#[rstest]
 #[case::dimensions(r#"{"model":"alias","input":"a","dimensions":2}"#, "dimensions")]
 #[case::user(r#"{"model":"alias","input":"a","user":"u"}"#, "user")]
 fn embedding_refuses_names_mistral_does_not_take(#[case] wire: &'static str, #[case] name: &str) {

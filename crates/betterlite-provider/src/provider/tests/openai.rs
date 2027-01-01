@@ -565,6 +565,7 @@ fn the_transport_headers_reach_the_prepared_embedding() {
         .expect("prepared");
     let transport = Transport {
         token: None,
+        extra_headers: None,
         headers: BTreeMap::from([(String::from("x-row"), String::from("1"))]),
     };
     let applied = transport.apply(prepared).expect("the headers apply");
@@ -583,6 +584,7 @@ fn embedding_headers_leave_prepared_chat_requests_unchanged() {
     let prepared = chat_prepared(&deployment(), r#"{"model":"g","messages":[]}"#, false);
     let transport = Transport {
         token: None,
+        extra_headers: None,
         headers: BTreeMap::from([(String::from("x-row"), String::from("1"))]),
     };
     let PreparedRequest::Chat(chat) = transport.apply(prepared).unwrap() else {

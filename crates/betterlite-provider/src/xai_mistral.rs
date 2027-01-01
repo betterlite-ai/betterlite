@@ -108,14 +108,17 @@ fn prepare_embedding(
     model.clone_into(&mut embedding.model);
     let mut mapped = Object::new();
     MistralEmbeddingConfig::map_openai_params(&convert(fields)?, &mut mapped);
-    embedding.request.encoding_format = if dropped("encoding_format") {
-        None
-    } else {
-        mapped.remove("encoding_format").map(convert).transpose()?
-    };
+    embedding.request.encoding_format = None;
     embedding.request.user = None;
     embedding.request.dimensions = None;
     embedding.request.passthrough.clear();
+    // the SDK sends the format text as given, so a value the typed field cannot hold travels in the passthrough
+    if !dropped("encoding_format")
+        && let Some(format) = mapped.remove("encoding_format")
+    {
+        let name = String::from("encoding_format");
+        embedding.request.passthrough.insert(name, convert(format)?);
+    }
     OpenAi.prepare(
         &OperationRequest::Embedding(Box::new(embedding)),
         deployment,

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
@@ -46,13 +47,18 @@ pub(super) fn prepare(
     let Some(runtime) = deployment.regional.as_deref() else {
         return Err(unavailable(regional));
     };
-    let non_default = non_default_params(&operation.request)?;
+    let mut non_default = non_default_params(&operation.request)?;
+    // main.py hands these arms the call's extra_headers alone
+    let extra: Option<BTreeMap<String, String>> = non_default
+        .shift_remove("extra_headers")
+        .map(body::convert)
+        .transpose()?;
     let api_base = Some(deployment.api_base.as_str()).filter(|base| !base.is_empty());
     let context = EmbeddingContext {
         aembedding: true,
         api_base,
         api_key: deployment.api_key.as_ref(),
-        extra_headers: None,
+        extra_headers: extra.as_ref(),
         input: &operation.request.input,
         model: &operation.model,
         optional_params: &non_default,
