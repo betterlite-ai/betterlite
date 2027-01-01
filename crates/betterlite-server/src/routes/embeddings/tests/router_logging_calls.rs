@@ -37,7 +37,9 @@ use tower::ServiceExt as _;
 
 use super::{
     EMBEDDING_ANSWER,
-    adapters::{AWS, FOUNDRY},
+    adapters::{AWS, FOUNDRY, routes},
+    credentials::{Issuer, check_tokens},
+    installed, post,
 };
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
@@ -579,6 +581,34 @@ async fn router_foundry_token_override() {
     assert!(!sent.head.contains("deployment-token"));
     assert!(!sent.body.contains("request-token"));
     drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::principal(
+    "tenant_id: original-tenant, client_secret: original-secret",
+    r#"{"model":"emb","input":"hello","tenant_id":"tenant","client_id":"client","client_secret":"private-secret","azure_scope":"custom"}"#,
+    "acquired"
+)]
+#[case::password(
+    "azure_username: original-user, azure_password: original-password",
+    r#"{"model":"emb","input":"hello","client_id":"client","azure_username":"user","azure_password":"password","azure_scope":"custom"}"#,
+    "user-token"
+)]
+#[tokio::test]
+async fn router_foundry_identity_override(
+    #[case] auth: &str,
+    #[case] request: &str,
+    #[case] expected: &str,
+) {
+    let upstream = serve(reply("200 OK", &JSON, FOUNDRY), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: azure_ai/embed, api_base: http://{}, client_id: original-client, azure_scope: original-scope, {auth}}}",
+        upstream.address
+    );
+    let mut state = installed(&list, &list);
+    Arc::get_mut(&mut state).unwrap().azure_runtime.sources = Some(Arc::new(Issuer::default()));
+    let _answer = post(routes(state), request, StatusCode::OK).await;
+    check_tokens(vec![upstream.finish().unwrap()], &[expected]);
 }
 
 #[tokio::test]

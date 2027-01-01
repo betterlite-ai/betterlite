@@ -262,13 +262,14 @@ impl Selected {
         auth: &'call Credentials,
     ) -> Result<Context<'call>, EmbeddingError> {
         let Self(state, server, settings) = self;
+        let chat = &server.executor;
         let client = match settings.verify {
-            Some(verify) if !server.executor.client.network_mock => {
+            Some(verify) if !chat.client.network_mock => {
                 let [disabled, enabled] = state.policies.as_ref();
                 let policy = if verify { enabled } else { disabled };
                 policy.get_or_try_init(|| pooled(server, verify)).await?
             }
-            Some(_) | None => &server.executor.client,
+            Some(_) | None => &chat.client,
         };
         Ok(Context {
             client,

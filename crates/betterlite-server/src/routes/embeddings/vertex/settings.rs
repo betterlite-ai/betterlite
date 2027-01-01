@@ -85,28 +85,41 @@ pub(super) fn startup_auth(
     Some((aws, azure_row(identity, explicit)))
 }
 
+fn apply_field<'a, T: From<&'a str>>(
+    args: &'a JsonObject,
+    name: &str,
+    slot: &mut Option<T>,
+) -> Result<(), GenericError> {
+    match args.get(name) {
+        Some(Json::Text(value)) if value.starts_with("os.environ/") => {}
+        Some(Json::Text(value)) => *slot = Some(T::from(value.as_str())),
+        None | Some(Json::Null) => {}
+        Some(_) => return Err(failed(400, &format!("Invalid {name}"))),
+    }
+    Ok(())
+}
+
 impl Settings {
     pub(in super::super) fn routed(mut self, args: &JsonObject) -> Result<Self, GenericError> {
         let invalid = || failed(500, INVALID_ROW);
         let aws = self.aws.deployments.first_mut().ok_or_else(invalid)?;
         let identity = self.azure.deployments.first_mut().ok_or_else(invalid)?;
-        let mut token = None;
-        for (name, slot) in [
-            ("aws_access_key_id", &mut aws.access_key_id),
-            ("aws_secret_access_key", &mut aws.secret_access_key),
-            ("aws_session_token", &mut aws.session_token),
-            ("aws_web_identity_token", &mut aws.web_identity_token),
-            ("client_secret", &mut identity.client_secret),
-            ("azure_password", &mut identity.azure_password),
-            ("azure_ad_token", &mut token),
-        ] {
-            match args.get(name) {
-                Some(Json::Text(value)) if value.starts_with("os.environ/") => {}
-                Some(Json::Text(value)) => *slot = Some(SecretString::from(value.as_str())),
-                None | Some(Json::Null) => {}
-                Some(_) => return Err(failed(400, &format!("Invalid {name}"))),
-            }
+        apply_field(args, "aws_access_key_id", &mut aws.access_key_id)?;
+        apply_field(args, "aws_secret_access_key", &mut aws.secret_access_key)?;
+        apply_field(args, "aws_session_token", &mut aws.session_token)?;
+        apply_field(args, "aws_web_identity_token", &mut aws.web_identity_token)?;
+        apply_field(args, "tenant_id", &mut identity.tenant_id)?;
+        apply_field(args, "client_id", &mut identity.client_id)?;
+        apply_field(args, "client_secret", &mut identity.client_secret)?;
+        apply_field(args, "azure_username", &mut identity.azure_username)?;
+        apply_field(args, "azure_password", &mut identity.azure_password)?;
+        let mut scope = None;
+        apply_field(args, "azure_scope", &mut scope)?;
+        if let Some(value) = scope {
+            identity.azure_scope = value;
         }
+        let mut token: Option<SecretString> = None;
+        apply_field(args, "azure_ad_token", &mut token)?;
         if let Some(value) = token {
             identity.azure_ad_token = Some(value.clone());
             self.azure.explicit_token_rows.insert(0);
@@ -168,13 +181,11 @@ pub(super) fn catalog(
     let azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let (raw, _) = RawDefaults::parse(&document)?;
     let mut converted = raw.convert(lookup)?;
+    let identity = azure.deployments.first();
     let row = RowSource {
         params: converted.deployments.pop().unwrap_or_default(),
         api_version: entry.litellm_params.api_version.clone(),
-        token: azure
-            .deployments
-            .first()
-            .and_then(|auth| auth.azure_ad_token.clone()),
+        token: identity.and_then(|auth| auth.azure_ad_token.clone()),
         client: RowSource::client_options(params),
     };
     Ok(Settings {

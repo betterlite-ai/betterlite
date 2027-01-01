@@ -25,6 +25,7 @@ use crate::server::chat_setup::provider_call::embedding::tests::AZURE_ANSWER;
 const INTAKE: &str = r#"{"model":"embed","input":"hi","api_key":"provider-key","azure_ad_token":"entra-token",
         "aws_access_key_id":"access","aws_secret_access_key":"private","aws_session_token":"session",
         "aws_web_identity_token":"identity","client_secret":"client","azure_password":"password",
+        "tenant_id":"tenant","client_id":"principal","azure_username":"user","azure_scope":"custom",
         "litellm_trusted_callback_vars":{"langfuse_secret_key":"team-secret","title":"private-title"},
         "langfuse_secret_key":"team-secret","title":"private-title",
         "secret_fields":{"raw_headers":{"authorization":"Bearer intake-header"}},
