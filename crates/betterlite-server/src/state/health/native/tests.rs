@@ -96,7 +96,7 @@ async fn native_health_probes_send_the_mode_specific_request(
             let captured = observed.clone();
             async move {
                 let (parts, wire) = request.into_parts();
-                let uploaded = to_bytes(wire, 1_048_576_usize).await.unwrap();
+                let uploaded = to_bytes(wire, 0x0010_0000_usize).await.unwrap();
                 captured.try_send((parts.headers, uploaded)).unwrap();
                 ([("content-type", content_type)], body)
             }

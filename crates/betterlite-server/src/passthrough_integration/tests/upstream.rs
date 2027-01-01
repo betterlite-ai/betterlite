@@ -84,7 +84,7 @@ impl Script {
                 .headers
                 .get("x-amz-target")
                 .map(|value| value.to_str().unwrap().to_owned()),
-            body: to_bytes(Body::new(body), 65_536).await.unwrap(),
+            body: to_bytes(Body::new(body), 0x0001_0000).await.unwrap(),
         };
         self.requests.try_send(received).unwrap();
         self.replies.lock().unwrap().pop_front().unwrap()
@@ -96,17 +96,17 @@ impl Script {
         acceptor: TlsAcceptor,
         stop: CancellationToken,
     ) -> Vec<hyper::Error> {
+        let handler = service_fn(move |request| {
+            let instance = self.clone();
+            async move { Ok::<_, Infallible>(instance.respond(request).await) }
+        });
         let mut connections = JoinSet::new();
         while let Some(accepted) = stop.run_until_cancelled(listener.accept()).await {
             let (socket, _) = accepted.unwrap();
             let handshake = acceptor.accept(socket);
-            let script = self.clone();
+            let service = handler.clone();
             connections.spawn(async move {
                 let io = TokioIo::new(handshake.await.unwrap());
-                let service = service_fn(move |request| {
-                    let instance = script.clone();
-                    async move { Ok::<_, Infallible>(instance.respond(request).await) }
-                });
                 // The app still holds the client pool when the fixture drains.
                 http1::Builder::new()
                     .keep_alive(false)

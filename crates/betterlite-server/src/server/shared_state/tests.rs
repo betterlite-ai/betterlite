@@ -27,13 +27,16 @@ impl DatabaseFixture for Option<RoutedStores> {
 }
 
 // a test state over the config's audit settings, with the test's routed stores and their writer behind the audit rows and every shared store
-pub(crate) fn shared_for<Database: DatabaseFixture>(
+pub(crate) fn shared_for<Database>(
     config: &Config,
     model_cost: Arc<CatalogStore>,
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
     database: Database,
-) -> Result<Shared, SharedStateError> {
+) -> Result<Shared, SharedStateError>
+where
+    Database: DatabaseFixture,
+{
     let audit_events = config.sections.audit_events.clone();
     let mut values = in_memory_values(model_cost, client, environment, audit_events)?;
     values.block_unpriced = config.sections.auth_common_checks.block_unpriced;

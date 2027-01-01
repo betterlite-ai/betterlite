@@ -269,7 +269,7 @@ async fn live_file_late_router() {
     let (absent, refused) = metadata(&routes, NEW_FILE).await;
     assert_eq!(absent, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
     assert!(refused.contains("Router not initialized"), "{refused}");
-    point(&install(&server, CONFIG).await, "new");
+    point(install(&server, CONFIG).await.as_ref(), "new");
     let (_, minted) = metadata(&routes, NEW_FILE).await;
     let signed = vec![(Some("new.json".to_owned()), Some("new-project".to_owned()))];
     assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
@@ -554,7 +554,7 @@ async fn live_file_invalid_private_fields() {
         "extra_headers: {Authorization: ['Bearer private']}",
     );
     let Mounted { server, routes, .. } = mount(&source);
-    point(&install(&server, &source).await, "broken");
+    point(install(&server, &source).await.as_ref(), "broken");
     let (status, error) = metadata(&routes, NEW_FILE).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(error.contains("extra_headers"));
@@ -569,7 +569,7 @@ async fn live_file_routing_debug() {
     );
     let Mounted { server, .. } = mount(&source);
     let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
-    point(&install(&server, &source).await, "new");
+    point(install(&server, &source).await.as_ref(), "new");
     let files = read.catalog.unwrap().for_metadata().unwrap();
     let hints = ModelHints {
         body: None,
@@ -608,7 +608,7 @@ async fn live_file_routing_debug() {
 async fn live_file_provider_pins() {
     let source = CONFIG.replace("new-project,", "new-project, api_key: new-key,");
     let Mounted { server, .. } = mount(&source);
-    point(&install(&server, &source).await, "new");
+    point(install(&server, &source).await.as_ref(), "new");
     let mut read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
     let sdk = Arc::new(Sdk::default());
     let capture = Arc::clone(&sdk);

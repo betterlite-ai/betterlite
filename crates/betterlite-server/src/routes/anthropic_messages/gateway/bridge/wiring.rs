@@ -115,12 +115,15 @@ impl GatewayParts {
         self
     }
 
-    pub(in super::super) fn native_request<Hosts: Borrow<GatewayHosts>>(
+    pub(in super::super) fn native_request<Hosts>(
         &self,
         hosts: Hosts,
         logging: Option<Arc<Mutex<LoggingState>>>,
         superseded: Arc<AtomicBool>,
-    ) -> NativeRequest {
+    ) -> NativeRequest
+    where
+        Hosts: Borrow<GatewayHosts>,
+    {
         let streams = self
             .polyfill
             .as_ref()

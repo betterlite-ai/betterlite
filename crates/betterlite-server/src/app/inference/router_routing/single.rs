@@ -283,7 +283,7 @@ pub(crate) async fn unrouted<'rows>(
     Err(ProxyModelNotFoundError::new(endpoint, missing, true))
 }
 
-pub(crate) struct ModelName<'a>(pub(crate) &'a JsonMap, pub(crate) &'a JsonMap);
+pub(crate) struct ModelName<'call>(pub(crate) &'call JsonMap, pub(crate) &'call JsonMap);
 
 impl ModelName<'_> {
     pub(crate) fn apply(model: Option<Self>, mut body: JsonValue, data: &JsonMap) -> JsonValue {

@@ -100,7 +100,7 @@ pub struct ServerState {
     pub token_limits: Option<io_token_limits::Runtime>,
     pub shared: Arc<Shared>,
     // Authentication and readiness observe the same deadline hits regardless of installation order.
-    pub(crate) lookup_stalls: Arc<DbLookupStallTracker>,
+    pub lookup_stalls: Arc<DbLookupStallTracker>,
     pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
     pub adaptive_persistence: adaptive_persistence::Slot,
     pub anthropic_runtime: anthropic_runtime::Slot,

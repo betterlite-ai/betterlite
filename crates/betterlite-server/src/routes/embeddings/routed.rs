@@ -137,7 +137,10 @@ fn restore_provider_error(
     Some(id)
 }
 
-pub(super) fn lookup<'a>(model: &'a str, caller: Option<&'a UserAPIKeyAuth>) -> LookupRequest<'a> {
+pub(super) fn lookup<'request>(
+    model: &'request str,
+    caller: Option<&'request UserAPIKeyAuth>,
+) -> LookupRequest<'request> {
     let authority = Authority {
         team_id: caller.and_then(team_id),
         proxy_admin: caller.is_some_and(auth_is_proxy_admin),

@@ -191,7 +191,9 @@ fn apply_policy(request: &RequestMap, kwargs: &mut JsonMap) -> serde_json::Resul
         .any(|bucket| bucket.other.contains_key("model_group"));
     if routed {
         kwargs.insert("max_retries".to_owned(), to_raw_value(&0_u32)?);
-    } else if let Some(retries) = request
+        return Ok(());
+    }
+    if let Some(retries) = request
         .get("num_retries")
         .filter(|value| !matches!(value, Json::Null))
     {

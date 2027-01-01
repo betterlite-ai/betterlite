@@ -127,7 +127,10 @@ impl CallbackSource for Callbacks {
     }
 }
 
-fn service_error<Source: Display>(source: Source) -> ServiceTestError {
+fn service_error<Source>(source: Source) -> ServiceTestError
+where
+    Source: Display,
+{
     ServiceTestError {
         message: source.to_string(),
     }
