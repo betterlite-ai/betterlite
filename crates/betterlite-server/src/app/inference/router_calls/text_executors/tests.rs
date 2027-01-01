@@ -410,6 +410,21 @@ const TEXT_CALL: [&str; 4] = [
     TEXT_ANSWER,
 ];
 
+// one attempt after the manager and the live map moved to a fresh upstream, which must receive it
+async fn attempt_at_fresh_base(served: &Served, call: [&str; 4], fallback: Option<&str>) {
+    let [_model, path, body, answer] = call;
+    let mock = serve(reply("200 OK", &JSON, answer), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", mock.address);
+    *served.reader.answers.lock().unwrap() = pairs(&[(BASE_URL, base.as_str())]);
+    let mapped = fallback.unwrap_or(base.as_str());
+    let live = &served.state.shared.live_secrets.environment;
+    *live.lock().await = pairs(&[(BASE_URL, ""), (API_BASE, mapped)]);
+    post(served, path, body).await;
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
+    assert_eq!(header(&sent.head, "authorization"), Some("Bearer own"));
+}
+
 // a row without api_base sends each attempt to the base the manager or the live map holds at that attempt
 #[rstest]
 #[case::manager_base_url(&[BASE_URL], Some(REFUSED), &[BASE_URL, BASE_URL])]
@@ -421,25 +436,11 @@ async fn default_key_base_follows_each_attempt(
     #[case] fallback: Option<&str>,
     #[case] names: &[&str],
 ) {
-    let [model, path, body, answer] = call;
+    let [model, ..] = call;
     let params = format!("model: {model}, api_key: own");
     let served = routed(&params, hosted, &[]).await;
-    let mut mocks = Vec::new();
-    for _attempt in 0_u8..2 {
-        let mock = serve(reply("200 OK", &JSON, answer), Duration::ZERO).unwrap();
-        let base = format!("http://{}/v1", mock.address);
-        *served.reader.answers.lock().unwrap() = pairs(&[(BASE_URL, base.as_str())]);
-        let mapped = fallback.unwrap_or(base.as_str());
-        let live = &served.state.shared.live_secrets.environment;
-        *live.lock().await = pairs(&[(BASE_URL, ""), (API_BASE, mapped)]);
-        post(&served, path, body).await;
-        mocks.push(mock);
-    }
-    for mock in mocks {
-        let sent = mock.finish().unwrap();
-        assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
-        assert_eq!(header(&sent.head, "authorization"), Some("Bearer own"));
-    }
+    attempt_at_fresh_base(&served, call, fallback).await;
+    attempt_at_fresh_base(&served, call, fallback).await;
     assert_eq!(*served.reader.reads.lock().unwrap(), names);
     drain_tasks(&served.state).await;
 }
