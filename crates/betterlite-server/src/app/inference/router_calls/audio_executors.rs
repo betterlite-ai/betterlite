@@ -3,8 +3,9 @@ pub(crate) mod handoff;
 mod reply;
 
 use std::slice;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
+use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
@@ -22,7 +23,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
 use uuid::Uuid;
 
-use self::handoff::UploadHandoff;
+use self::handoff::{Media, UploadHandoff};
 use self::reply::{Answer, failure};
 use super::error::RouterCallsError;
 use super::{CallExecutors, RouterSeam};
@@ -105,8 +106,8 @@ impl GenericCallExecutor for AudioExecutor {
             executor: state.as_ref(),
             vertex_mint: &self.mint,
             cache: &self.cache,
-            headers: OnceLock::new(),
-            completion: OnceLock::new(),
+            headers: OnceCell::new(),
+            completion: OnceCell::new(),
         };
         let start = self.clock.now();
         let reply = self.invoke(&provider, deployment, &mut request).await?;
@@ -155,26 +156,30 @@ impl AudioExecutor {
         Ok((deployment, shared))
     }
 
+    fn speech_media(&self, args: &mut RequestMap) -> Option<Arc<Media>> {
+        let id = text_field(args, MEDIA_KEY)?;
+        let media = self.handoff.get(id).filter(|slot| slot.upload.is_none())?;
+        if let Some(voice) = &media.voice
+            && args.get("voice") == args.get(MEDIA_KEY)
+        {
+            args.insert("voice".to_owned(), voice.clone());
+        }
+        Some(media)
+    }
+
     async fn invoke(
         &self,
         provider: &ProviderCall<'_, ServerState>,
         mut deployment: ChatDeployment,
         request: &mut GenericRequest,
     ) -> Result<Answer, GenericError> {
-        let lookup =
-            |field: &str| text_field(&request.args, field).and_then(|id| self.handoff.get(id));
         let openai = text_field(&request.args, "custom_llm_provider")
             .is_none_or(|name| matches!(name, "" | "openai"));
         let source = openai.then_some(&deployment.provider);
         let failed = |error| failure(error, provider.headers.get(), source);
         match request.call_type.as_str() {
             SPEECH => {
-                let media = lookup(MEDIA_KEY).filter(|slot| slot.upload.is_none());
-                if let Some(voice) = media.as_ref().and_then(|held| held.voice.as_ref())
-                    && request.args.get("voice") == request.args.get(MEDIA_KEY)
-                {
-                    request.args.insert("voice".to_owned(), voice.clone());
-                }
+                let media = self.speech_media(&mut request.args);
                 let mut input = speech_input(&request.args).map_err(failed)?;
                 input.api_key = input.api_key.or_else(|| media.as_ref()?.api_key.clone());
                 if input.api_key.is_some() {
@@ -184,11 +189,12 @@ impl AudioExecutor {
                 let served = Box::pin(speech).await.map_err(failed)?;
                 let headers = provider.headers.get().cloned();
                 let chat = provider.completion.get().cloned();
-                Ok(Answer::Speech(served, headers, media, chat))
+                Ok(Answer::Speech(Box::new(served), headers, media, chat))
             }
             TRANSCRIPTION => {
                 let missing = || plain_error("the transcription upload is missing");
-                let slot = lookup("file").ok_or_else(missing)?;
+                let id = text_field(&request.args, "file").ok_or_else(missing)?;
+                let slot = self.handoff.get(id).ok_or_else(missing)?;
                 let upload = slot.upload.as_ref().ok_or_else(missing)?;
                 let data = slot.transcription_args(&request.args);
                 let call = TranscriptionCallInput {

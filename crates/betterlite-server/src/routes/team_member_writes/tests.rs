@@ -13,13 +13,13 @@ use super::engine::{Engine, build};
 use super::respond::respond_error;
 use super::service::AddWiring;
 use crate::management_effects::fixtures::harness::actor_auth;
-use crate::routes::tests::state_for;
+use crate::routes::tests::auth_state;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
 #[test]
 fn member_writes_route_audits_through_the_shared_pipeline() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let engine = build(&state);
     let audit = engine
         .audit
@@ -34,7 +34,7 @@ fn member_writes_route_audits_through_the_shared_pipeline() {
 
 #[tokio::test]
 async fn member_writes_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))
@@ -67,7 +67,7 @@ async fn a_malformed_available_teams_setting_answers_internal_error() {
     let mut config = shared_config();
     config.sections.team_state.available_teams =
         AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings);
-    let state = state_for(&config);
+    let state = auth_state(&config);
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let engine = build(&state);
     let error = add_error(&engine).await;
@@ -88,7 +88,7 @@ async fn db_override_default_internal_user_params_captured() {
     let mut config = shared_config();
     config.sections.team_state.available_teams =
         AvailableTeams::Configured(vec!["team-a".to_owned()]);
-    let state = state_for(&config);
+    let state = auth_state(&config);
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let engine = build(&state);
     let stored: JsonValue =

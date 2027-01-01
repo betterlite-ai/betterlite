@@ -38,7 +38,7 @@ pub(super) struct HostedVllm {
 // the create call's config for the tag B3332's selector answers
 pub(super) enum Creator {
     OpenAi(OpenAi),
-    Hosted(HostedVllm),
+    Hosted(Box<HostedVllm>),
     Eden(Eden),
     Queued(Queue),
 }
@@ -75,15 +75,15 @@ impl Creator {
         logging: &mut VideoLogging,
     ) -> Result<Vec<u8>, Failure> {
         match self {
-            Self::OpenAi(openai) | Self::Hosted(HostedVllm { openai, .. }) => {
-                openai.transform_video_content_response(response, logging)
-            }
+            Self::OpenAi(_) | Self::Hosted(_) => self
+                .openai()
+                .transform_video_content_response(response, logging),
             Self::Eden(_) => edenai_videos::content_response(response).map_err(Failure::from),
             Self::Queued(_) => Err(Failure::Operation),
         }
     }
 
-    const fn openai(&self) -> &OpenAi {
+    fn openai(&self) -> &OpenAi {
         match self {
             Self::OpenAi(openai) => openai,
             Self::Hosted(hosted) => &hosted.openai,
