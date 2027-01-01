@@ -57,10 +57,12 @@ enum Gate {
 impl Rerun {
     // the chat gate asks for a run on a search call; B8294's gate only records what it saw
     fn answer(&self, call: &AgenticCall<'_>, gate: Gate) -> AgenticGate {
-        let mut seen = self.loop_gates.lock().unwrap();
         match gate {
             Gate::Main => {
-                seen.push(call.response.to_owned());
+                self.loop_gates
+                    .lock()
+                    .unwrap()
+                    .push(call.response.to_owned());
                 AgenticGate::default()
             }
             Gate::Chat => {
@@ -132,7 +134,7 @@ async fn upstream(answers: &'static [&'static str]) -> Upstream {
     let recorded = Arc::clone(&sent);
     let provider = Router::new().fallback(post(move |body: String| async move {
         let mut calls = recorded.lock().unwrap();
-        let answer = *answers.get(calls.len()).or(answers.last()).unwrap();
+        let answer = answers.get(calls.len()).copied().unwrap_or(ANSWER);
         calls.push(body);
         ([(CONTENT_TYPE, "application/json")], answer)
     }));
