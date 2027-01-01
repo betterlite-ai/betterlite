@@ -1,29 +1,37 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::Router;
+use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::agentic_loop_plan::JsonMap;
+use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
+use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::hooks::{DeploymentHook, HookError};
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use super::{
-    ANSWER, ASK, ProviderAttempt, Run, SEARCH, chat, install, post_chat, regional_attempt, upstream,
+    ANSWER, ASK, PATH, ProviderAttempt, Run, SEARCH, chat, install, post_chat, regional_attempt,
+    upstream,
 };
 use crate::app::inference::completion_target::Client;
-use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::server::application;
 use crate::server::chat_setup::{chat_executor, legacy_providers::LegacyProviders};
 use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
+use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 
 const REGIONAL: &str = "https://eu.api.openai.com/v1";
 
@@ -112,6 +120,63 @@ async fn openai_gate_sees_only_validated_control_options(
     );
     assert!(!gates[0].contains_key("stream_chunk_size"));
     assert!(!sent[0].contains("stream_chunk_size"));
+}
+
+#[derive(Default)]
+struct Failures(Mutex<Vec<ErrorClass>>);
+
+impl CallbackLogger for Failures {
+    fn callback_name(&self) -> &'static str {
+        "provider-failures"
+    }
+}
+
+#[async_trait]
+impl DeploymentHook for Failures {
+    async fn failure_deployment_hook(
+        &self,
+        _request: &RequestMap,
+        error: &ErrorClass,
+        call_type: Option<CallType>,
+        _fallback_depth: Option<i64>,
+    ) -> Result<(), HookError> {
+        assert!(matches!(call_type, Some(CallType::Acompletion)));
+        self.0.lock().unwrap().push(error.clone());
+        Ok(())
+    }
+}
+
+fn register_deployment_hook(state: &ServerState, hook: Arc<dyn DeploymentHook>) {
+    let name = hook.callback_name().to_owned();
+    let entry = SdkCallbackEntry {
+        name: name.clone(),
+        deployment: Some(hook),
+        agentic: None,
+        pre_request: None,
+        search: None,
+    };
+    state.sdk_callbacks.replace(&name, Some(entry)).unwrap();
+}
+
+#[tokio::test]
+async fn invalid_stream_chunk_size_reports_one_deployment_failure_before_send() {
+    let provider = upstream(&[]).await;
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, "").await;
+    let failures = Arc::new(Failures::default());
+    register_deployment_hook(&state, Arc::<Failures>::clone(&failures));
+    let ask = ASK.replace(
+        r#""routed""#,
+        r#""routed","drop_params":false,"stream_chunk_size":0"#,
+    );
+    let response = app.oneshot(posted(PATH, &ask)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    drain_tasks(&state).await;
+    assert!(provider.sent.lock().unwrap().is_empty());
+    let errors = failures.0.lock().unwrap();
+    let [ErrorClass::BadRequest(details)] = errors.as_slice() else {
+        panic!("expected exactly one bad request, got {errors:?}");
+    };
+    assert_eq!(details.body_param.as_deref(), Some("stream_chunk_size"));
 }
 
 #[rstest]

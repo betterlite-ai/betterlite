@@ -60,8 +60,18 @@ impl GatewayContinuation {
         }
     }
     pub(crate) async fn send(&self, request: RequestMap, attempt: Attempt) -> ChatAnswer {
+        let fake = GatewayFakeStream::default();
+        let result = self.dispatch(&request, attempt, &fake).await;
+        self.settle(&request, result, &fake).await
+    }
+    async fn dispatch(
+        &self,
+        request: &RequestMap,
+        attempt: Attempt,
+        fake: &GatewayFakeStream,
+    ) -> ChatAnswer {
         let mut deployment = self.deployment.clone();
-        apply_model(&mut deployment, &request);
+        apply_model(&mut deployment, request);
         let mut dispatch = request.clone();
         let info = dispatch.entry("model_info".to_owned());
         info.or_insert_with(|| model_info(&deployment));
@@ -78,17 +88,15 @@ impl GatewayContinuation {
         let log = self.logging.as_ref().zip(self.clock.clone());
         let sending = sdk::dispatch(&self.target, dispatch, log, attempt, deployment);
         let sent = sending.with_context(context).await;
-        self.settle(&request, sent, &provider).await
+        self.completion(request, sent, fake, &provider).await
     }
     async fn settle(
         &self,
         request: &RequestMap,
-        sent: ChatAnswer,
-        provider: &ProviderAttempt,
+        result: ChatAnswer,
+        fake: &GatewayFakeStream,
     ) -> ChatAnswer {
         let hooks = &self.hooks.deployment;
-        let fake = GatewayFakeStream::default();
-        let result = self.completion(request, sent, &fake, provider).await;
         if let Err(error) = &result {
             failure_deployment_hook(hooks, request, &error.class, CALL).await;
         }
