@@ -7,20 +7,19 @@ use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
 use crate::app::mcp::{server_admin, user_routes};
-use crate::app::pass_through::routes::openai_common::native::ROUTE_METHODS;
-use crate::app::pass_through::routes::openai_common::sockets::{native_intake, shares_intake};
+use crate::app::pass_through::routes::openai_common::{native::ROUTE_METHODS, sockets};
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::app::pass_through::routes::{saas_vgw, vertex_azure};
-use crate::app::pass_through::{self, IntakeDone, configured::matching::RouteMatch};
+use crate::app::pass_through::{self, INTAKE_ROUTES, IntakeDone, configured::matching::RouteMatch};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use axum::extract::{MatchedPath, Request};
-use axum::http::{Method, header::ALLOW};
+use axum::http::{Method, StatusCode, header::ALLOW};
 use axum::response::{IntoResponse, Response};
-use axum::{body::Body, http::StatusCode, middleware::Next};
+use axum::{body::Body, middleware::Next};
 pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
@@ -120,21 +119,22 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
         return RouteMatchError::Unrecognized.into_response();
     }
     if matched.is_some_and(|path| {
-        matches!(path.as_str(), LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(route), path.as_str())
+        let pattern = path.as_str();
+        matches!(pattern, LIST_PATH | GET_PATH)
+            && route_matches_pattern(&RouteValue::Text(route), pattern)
     }) {
         return next.run(mark_admitted(request)).await;
     }
-    if admit(route, request.method().as_str()).is_err() && !debugging::is_mounted(&request) {
+    let method = request.method().as_str().to_owned();
+    if admit(route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
-    if matched.is_some_and(|path| native_intake(path.as_str(), request.uri().path())) {
+    if matched.is_some_and(|path| sockets::native_intake(path.as_str(), request.uri().path())) {
         return Box::pin(admit_intake(Intake::Native, request, next, route)).await;
     }
     if matched.and_then(saas_vgw::matched_root).is_some() {
         return Box::pin(admit_intake(Intake::Accepted, request, next, route)).await;
     }
-    let method = request.method().as_str().to_owned();
     let deadline = matched.is_none_or(|path| auth_deadline(path.as_str(), &method));
     dispatch_admitted(request, next, route, &method, deadline).await
 }
@@ -156,17 +156,14 @@ enum Intake {
 
 fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
-        let template = path.as_str();
-        if shares_intake(template, request.method()) {
+        if sockets::shares_intake(path.as_str(), request.method()) {
             return Some(Intake::Accepted);
         }
         // axum answers HEAD through the pass-through GET handler of a shared template, where refuse_head runs only after key auth has read the body
-        if request.method() == Method::HEAD && shares_intake(template, &Method::GET) {
+        if request.method() == Method::HEAD && sockets::shares_intake(path.as_str(), &Method::GET) {
             return Some(Intake::WrongMethod(ROUTE_METHODS.join(", ")));
         }
-        let allowed = pass_through::INTAKE_ROUTES
-            .iter()
-            .find_map(|methods| methods(path))?;
+        let allowed = INTAKE_ROUTES.iter().find_map(|methods| methods(path))?;
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
@@ -220,12 +217,16 @@ async fn dispatch_admitted(
     retain_headers(&mut admitted, route);
     match (route, method) {
         _ if deadline => server_admin::with_auth_deadline(admitted, next).await,
-        (CHAT_PATH, "POST") => match before_auth(admitted).await {
-            Ok(resolved) => next.run(resolved).await,
-            Err(response) => *response,
-        },
+        (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
         _ => next.run(admitted).await,
+    }
+}
+
+async fn cursor_auth(request: Request, next: Next) -> Response {
+    match before_auth(request).await {
+        Ok(resolved) => next.run(resolved).await,
+        Err(response) => *response,
     }
 }
 
