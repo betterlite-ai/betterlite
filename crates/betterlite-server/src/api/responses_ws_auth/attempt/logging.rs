@@ -5,15 +5,13 @@ use crate::app::inference::router_calls::websocket_executors::WebsocketAttempt a
 use crate::cost_service::success_cost::ProxySuccessCost;
 use betterlite_core::api::realtime_session_logging::PreCallSettings;
 use betterlite_core::api::responses_ws_native::logging::{WsCallUpdate, WsNativeLogging};
-use betterlite_core::cost::completion::usage::logging_usage;
-use betterlite_core::cost::realtime::RealtimeBilling;
+use betterlite_core::cost::{completion::usage::logging_usage, realtime::RealtimeBilling};
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_logging::dynamic_callbacks::DynamicCallbackLists;
 use betterlite_logging::fields::usage::Usage as LoggedUsage;
 use betterlite_logging::logging_pre_post::hooks::InputCallback;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::task::JoinHandle;
-
 // ast-grep-ignore: no-long-names - B3632's public partial usage function
 use betterlite_logging::logging_failure::partial_usage::record_partial_usage_for_failure as record_partial;
 use betterlite_logging::logging_failure::{
@@ -30,14 +28,12 @@ use betterlite_logging::logging_state::{
 };
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_logging::payload::lifecycle::LoggingLifecycle;
-use betterlite_models::decisions::Json;
-use betterlite_models::usage_sum::Usage;
+use betterlite_models::{decisions::Json, usage_sum::Usage};
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status, plain_error};
 use chrono::Utc;
 use rust_decimal::Decimal;
-
 enum Terminal {
     Success(Box<SuccessRequest>),
     Failure(FailureReport, bool),
@@ -55,7 +51,6 @@ pub(crate) struct Native<'call> {
     pending: Mutex<Pending>,
     supabase: OnceLock<Option<input::Writes>>,
 }
-
 impl<'call> Native<'call> {
     pub(crate) fn start(
         attempt: &'call ResponsesAttempt,
@@ -85,7 +80,6 @@ impl<'call> Native<'call> {
             .map_err(|error| plain_error(&error.to_string()))?;
         Ok(native)
     }
-
     pub(crate) fn connecting(&self) {
         let headers = self.plan.headers.iter().filter_map(|(name, value)| {
             let raw = value.to_str().ok()?;
@@ -172,7 +166,6 @@ impl<'call> Native<'call> {
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(item);
         }));
     }
-
     pub(crate) async fn finish(self) {
         let result = self.pending.into_inner();
         let pending = result.unwrap_or_else(PoisonError::into_inner);
@@ -228,7 +221,6 @@ impl WsNativeLogging for Native<'_> {
         };
         self.submit(Terminal::Success(Box::new(request)));
     }
-
     // Pricing needs the async calculator and the deployment context held by the dispatch task.
     fn response_cost(&self, billing: &RealtimeBilling) -> Option<Decimal> {
         let events = Json::List(billing.results.iter().cloned().map(Json::Object).collect());

@@ -29,7 +29,6 @@ use betterlite_server_guardrails::guardrail_dispatch::live::LiveGuardrail;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 struct Quota(Arc<RateLimitPreCallHook>);
-
 #[async_trait]
 impl ProjectQuotaCallback for Quota {
     async fn enforce_frame_quota(
@@ -74,14 +73,12 @@ impl ProjectQuotaCallback for Quota {
     }
 }
 pub(crate) struct Guard<'call>(&'call PresidioGuard, &'call Mutex<RequestData>);
-
 impl PresidioGuardrailCallback for Guard<'_> {
     type Settings = BTreeMap<String, GuardrailValue>;
     type Error = GuardrailFailure;
     fn presidio_settings(&self, data: &RequestData) -> Option<Self::Settings> {
         converted(data).ok()
     }
-
     async fn check_pii<'call>(
         &'call self,
         text: &'call str,
@@ -149,7 +146,6 @@ pub(crate) struct Policies<'call> {
     pub(crate) output: Vec<Guard<'call>>,
     pub(crate) quota: Vec<Arc<dyn ProjectQuotaCallback>>,
 }
-
 pub(crate) async fn collect<'call>(
     state: &ServerState,
     listed: &'call [Arc<dyn ProxyCallback>],
@@ -192,7 +188,6 @@ pub(crate) async fn collect<'call>(
     }
     policies
 }
-
 fn legacy_flags(state: &ServerState) -> Vec<(bool, bool)> {
     let sections = &state.config.sections;
     let legacy = plan_legacy_callbacks(&sections.legacy_guardrails.items, &|_| false);

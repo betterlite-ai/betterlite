@@ -16,8 +16,7 @@ use betterlite_core::api::realtime_connect::{
     RealtimeConnectCall, RealtimeConnectError, RealtimeConnectParams,
 };
 use betterlite_core::api::realtime_contracts::error::RealtimeContractError;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
@@ -27,7 +26,6 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Mutex;
-
 pub(crate) struct RealtimeAttempt {
     pub(super) server: Arc<ServerState>,
     pub(super) provider: Arc<Provider>,
@@ -44,7 +42,6 @@ impl WebsocketAttempt for RealtimeAttempt {
     fn handoff(entries: &WebsocketHandoffs) -> &UploadHandoff<Self> {
         &entries.realtime
     }
-
     async fn run(
         &self,
         mut args: RequestMap,
@@ -75,7 +72,6 @@ impl WebsocketAttempt for RealtimeAttempt {
         result.map_err(|error| classify(&error, &self.gone))
     }
 }
-
 fn classify(error: &RelayError, gone: &OnceLock<ErrorClass>) -> ErrorClass {
     let message = error.to_string();
     if let RelayError::Connect(RealtimeConnectError::Resolution(_)) = error {
@@ -97,7 +93,6 @@ fn classify(error: &RelayError, gone: &OnceLock<ErrorClass>) -> ErrorClass {
     }
     class
 }
-
 fn parameters(
     args: &RequestMap,
     row: &ChatDeployment,
@@ -120,7 +115,6 @@ fn parameters(
     }
     Ok(params)
 }
-
 const FIELDS: &str = "\
     api_key vertex_project vertex_location user guardrails metadata litellm_metadata api_base \
     api_version timeout headers extra_headers realtime_protocol generic_realtime_protocol \
@@ -130,7 +124,6 @@ const FIELDS: &str = "\
     aws_secret_access_key aws_session_token aws_role_name aws_session_name aws_profile_name \
     aws_web_identity_token aws_sts_endpoint aws_bedrock_runtime_endpoint aws_external_id \
     aws_session_tags";
-
 pub(super) fn connection_options(args: &RequestMap) -> Result<RealtimeConnectParams, ErrorClass> {
     let options: RequestMap = FIELDS
         .split_ascii_whitespace()

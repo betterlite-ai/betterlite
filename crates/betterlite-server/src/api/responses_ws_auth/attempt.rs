@@ -18,7 +18,6 @@ use betterlite_logging::passthrough_stream_logging::object::StreamLoggingState;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
 use std::sync::{Arc, Mutex, PoisonError};
-
 pub(crate) struct ResponsesAttempt {
     pub(super) server: Arc<ServerState>,
     pub(super) call: Call,
@@ -31,7 +30,6 @@ impl WebsocketAttempt for ResponsesAttempt {
     fn handoff(entries: &WebsocketHandoffs) -> &UploadHandoff<Self> {
         &entries.responses
     }
-
     async fn run(
         &self,
         mut args: RequestMap,

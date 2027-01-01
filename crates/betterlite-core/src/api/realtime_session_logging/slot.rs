@@ -20,12 +20,6 @@ pub(super) struct Slot {
 }
 
 impl Slot {
-    pub(super) fn apply_writes(&mut self, state: &mut LoggingState) {
-        for (key, value) in self.queued.drain(..) {
-            state.model_call_details.insert(key, value);
-        }
-    }
-
     pub(super) fn new(logging: LoggingState, correlation: CorrelationContext) -> Self {
         Self {
             state: Some(LogState {
@@ -41,7 +35,9 @@ impl Slot {
 // Every write that arrived while the dispatch held the state lands after the dispatch's own, in order.
 pub(super) fn restore(slot: &Mutex<Slot>, mut state: LogState) {
     let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    held.apply_writes(&mut state.logging);
+    for (key, value) in held.queued.drain(..) {
+        state.logging.model_call_details.insert(key, value);
+    }
     held.state = Some(state);
 }
 

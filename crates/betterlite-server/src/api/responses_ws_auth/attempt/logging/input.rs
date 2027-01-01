@@ -13,17 +13,13 @@ use betterlite_logging::registry::{
 use betterlite_logging::supabase::supabase_logging::callback::SupabaseCallback;
 use betterlite_models::decisions::Json;
 use std::sync::{Arc, PoisonError};
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
-
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub(super) struct Writes(Arc<SupabaseCallback<PooledDelivery>>);
-
 impl Drop for Writes {
     fn drop(&mut self) {
         self.0.tasks.close();
     }
 }
-
 impl InputEventSink for Native<'_> {
     fn log_input_event(&self, event: &PreCallEvent<'_>) -> Result<(), PrePostError> {
         let server = &self.attempt.server;
@@ -59,7 +55,6 @@ impl InputEventSink for Native<'_> {
         Ok(())
     }
 }
-
 fn input_logger(hooks: &CallbackHooks) -> &dyn ApiCallLogger {
     match hooks {
         CallbackHooks::Generic(api) => api.as_ref(),
@@ -67,7 +62,6 @@ fn input_logger(hooks: &CallbackHooks) -> &dyn ApiCallLogger {
         CallbackHooks::LangfuseContent(api) => api.as_ref(),
     }
 }
-
 fn supabase(native: &Native<'_>, event: &PreCallEvent<'_>) -> Result<(), PrePostError> {
     let server = &native.attempt.server;
     let shared = &server.shared;
@@ -86,10 +80,8 @@ fn supabase(native: &Native<'_>, event: &PreCallEvent<'_>) -> Result<(), PrePost
         .inspect_err(|error| tracing::warn!(%error, "Supabase input logger unavailable"))
         .ok()?;
         let writes = sink.tasks.clone();
-        let _drain = shared
-            .http
-            .tracker
-            .spawn(async move { writes.wait().await });
+        let tracker = &shared.http.tracker;
+        let _drain = tracker.spawn(async move { writes.wait().await });
         Some(Writes(sink))
     });
     if let Some(Writes(sink)) = callback

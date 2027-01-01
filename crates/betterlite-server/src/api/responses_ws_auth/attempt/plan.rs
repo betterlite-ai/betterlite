@@ -18,13 +18,11 @@ use betterlite_openai::api::responses_shapes::websocket::WsRequestDefaults;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::{LiteLlmGlobals as Globals, infer_openai_data_residency};
 use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::{call_setup::RequestMap, call_wrapper::error::plain_error};
 use http::{HeaderName, HeaderValue, header};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::{collections::BTreeMap, sync::Arc};
 use url::Url;
-
 pub(crate) struct Plan {
     pub(crate) provider: &'static str,
     pub(crate) name: String,
@@ -34,7 +32,6 @@ pub(crate) struct Plan {
     pub(crate) defaults: Option<WsRequestDefaults<Json>>,
     pub(crate) data: RequestMap,
 }
-
 pub(crate) async fn prepare(
     state: &Arc<ServerState>,
     row: &ChatDeployment,
@@ -44,19 +41,15 @@ pub(crate) async fn prepare(
 ) -> Result<Plan, ErrorClass> {
     let source = text(args, "first_message").unwrap_or_default();
     let input = args.get("input").filter(|item| !matches!(item, Json::Null));
-    let first = routed_first_frame(source, input);
     let mut metadata =
         build_litellm_metadata_for_ws(args).map_err(|error| plain_error(&error.to_string()))?;
     if let Some(Json::Object(info)) = args.get("model_info") {
         metadata.insert("model_info".to_owned(), Json::Object(info.clone()));
     }
-    let chat = &state.config.sections.response_chat_request;
-    let defaults = request_defaults(args, chat.reasoning_auto_summary)?;
-    let headers = validate(state, row, args, provider).await?;
-    let url = target_url(row, &name, provider)?;
+    let sections = &state.config.sections;
+    let auto_summary = sections.response_chat_request.reasoning_auto_summary;
     // The transport row already includes startup environment defaults, which do not set residency.
-    let globals = &state.config.sections.resource_sdk_settings;
-    let base = text(args, "api_base").or(globals.api_base.as_deref());
+    let base = text(args, "api_base").or(sections.resource_sdk_settings.api_base.as_deref());
     let residency = infer_openai_data_residency(Some(provider), base);
     let data = RequestMap::from([
         ("litellm_metadata".to_owned(), Json::Object(metadata)),
@@ -64,15 +57,14 @@ pub(crate) async fn prepare(
     ]);
     Ok(Plan {
         provider,
+        first: routed_first_frame(source, input),
+        defaults: request_defaults(args, auto_summary)?,
+        headers: validate(state, row, args, provider).await?,
+        url: target_url(row, &name, provider)?,
         name,
-        url,
-        headers,
-        first,
-        defaults,
         data,
     })
 }
-
 async fn validate(
     state: &Arc<ServerState>,
     row: &ChatDeployment,
@@ -115,7 +107,6 @@ async fn validate(
         })
         .collect()
 }
-
 async fn resolve_key(
     state: &ServerState,
     configured: &[Option<&SecretString>],
@@ -130,7 +121,6 @@ async fn resolve_key(
         .await
         .map_err(|error| plain_error(&error.to_string()))
 }
-
 async fn azure_headers(
     state: &Arc<ServerState>,
     key: Option<&SecretString>,

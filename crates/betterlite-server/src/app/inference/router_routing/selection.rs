@@ -46,7 +46,7 @@ pub enum SelectionError {
     Convert(Box<ErrorClass>),
 }
 
-/// A single deployment lookup for callers that own their provider connection.
+// a route that dials its own provider: the route_request branch it takes, then the router's pick
 pub struct DialCall<'call> {
     pub route_type: &'static str,
     pub model: &'call str,

@@ -24,7 +24,7 @@ use betterlite_core::api::realtime_websocket_dialer::WebSocketDialer;
 use betterlite_env::{EnvError, flag};
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::aws_duplex::AwsDuplexClient;
-use betterlite_http::aws_sources::SourceError;
+use betterlite_http::aws_sources::SourceError::{MissingProvider, Provider as AwsProvider};
 use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::ports::SuccessCost;
@@ -109,7 +109,6 @@ impl Provider {
         let disable_redaction = environment.get(DISABLE).is_some_and(|raw| {
             raw.len() == "true".len() && raw.trim() == raw && flag(DISABLE, raw) == Ok(Some(true))
         });
-        let names = config.model_list.iter().map(|row| row.model_name.clone());
         Ok(Self {
             dispatch,
             settings: settings(server)?,
@@ -117,7 +116,11 @@ impl Provider {
             redactor,
             disable_redaction,
             verification: TlsPolicy::resolve(config, environment, None)?.verification,
-            known: names.collect(),
+            known: config
+                .model_list
+                .iter()
+                .map(|entry| entry.model_name.clone())
+                .collect(),
         })
     }
 
@@ -288,9 +291,7 @@ impl RealtimeCredentials for Chain<'_> {
             Ok(credentials) => Ok(Some(credentials)),
             Err(
                 CredentialError::MissingCredentials
-                | CredentialError::Source(
-                    SourceError::MissingProvider | SourceError::Provider(CredentialsNotLoaded(_)),
-                ),
+                | CredentialError::Source(MissingProvider | AwsProvider(CredentialsNotLoaded(_))),
             ) => Ok(None),
             Err(error) => Err(error),
         }

@@ -28,7 +28,6 @@ use betterlite_sdk::router_completion::types::{
 };
 use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, GenericFallbacks};
 use std::sync::{Arc, Mutex};
-
 #[derive(Default)]
 pub(crate) struct WebsocketHandoffs {
     pub(crate) realtime: UploadHandoff<RealtimeAttempt>,
@@ -52,8 +51,6 @@ struct Sessions {
     picker: Arc<dyn DeploymentPick>,
 }
 struct Executor<T>(Sessions, fn(&WebsocketHandoffs) -> &UploadHandoff<T>);
-
-// lists the realtime executors and both websocket executors, and puts their walk over the fallbacks already installed
 pub(super) fn session_calls(
     state: &Arc<ServerState>,
     ports: &mut CallPorts,
@@ -111,7 +108,6 @@ impl<T: WebsocketAttempt> GenericCallExecutor for Executor<T> {
         Ok(GenericOutcome::Json(Json::Object(RequestMap::new())))
     }
 }
-
 pub(crate) async fn websocket<T: WebsocketAttempt>(
     state: &Arc<ServerState>,
     key: &UserAPIKeyAuth,
@@ -140,7 +136,6 @@ pub(crate) async fn websocket<T: WebsocketAttempt>(
         .map(|_| ())
         .map_err(|error| websocket_failure(SelectionError::Route(Box::new(error))))
 }
-
 pub(crate) fn provider_error(message: &str, status: Option<u16>) -> ErrorClass {
     match (status, plain_error(message)) {
         (Some(status), ErrorClass::Unclassified(context)) => {
@@ -152,7 +147,6 @@ pub(crate) fn provider_error(message: &str, status: Option<u16>) -> ErrorClass {
         (_, class) => class,
     }
 }
-
 pub(crate) fn take_state(
     server: &ServerState,
     model: &str,
@@ -163,14 +157,12 @@ pub(crate) fn take_state(
         .map_err(|error| plain_error(&error.message))?;
     handle.replace_state(placeholder)
 }
-
 // Keep the deployment retry count when a websocket attempt fails without an HTTP status; every other call keeps the owned walks.
 struct SessionWalks {
     owned: Arc<dyn GenericFallbacks>,
     engine: Arc<dyn FallbackRuns>,
 }
 struct SessionCall(Arc<dyn GenericAttempt>);
-
 #[async_trait]
 impl GenericFallbacks for SessionWalks {
     fn update(&self, model: &str, args: &mut RequestMap, key: &str) -> Result<(), RouterError> {
@@ -189,7 +181,6 @@ impl GenericFallbacks for SessionWalks {
         Ok(GenericOutcome::Json(Json::Object(RequestMap::new())))
     }
 }
-
 fn retry_failure(failure: AttemptFailure) -> RetryFailure {
     let class = failure.error.class();
     let count = class.metadata().retry.num_retries;
@@ -209,12 +200,10 @@ impl AsyncAttempt for SessionCall {
     fn logging(&self) -> Option<&LoggingHandle> {
         self.0.logging()
     }
-
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let outcome = self.call_for_retry(request).await;
         outcome.map_err(RouterError::from)
     }
-
     async fn call_for_retry(&self, mut request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
         const CONTROLS: &str = "original_function fallbacks context_window_fallbacks \
             content_policy_fallbacks model_group_retry_policy num_retries";

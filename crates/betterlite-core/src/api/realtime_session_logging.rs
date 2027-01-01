@@ -91,13 +91,10 @@ impl RealtimeLoggingObject {
 
     #[must_use]
     pub fn take_state(&self) -> Option<LoggingState> {
-        let mut held = self
-            .inner
-            .slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let slot = &self.inner.slot;
+        let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
         let mut logging = held.state.take()?.logging;
-        held.apply_writes(&mut logging);
+        logging.model_call_details.extend(held.queued.drain(..));
         Some(logging)
     }
 
