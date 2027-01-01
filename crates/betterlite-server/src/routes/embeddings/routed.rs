@@ -25,8 +25,8 @@ use serde_json::Number;
 
 use super::failed::StepFailure;
 use super::{
-    CallFailure, EMBEDDING, EmbeddingRoute, EmbeddingState, Hooked, IntakeCaller, Logged, RaisedAt,
-    Redactor, RouteCall, StepRequest, embeddings, exception_response, hook_exception,
+    CallFailure, EMBEDDING, EmbeddingRoute, EmbeddingState, Hooked, IntakeCaller, Logged, Ports,
+    RaisedAt, Redactor, RouteCall, StepRequest, embeddings, exception_response, hook_exception,
     internal_message, render, setup, stepped::finish, vertex::Settings,
 };
 use crate::app::inference::router_routing::failure::generic_failure;
@@ -239,5 +239,5 @@ pub(super) fn state_for_server(server: &ServerState) -> EmbeddingState {
     let vertex = server.shared.cache_reinit.deps.vertex.clone();
     let read = server.model_read_through.read_through.clone();
     let executor = Arc::clone(&server.executor);
-    setup(executor, vertex, read, server.embedding_runtimes())
+    setup(executor, Ports(vertex, read), server.embedding_runtimes())
 }
