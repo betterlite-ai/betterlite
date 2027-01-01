@@ -1,0 +1,33 @@
+kind: http_scenario
+name: update-user-router
+config: |
+  general_settings: {master_key: sk-test, allow_client_side_credentials: true}
+  model_list:
+    - model_name: vs-group
+      litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}/config/v1", api_key: sk-config}
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}/env/v1"
+env: {}
+steps:
+  - name: rename-on-user-deployment
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_oracle
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        name: renamed
+        model: vs-group
+        user_config:
+          model_list:
+            - model_name: vs-group
+              litellm_params: {model: openai/text-embedding-3-small, api_key: sk-user}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_oracle, object: vector_store, name: renamed}
+    compare:
+      body: whole
+      headers: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/body/metadata, why: "Only proxy-generated metadata is present, including each process's own endpoint."}

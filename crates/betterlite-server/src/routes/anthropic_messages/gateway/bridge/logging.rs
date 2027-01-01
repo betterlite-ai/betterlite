@@ -162,7 +162,7 @@ impl<'call> Attempt<'call> {
         parts: &'call GatewayParts,
         state: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Option<Self> {
-        let log = parts.bridge_logging()?;
+        let log = parts.polyfill.as_ref().ok()?.logging.as_ref()?;
         Some(Self {
             log,
             state: Arc::clone(state?),
@@ -173,7 +173,7 @@ impl<'call> Attempt<'call> {
         })
     }
 
-    pub(in super::super) fn of_wrapper(mut self) -> Self {
+    pub(in super::super) const fn of_wrapper(mut self) -> Self {
         self.wrapper = true;
         self
     }

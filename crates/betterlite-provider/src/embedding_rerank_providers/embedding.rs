@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::embedding_rerank_providers::{EmbeddingConfig, embedding_config};
 use betterlite_openai::cohere_embedding::CohereEmbeddingError;
 use betterlite_openai::cohere_embedding::request as cohere_request;
@@ -16,6 +17,7 @@ use super::Common;
 use super::error::FamilyError;
 use super::request::{call, text_headers};
 use super::{Call, CohereEmbeddingDecode, Decode, EmbeddingRerankPrepared};
+use crate::operation::embedding::EXCLUDED;
 
 mod host;
 
@@ -65,13 +67,18 @@ fn cohere(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     supplied.extend(leaf.common.extra_headers.clone());
     let headers = cohere_request::validate_environment(supplied, key.as_ref());
     let endpoint = cohere_request::get_complete_url(leaf.common.api_base);
-    let mapped = cohere_request::map_openai_params(leaf.non_default, Object::new());
+    let mut mapped = cohere_request::map_openai_params(leaf.non_default, Object::new());
+    // Native options take precedence over names mapped from OpenAI, as in utils.py:5081-5087.
+    for (name, value) in leaf.non_default {
+        if !EXCLUDED.split_whitespace().any(|arg| arg == name) && !is_litellm_owned_kwarg(name) {
+            mapped.insert(name.clone(), value.clone());
+        }
+    }
     let body = cohere_request::transform_embedding_request(
         leaf.common.model,
         &leaf.request.input,
         &mapped,
-    )
-    .map_err(FamilyError::from)?;
+    )?;
     // the Cohere leaf counts the input, so its tokens and token lists have no text to count
     let input = match &leaf.request.input {
         EmbeddingInput::Text(text) => vec![text.clone()],
@@ -90,15 +97,27 @@ fn cohere(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     call(leaf.common, ("cohere", &endpoint), &headers, &body, decode)
 }
 
-fn voyage(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
-    let variant = VoyageEmbeddingVariant::for_model(leaf.common.model);
-    let options = voyage_options(leaf.non_default, variant)?;
-    let body: BaseObject = serde_json::from_value(voyage_embedding::request(
+// llm_http_handler.py pops extra_body before the transform and merges it over the finished body
+fn voyage_body(
+    leaf: &Leaf<'_, '_>,
+    variant: VoyageEmbeddingVariant,
+) -> Result<BaseObject, FamilyError> {
+    let mut options = voyage_options(leaf.non_default, variant)?;
+    let extra = options.remove("extra_body").map(serde_json::from_value);
+    let mut body: BaseObject = serde_json::from_value(voyage_embedding::request(
         leaf.common.model,
         serde_json::to_value(&leaf.request.input)?,
         &options,
         variant,
     ))?;
+    let overrides: Option<BaseObject> = extra.transpose()?;
+    body.extend(overrides.unwrap_or_default());
+    Ok(body)
+}
+
+fn voyage(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
+    let variant = VoyageEmbeddingVariant::for_model(leaf.common.model);
+    let body = voyage_body(leaf, variant)?;
     // LiteLLM's Voyage handler receives no caller headers, and its validate_environment clears them
     let headers = text_headers(voyage_embedding::voyage_headers(
         BaseObject::new(),
@@ -117,7 +136,7 @@ fn voyage(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     )
 }
 
-// LiteLLM's Voyage builder keeps only the caller's parameters its variant declares
+// Keep native query options alongside the OpenAI parameters supported by this variant.
 fn voyage_options(
     non_default: &Object,
     variant: VoyageEmbeddingVariant,
@@ -128,12 +147,17 @@ fn voyage_options(
             &["encoding_format", "dimensions"]
         }
     };
-    let supplied: BaseObject = serde_json::from_value(serde_json::to_value(non_default)?)?;
-    Ok(BaseObject::from_iter(supported.iter().filter_map(|name| {
-        supplied
-            .get(*name)
-            .map(|value| ((*name).to_owned(), value.clone()))
-    })))
+    let mut supplied: BaseObject = serde_json::from_value(serde_json::to_value(non_default)?)?;
+    supplied.retain(|name, _| {
+        supported.contains(&name.as_str())
+            || (!EXCLUDED.split_whitespace().any(|arg| arg == name)
+                && !is_litellm_owned_kwarg(name))
+    });
+    // utils.py lays the native output_dimension over the one mapped from dimensions
+    if supplied.contains_key("output_dimension") {
+        supplied.remove("dimensions");
+    }
+    Ok(supplied)
 }
 
 // LiteLLM counts the input with litellm.encoding when Cohere bills neither input nor image tokens

@@ -56,7 +56,7 @@ const OPENED: &str = r#"{"id":"resp_a","object":"response","created_at":17414765
 const UPSTREAM_ERROR: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
 
 // the server's Shared assembles a Responses terminal event into the logged response; state_for's chat assembler leaves it a stream event
-fn assembling_state(config: &Config) -> Arc<ServerState> {
+pub(super) fn assembling_state(config: &Config) -> Arc<ServerState> {
     let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
     shared.stream_assembler = Arc::new(LoggedStreamAssembler {
         chat: ChatStreamAssembler,
@@ -81,9 +81,10 @@ fn serving(upstream_reply: (&str, &str, &str)) -> (Serving, Arc<ServerState>) {
     )
     .unwrap();
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\n    model_info: {{id: logged-deployment}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\n    model_info: {{id: logged-deployment}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n", upstream.address
     )).unwrap();
     let state = assembling_state(&config);
+    super::install(&state);
     (upstream, state)
 }
 
@@ -283,7 +284,6 @@ async fn responses_deferred_log_terminal(#[case] guarded: bool) {
     runtime.stop_workers().await;
     upstream.finish().unwrap();
     let logged = seen.logged();
-    let fields = logged_response(&logged);
     let events = parse_events(body);
     let [Json::Object(event)] = events.as_slice() else {
         panic!("expected just the terminal event, got {body}");
@@ -291,7 +291,7 @@ async fn responses_deferred_log_terminal(#[case] guarded: bool) {
     let Some(Json::Object(answered)) = event.get("response") else {
         panic!("missing response in {body}");
     };
-    assert_eq!(fields.get("id"), answered.get("id"));
+    assert_eq!(logged_response(&logged).get("id"), answered.get("id"));
     if guarded {
         assert_eq!(runtime.worker.stats().accepted, 1);
         assert_guardrails(&logged[0], &[GUARD]);
