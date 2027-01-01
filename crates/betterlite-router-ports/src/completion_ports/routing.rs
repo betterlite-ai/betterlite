@@ -181,6 +181,9 @@ impl RoutingAdapter {
 }
 #[async_trait]
 impl Routing for RoutingAdapter {
+    fn has_pre_routing(&self) -> bool {
+        self.config.services.pre_routing().is_some()
+    }
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         Ok(self.select_editing(selection).await?.deployment)
     }

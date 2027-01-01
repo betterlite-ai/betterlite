@@ -1,33 +1,30 @@
+mod moderation;
 mod responses;
 mod search;
 mod search_walk;
 mod tests;
 pub mod vector;
 
+use self::moderation::ModerationAdapter;
 use self::responses::ResponsesAdapter;
 use self::search::SearchAdapter;
-use super::batch_retrieve::ModelListAdapter;
 use super::chains::chain_json;
 use super::fallbacks::GenericFallbacksAdapter;
 use super::support::text_of;
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::api::response_id_codecs::container::decode_container_id;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_batch_retrieve::ModelDeploymentList as _;
 use betterlite_sdk::router_call_contract::GenericRequest;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
+use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{
-    Answer, Assistants, Container, EmbeddingFactory, Executor, Moderation,
+    Answer, Assistants, Container, EmbeddingFactory, Executor,
 };
-use betterlite_sdk::router_completion::types::{Deployment, Picked, Selection};
-use betterlite_sdk::router_completion::{RouterCompletionParts, RouterSettings};
+use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
 use std::sync::Arc;
 
@@ -54,13 +51,15 @@ pub fn call_types(
     entries: Vec<(String, Executor)>,
     owners: Owners,
 ) -> Result<Arc<RouterCallTypes>, DuplicateCallType> {
-    let executors = GenericExecutors::new(entries)?;
+    let moderation = Arc::new(ModerationAdapter {
+        source: Arc::clone(&source),
+        parts: Arc::clone(&parts.completion.parts),
+        deferred: parts.completion.parts.routing.has_pre_routing(),
+    });
+    let executors = moderation.executors(entries)?;
     let settings = &parts.completion.settings;
     Ok(Arc::new(RouterCallTypes {
-        moderation: Arc::new(ModerationAdapter {
-            source: Arc::clone(&source),
-            parts: Arc::clone(&parts.completion.parts),
-        }),
+        moderation,
         responses: Arc::new(ResponsesAdapter {
             source: Arc::clone(&source),
             generic: Arc::clone(&generic),
@@ -86,108 +85,6 @@ pub fn call_types(
         assistants: owners.assistants,
         embeddings: owners.embeddings,
     }))
-}
-
-struct ModerationAdapter {
-    source: Arc<dyn RouterSource>,
-    parts: Arc<RouterCompletionParts>,
-}
-
-// authorize_member_auto_router_inference reads the actor off the kwargs' metadata bucket, the only copy of the caller a moderation call lends
-fn metadata_actor(request: &RequestMap) -> Option<UserAPIKeyAuth> {
-    let bucket = if request.contains_key("litellm_metadata") {
-        "litellm_metadata"
-    } else {
-        "metadata"
-    };
-    let Some(Json::Object(fields)) = request.get(bucket) else {
-        return None;
-    };
-    let Some(actor @ Json::Object(_)) = fields.get("user_api_key_auth") else {
-        return None;
-    };
-    let text = serde_json::to_string(actor).ok()?;
-    UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(&text).ok()?)).ok()
-}
-
-// the caller lends select the request it later hands update, so the pick's model_info carries the hook's writes in between
-const REQUEST_WRITES: &str = "_pre_routing_request_writes";
-const EDITS: &str = "edits";
-const REMOVED: &str = "removed";
-#[async_trait]
-impl Moderation for ModerationAdapter {
-    fn before(&self, model: &str, request: &mut RequestMap) -> Result<(), GenericError> {
-        self.parts
-            .fallbacks
-            .update(model, request)
-            .map_err(|error| GenericError::from(error.class))
-    }
-    fn known(&self, model: &str) -> Result<bool, GenericError> {
-        let list = ModelListAdapter {
-            source: Arc::clone(&self.source),
-        };
-        list.model_list(Some(model))
-            .map(|rows| !rows.is_empty())
-            .map_err(|error| GenericError::from(error.0.class))
-    }
-    // _pass_through_moderation_endpoint_factory lends kwargs to async_get_available_deployment, so the hook's writes reach the call
-    async fn select(&self, model: &str, request: &RequestMap) -> Result<Deployment, GenericError> {
-        // the factory hands async_get_available_deployment no input, so the moderation text never makes a responses call
-        let mut lent = request.clone();
-        lent.shift_remove("input");
-        let actor = metadata_actor(request);
-        let selection = Selection(model, &Json::Null, None, &lent, actor.as_ref(), None);
-        let picked = self
-            .parts
-            .routing
-            .select_editing(&selection)
-            .await
-            .map_err(|error| GenericError::from(error.class))?;
-        let removed = picked.removed.into_iter().map(Json::Text).collect();
-        let writes = RequestMap::from([
-            (String::from(EDITS), Json::Object(picked.edits)),
-            (String::from(REMOVED), Json::List(removed)),
-        ]);
-        let mut deployment = picked.deployment;
-        deployment
-            .model_info
-            .insert(String::from(REQUEST_WRITES), Json::Object(writes));
-        Ok(deployment)
-    }
-    fn update(
-        &self,
-        deployment: &Deployment,
-        request: &mut RequestMap,
-    ) -> Result<(), GenericError> {
-        let mut picked = Picked {
-            deployment: deployment.clone(),
-            edits: RequestMap::new(),
-            removed: Vec::new(),
-        };
-        let writes = picked.deployment.model_info.shift_remove(REQUEST_WRITES);
-        if let Some(Json::Object(mut carried)) = writes {
-            if let Some(Json::Object(edits)) = carried.shift_remove(EDITS) {
-                picked.edits = edits;
-            }
-            if let Some(Json::List(keys)) = carried.shift_remove(REMOVED) {
-                picked.removed = keys
-                    .into_iter()
-                    .filter_map(|key| {
-                        if let Json::Text(name) = key {
-                            Some(name)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-            }
-        }
-        let selected = picked.apply(request, &mut Json::Null);
-        self.parts
-            .clients
-            .update(&selected, request)
-            .map_err(|error| GenericError::from(error.class))
-    }
 }
 
 struct ContainerAdapter {

@@ -2,10 +2,10 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
@@ -13,69 +13,17 @@ use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_types::ports::Moderation as _;
-use betterlite_sdk::router_completion::RouterCompletionParts;
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_sdk::router_generic::RouterGeneric;
 use rstest::rstest;
 use serde_json::{Number, from_str};
 
-use super::super::ModerationAdapter;
-use crate::completion_ports::prompts::UnmanagedPrompts;
+use super::{Fake, Owners, call_types, services};
 use crate::completion_ports::tests::routed;
-use crate::completion_ports::tests::support::{
-    PinsTier, Target, Walks, completion, named_like_a_model, text,
-};
+use crate::completion_ports::tests::support::{fallbacks_adapter, named_like_a_model, text};
 use crate::router_source::RouterSource;
 
-// _pass_through_moderation_endpoint_factory lends kwargs to async_get_available_deployment, so the hook's pins reach the call
-#[tokio::test]
-async fn the_hooks_pins_reach_the_moderation_call() {
-    let router = named_like_a_model();
-    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
-    let mut built = completion(
-        Arc::clone(&router),
-        Arc::new(Target::default()),
-        Arc::new(Walks::default()),
-        Arc::new(UnmanagedPrompts),
-    );
-    Arc::get_mut(&mut built.parts).unwrap().routing = Arc::new(routed(router, PinsTier(None)));
-    let adapter = ModerationAdapter {
-        source,
-        parts: built.parts,
-    };
-    // record_pre_routing_selection stamps only a metadata bucket the caller sent
-    let mut request = RequestMap::from([
-        (String::from("model"), text("chat")),
-        (String::from("input"), text("is this allowed?")),
-        (String::from("metadata"), Json::Object(JsonObject::new())),
-        (
-            String::from("max_completion_tokens"),
-            Json::Number(Number::from(900_u16)),
-        ),
-    ]);
-    let deployment = adapter.select("chat", &request).await.unwrap();
-    adapter.update(&deployment, &mut request).unwrap();
-    assert_eq!(
-        request.get("max_tokens"),
-        Some(&Json::Number(Number::from(64_u8)))
-    );
-    assert_eq!(request.get("max_completion_tokens"), None);
-    assert_eq!(request.get("max_output_tokens"), None);
-    assert_eq!(request.get("input"), Some(&text("is this allowed?")));
-    let Some(Json::Object(metadata)) = request.get("metadata") else {
-        panic!("the selection must stamp the request's metadata");
-    };
-    assert_eq!(
-        metadata.get("pre_routing_selected_model"),
-        Some(&text("openai/gpt-4o"))
-    );
-    let Some(Json::Object(info)) = request.get("model_info") else {
-        panic!("the update must copy the selected deployment's model info");
-    };
-    assert_eq!(info.get("id"), Some(&text("dep-z")));
-    assert!(!info.contains_key("_pre_routing_request_writes"));
-}
-
-// a member marker's gate: it records the team of the caller the selection lent it and refuses a call with none
 #[derive(Default)]
 struct MemberGate(Mutex<Vec<Option<String>>>);
 
@@ -83,21 +31,31 @@ struct MemberGate(Mutex<Vec<Option<String>>>);
 impl PreRoutingHook for MemberGate {
     async fn pre_route(
         &self,
-        _call: HookCall<'_>,
+        call: HookCall<'_>,
         _arm: Option<&dyn CompactionArm>,
         context: CallContext<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
-        let team = context.caller.and_then(team_id).map(str::to_owned);
-        let refused = team.is_none();
-        self.0.lock().unwrap().push(team);
-        if refused {
+        let team = context.caller.and_then(team_id);
+        self.0.lock().unwrap().push(team.map(str::to_owned));
+        if team != Some("team-a") {
             let message = String::from("Member auto-routers require authenticated team access");
             let details = ResponseDetails::for_provider(message, None, "litellm");
             return Err(HookError::from(ErrorClass::PermissionDenied(Box::new(
                 details,
             ))));
         }
-        Ok(None)
+        // The text is available to semantic routing, but the explicit input argument would switch the ceiling to Responses.
+        assert!(call.input.is_none());
+        if call.request_kwargs.get("input") != Some(&text("is this allowed?")) {
+            return Ok(None);
+        }
+        Ok(Some(PreRoutingResponse {
+            model: String::from("openai/gpt-4o"),
+            messages: None,
+            routing_decision: None,
+            session_affinity_ttl_seconds: None,
+            litellm_params: Some(from_str(r#"{"max_tokens":64}"#).unwrap()),
+        }))
     }
 }
 
@@ -109,59 +67,99 @@ impl RouteServices for Gated {
     }
 }
 
-fn gated_parts(gate: &Arc<MemberGate>) -> Arc<RouterCompletionParts> {
+fn gated_table(gate: &Arc<MemberGate>) -> Arc<RouterCallTypes> {
     let router = named_like_a_model();
-    let mut built = completion(
-        Arc::clone(&router),
-        Arc::new(Target::default()),
-        Arc::new(Walks::default()),
-        Arc::new(UnmanagedPrompts),
-    );
-    Arc::get_mut(&mut built.parts).unwrap().routing =
-        Arc::new(routed(router, Gated(Arc::clone(gate))));
-    built.parts
+    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
+    let mut ports = services(Arc::clone(&router), &source);
+    let services_with_gate = Gated(Arc::clone(gate));
+    Arc::get_mut(&mut ports.completion.parts).unwrap().routing =
+        Arc::new(routed(Arc::clone(&router), services_with_gate));
+    let generic = Arc::new(RouterGeneric::new(ports.clone(), Vec::new()).unwrap());
+    let owners = Owners {
+        fallbacks: fallbacks_adapter(router).config,
+        assistants: Arc::new(Fake),
+        embeddings: Arc::new(Fake),
+    };
+    call_types(
+        source,
+        generic,
+        &ports,
+        vec![(String::from("moderation"), Arc::new(Fake))],
+        owners,
+    )
+    .unwrap()
 }
 
-// authorize_member_auto_router_inference reads the actor off the kwargs' metadata, so a team member passes and an anonymous call is refused
 #[rstest]
-#[case::team_member(
-    "metadata",
-    r#"{"user_api_key_auth": {"token": "hashed-key", "team_id": "team-a"}}"#,
-    Some("team-a")
-)]
-#[case::litellm_metadata_member(
+#[case::authenticated(Some("team-a"), "metadata", "{}")]
+#[case::conflict(
+    Some("team-a"),
     "litellm_metadata",
-    r#"{"user_api_key_auth": {"token": "hashed-key", "team_id": "team-a"}}"#,
-    Some("team-a")
+    r#"{"user_api_key_auth":{"team_id":"other"}}"#
 )]
-#[case::anonymous("metadata", "{}", None)]
-#[case::not_an_object("metadata", r#"{"user_api_key_auth": "team-a"}"#, None)]
+#[case::wrong_team(
+    Some("other"),
+    "metadata",
+    r#"{"user_api_key_auth":{"team_id":"team-a"}}"#
+)]
+#[case::anonymous(None, "metadata", "{}")]
+#[case::spoofed(
+    None,
+    "litellm_metadata",
+    r#"{"user_api_key_auth":{"team_id":"team-a"}}"#
+)]
 #[tokio::test]
-async fn the_moderation_selection_lends_the_hook_the_metadata_caller(
+async fn moderation_routes_by_text_and_authenticated_caller(
+    #[case] team: Option<&str>,
     #[case] bucket: &str,
     #[case] metadata: &str,
-    #[case] team: Option<&str>,
 ) {
     let gate = Arc::new(MemberGate::default());
-    let router = named_like_a_model();
-    let adapter = ModerationAdapter {
-        source: Arc::new(router),
-        parts: gated_parts(&gate),
-    };
-    let request = RequestMap::from([
+    let table = gated_table(&gate);
+    let caller = team.map(|name| {
+        let actor = format!(r#"{{"token":"hashed-key","team_id":"{name}"}}"#);
+        Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(from_str(&actor).unwrap())).unwrap())
+    });
+    let args = RequestMap::from([
         (String::from("model"), text("chat")),
         (String::from("input"), text("is this allowed?")),
         (String::from(bucket), from_str(metadata).unwrap()),
+        (
+            String::from("max_completion_tokens"),
+            Json::Number(Number::from(900_u16)),
+        ),
     ]);
-    let selected = adapter.select("chat", &request).await;
+    let result = table
+        .call_with(GenericRequest {
+            call_type: String::from("moderation"),
+            caller,
+            args,
+            logging: None,
+        })
+        .await;
     assert_eq!(*gate.0.lock().unwrap(), vec![team.map(str::to_owned)]);
-    match team {
-        Some(_) => {
-            selected.unwrap();
-        }
-        None => {
-            let error = selected.unwrap_err();
-            assert_eq!(error.class().metadata().status_code, 403);
-        }
+    if team != Some("team-a") {
+        let Err(error) = result else {
+            panic!("only an authenticated member may call the tier")
+        };
+        assert_eq!(error.class().metadata().status_code, 403);
+        return;
     }
+    let GenericOutcome::Json(Json::Object(sent)) = result.unwrap() else {
+        panic!("expected the moderation arguments")
+    };
+    assert_eq!(sent["input"], text("is this allowed?"));
+    assert_eq!(sent["model"], text("openai/gpt-4.1-mini"));
+    assert_eq!(sent["max_tokens"], Json::Number(Number::from(64_u8)));
+    assert!(!sent.contains_key("max_completion_tokens"));
+    assert!(!sent.contains_key("max_output_tokens"));
+    let Json::Object(stamped) = &sent[bucket] else {
+        panic!("missing metadata")
+    };
+    assert_eq!(stamped["pre_routing_selected_model"], text("openai/gpt-4o"));
+    let Json::Object(info) = &sent["model_info"] else {
+        panic!("missing deployment")
+    };
+    assert_eq!(info["id"], text("dep-z"));
+    assert!(!info.contains_key("_pre_routing_request_writes"));
 }

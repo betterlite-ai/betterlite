@@ -4,10 +4,11 @@ use super::RouterCallTypes;
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use crate::router_completion::types::Deployment;
+use crate::router_completion::types::{Deployment, Picked};
 use crate::router_generic::RouterGeneric;
 use crate::router_passthrough::route_passthrough_call;
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use opentelemetry::Context;
 
 pub type Answer = Result<GenericOutcome, GenericError>;
@@ -62,6 +63,18 @@ pub trait Moderation: Send + Sync {
     fn before(&self, model: &str, request: &mut RequestMap) -> Result<(), GenericError>;
     fn known(&self, model: &str) -> Result<bool, GenericError>;
     async fn select(&self, model: &str, request: &RequestMap) -> Result<Deployment, GenericError>;
+    async fn select_for_caller(
+        &self,
+        model: &str,
+        request: &RequestMap,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<Picked, GenericError> {
+        Ok(Picked {
+            deployment: self.select(model, request).await?,
+            edits: RequestMap::new(),
+            removed: Vec::new(),
+        })
+    }
     fn update(&self, deployment: &Deployment, request: &mut RequestMap)
     -> Result<(), GenericError>;
 }

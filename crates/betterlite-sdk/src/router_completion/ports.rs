@@ -17,6 +17,9 @@ use crate::call_setup::RequestMap;
 // B016's Router.async_get_available_deployment and its sync facade, B364's static eligibility checks and B016's content filter.
 #[async_trait]
 pub trait Routing: Send + Sync {
+    fn has_pre_routing(&self) -> bool {
+        false
+    }
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
     // The pick plus the request keys the route rewrote, for a caller that owns the request and replays it
