@@ -117,8 +117,18 @@ pub(crate) async fn call_target<T>(
 where
     T: DeploymentPick,
 {
-    let client = target.client();
-    let mut deployment = target.pick(&request)?;
+    let deployment = target.pick(&request)?;
+    send(target.client(), deployment, request, logging, kind).await
+}
+
+// the dispatch over a deployment its caller already picked
+pub(crate) async fn send(
+    client: &Client,
+    mut deployment: ChatDeployment,
+    request: RequestMap,
+    logging: Option<&LoggingHandle>,
+    kind: CallKind,
+) -> Result<CallOutcome, CallError> {
     // the SDK dispatch keys a router attempt by its model_info.id, so the one-deployment dispatch answers to it
     deployment.model_id = dispatch_model_id(&request, &deployment.model_id);
     let deadline = Deadline(deployment.timeout);

@@ -166,7 +166,7 @@ fn parts(
         routing: (state.shared.router.get().is_some() || read_through.is_some()).then_some(routing),
         read_through,
         mock: state.config.sections.mock_testing_params,
-        user_model: None,
+        user_model: state.shared.cli.user_model.clone(),
     })
 }
 

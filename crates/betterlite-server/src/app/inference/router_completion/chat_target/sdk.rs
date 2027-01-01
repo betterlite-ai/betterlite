@@ -21,11 +21,15 @@ use betterlite_sdk::completion_request::ports::{
     ProviderLookup,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
+use opentelemetry::{Context, context::FutureExt as _};
 
 use super::{ChatTarget, Client, Leg, handoff, text};
 use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
-use crate::app::inference::completion_target::targets::{Attempt, CallKind, call_target};
+use crate::app::inference::completion_target::targets::{
+    Attempt, CallKind, DeploymentPick as _, send,
+};
+use crate::app::inference::provider_chat_step::attempt::ProviderAttempt;
 use crate::app::inference::router_completion::deadlines::{
     bounded_calls, ordinary_timeout, seconds,
 };
@@ -176,7 +180,7 @@ pub(in crate::app::inference) async fn dispatch(
 
 pub(super) async fn direct(
     picker: &ChatTarget,
-    request: RequestMap,
+    mut request: RequestMap,
     logging: Option<&LoggingHandle>,
     attempt: Attempt,
 ) -> Result<CallOutcome, CallError> {
@@ -189,7 +193,20 @@ pub(super) async fn direct(
         (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
         (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
     };
-    call_target(picker, request, logging, kind).await
+    let mut deployment = picker.pick(&request)?;
+    // the chat transport reads the merged extra_headers from the attempt in the context, as a routed call's does
+    let provider = Box::pin(ProviderAttempt::new(
+        &mut deployment,
+        &mut request,
+        &picker.client.calls,
+        picker.rows.defaults.request_timeout,
+    ))
+    .await
+    .map_err(|error| error.classify(&deployment.litellm_model))?;
+    let context = Context::current_with_value(Arc::new(provider));
+    send(&picker.client, deployment, request, logging, kind)
+        .with_context(context)
+        .await
 }
 
 pub(super) fn direct_key(
