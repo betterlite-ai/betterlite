@@ -56,6 +56,7 @@ description: |-
   reaching logs or callbacks through chat JSON and record any further fixes.
 scope:
   paths:
+    - "crates/betterlite-anthropic/src/chat_call/prepare.rs"
     - "crates/betterlite-openai/src/chat.rs"
     - "crates/betterlite-openai/src/completion_chat_bridge.rs"
     - "crates/betterlite-openai/src/text_completion_execution/http/headers.rs"
