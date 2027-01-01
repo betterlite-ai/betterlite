@@ -192,8 +192,7 @@ impl LiveSelectors {
             if let Some(previous) = &self.listed {
                 return previous.contains(selector);
             }
-            // The dispatch allocates its startup default first. A replacement gets a new identity
-            // even when an argument-only change is the first notification the server receives.
+            // Only the startup default has ID zero, even when the first update changes just its arguments.
             state.selector.as_ref() != Some(selector) || selector.id == SelectorId(0)
         })
     }

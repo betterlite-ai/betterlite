@@ -153,7 +153,10 @@ where
     Ok(Some(resolved))
 }
 
-fn integer<T: FromStr<Err = ParseIntError>>(text: &str, path: &str) -> Result<T, ConfigError> {
+fn integer<T>(text: &str, path: &str) -> Result<T, ConfigError>
+where
+    T: FromStr<Err = ParseIntError>,
+{
     text.parse::<T>()
         .map_err(|source| ConfigError::InvalidInteger {
             path: path.to_owned(),
