@@ -5,12 +5,17 @@ use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{
     AgenticCall, AgenticCallback, AgenticGate, AgenticLoopCall, AgenticOverrides,
 };
-use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap, get_text};
+use betterlite_context::agentic_loop_plan::{
+    AgenticLoopPlan, AgenticLoopRequestPatch, JsonMap, get_text,
+};
 use betterlite_websearch::anthropic_followup::patch::FollowupLogging;
 use betterlite_websearch::anthropic_followup::plan::{AnthropicFollowup, AnthropicPlanRequest};
 use betterlite_websearch::call_transformation::WebSearchTransformation;
-use betterlite_websearch::call_transformation::wire::Response;
-use betterlite_websearch::loop_eligibility::{ToolsDict, WebSearchInterceptionState};
+use betterlite_websearch::call_transformation::wire::{Call, Response};
+use betterlite_websearch::chat_responses_followup::chat::FollowupRequest;
+use betterlite_websearch::loop_eligibility::{
+    CHAT_COMPLETION_SURFACE, ToolsDict, WebSearchInterceptionState,
+};
 use betterlite_websearch::native_blocks::{ResponseJson, post_agentic_response_hook};
 use betterlite_websearch::tools::Tool;
 use serde_json::value::{RawValue, to_raw_value};
@@ -21,6 +26,8 @@ use super::{CALLBACK_NAME, WebSearchCallback};
 const SURFACE_KEY: &str = "_agentic_loop_api_surface";
 const LOOP_PARAMS_KEY: &str = "agentic_loop_params";
 const WEBSEARCH_TOOL_TYPE: &str = "websearch";
+// handler.py reads tools.get("response_format", "openai") in both chat hooks
+const CHAT_RESPONSE_FORMAT: &str = "openai";
 
 #[async_trait]
 impl AgenticCallback for WebSearchCallback {
@@ -43,7 +50,8 @@ impl AgenticCallback for WebSearchCallback {
         &self,
         call: &AgenticCall<'_>,
     ) -> Result<AgenticGate, AgenticHookError> {
-        loop_gate(&self.gate, call).map_err(AgenticHookError::from)
+        let surface = get_text(call.kwargs, SURFACE_KEY);
+        loop_gate(&self.gate, call, surface.as_deref()).map_err(AgenticHookError::from)
     }
 
     async fn build_agentic_loop_plan(
@@ -68,17 +76,77 @@ impl AgenticCallback for WebSearchCallback {
         });
         injected.map_err(|error| AgenticHookError::from(CallbackError::from(error)))
     }
+
+    // the class overrides async_build_chat_completion_agentic_loop_plan, so the HTTP-handler loop takes the plan
+    fn overrides_chat_plan(&self) -> bool {
+        true
+    }
+
+    async fn should_run_chat_agentic_loop(
+        &self,
+        call: &AgenticCall<'_>,
+    ) -> Result<AgenticGate, AgenticHookError> {
+        loop_gate(&self.gate, call, Some(CHAT_COMPLETION_SURFACE)).map_err(AgenticHookError::from)
+    }
+
+    async fn build_chat_agentic_loop_plan(
+        &self,
+        call: &AgenticLoopCall<'_>,
+    ) -> Result<AgenticLoopPlan, AgenticHookError> {
+        let (tool_calls, format) = chat_tool_calls(call)?;
+        let request = FollowupRequest {
+            model: call.model,
+            messages: call.messages,
+            optional_params: call.optional_params,
+            kwargs: call.kwargs,
+        };
+        let plan = self
+            .followup
+            .followup
+            .build_chat_plan(&tool_calls, &format, &request);
+        plan.await
+            .map_err(|error| AgenticHookError::from(CallbackError::from(error)))
+    }
+
+    // the legacy follow-up _execute_chat_completion_agentic_loop sends, tool_choice already removed
+    async fn run_chat_agentic_loop(
+        &self,
+        call: &AgenticLoopCall<'_>,
+    ) -> Result<Option<AgenticLoopRequestPatch>, AgenticHookError> {
+        let (tool_calls, format) = chat_tool_calls(call)?;
+        let request = FollowupRequest {
+            model: call.model,
+            messages: call.messages,
+            optional_params: call.optional_params,
+            kwargs: call.kwargs,
+        };
+        let rerun = self
+            .followup
+            .followup
+            .build_chat_rerun(&tool_calls, &format, &request);
+        let built = rerun
+            .await
+            .map_err(|error| AgenticHookError::from(CallbackError::from(error)))?;
+        Ok(Some(AgenticLoopRequestPatch {
+            model: Some(built.model),
+            messages: Some(built.messages),
+            tools: None,
+            max_tokens: None,
+            optional_params: built.params,
+            kwargs: built.kwargs,
+        }))
+    }
 }
 
 fn loop_gate(
     gate: &WebSearchInterceptionState,
     call: &AgenticCall<'_>,
+    surface: Option<&str>,
 ) -> Result<AgenticGate, CallbackError> {
     let tools: Option<Vec<Tool>> = call
         .tools
         .map(|listed| serde_json::to_value(listed).and_then(serde_json::from_value))
         .transpose()?;
-    let surface = get_text(call.kwargs, SURFACE_KEY);
     // the gate never reads the request messages, as LiteLLM's does not
     let detected = gate.async_should_run_agentic_loop(
         call.response.get(),
@@ -87,7 +155,7 @@ fn loop_gate(
         tools.as_deref(),
         call.stream,
         call.custom_llm_provider,
-        surface.as_deref(),
+        surface,
     )?;
     let Some(found) = detected else {
         return Ok(AgenticGate::default());
@@ -150,4 +218,14 @@ fn tools_dict(call: &AgenticLoopCall<'_>) -> Result<ToolsDict, CallbackError> {
         response_format,
         thinking_blocks,
     })
+}
+
+// the chat hooks get the gate's dict, and Call has no Deserialize, so they detect its calls again in the same response
+fn chat_tool_calls(call: &AgenticLoopCall<'_>) -> Result<(Vec<Call>, String), CallbackError> {
+    let format =
+        get_text(call.tools, "response_format").unwrap_or_else(|| CHAT_RESPONSE_FORMAT.to_owned());
+    let response: Response = serde_json::from_str(call.response.get())?;
+    let (_, tool_calls) =
+        WebSearchTransformation::transform_request(&response, call.stream, &format)?;
+    Ok((tool_calls, format))
 }

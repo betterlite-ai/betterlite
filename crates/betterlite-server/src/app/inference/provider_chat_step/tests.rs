@@ -1,0 +1,285 @@
+#![cfg(test)]
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::http::StatusCode as Status;
+use axum::http::header::CONTENT_TYPE;
+use axum::{Router, body::to_bytes, routing::post};
+use betterlite_context::agentic_callback::error::AgenticHookError;
+use betterlite_context::agentic_callback::{
+    AgenticCall, AgenticCallback, AgenticGate, AgenticLoopCall, AgenticOverrides,
+};
+use betterlite_context::agentic_loop_plan::{AgenticLoopRequestPatch, FollowupMessage, JsonMap};
+use betterlite_core::api::chat_agentic_loop::{
+    ChatContinuation, ChatLoopCall, ChatLoopResult, LoggingHandle,
+};
+use betterlite_openai::chat::deployment::Provider as Adapter;
+use rstest::rstest;
+use serde_json::value::RawValue;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tower::ServiceExt as _;
+
+use super::provider_chat_step;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
+use crate::state::ServerState;
+use crate::state::sdk_callbacks::list::SdkCallbackEntry;
+
+const PATH: &str = "/v1/chat/completions";
+const ASK: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"function","function":{"name":"litellm_web_search","parameters":{"type":"object"}}}]}"#;
+const SEARCH: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"litellm_web_search","arguments":"{\"query\":\"paris\"}"}}]},"finish_reason":"tool_calls"}]}"#;
+const ANSWER: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"sunny"},"finish_reason":"stop"}]}"#;
+const CEILING: &str = "      max_agentic_loops: 1\n";
+
+#[derive(Clone, Copy)]
+enum Run {
+    Patch,
+    Nothing,
+}
+
+struct Rerun {
+    run: Run,
+    gates: AtomicUsize,
+    runs: Mutex<Vec<JsonMap>>,
+    loop_gates: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl AgenticCallback for Rerun {
+    fn callback_name(&self) -> &'static str {
+        "rerun"
+    }
+
+    fn overrides(&self) -> AgenticOverrides {
+        AgenticOverrides {
+            should_run: true,
+            run_loop: false,
+            build_plan: false,
+            post_response: false,
+            cleanup: false,
+        }
+    }
+
+    async fn should_run_agentic_loop(
+        &self,
+        call: &AgenticCall<'_>,
+    ) -> Result<AgenticGate, AgenticHookError> {
+        self.loop_gates
+            .lock()
+            .unwrap()
+            .push(call.response.get().to_owned());
+        Ok(AgenticGate::default())
+    }
+
+    async fn should_run_chat_agentic_loop(
+        &self,
+        call: &AgenticCall<'_>,
+    ) -> Result<AgenticGate, AgenticHookError> {
+        self.gates.fetch_add(1, Ordering::SeqCst);
+        assert!(!call.stream);
+        assert_eq!(call.custom_llm_provider, "openai");
+        Ok(AgenticGate {
+            run: call.response.get().contains("tool_calls"),
+            tools: serde_json::from_str(r#"{"query":"paris"}"#).unwrap(),
+        })
+    }
+
+    async fn run_chat_agentic_loop(
+        &self,
+        call: &AgenticLoopCall<'_>,
+    ) -> Result<Option<AgenticLoopRequestPatch>, AgenticHookError> {
+        assert_eq!(call.tools["query"].get(), r#""paris""#);
+        self.runs.lock().unwrap().push(call.kwargs.clone());
+        Ok(match self.run {
+            Run::Patch => Some(serde_json::from_str(r#"{"messages":[{"role":"user","content":"patched"}],"optional_params":{"max_tokens":7}}"#).unwrap()),
+            Run::Nothing => None,
+        })
+    }
+}
+
+struct Upstream {
+    sent: Arc<Mutex<Vec<String>>>,
+    address: SocketAddr,
+    _tasks: JoinSet<()>,
+}
+
+async fn upstream(answers: &'static [&'static str]) -> Upstream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&sent);
+    let provider = Router::new().fallback(post(move |body: String| async move {
+        let mut calls = recorded.lock().unwrap();
+        let answer = *answers.get(calls.len()).or(answers.last()).unwrap();
+        calls.push(body);
+        ([(CONTENT_TYPE, "application/json")], answer)
+    }));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, provider).await.unwrap();
+    });
+    Upstream {
+        sent,
+        address,
+        _tasks: tasks,
+    }
+}
+
+fn install(state: &ServerState, run: Run) -> Arc<Rerun> {
+    let callback = Arc::new(Rerun {
+        run,
+        gates: AtomicUsize::new(0),
+        runs: Mutex::default(),
+        loop_gates: Mutex::default(),
+    });
+    let entry = SdkCallbackEntry {
+        name: "rerun".to_owned(),
+        deployment: None,
+        agentic: Some(Arc::<Rerun>::clone(&callback)),
+        pre_request: None,
+        search: None,
+    };
+    state.sdk_callbacks.replace("rerun", Some(entry)).unwrap();
+    callback
+}
+
+async fn chat(
+    answers: &'static [&'static str],
+    extra: &str,
+    run: Option<Run>,
+) -> (String, Vec<String>, Option<Arc<Rerun>>) {
+    let provider = upstream(answers).await;
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, extra).await;
+    let callback = run.map(|mode| install(&state, mode));
+    let response = app.oneshot(posted(PATH, ASK)).await.unwrap();
+    assert_eq!(response.status(), Status::OK);
+    let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    drain_tasks(&state).await;
+    let sent = provider.sent.lock().unwrap().clone();
+    (String::from_utf8(bytes.to_vec()).unwrap(), sent, callback)
+}
+
+#[tokio::test]
+async fn openai_run_patch_sends_the_followup_before_the_main_loop() {
+    let (answer, sent, callback) = chat(&[SEARCH, ANSWER], "", Some(Run::Patch)).await;
+    assert!(answer.contains("sunny"), "{answer}");
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].contains("start"));
+    assert!(
+        sent[1].contains("patched") && !sent[1].contains("start"),
+        "{}",
+        sent[1]
+    );
+    assert!(sent[1].contains(r#""max_tokens":7"#), "{}", sent[1]);
+    let hook = callback.unwrap();
+    assert_eq!(hook.gates.load(Ordering::SeqCst), 2);
+    let runs = hook.runs.lock().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["custom_llm_provider"].get(), r#""openai""#);
+    let loop_gates = hook.loop_gates.lock().unwrap();
+    assert_eq!(loop_gates.len(), 2);
+    assert!(loop_gates.iter().all(|seen| seen.contains("sunny")));
+}
+
+#[tokio::test]
+async fn openai_followup_has_no_ceiling() {
+    let (answer, sent, callback) = chat(&[SEARCH, SEARCH, ANSWER], CEILING, Some(Run::Patch)).await;
+    assert!(answer.contains("sunny"), "{answer}");
+    assert_eq!(sent.len(), 3);
+    let hook = callback.unwrap();
+    assert_eq!(hook.gates.load(Ordering::SeqCst), 3);
+    let runs = hook.runs.lock().unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(
+        runs.iter()
+            .all(|kwargs| !kwargs.contains_key("_agentic_loop_depth"))
+    );
+    assert!(
+        sent.iter()
+            .all(|body| !body.contains("_agentic_loop_depth"))
+    );
+}
+
+#[tokio::test]
+async fn run_none_leaves_one_upstream_call() {
+    let (answer, sent, callback) = chat(&[SEARCH, ANSWER], "", Some(Run::Nothing)).await;
+    assert!(answer.contains("litellm_web_search"), "{answer}");
+    assert_eq!(sent.len(), 1);
+    let hook = callback.unwrap();
+    assert_eq!(hook.gates.load(Ordering::SeqCst), 1);
+    assert_eq!(hook.runs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn empty_callbacks_send_the_request_once_unchanged() {
+    let (answer, sent, _callback) = chat(&[SEARCH, ANSWER], "", None).await;
+    assert!(answer.contains("litellm_web_search"), "{answer}");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains(r#""content":"start""#), "{}", sent[0]);
+    assert!(sent[0].contains("litellm_web_search"), "{}", sent[0]);
+    assert!(!sent[0].contains("max_tokens"), "{}", sent[0]);
+}
+
+#[derive(Default)]
+struct Recorded {
+    models: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ChatContinuation for Recorded {
+    type Error = fmt::Error;
+
+    async fn complete(
+        &self,
+        model: &str,
+        _messages: &[FollowupMessage],
+        _params: &JsonMap,
+        _kwargs: &JsonMap,
+    ) -> Result<ChatLoopResult, fmt::Error> {
+        self.models.lock().unwrap().push(model.to_owned());
+        Ok(ChatLoopResult::Response(
+            RawValue::from_string(ANSWER.to_owned()).unwrap(),
+        ))
+    }
+}
+
+#[rstest]
+#[case::openai(Adapter::OpenAi { model: "gpt-4o-mini".to_owned() }, true)]
+#[case::other(Adapter::Unsupported { model: "anthropic/claude".to_owned() }, false)]
+#[tokio::test]
+async fn openai_adapter_alone_runs_the_provider_loop(
+    #[case] provider: Adapter,
+    #[case] runs: bool,
+) {
+    let callback = Arc::new(Rerun {
+        run: Run::Patch,
+        gates: AtomicUsize::new(0),
+        runs: Mutex::default(),
+        loop_gates: Mutex::default(),
+    });
+    let callbacks: Vec<Arc<dyn AgenticCallback>> = vec![callback];
+    let response = RawValue::from_string(SEARCH.to_owned()).unwrap();
+    let optional_params: JsonMap = serde_json::from_str(r#"{"tools":[]}"#).unwrap();
+    let kwargs = JsonMap::new();
+    let call = ChatLoopCall {
+        response: &response,
+        model: "gpt-4o-mini",
+        messages: &[],
+        optional_params: &optional_params,
+        kwargs: &kwargs,
+        logging: LoggingHandle::Absent,
+        custom_llm_provider: "openai",
+        stream: false,
+    };
+    let continuation = Recorded::default();
+    let result = provider_chat_step(&call, &provider, &callbacks, &continuation)
+        .await
+        .unwrap();
+    assert_eq!(result.is_some(), runs);
+    let expected: &[&str] = if runs { &["gpt-4o-mini"] } else { &[] };
+    assert_eq!(*continuation.models.lock().unwrap(), expected);
+}
