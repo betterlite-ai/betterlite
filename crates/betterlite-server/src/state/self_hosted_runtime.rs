@@ -19,7 +19,7 @@ impl Slot {
             config,
             shared.environment.clone(),
             shared,
-            &shared.model_cost.load().catalog,
+            &shared.model_cost,
         )
         .map(Arc::new)
         .map_err(Arc::new);

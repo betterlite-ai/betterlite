@@ -5,11 +5,14 @@ mod tests;
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, State};
 use axum::routing::get;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_router::adaptive_feedback::FeedbackCounters;
+use betterlite_router::adaptive_persistence::service::QueueSize;
 use betterlite_router::adaptive_selection::StateSnapshot;
 
 use betterlite_server_base::auth_context::AuthContext;
@@ -22,8 +25,39 @@ pub const HOME_PATH: &str = "/";
 pub const ADAPTIVE_ROUTER_STATE_PATH: &str = "/adaptive_router/state";
 
 // LiteLLM's llm_router.adaptive_routers: the deployments under each router key, in the registry's own order; an empty outer list is both "no router" and "no adaptive routers"
+#[async_trait]
 pub trait AdaptiveRouterSnapshots: Send + Sync {
     fn snapshots(&self) -> Vec<Vec<StateSnapshot>>;
+
+    async fn observed(&self) -> Vec<Vec<(StateSnapshot, RouterLive)>> {
+        self.snapshots()
+            .into_iter()
+            .map(|entries| entries.into_iter().map(|row| (row, FRESH_ROUTER)).collect())
+            .collect()
+    }
+}
+
+pub const FRESH_ROUTER: RouterLive = RouterLive {
+    feedback: FeedbackCounters {
+        attributed: 0,
+        without_context: 0,
+        cross_model: 0,
+        response_updates: 0,
+    },
+    feedback_contexts_live: 0,
+    queue: QueueSize {
+        state_pending: 0,
+        session_pending: 0,
+        max_state_seen: 0,
+        max_session_seen: 0,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouterLive {
+    pub feedback: FeedbackCounters,
+    pub feedback_contexts_live: usize,
+    pub queue: QueueSize,
 }
 
 #[derive(Clone)]
@@ -48,20 +82,21 @@ pub fn adaptive_router_routes(state: RootRouteState) -> Router {
                         &root_state,
                         caller.as_ref().map(|extension| &extension.0.principal),
                     )
+                    .await
                 },
             ),
         )
         .with_state(state)
 }
 
-fn adaptive_router_state(
+async fn adaptive_router_state(
     state: &RootRouteState,
     principal: Option<&Principal>,
 ) -> Result<Json<RoutersBody>, RootRouteError> {
     if !principal.is_some_and(caller_has_admin_view) {
         return Err(RootRouteError::AdminViewRequired);
     }
-    let snapshots = state.adaptive_routers.snapshots();
+    let snapshots = state.adaptive_routers.observed().await;
     if snapshots.is_empty() {
         return Err(RootRouteError::NoAdaptiveRouter);
     }

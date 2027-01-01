@@ -398,7 +398,12 @@ jobs:
             # find gave the task a task-server part, so the checks that build betterlite-server's lib tests run there and the task part runs the rest beside them
             server=()
             # a pull request has no task-server part and skips those checks, which the queue runs (Max, 12-31)
-            if [[ $PARTS == *task-server* || $EVENT == pull_request ]]; then mapfile -t server < <(awk '/^[^ ]/ {id = $1} /-p betterlite-server([^-]|$)/ {print id}' <<<"$checks" | sort -u); fi
+            if [[ $PARTS == *task-server* ]]; then mapfile -t server < <(awk '/^[^ ]/ {id = $1} /-p betterlite-server([^-]|$)/ {print id}' <<<"$checks" | sort -u); fi
+            # it also skips every check that names a package building betterlite-server (the binary, the oracle), 70 to 180 minutes there; oracle and corpus-replays drop those cases themselves, and the groups crate builds it only for a few features (Max, 01-01)
+            if [[ $EVENT == pull_request ]]; then
+              builders=$(bash .github/scripts/server-builders.sh | grep -v -x betterlite-oracle-groups | paste -s -d '|')
+              mapfile -t server < <(awk -v pattern="-p (${builders})([^-]|\$)" '/^[^ ]/ {id = $1} id != "oracle" && id != "corpus-replays" && $0 ~ pattern {print id}' <<<"$checks" | sort -u)
+            fi
             if [[ $PART == task-server ]]; then
               if [[ ${#server[@]} -eq 0 ]]; then echo "no task check builds betterlite-server's tests"; exit 0; fi
               selection=()
