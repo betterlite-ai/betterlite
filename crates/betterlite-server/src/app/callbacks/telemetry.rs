@@ -123,8 +123,9 @@ impl ManagementSpanTransport for ManagementTelemetry {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        let parent = management_parent(parent_otel_span);
-        async_management_success_hook(&self.lifecycle, payload, parent.as_ref());
+        if let Some(parent) = management_parent(parent_otel_span) {
+            async_management_success_hook(&self.lifecycle, payload, Some(&parent));
+        }
         Ok(())
     }
 
@@ -133,13 +134,15 @@ impl ManagementSpanTransport for ManagementTelemetry {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
+        let Some(live) = management_parent(parent_otel_span) else {
+            return Ok(());
+        };
         let Self {
             lifecycle,
             error_info,
             ..
         } = self;
-        let live = management_parent(parent_otel_span);
-        async_management_failure_hook(lifecycle, payload, live.as_ref(), error_info);
+        async_management_failure_hook(lifecycle, payload, Some(&live), error_info);
         Ok(())
     }
 }
