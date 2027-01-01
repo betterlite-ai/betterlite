@@ -15,6 +15,7 @@ use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::types::Deployment;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rstest::rstest;
@@ -666,16 +667,23 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
     assert_eq!(identity(&runtime.ids, Some("shared")), Some(0_usize));
-    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    let position = identity(
+        &runtime.ids,
+        calls.attempt.bedrock.as_ref().map(|(key, _)| key.as_str()),
+    )
+    .unwrap();
     assert_eq!(position, index);
     let settings = &runtime.settings.deployments[position];
     assert_eq!(settings.region_name.as_deref(), Some(region));
 }
 
-async fn assert_bedrock_stream(router: &RouterCompletion) {
-    let mut request = chat_request();
+pub(super) async fn assert_bedrock_stream(
+    router: &RouterCompletion,
+    mut request: RequestMap,
+    logging: Option<&LoggingHandle>,
+) {
     request.insert("stream".to_owned(), Json::Bool(true));
-    let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
+    let AsyncAnswer::Stream(mut stream) = router.acompletion(request, logging, None).await.unwrap()
     else {
         panic!("expected a streamed Bedrock answer")
     };
@@ -715,7 +723,7 @@ router_settings: {{num_retries: 0}}",
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    assert_bedrock_stream(&router).await;
+    assert_bedrock_stream(&router, chat_request(), None).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
     let headers = sent.head.to_ascii_lowercase();
@@ -747,7 +755,11 @@ async fn live_bedrock_row_cannot_inherit_the_startup_aws_credentials() {
         .await
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
-    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    let position = identity(
+        &runtime.ids,
+        calls.attempt.bedrock.as_ref().map(|(key, _)| key.as_str()),
+    )
+    .unwrap();
     assert!(runtime.settings.deployments[0].access_key_id.is_some());
     let resolved = &runtime.settings.deployments[position];
     assert!(resolved.access_key_id.is_none());
@@ -820,7 +832,11 @@ async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
         .await
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
-    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    let position = identity(
+        &runtime.ids,
+        calls.attempt.bedrock.as_ref().map(|(key, _)| key.as_str()),
+    )
+    .unwrap();
     assert_eq!(
         runtime.settings.deployments[position]
             .region_name

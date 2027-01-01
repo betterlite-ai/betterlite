@@ -1,6 +1,7 @@
 use super::invalid;
 use super::logging::{self, Local};
 use crate::completion::setup::{mcp_transports, outbound_client, redactor};
+use crate::user_secret_manager::session_lookup;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::loader::startup::process_environment;
@@ -16,7 +17,6 @@ use betterlite_models::resolution::CatalogTables;
 use betterlite_models::source::CatalogStore;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::mcp_loop::service::McpTransports;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
 use betterlite_vertex::credential_sources::files::StdFiles;
 use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
@@ -126,12 +126,9 @@ impl Settings {
         vertex.project = self.vertex_project.or(vertex.project);
         vertex.location = self.vertex_location.or(vertex.location);
         let client = outbound_client(env).map_err(invalid)?;
-        let aws = AwsCredentialChain::from_environment(
-            env.clone(),
-            &client,
-            Arc::new(SecretLookup::environment_only()),
-        )
-        .map_err(invalid)?;
+        let aws =
+            AwsCredentialChain::from_environment(env.clone(), &client, Arc::new(session_lookup()))
+                .map_err(invalid)?;
         let mint = Mint {
             environment: vertex.adc.clone(),
             http: GoogleAuth {

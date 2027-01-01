@@ -11,11 +11,11 @@ use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_sdk::router_completion::RouterSettings;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
 use crate::cost::settings::SettingsWire;
+use crate::user_secret_manager::session_lookup;
 
 use super::convert::{
     BooleanValue, ConvertError, FieldValue, NumberValue, OBJECT, ObjectValue, field, object_text,
@@ -104,7 +104,7 @@ fn router_parts(
         search_tools: Vec::new(),
         cache_responses: settings.cache_responses,
         environment: environment.clone(),
-        construction: RouterConstruction::read(&SecretLookup::environment_only(), environment),
+        construction: RouterConstruction::read(&session_lookup(), environment),
         timezones: TimeZoneDatabase::from_env(),
     }
 }
