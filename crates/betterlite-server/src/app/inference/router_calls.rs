@@ -214,10 +214,10 @@ fn bind_generic(
     Ok(generic)
 }
 
-// the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows
-fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
+// the embedding cache's executor, and the deployment picker a routed attempt reads its row with over the seam's calls and the config's rows
+fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> (Executor, Arc<ChatTarget>) {
     let runtimes = state.embedding_runtimes();
-    ChatTarget {
+    let deployments = Arc::new(ChatTarget {
         client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
         rows: Arc::new(RowInputs::new(
             seam.config,
@@ -226,16 +226,12 @@ fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
             Arc::clone(runtimes.azure),
         )),
         leg: Leg::Async,
-    }
-}
-
-fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> (Executor, Arc<ChatTarget>) {
-    let deployments = Arc::new(chat_target(state, seam));
+    });
     let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
         Arc::clone(&seam.calls.executor),
         state.shared.cache_reinit.deps.vertex.clone(),
-        state.embedding_runtimes(),
+        runtimes,
     );
     let embedding = CacheEmbedding {
         gateway: calls,
