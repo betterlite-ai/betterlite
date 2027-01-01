@@ -91,7 +91,7 @@ fn status_failure<Source: Error + Send + Sync + 'static>(
     }
 }
 
-fn reply(hidden: Option<&Json>) -> HealthProbeReply {
+pub(crate) fn reply(hidden: Option<&Json>) -> HealthProbeReply {
     HealthProbeReply {
         hidden_headers: provider_response_headers(hidden)
             .unwrap_or_default()
@@ -137,7 +137,7 @@ fn backend(
         tracing::warn!(%error, "health probe pricing unavailable");
         BuildError::Prices
     })?;
-    let direct = Arc::new(DirectProbes(Arc::downgrade(server)));
+    let direct = Arc::new(DirectProbes::new(server));
     let probes = Arc::new(sdk::SdkProbes(Arc::downgrade(server)));
     Ok(NativeHealthBackend {
         chat: Arc::clone(&completion.completion.parts.async_target),

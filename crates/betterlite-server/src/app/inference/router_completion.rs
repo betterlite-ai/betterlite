@@ -1,5 +1,5 @@
 pub(crate) mod assemble;
-pub(super) mod chat_target;
+pub(crate) mod chat_target;
 mod check_loggers;
 mod deadlines;
 mod identity;

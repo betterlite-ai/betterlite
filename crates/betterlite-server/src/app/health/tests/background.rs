@@ -14,6 +14,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_server_base::auth_context::testing::master_caller;
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use serde::Deserialize;
 use serde_json::Number;
@@ -23,7 +24,9 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::Level;
 
+use crate::app::health::probes::probe_reply;
 use crate::app::health::{mount, shared_manager, start};
+use crate::app::inference::router_calls::text_executors::Output;
 use crate::budget_services::tests::support::redis_cache;
 use crate::health_cycle::ports::ProbeRequest;
 use crate::health_readiness::tests::support::capture_logs;
@@ -86,9 +89,12 @@ async fn published(state: &ServerState, count: usize) {
 }
 
 async fn stop(state: &ServerState) {
-    let mut task = state.health.background.get().unwrap().lock().await;
+    let task = state.health.background.get().unwrap().clone();
+    if !state.shared.shutdown.is_shutting_down() {
+        assert!(task.clone().now_or_never().is_none());
+    }
     state.shared.shutdown.start_shutdown();
-    timeout(Duration::from_secs(3), &mut *task)
+    timeout(Duration::from_secs(3), task)
         .await
         .expect("shutdown interrupts the interval")
         .expect("the background loop returns successfully");
@@ -160,7 +166,10 @@ fn sent(upstream: Serving, path: &str, key: &str) -> JsonObject {
     assert!(request.head.contains(&format!("Bearer key-{key}")));
     assert!(!request.body.contains("key-"));
     let fields: JsonObject = serde_json::from_str(&request.body).unwrap();
+    assert!(!fields.contains_key("api_key"));
     assert!(!fields.contains_key("api_base"));
+    assert!(!fields.contains_key("cache"));
+    assert!(!fields.contains_key("model_info"));
     assert!(!fields.contains_key("litellm_metadata"));
     fields
 }
@@ -398,16 +407,6 @@ async fn background_loop_shutdown_interrupts_a_long_interval() {
     start(&state).await.unwrap();
     published(&state, 1).await;
     upstream.finish().unwrap();
-    assert!(
-        !state
-            .health
-            .background
-            .get()
-            .unwrap()
-            .lock()
-            .await
-            .is_finished()
-    );
     stop(&state).await;
     assert!(!state.shared.http.tracker.is_closed());
 }
@@ -555,16 +554,6 @@ async fn background_loop_replaces_the_published_result_each_interval() {
     })
     .await
     .unwrap();
-    assert!(
-        !state
-            .health
-            .background
-            .get()
-            .unwrap()
-            .lock()
-            .await
-            .is_finished()
-    );
     stop(&state).await;
     let latest = state.health.results.snapshot();
     assert_eq!(latest.healthy_count, 0);
@@ -618,6 +607,10 @@ async fn background_loop_failed_probe_includes_a_masked_raw_request(
     let report = get_health(app).await;
     let failed = &report.unhealthy_endpoints[0];
     assert_denied(failed, "failing");
+    assert_raw_request(failed, &sent_body, input, mode);
+}
+
+fn assert_raw_request(failed: &JsonObject, sent_body: &JsonObject, input: &str, mode: &str) {
     let Json::Object(record) = &failed["raw_request_typed_dict"] else {
         panic!("missing raw request record");
     };
@@ -626,11 +619,50 @@ async fn background_loop_failed_probe_includes_a_masked_raw_request(
     };
     assert_eq!(body[input], sent_body[input]);
     assert_eq!(body["model"], sent_body["model"]);
-    let headers = serde_json::to_string(&record["raw_request_headers"]).unwrap();
-    assert!(headers.contains("Authorization"));
+    assert_eq!(record["raw_request_api_base"], failed["api_base"]);
+    let Json::Object(headers) = &record["raw_request_headers"] else {
+        panic!("missing raw request headers");
+    };
+    if mode == "embedding" {
+        assert!(headers.is_empty());
+    } else {
+        assert_eq!(
+            headers["content-type"],
+            Json::Text("application/json".to_owned())
+        );
+        let Json::Text(authorization) = &headers["Authorization"] else {
+            panic!("missing masked authorization header");
+        };
+        assert!(authorization.contains("****"));
+    }
     assert!(
         !serde_json::to_string(record)
             .unwrap()
             .contains("key-sensitive")
+    );
+}
+
+#[test]
+fn background_loop_health_headers_only_come_from_hidden_headers() {
+    let hidden = JsonObject::from([
+        (
+            "additional_headers".to_owned(),
+            Json::Object(JsonObject::from([(
+                "llm_provider-x-ms-region".to_owned(),
+                Json::Text("east".to_owned()),
+            )])),
+        ),
+        (
+            "headers".to_owned(),
+            Json::Object(JsonObject::from([(
+                "x-ms-region".to_owned(),
+                Json::Text("west".to_owned()),
+            )])),
+        ),
+    ]);
+    let response = probe_reply(Ok((Output::Message(Json::Null), hidden))).unwrap();
+    assert_eq!(
+        response.hidden_headers,
+        BTreeMap::from([("x-ms-region".to_owned(), "west".to_owned())])
     );
 }

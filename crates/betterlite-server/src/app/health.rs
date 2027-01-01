@@ -14,9 +14,8 @@ use betterlite_db::health_check_rows::HealthCheckRows;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_logging::langfuse_settings::export::timeout_seconds;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
+use futures_util::{FutureExt as _, TryFutureExt as _};
 use serde::Serialize;
-use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
@@ -32,7 +31,7 @@ use crate::routes::with_request_timeout;
 use crate::routing::cooldown_state::health_writer::health_writer;
 use crate::server::shared_state::SharedStateError;
 use crate::state::ServerState;
-use crate::state::health::{background_probe, health_rows};
+use crate::state::health::{BackgroundTask, background_probe, health_rows};
 
 pub(crate) mod probes;
 mod tests;
@@ -134,7 +133,7 @@ pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), SharedStateError>> {
             return ready(Err(SharedStateError::Settings(Box::new(source))));
         }
     };
-    background.get_or_init(|| Mutex::new(spawn(state, manager)));
+    background.get_or_init(|| spawn(state, manager));
     ready(Ok(()))
 }
 
@@ -166,7 +165,7 @@ fn shared_manager(
 fn spawn(
     state: &Arc<ServerState>,
     manager: Option<Arc<SharedHealthCheckManager>>,
-) -> JoinHandle<()> {
+) -> BackgroundTask {
     let settings = &state.config.sections.health_check_settings;
     let server = &state.health.tasks;
     let (probe, deployments) = background_probe(state);
@@ -192,7 +191,11 @@ fn spawn(
         save_deadline: SAVE_DEADLINE,
         tasks,
     };
-    server.spawn(run(cycle, sleeper, settings.use_shared_health_check))
+    server
+        .spawn(run(cycle, sleeper, settings.use_shared_health_check))
+        .map_err(Arc::new)
+        .boxed()
+        .shared()
 }
 
 async fn run(

@@ -7,8 +7,8 @@ use betterlite_db::health_check_rows::HealthCheckRows;
 use betterlite_env::EnvError;
 use betterlite_server_management::health_cycle::ports::ProviderHealth;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
-use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
+use futures_util::future::{BoxFuture, Shared as SharedFuture};
+use tokio::task::JoinError;
 use tokio_util::task::TaskTracker;
 
 use crate::health_shared::background::SAVE_DEADLINE;
@@ -31,11 +31,13 @@ mod services;
 mod shared_status;
 mod tests;
 
+pub(crate) type BackgroundTask = SharedFuture<BoxFuture<'static, Result<(), Arc<JoinError>>>>;
+
 pub struct HealthSlot {
     pub(crate) shared_status: Result<Router, EnvError>,
     pub(crate) tasks: TaskTracker,
     pub(crate) results: Arc<HealthResultsCache>,
-    pub(crate) background: OnceLock<Mutex<JoinHandle<()>>>,
+    pub(crate) background: OnceLock<BackgroundTask>,
     probes: OnceLock<(Arc<native::Provider>, LiveHealth)>,
 }
 

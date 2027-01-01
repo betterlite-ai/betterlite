@@ -6,7 +6,7 @@ use secrecy::SecretString;
 use super::text;
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
-pub(super) fn row_of(
+pub(crate) fn row_of(
     request: &RequestMap,
     id: Option<&str>,
     resolved: Option<String>,
