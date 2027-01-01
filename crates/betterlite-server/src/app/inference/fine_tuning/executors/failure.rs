@@ -1,6 +1,8 @@
+use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
-use betterlite_error::facts::ProviderErrorFacts;
-use betterlite_error::status::status_error_class;
+use betterlite_error::error::details::{ApiDetails, ResponseDetails};
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_provider::api::fine_tuning_dispatch::error::ResponseOrigin;
 use betterlite_provider::api::fine_tuning_dispatch::failure::{
     FailureView, TuningFailure, failure_view,
 };
@@ -12,9 +14,15 @@ use crate::api::proxy_endpoint_support::CaughtException;
 
 // What a fine-tuning executor's own steps raised, before the router reads it as an exception.
 #[derive(Debug, Error)]
-pub(super) enum ServiceFailure {
+pub(crate) enum ServiceFailure {
     #[error("{message}")]
     Arguments { message: String },
+    #[error("the list argument {name} is invalid: {source}")]
+    Keyword {
+        name: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error(transparent)]
     Tuning(TuningFailure),
     #[error(transparent)]
@@ -22,33 +30,42 @@ pub(super) enum ServiceFailure {
 }
 
 impl ServiceFailure {
-    // a provider answer becomes the class exception_type maps its status to, so the router retries a 500 and the route keeps a 404; any other failure is a bare Exception
-    pub(super) fn generic(&self, provider: &str) -> GenericError {
-        let (status, message) = self.status_and_message();
-        let facts = ProviderErrorFacts {
-            status_code: status,
-            status_code_is_synthesized: false,
-            message: None,
-            body: None,
-            headers: None,
-            response: None,
-            litellm_response_headers: None,
-            request: None,
+    pub(crate) fn generic(&self, provider: &str) -> GenericError {
+        let Self::Tuning(failure) = self else {
+            return GenericError::from(plain_error(&self.to_string()));
         };
-        let class = status_error_class(&facts, &message, provider, None, Some(provider.to_owned()))
-            .unwrap_or_else(|| plain_error(&message));
-        GenericError::from(class)
-    }
-
-    // the status and message the SDK raises for the same failure, as the provider crate decides them once
-    fn status_and_message(&self) -> (Option<u16>, String) {
-        match self {
-            Self::Tuning(failure) => match failure_view(failure) {
-                FailureView::Class(raised) => (raised.status, raised.message),
-                FailureView::ValueError(message) => (None, message),
-            },
-            Self::Arguments { .. } | Self::Encode(_) => (None, self.to_string()),
-        }
+        let raised = match failure_view(failure) {
+            FailureView::Class(raised) => raised,
+            FailureView::ValueError(message) => return GenericError::from(plain_error(&message)),
+        };
+        let (Some(status), Some(response)) = (raised.status, raised.response) else {
+            return GenericError::from(plain_error(&raised.message));
+        };
+        let fields = response.sdk_fields();
+        let context = ErrorContext {
+            message: raised.message,
+            model: response.model.clone(),
+            provider: Some(provider.to_owned()),
+            max_retries: None,
+            num_retries: None,
+            body_type: fields.and_then(|data| text_of(data, "type")),
+            body_param: fields.and_then(|data| text_of(data, "param")),
+            body_code: fields.and_then(|data| text_of(data, "code")),
+        };
+        // PermissionDenied checks deployment count without selecting AuthenticationErrorRetries.
+        let class = match response.provider {
+            None => ErrorClass::BadRequest(Box::new(ResponseDetails::from(context))),
+            Some((ResponseOrigin::Sdk, _)) if matches!(status, 401 | 403) => {
+                ErrorClass::PermissionDenied(Box::new(ResponseDetails::with_status(
+                    context,
+                    Some(status),
+                )))
+            }
+            Some((ResponseOrigin::Sdk | ResponseOrigin::Vertex, _)) => {
+                ErrorClass::Api(Box::new(ApiDetails { status, context }))
+            }
+        };
+        GenericError::from(class).with_response_headers(response.headers.into_iter().collect())
     }
 }
 
