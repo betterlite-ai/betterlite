@@ -137,13 +137,13 @@ async fn live_keys_manager_base_sets_the_destination() {
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /managed/responses HTTP/1.1");
     assert_eq!(authorization(&sent.head), Some("Bearer manager-key"));
-    // the shared OpenAI chain reads the base first; docs/deviations/B10510.yaml
+    // the shared OpenAI chain reads the base first, see docs/deviations/B10510.yaml
     assert_eq!(*routed.reader.reads.lock().unwrap(), [BASE_URL, KEY]);
     drain_tasks(&routed.state).await;
 }
 
 #[tokio::test]
-async fn live_keys_missing_json_provider_key_keeps_the_startup_value() {
+async fn live_keys_missing_json_provider_key_sends_no_authorization() {
     let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
     let params = format!(
         "model: prism/gpt-4o, api_base: 'http://{}/v1'",
@@ -153,9 +153,25 @@ async fn live_keys_missing_json_provider_key_keeps_the_startup_value() {
     let routed = served(&params, &startup, &[PRISM]);
     create(&routed).await;
     let sent = upstream.finish().unwrap();
-    // the Responses provider resolution reads the startup map; docs/deviations/B10510.yaml
-    assert_eq!(authorization(&sent.head), Some("Bearer startup-key"));
-    let reads = routed.reader.reads.lock().unwrap().clone();
-    assert!(reads.iter().any(|read| read == PRISM), "{reads:?}");
+    assert_eq!(authorization(&sent.head), None, "{}", sent.head);
+    {
+        let reads = routed.reader.reads.lock().unwrap();
+        assert!(reads.iter().any(|read| read == PRISM), "{reads:?}");
+    }
+    drain_tasks(&routed.state).await;
+}
+
+#[tokio::test]
+async fn live_keys_manager_base_userinfo_sends_basic_authorization() {
+    let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let base = format!("http://user:pass@{}/v1", upstream.address);
+    let routed = served("model: openai/gpt-4o", &[], &[KEY, BASE_URL]);
+    answer(&routed.reader, KEY, "manager-key");
+    answer(&routed.reader, BASE_URL, &base);
+    create(&routed).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/responses HTTP/1.1");
+    assert_eq!(authorization(&sent.head), Some("Basic dXNlcjpwYXNz"));
+    assert!(!sent.head.contains("manager-key"), "{}", sent.head);
     drain_tasks(&routed.state).await;
 }
