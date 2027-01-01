@@ -1,119 +1,120 @@
-use std::io;
-use std::sync::Arc;
-use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::sync_channel;
 
-use betterlite_router::strategy_registration::complexity::gateway::GatewayError;
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_router::strategy_registration::complexity::gateway::{
+    GatewayError, TypesafeSecrets,
+};
+use betterlite_router::strategy_registration::declarations::Marker;
+use betterlite_router::strategy_registration::error::RegistrationError;
+use betterlite_router::tier_definitions::checks::ClassifierKind;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use futures_util::FutureExt as _;
-use futures_util::future::BoxFuture;
 use secrecy::SecretString;
-use tokio::runtime::{Builder, Handle, RuntimeFlavor};
-use tokio::task::unconstrained;
-use tokio::time::{Instant as TimerInstant, timeout_at};
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use tokio::runtime::{Builder, RuntimeFlavor};
+use tokio::task::block_in_place;
+use tokio::time::{Instant, timeout_at};
 
-pub type SecretRead = Result<Option<SecretString>, SecretLookupError>;
-pub type SecretLookupFn = Arc<dyn Fn(&'static str) -> BoxFuture<'static, SecretRead> + Send + Sync>;
+use super::super::{LiveStrategies, Phase, SECRET_WAIT};
 
-// get_secret_str for the sync registration, which waits for the lookup up to `wait`
-pub struct SecretReader {
-    pub lookup: SecretLookupFn,
-    pub runtime: Handle,
-    pub tasks: TaskTracker,
-    pub wait: Duration,
-}
+const KEY: &str = "TYPESAFE_API_KEY";
+const BASE: &str = "TYPESAFE_API_BASE";
 
-// a lookup that did not answer at once: its deadline, the token that stops it and where its answer goes
-pub(crate) struct Pending {
-    pub(crate) name: &'static str,
-    pub(crate) deadline: Instant,
-    pub(crate) stop: CancellationToken,
-    pub(crate) sender: SyncSender<Result<SecretRead, io::Error>>,
-}
-
-impl SecretReader {
-    pub fn read(&self, name: &'static str) -> Result<Option<SecretString>, GatewayError> {
-        // one deadline bounds the worker's start, the lookup and this wait
+impl LiveStrategies {
+    pub(in crate::routing::strategy_registration) fn prefetch(
+        &self,
+        marker: &mut Marker,
+        phase: Phase,
+    ) -> Result<(), RegistrationError> {
+        let Marker::Complexity(declared) = marker else {
+            return Ok(());
+        };
+        let Some(config) = &declared.jev else {
+            return Ok(());
+        };
+        if config.deployment_name.is_some() || config.api_base.is_some() {
+            return Ok(());
+        }
+        let read_key = config.api_key.is_none();
         let deadline = Instant::now()
-            .checked_add(self.wait)
+            .checked_add(SECRET_WAIT)
             .unwrap_or_else(Instant::now);
-        let stop = CancellationToken::new();
+        let resolve = || {
+            self.runtime
+                .block_on(snapshot(&self.secrets, read_key, deadline))
+        };
+        let prepared = match phase {
+            Phase::Startup => resolve(),
+            Phase::Edit if self.runtime.runtime_flavor() == RuntimeFlavor::CurrentThread => {
+                self.synchronous_edit(read_key, deadline)
+            }
+            Phase::Edit => block_in_place(resolve),
+        };
+        declared.typesafe = prepared.map_err(|source| RegistrationError::Gateway {
+            kind: ClassifierKind::Jev,
+            source,
+        })?;
+        Ok(())
+    }
+
+    // The database port still requires an immediate Result on a current-thread runtime, even for rollback.
+    fn synchronous_edit(
+        &self,
+        read_key: bool,
+        deadline: Instant,
+    ) -> Result<TypesafeSecrets, GatewayError> {
+        let first = if read_key { KEY } else { BASE };
+        let secrets = self.secrets.clone();
         let (sender, receiver) = sync_channel(1);
-        let pending = Pending {
-            name,
-            deadline,
-            stop: stop.clone(),
-            sender,
-        };
-        // registration can hold a current_thread runtime's only thread, and nothing that runtime drives moves then
-        let reading = if self.runtime.runtime_flavor() == RuntimeFlavor::CurrentThread {
-            let lookup = Arc::clone(&self.lookup);
-            let driven = move || pending.drive_on_own_runtime(&lookup);
-            self.tasks.spawn_blocking_on(driven, &self.runtime)
-        } else {
-            let _context = self.runtime.enter();
-            let mut lookup = (self.lookup)(name);
-            // the environment answers at once, so only a lookup that yields goes on to a task
-            if let Some(found) = unconstrained(&mut lookup).now_or_never() {
-                return found.map_err(|source| GatewayError::Secret { name, source });
-            }
-            self.tasks
-                .spawn_on(pending.drive_on_server(lookup), &self.runtime)
-        };
-        match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(found)) => found.map_err(|source| GatewayError::Secret { name, source }),
-            Ok(Err(source)) => Err(GatewayError::SecretRuntime { name, source }),
-            Err(source) => {
-                stop.cancel();
+        let reading = self.tasks.spawn_blocking_on(
+            move || {
+                let result = Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|source| GatewayError::SecretRuntime {
+                        name: first,
+                        source,
+                    })
+                    .and_then(|own| own.block_on(snapshot(&secrets, read_key, deadline)));
+                let _answered = sender.send(result);
+            },
+            &self.runtime,
+        );
+        receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|source| {
                 reading.abort();
-                Err(GatewayError::SecretWait { name, source })
-            }
-        }
+                GatewayError::SecretReceive {
+                    name: first,
+                    source,
+                }
+            })?
     }
 }
 
-impl Pending {
-    // the lookup and its timers belong to the runtime that drives them, so the lookup is made on that runtime
-    pub(crate) fn drive_on_own_runtime(self, lookup: &SecretLookupFn) {
-        let own = match Builder::new_current_thread().enable_all().build() {
-            Ok(built) => built,
-            Err(error) => {
-                let _answered = self.sender.send(Err(error));
-                return;
-            }
-        };
-        let _inside = own.enter();
-        if let Some(found) = own.block_on(self.bounded(lookup(self.name))) {
-            let _answered = self.sender.send(Ok(found));
+pub(crate) async fn snapshot(
+    secrets: &LiveSecrets,
+    read_key: bool,
+    deadline: Instant,
+) -> Result<TypesafeSecrets, GatewayError> {
+    let mut values = TypesafeSecrets::default();
+    if read_key {
+        values.api_key = read(secrets, KEY, deadline).await?;
+        if values.api_key.is_none() {
+            return Ok(values);
         }
     }
-
-    async fn drive_on_server(self, lookup: BoxFuture<'static, SecretRead>) {
-        if let Some(found) = self.bounded(lookup).await {
-            let _answered = self.sender.send(Ok(found));
-        }
-    }
-
-    // work that starts past the deadline is dropped unpolled, and the caller's stop drops it mid-lookup
-    async fn bounded(&self, lookup: BoxFuture<'static, SecretRead>) -> Option<SecretRead> {
-        if Instant::now() >= self.deadline {
-            return None;
-        }
-        let reading = self.stop.run_until_cancelled(lookup);
-        timeout_at(TimerInstant::from_std(self.deadline), reading)
-            .await
-            .ok()
-            .flatten()
-    }
+    values.api_base = read(secrets, BASE, deadline).await?;
+    Ok(values)
 }
 
-// get_secret_str over the live environment and the configured secret manager
-pub fn live_lookup(secrets: LiveSecrets) -> SecretLookupFn {
-    Arc::new(move |name: &'static str| {
-        let reading = secrets.clone();
-        async move { reading.secret_str(name).await }.boxed()
-    })
+async fn read(
+    secrets: &LiveSecrets,
+    name: &'static str,
+    deadline: Instant,
+) -> Result<Option<SecretString>, GatewayError> {
+    if Instant::now() >= deadline {
+        return Err(GatewayError::SecretExpired { name });
+    }
+    timeout_at(deadline, secrets.secret_str(name))
+        .await
+        .map_err(|source| GatewayError::SecretWait { name, source })?
+        .map_err(|source| GatewayError::Secret { name, source })
 }

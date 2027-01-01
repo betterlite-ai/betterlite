@@ -7,8 +7,6 @@ use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::quality_router::error::QualityRouterError;
-use betterlite_router::semantic_router::service::RouteEmbedder;
-use betterlite_router::strategy_registration::StrategyRegistration;
 use betterlite_router::strategy_registration::declarations::{
     CatalogFacts, Declarations, Marker, MarkerDeployment, declarations,
 };
@@ -16,31 +14,29 @@ use betterlite_router::strategy_registration::error::RegistrationError;
 
 use super::adaptive::{config_failures, prepare};
 use super::catalog::{CatalogError, strategy_model};
+use super::{LiveStrategies, Phase};
 
 type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
 type Failure<'row> = (Row<'row>, CatalogError);
 type Rejected = BTreeMap<usize, String>;
 
 // origin holds each row's catalog index from before earlier rounds removed rows, for error paths.
-pub(super) fn register<Embedder>(
-    registration: &StrategyRegistration<Embedder>,
+pub(super) fn register(
+    live: &LiveStrategies,
     config: &Config,
     catalog: Option<&DeploymentCatalog>,
     origin: &[usize],
-) -> Result<Rejected, CatalogError>
-where
-    Embedder: RouteEmbedder + 'static,
-{
+) -> Result<Rejected, CatalogError> {
     let Some(installed) = catalog else {
-        let indexed = register_configured(registration, &declarations(config)?, &[], true)?;
+        let indexed = register_configured(live, &mut declarations(config)?, &[], true)?;
         return rejected_rows(indexed, Vec::new(), &[]);
     };
     let models = &installed.models;
     if strategy_rows(models).next().is_none() {
         return Ok(Rejected::new());
     }
-    let current = registration.published.load_full();
-    let (declared, failures) =
+    let current = live.registration.published.load_full();
+    let (mut declared, failures) =
         match prepare(origin.iter().copied().zip(models), Some(&current.adaptive)) {
             Ok(prepared) => (Some(prepared.declared), prepared.failures),
             Err(error) => (None, config_failures(models, error, origin)?),
@@ -50,8 +46,8 @@ where
         .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
         .collect();
     // LiteLLM builds the other strategies while it indexes the catalog, before adaptive routers read it.
-    let indexed = match &declared {
-        Some(loaded) => register_configured(registration, loaded, models, deferred.is_empty())?,
+    let indexed = match &mut declared {
+        Some(loaded) => register_configured(live, loaded, models, deferred.is_empty())?,
         None => Vec::new(),
     };
     let quality = declared
@@ -68,20 +64,17 @@ fn strategy_rows(models: &[DeploymentSpec]) -> impl Iterator<Item = (usize, &Dep
 }
 
 // Adaptive routers wait while another one failed, since their backends may still change.
-fn register_configured<'row, Embedder>(
-    registration: &StrategyRegistration<Embedder>,
-    declared: &Declarations,
+fn register_configured<'row>(
+    live: &LiveStrategies,
+    declared: &mut Declarations,
     models: &'row [DeploymentSpec],
     adaptive: bool,
-) -> Result<Vec<Failure<'row>>, CatalogError>
-where
-    Embedder: RouteEmbedder + 'static,
-{
+) -> Result<Vec<Failure<'row>>, CatalogError> {
     let mut rows = strategy_rows(models);
     // Dedicated entries take precedence over complexity companions.
     let (dedicated, others): (Vec<_>, Vec<_>) = declared
         .markers
-        .iter()
+        .iter_mut()
         .map(|deployment| (deployment, rows.next()))
         .partition(|(deployment, _)| matches!(deployment.marker, Marker::Adaptive(_)));
     let duplicates = quality_conflicts(&others);
@@ -89,13 +82,14 @@ where
         return Ok(duplicates);
     }
     let facts = &declared.facts;
+    let registration = &live.registration;
     let retry = !registration.published.load().semantic.entries.is_empty();
     let mut failures = Vec::new();
     for (deployment, row) in dedicated.into_iter().chain(others) {
         if retry && matches!(deployment.marker, Marker::Semantic(_)) {
             continue;
         }
-        if let Err(error) = register_marker(registration, deployment, facts, adaptive) {
+        if let Err(error) = register_marker(live, deployment, facts, adaptive) {
             failures.push((row, CatalogError::from(error)));
         }
     }
@@ -105,26 +99,28 @@ where
     Ok(failures)
 }
 
-fn register_marker<Embedder>(
-    registration: &StrategyRegistration<Embedder>,
-    deployment: &MarkerDeployment,
+fn register_marker(
+    live: &LiveStrategies,
+    deployment: &mut MarkerDeployment,
     facts: &CatalogFacts,
     adaptive: bool,
-) -> Result<(), RegistrationError>
-where
-    Embedder: RouteEmbedder + 'static,
-{
+) -> Result<(), RegistrationError> {
     match &deployment.marker {
         Marker::Adaptive(_) if !adaptive => Ok(()),
-        Marker::Adaptive(_) => registration.finalize_adaptive(slice::from_ref(deployment), facts),
+        Marker::Adaptive(_) => live
+            .registration
+            .finalize_adaptive(slice::from_ref(deployment), facts),
         Marker::Semantic(_) | Marker::Complexity(_) | Marker::Quality(_) => {
-            registration.upsert(None, deployment, facts).map(drop)
+            live.prefetch(&mut deployment.marker, Phase::Startup)?;
+            live.registration.upsert(None, deployment, facts).map(drop)
         }
     }
 }
 
 // LiteLLM reserves quality slots before lazily building indexes over the surviving model list.
-fn quality_conflicts<'row>(candidates: &[(&MarkerDeployment, Row<'row>)]) -> Vec<Failure<'row>> {
+fn quality_conflicts<'row>(
+    candidates: &[(&mut MarkerDeployment, Row<'row>)],
+) -> Vec<Failure<'row>> {
     let mut slots = BTreeSet::new();
     let mut failures = Vec::new();
     for (deployment, row) in candidates {

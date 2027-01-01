@@ -21,7 +21,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
-use super::{LiveStrategies, adaptive::prepare, participation::participates};
+use super::{LiveStrategies, Phase, adaptive::prepare, participation::participates};
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
 
@@ -261,10 +261,11 @@ impl Admission {
             .chain([(replaced.copied().unwrap_or(published.models.len()), spec)]);
         let current = live.registration.published.load_full();
         let active = participates(published, spec, replaced).then_some(&current.adaptive);
-        let declared = prepare(rows, active)?.checked()?;
-        let Some(candidate) = declared.markers.last() else {
+        let mut declared = prepare(rows, active)?.checked()?;
+        let Some(candidate) = declared.markers.last_mut() else {
             return Ok(());
         };
+        live.prefetch(&mut candidate.marker, Phase::Edit)?;
         drop(live.registration.upsert(None, candidate, &declared.facts)?);
         *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = active.and(Some(declared));
         Ok(())

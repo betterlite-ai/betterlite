@@ -20,6 +20,7 @@ use betterlite_router::routing_plugins::TierPlugins;
 use betterlite_router::strategy_registration::registry::{Registries, StrategyKey};
 use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rand::make_rng;
 use rand::rngs::StdRng;
 use tokio::runtime::Handle;
@@ -28,7 +29,6 @@ use tracing::dispatcher;
 
 use self::catalog::CatalogError;
 use self::gateway_classifiers::ServerClassifiers;
-use self::gateway_classifiers::secret_reader::{SecretReader, live_lookup};
 use self::persistence::{Installed, Persistence};
 use super::automatic_router_pipeline::resources::Slots;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
@@ -44,6 +44,11 @@ use betterlite_router::routing_value_store::{RoutingValueStore, StoreError, loca
 // get_secret_str has no bound in LiteLLM; here registration holds the reconcile lock while it waits
 const SECRET_WAIT: Duration = Duration::from_secs(30);
 
+enum Phase {
+    Startup,
+    Edit,
+}
+
 pub(super) struct AdaptiveObservations {
     pub feedback: Arc<Mutex<AdaptiveFeedback>>,
     pub service: Installed,
@@ -53,6 +58,7 @@ pub(super) struct AdaptiveObservations {
 pub struct LiveStrategies {
     pub(crate) registration: StrategyRegistration<RouterRouteEmbedder>,
     pub(super) state: Weak<ServerState>,
+    secrets: LiveSecrets,
     runtime: Handle,
     tasks: TaskTracker,
     persistence: Persistence,
@@ -86,12 +92,6 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
                 capability: Some(classifier),
                 gateway: Some(Arc::new(ServerClassifiers {
                     state: Arc::downgrade(state),
-                    secrets: SecretReader {
-                        lookup: live_lookup(state.shared.live_secrets.clone()),
-                        runtime: Handle::current(),
-                        tasks: tasks.clone(),
-                        wait: SECRET_WAIT,
-                    },
                 })),
                 clock: wall_clock(),
                 // LiteLLM's AdaptiveRouter draws from the random module, which the OS seeds
@@ -102,6 +102,7 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
             writes: Mutex::new(()),
         },
         state: Arc::downgrade(state),
+        secrets: state.shared.live_secrets.clone(),
         runtime: Handle::current(),
         tasks,
         persistence: Persistence::default(),
@@ -162,12 +163,7 @@ fn install(
         let snapshot = router
             .as_ref()
             .map(|installed| installed.catalog_snapshot());
-        let rejected = startup::register(
-            &live.registration,
-            &state.config,
-            snapshot.as_deref(),
-            &origin,
-        )?;
+        let rejected = startup::register(&live, &state.config, snapshot.as_deref(), &origin)?;
         if rejected.is_empty() {
             break;
         }

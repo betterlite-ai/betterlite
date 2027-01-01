@@ -4,6 +4,7 @@ use betterlite_config::sections::semantic_router as semantic_section;
 use betterlite_config::types::Config;
 
 use super::complexity::ComplexityDeclaration;
+use super::complexity::gateway::TypesafeSecrets;
 use super::error::RegistrationError;
 use super::registry::StrategyKey;
 use crate::adaptive_classification::config::{AdaptiveRouterConfig, resolve};
@@ -139,9 +140,7 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
         scoring: entry(scoring, index),
         placement: placement
             .get(index)
-            .copied()
-            .flatten()
-            .map(|row| row.config)
+            .and_then(|row| row.map(|settings| settings.config))
             .unwrap_or_default(),
         predictor: predictor.get(index).cloned().flatten(),
         gates: entry(&sections.complexity_placement_gates.deployments, index),
@@ -151,6 +150,7 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
         capability: capability.get(index).cloned().flatten(),
         two_solver: two_solver.get(index).cloned().flatten(),
         jev: jev.get(index).cloned().flatten(),
+        typesafe: TypesafeSecrets::default(),
         sessions: entry(&sections.complexity_sessions.deployments, index),
         turns: entry(&sections.complexity_turn_overrides.deployments, index),
         adaptive: entry(&sections.complexity_adaptive_placement.deployments, index),

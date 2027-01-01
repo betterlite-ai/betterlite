@@ -2,7 +2,6 @@ pub mod secret_reader;
 
 use std::sync::{Arc, Weak};
 
-use betterlite_config::sections::jev_classifier::Config as JevConfig;
 use betterlite_router::complexity_scoring::classify::Scorer;
 use betterlite_router::jev_classifier::logging::JevResponseObserver;
 use betterlite_router::jev_classifier::service::{JevClassifierService, JevServiceDeps};
@@ -19,10 +18,9 @@ use betterlite_router::two_solver_classifier::settings::SolverSettings;
 use betterlite_router::two_solver_classifier::validation::{RouterInputs, validate_router};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
 use betterlite_router_ports::classifier_ports::jev::JevClient;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret;
 use uuid::Uuid;
 
-use self::secret_reader::SecretReader;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::jev_log::ProxyJevObserver;
 use crate::app::pass_through::routes::deps::handler::Collaborators;
@@ -33,12 +31,6 @@ use crate::state::ServerState;
 // the llm_v2 completion and _build_jev_client over this server's router; weak since the registration lives in its state
 pub struct ServerClassifiers {
     pub state: Weak<ServerState>,
-    pub secrets: SecretReader,
-}
-
-struct TypesafeSecrets {
-    api_key: Option<SecretString>,
-    api_base: Option<SecretString>,
 }
 
 impl GatewayClassifiers for ServerClassifiers {
@@ -74,7 +66,7 @@ impl GatewayClassifiers for ServerClassifiers {
                 source: GatewayError::StateGone,
             });
         };
-        let settings = jev_settings(&self.secrets, &inputs)?;
+        let settings = jev_settings(&inputs)?;
         let router = Arc::new(SlotClassifierRouter {
             state: Arc::downgrade(&state),
         });
@@ -123,20 +115,16 @@ fn solver_config(inputs: &GatewayInputs<'_>) -> Result<Config, RegistrationError
 }
 
 // ComplexityRouter.__init__ builds the client only for a jev router with its config, and a Settings error fails it
-fn jev_settings(
-    reader: &SecretReader,
-    inputs: &GatewayInputs<'_>,
-) -> Result<Settings, RegistrationError> {
-    let gateway = |source| RegistrationError::Gateway {
-        kind: ClassifierKind::Jev,
-        source,
-    };
+fn jev_settings(inputs: &GatewayInputs<'_>) -> Result<Settings, RegistrationError> {
     let classifier = inputs
         .declared
         .jev
         .as_ref()
-        .ok_or_else(|| gateway(GatewayError::MissingJevConfig))?;
-    let secrets = typesafe_secrets(reader, classifier).map_err(gateway)?;
+        .ok_or(RegistrationError::Gateway {
+            kind: ClassifierKind::Jev,
+            source: GatewayError::MissingJevConfig,
+        })?;
+    let secrets = &inputs.declared.typesafe;
     let settings = Settings::resolve(&SettingsInputs {
         classifier,
         tiers: &inputs.resolved.tiers,
@@ -148,25 +136,6 @@ fn jev_settings(
         typesafe_api_base: secrets.api_base.as_ref().map(ExposeSecret::expose_secret),
     })?;
     Ok(settings)
-}
-
-// get_secret_str for the TYPESAFE_ names the config leaves out, the base only once a key is known
-fn typesafe_secrets(
-    reader: &SecretReader,
-    classifier: &JevConfig,
-) -> Result<TypesafeSecrets, GatewayError> {
-    let mut secrets = TypesafeSecrets {
-        api_key: None,
-        api_base: None,
-    };
-    let direct = classifier.deployment_name.is_none() && classifier.api_base.is_none();
-    if direct && classifier.api_key.is_none() {
-        secrets.api_key = reader.read("TYPESAFE_API_KEY")?;
-    }
-    if direct && (classifier.api_key.is_some() || secrets.api_key.is_some()) {
-        secrets.api_base = reader.read("TYPESAFE_API_BASE")?;
-    }
-    Ok(secrets)
 }
 
 // _log_response runs for the direct client only; a log that cannot be set up only warns, as LiteLLM's log failures do

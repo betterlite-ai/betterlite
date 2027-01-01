@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use secrecy::SecretString;
 use thiserror::Error;
+use tokio::time::error::Elapsed;
 
 use super::ComplexityDeclaration;
 use crate::classifier_context::images::VisionSettings;
@@ -13,6 +15,12 @@ use crate::jev_classifier::service::JevClassifierService;
 use crate::llm_classifier::settings::SettingsInputs;
 use crate::strategy_registration::error::RegistrationError;
 use crate::two_solver_classifier::service::TwoSolverService;
+
+#[derive(Clone, Debug, Default)]
+pub struct TypesafeSecrets {
+    pub api_key: Option<SecretString>,
+    pub api_base: Option<SecretString>,
+}
 
 // what ComplexityRouter.__init__ resolved for one deployment before the gateway builds its classifier client
 pub struct GatewayInputs<'input> {
@@ -50,6 +58,14 @@ pub enum GatewayError {
     },
     #[error("{name} was not read within the secret wait: {source}")]
     SecretWait {
+        name: &'static str,
+        #[source]
+        source: Elapsed,
+    },
+    #[error("{name} was not read within the secret wait")]
+    SecretExpired { name: &'static str },
+    #[error("{name} was not read within the secret wait: {source}")]
+    SecretReceive {
         name: &'static str,
         #[source]
         source: RecvTimeoutError,

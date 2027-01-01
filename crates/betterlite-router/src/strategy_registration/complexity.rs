@@ -66,6 +66,7 @@ pub struct ComplexityDeclaration {
     // llm_v2_config and jev_classifier_config, which the gateway's classifier builder reads
     pub two_solver: Option<solver_section::Config>,
     pub jev: Option<jev_section::Config>,
+    pub typesafe: gateway::TypesafeSecrets,
     pub sessions: sessions_section::Config,
     pub turns: turns_section::Config,
     pub adaptive: placement_section::Config,
