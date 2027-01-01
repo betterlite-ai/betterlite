@@ -28,8 +28,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
@@ -103,7 +103,7 @@ pub(super) fn configured_with(
     let mut shared = AnthropicRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        Arc::new(CatalogStore::bundled()),
         Arc::new(beta_config(&config, &client)),
         secrets,
     )

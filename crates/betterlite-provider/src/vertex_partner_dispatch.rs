@@ -3,14 +3,15 @@ use betterlite_vertex::token_cache::access_token_source::configured_credentials;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatMessage;
-use betterlite_openai::chat::response::ChatResponse;
+use betterlite_models::source::CatalogSnapshot;
+use betterlite_openai::chat::{ChatMessage, response::ChatResponse};
 use betterlite_openai::codestral_records::reply::CodestralReply;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::endpoint_target::partner::Partner;
@@ -24,9 +25,10 @@ use self::error::{VertexPartnerCompletionError, VertexPartnerPrepareError};
 use self::selection::{
     bearer_headers, select, stream_flag, strip_version, vertex_url, write_flags,
 };
+use crate::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 
-mod claude;
+pub(crate) mod claude;
 mod compatible;
 mod count;
 mod entry;
@@ -42,7 +44,7 @@ use entry::execute;
 
 pub async fn completion(
     input: VertexPartnerInput,
-    catalog: &ModelCatalog,
+    snapshot: Arc<CatalogSnapshot>,
     handlers: &ProductionHandlers,
     client: &ProxiedClient,
 ) -> Result<VertexPartnerResult, VertexPartnerCompletionError> {
@@ -51,7 +53,7 @@ pub async fn completion(
         .credentials
         .get_access_token(configured.as_ref(), input.vertex_project.as_deref())
         .await?;
-    let prepared = prepare_with_token(input, access_token, catalog)?;
+    let prepared = prepare_with_token(input, access_token, snapshot)?;
     Ok(execute(&prepared, handlers, client).await?)
 }
 
@@ -107,6 +109,7 @@ pub enum VertexPartnerPrepared {
 // the arguments the four partner handlers receive after selection, URL formation and the per-arm writes
 #[derive(Clone)]
 pub struct HandlerCall {
+    pub snapshot: Arc<CatalogSnapshot>,
     pub litellm_params: Object,
     pub model: String,
     pub messages: Vec<ChatMessage>,
@@ -153,6 +156,8 @@ pub enum VertexPartnerResult {
 }
 
 pub struct ProductionHandlers {
+    pub patterns: CandidatePatterns,
+    pub catalogs: Arc<CapabilityCatalogs>,
     pub credentials: CredentialCache,
 }
 
@@ -160,10 +165,10 @@ pub struct ProductionHandlers {
 fn prepare_with_token(
     input: VertexPartnerInput,
     access_token: AccessToken,
-    catalog: &ModelCatalog,
+    snapshot: Arc<CatalogSnapshot>,
 ) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
     match input.route {
-        VertexPartnerRoute::Partner => partner(input, access_token, catalog),
+        VertexPartnerRoute::Partner => partner(input, access_token, snapshot),
         VertexPartnerRoute::Gemma => Ok(VertexPartnerPrepared::Gemma(Box::new(endpoint(
             input,
             access_token,
@@ -195,12 +200,12 @@ pub fn chat_operation(operation: &OperationRequest) -> Result<&ChatOperation, Op
 fn partner(
     mut input: VertexPartnerInput,
     access_token: AccessToken,
-    catalog: &ModelCatalog,
+    snapshot: Arc<CatalogSnapshot>,
 ) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
     let stream =
         stream_flag(&mut input.optional_params).map_err(VertexPartnerPrepareError::Flag)?;
     let partner = select(input.model.as_str()).map_err(VertexPartnerPrepareError::Model)?;
-    let url = vertex_url(catalog, &input, &access_token, partner, stream)
+    let url = vertex_url(&snapshot.catalog, &input, &access_token, partner, stream)
         .map_err(VertexPartnerPrepareError::Target)?;
     // the URL keeps the versioned model; only the handler's body model loses the @ suffix
     let model = strip_version(input.model.as_str()).to_owned();
@@ -216,6 +221,7 @@ fn partner(
         input.extra_headers
     };
     let call = Box::new(HandlerCall {
+        snapshot,
         litellm_params: input.litellm_params,
         model,
         messages: input.messages,

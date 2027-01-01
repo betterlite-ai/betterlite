@@ -4,6 +4,7 @@ mod bindings;
 mod contract;
 mod failure_logging;
 mod reasoning;
+mod text_headers;
 
 use super::*;
 use crate::{operation::EmbeddingOperation, xai_mistral::contract::XaiMistralAuth};
@@ -365,6 +366,11 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
         }),
     });
     assert_eq!(provider.failure(&error).code, "429");
+    check_audio_reply(&provider, model, speech).await;
+    check_audio_request(server, model, path, speech).await;
+}
+
+async fn check_audio_reply(provider: &Audio<'_>, model: &str, speech: bool) {
     if speech {
         let options = SpeechOptions {
             response_format: None,
@@ -402,6 +408,9 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
         assert_eq!(answer.response.text.as_deref(), Some("hello"));
         assert!(answer.response.extra.get("usage").unwrap().is_null());
     }
+}
+
+async fn check_audio_request(server: Serving, model: &str, path: &str, speech: bool) {
     let sent = finish_server(server).await;
     assert!(sent.head.contains("Bearer audio-key"));
     assert!(sent.line.starts_with(&format!("POST {path} ")));
@@ -611,6 +620,7 @@ async fn transcription_honours_a_request_level_drop_flag(
 use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::xai_login::listener::PREFERRED_PORT;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
@@ -627,7 +637,8 @@ fn shared_environment(
 fn search_setup(address: SocketAddr) -> (Arc<ProxiedClient>, Deployment) {
     let (config, client, catalog) = shared_environment(BTreeMap::new());
     let secrets = environment_secrets(BTreeMap::new());
-    let runtime = live_runtime(&config, &client, catalog, secrets);
+    let store = CatalogStore::from(Arc::new(CatalogSnapshot::from(catalog)));
+    let runtime = live_runtime(&config, &client, Arc::new(store), secrets);
     let mut deployment = listed("xai/responses/grok");
     deployment.anthropic = Some(Arc::new(runtime));
     deployment.api_base = format!("http://{address}/v1");
@@ -835,6 +846,7 @@ async fn streams_the_search_bridge() {
     assert_eq!(fields.get("stream").unwrap(), true);
 }
 
+use crate::regional_host_dispatch::gateway::tests::{live_mistral, swapped_chat};
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 #[tokio::test]
@@ -957,20 +969,32 @@ fn xai_preserves_refusals_and_service_tiers() {
     assert_eq!(tiered["service_tier"], "priority");
 }
 
-#[rstest]
-#[case::mistral("mistral")]
-#[case::xai("xai")]
-#[tokio::test]
-async fn text_headers(#[case] slug: &str) {
-    use crate::prepared::tests::text_headers as fixture;
+const ALIAS: &str = r#","aliases":["mistral/mistral-live"]"#;
+const ALIAS_AND_BARE: &str = r#","aliases":["mistral/mistral-live"]},"mistral-live":{"litellm_provider":"mistral","mode":"chat","supports_reasoning":true"#;
 
-    let target = listed(&format!("{slug}/org/model"));
-    let request = fixture::chat(&target.model);
-    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(sent)) =
-        fixture::prepare(slug, target, &request).await
-    else {
-        panic!("expected xAI/Mistral")
+fn swapped_body(store: &CatalogStore, deployment: &Deployment, source: &str) -> Object {
+    let chat = swapped_chat(store, deployment, source);
+    let prepared = XaiMistral.prepare(&chat, deployment, &catalog()).unwrap();
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
+        panic!("wrong provider")
     };
-    fixture::wire(&sent.chat.http.headers, &sent.chat.http.body);
-    assert_eq!(sent.chat.http.headers["authorization"], "Bearer secret");
+    serde_json::from_slice(&plan.chat.http.body).unwrap()
+}
+
+// supports_reasoning and the effort selector read one swapped map with its aliases expanded; a qualified entry without the flag falls back to the bare one
+#[rstest]
+#[case::own_key(r#""mistral/mistral-live":{"supports_reasoning":true,"#, "")]
+#[case::alias(r#""mistral/mistral-canonical":{"supports_reasoning":true,"#, ALIAS)]
+#[case::bare_fallback(r#""mistral/mistral-canonical":{"#, ALIAS_AND_BARE)]
+fn mistral_effort_follows_a_swapped_cost_map(#[case] head: &str, #[case] tail: &str) {
+    let (store, deployment) = live_mistral();
+    let source = |level: &str| {
+        format!(
+            r#"{{{head}"litellm_provider":"mistral","mode":"chat","reasoning_effort_levels":["{level}"]{tail}}}}}"#
+        )
+    };
+    let high = swapped_body(&store, &deployment, &source("high"));
+    assert_eq!(high["reasoning_effort"], "high");
+    let low = swapped_body(&store, &deployment, &source("low"));
+    assert_eq!(low["reasoning_effort"], "low");
 }

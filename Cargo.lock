@@ -5245,6 +5245,7 @@ dependencies = [
  "form_urlencoded",
  "indexmap 2.14.2",
  "libfuzzer-sys",
+ "percent-encoding",
  "serde",
  "serde_json",
  "serde_with",

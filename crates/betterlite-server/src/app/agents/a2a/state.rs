@@ -16,6 +16,7 @@ use super::setup::{Backend, PushPolicy, SetupDeadline};
 use super::stream::A2aUpstream;
 use crate::app::agents::a2a_backend_auth::databricks::DatabricksAppAuth;
 use crate::app::agents::a2a_backend_auth::entra::EntraHopAuth;
+use crate::app::agents::a2a_ports::bridge_stream::BridgeMessages;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::shared_stream_ports::{PerStreamHooks, route_stream_generator};
 use crate::state::ServerState;
@@ -24,7 +25,7 @@ use crate::state::ServerState;
 pub(crate) struct ServerA2a;
 
 impl A2aServices for ServerA2a {
-    type Upstream = FramedMessages<A2aUpstream>;
+    type Upstream = FramedMessages<BridgeMessages<A2aUpstream>>;
     type App = Backend<DatabricksAppAuth>;
     type Hop = Backend<EntraHopAuth>;
     type Hooks = PerStreamHooks;
@@ -55,7 +56,7 @@ pub(crate) fn route_state(
         }),
         client: shared.http.clone(),
         upstream: FramedMessages {
-            source: A2aUpstream { runtime },
+            source: BridgeMessages(A2aUpstream { runtime }),
             redactor: Arc::clone(&state.redactor),
         },
         app_auth: Backend(app),

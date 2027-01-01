@@ -19,11 +19,11 @@ use betterlite_error::{envelope::WireField, proxy_exception::openai_error_type_f
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::params::ParameterError;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
-use futures_util::FutureExt as _;
-use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
+use futures_util::{FutureExt as _, StreamExt as _};
 use http::HeaderMap;
 use std::sync::{Mutex, PoisonError};
 use std::{error::Error as Cause, io::Error, sync::Arc};
@@ -32,6 +32,7 @@ use std::{fmt, ptr};
 #[derive(Clone)]
 #[rustfmt::skip]
 pub(crate) struct Prepared {
+    pub(crate) snapshot: Arc<CatalogSnapshot>,
     pub(crate) completion: Completion, pub(crate) chat: ChatOperation, pub(crate) shared: Arc<AnthropicRuntime>, pub(crate) index: usize,
     text_headers: Option<Arc<TextHeaders>>,
     // The stream decoder still needs the Converse tool mappings after execute returns.
@@ -54,17 +55,21 @@ impl fmt::Debug for Prepared {
 impl Prepared {
     // Only the signing input gets plaintext caller headers. Decode keeps the original plan.
     pub(super) async fn sign(&self, inputs: &Inputs<'_>) -> Result<wire::Signed, OperationError> {
-        let Some(text) = &self.text_headers else {
-            return wire::request(&self.shared, inputs).await;
-        };
-        let mut call = self.completion.clone();
-        call.headers = TextHeaders::wire_values(&text.merged).into_iter().collect();
-        environment::validate(&mut call, inputs.runtime, inputs.index, inputs.deployment)?;
-        let signing = Inputs {
-            call: &call,
-            ..*inputs
-        };
-        wire::request(&self.shared, &signing).await
+        let mut call;
+        let mut signing = Inputs { ..*inputs };
+        if let Some(text) = &self.text_headers {
+            call = self.completion.clone();
+            call.headers = TextHeaders::wire_values(&text.merged).into_iter().collect();
+            environment::validate(&mut call, inputs.runtime, inputs.index, inputs.deployment)?;
+            signing.call = &call;
+        }
+        wire::SignCall {
+            shared: &self.shared,
+            inputs: &signing,
+            snapshot: &self.snapshot,
+        }
+        .send()
+        .await
     }
 
     pub(crate) fn buffered_result(
@@ -181,7 +186,8 @@ impl Adapter for BedrockChat {
         };
         let (shared, runtime, index) = deployment.bedrock()?;
         let mut input = request::parameters(chat, deployment, stream, *self)?;
-        request::configure(shared, runtime, index, deployment, &mut input)?;
+        let snapshot = shared.catalog_store.load();
+        request::configure(&shared.catalogs.model_cost(&snapshot).map, runtime, index, deployment, &mut input)?;
         let mut completion = request::resolve(input, runtime, catalog)?;
         if *self == Self::Nova {
             return nova::prepare(chat, deployment, &completion);
@@ -195,6 +201,7 @@ impl Adapter for BedrockChat {
             environment::agent(&mut completion, chat, deployment)?;
         }
         let prepared = Prepared {
+            snapshot,
             text_headers,
             completion,
             chat: chat.clone(),

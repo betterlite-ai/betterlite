@@ -5,7 +5,8 @@ use crate::prepared::body::headers::CallerHeaders as _;
 #[rustfmt::skip] use betterlite_config::vertex::VertexDispatchSettings;
 #[rustfmt::skip] use betterlite_core::vertex_completion_dispatch::Resolution;
 #[rustfmt::skip] use betterlite_http::{client_kind::ClientKind, error::HttpError, proxy::{limits::TransportLimits, outbound::{OutboundRequest, RequestBody}, transport_error::TransportError}};
-#[rustfmt::skip] use betterlite_models::{call_helpers::finish_reason::map_finish_reason, catalog::ModelCatalog, provider_model_sets::{ProviderModelSet, ProviderModelSets}, usage_sum::Usage, utf8_text::decode_replacing_invalid};
+use betterlite_models::provider_model_sets::ProviderModelSet;
+#[rustfmt::skip] use betterlite_models::{call_helpers::finish_reason::map_finish_reason, usage_sum::Usage, utf8_text::decode_replacing_invalid};
 #[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexFrameFailure, VertexRejection};
 #[rustfmt::skip] use betterlite_prompts::{arguments::json::Object, message_content::Message};
 #[rustfmt::skip] use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
@@ -29,12 +30,18 @@ use betterlite_vertex::{
 use crate::prepared::body::headers::insert_ordered_secret_defaults;
 
 // B1320's legacy binder counts with the cl100k encoding, which the retired SDK's tokenizer always used.
-#[rustfmt::skip] pub struct LegacyState { pub sets: ProviderModelSets, pub encoding: Engine }
-#[rustfmt::skip] impl LegacyState {
-    pub fn new(catalog: &ModelCatalog) -> Result<Self, LegacyEncodingError> {
-        let mut sets = ProviderModelSets::default();
-        sets.add_known_models(catalog);
-        Ok(Self { sets, encoding: cl100k_engine()? })
+pub struct LegacyState {
+    pub encoding: Engine,
+}
+
+impl LegacyState {
+    pub fn new() -> Result<Self, LegacyEncodingError> {
+        let encoding = Encoding::Cl100kBase;
+        let vocabulary = bundled(encoding).ok_or(LegacyEncodingError::Vocabulary)?;
+        let engine = TiktokenEngine::from_bpe_file(encoding, &vocabulary)?;
+        Ok(Self {
+            encoding: Engine::Tiktoken(Arc::new(engine)),
+        })
     }
 }
 #[derive(Debug, Error)]
@@ -42,12 +49,6 @@ use crate::prepared::body::headers::insert_ordered_secret_defaults;
     #[error("the bundled cl100k vocabulary is missing")]
     Vocabulary,
     #[error(transparent)] Engine(#[from] EngineError),
-}
-#[rustfmt::skip] fn cl100k_engine() -> Result<Engine, LegacyEncodingError> {
-    let encoding = Encoding::Cl100kBase;
-    let vocabulary = bundled(encoding).ok_or(LegacyEncodingError::Vocabulary)?;
-    let engine = TiktokenEngine::from_bpe_file(encoding, &vocabulary)?;
-    Ok(Engine::Tiktoken(Arc::new(engine)))
 }
 
 // The binder offers its lookup the resolved values by reference, so the future owns copies and borrows only the refresh state.
@@ -123,12 +124,13 @@ pub(super) async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), Ve
 #[rustfmt::skip] pub(super) async fn legacy_with<Fetch, Client>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, prediction: &Client, settings: &VertexDispatchSettings) -> Result<VertexChatAnswer, VertexChatFailure>
 where Client: PredictionClient, Fetch: Send + Sync {
     let given: Object = serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
+    let (snapshot, sets) = runtime.capabilities.catalog.load_with_publishers();
     #[rustfmt::skip]
-    let publisher = PUBLISHER_SETS.into_iter().any(|set| runtime.legacy.sets.sets.get(&set).is_some_and(|models| models.contains(&request.model)));
-    let options = if publisher { mapped_options(&given, &request.model, settings, runtime.catalog.as_ref())? } else { given };
+    let publisher = PUBLISHER_SETS.into_iter().any(|set| sets.sets.get(&set).is_some_and(|models| models.contains(&request.model)));
+    let options = if publisher { mapped_options(&given, &request.model, settings, &snapshot.catalog)? } else { given };
     let services = ProjectionServices { now: u64::try_from(Timestamp::now().as_second()).unwrap_or(0), encoding: &runtime.legacy.encoding, finish_reason: map_finish_reason };
     let defaults = GenerationDefaults::default();
-    let deps = LegacyDeps { sets: &runtime.legacy.sets, defaults: &defaults, services: &services, identifier: Uuid::new_v4, credentials: resolution.credentials.as_ref(), project: resolution.project.as_deref(), location: resolution.location.as_deref() };
+    let deps = LegacyDeps { sets: &sets, defaults: &defaults, services: &services, identifier: Uuid::new_v4, credentials: resolution.credentials.as_ref(), project: resolution.project.as_deref(), location: resolution.location.as_deref() };
     let call = LegacyRequest { model: &request.model, messages: &request.request.messages, options, acompletion: !resolution.legacy_stream };
     let completion = Box::pin(complete(&NoClientCache::<Client>::default(), prediction, call, deps, |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|error| legacy_failure(&error))?;
     answer(completion, &request.model)

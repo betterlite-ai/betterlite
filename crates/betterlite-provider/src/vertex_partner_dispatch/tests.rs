@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::{ChatMessage, ChatRequest};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::http::headers::Headers as Protected;
@@ -55,10 +55,9 @@ const API_BASE: &str = "https://partner.example";
 const LOCATION: &str = "us-central1";
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn production_handlers() -> ProductionHandlers {
-    ProductionHandlers {
-        credentials: CredentialCache::new(Arc::new(TestClock), Arc::new(TestExecutor)),
-    }
+pub(super) fn production_handlers() -> ProductionHandlers {
+    let credentials = CredentialCache::new(Arc::new(TestClock), Arc::new(TestExecutor));
+    ProductionHandlers::new(credentials, Arc::default()).unwrap()
 }
 
 fn client() -> ProxiedClient {
@@ -91,7 +90,7 @@ async fn the_selected_client_dials_the_partner_call() {
         EXCHANGE_TIMEOUT,
         Box::pin(completion(
             request,
-            &ModelCatalog::default(),
+            CatalogStore::bundled().load(),
             &handlers,
             &selected,
         )),
@@ -166,7 +165,7 @@ fn input(model: &str, params: &str) -> VertexPartnerInput {
 
 fn prepare(
     request: VertexPartnerInput,
-    catalog: &ModelCatalog,
+    snapshot: Arc<CatalogSnapshot>,
 ) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
     let project = request
         .vertex_project
@@ -178,7 +177,7 @@ fn prepare(
             token: SecretString::from(TOKEN.to_owned()),
             project,
         },
-        catalog,
+        snapshot,
     )
 }
 
@@ -323,8 +322,7 @@ async fn dispatched(prepared: &VertexPartnerPrepared) -> (String, u16) {
 #[case::openai_handler_first_claude("claude-llama-hybrid", "openai_like")]
 #[tokio::test]
 async fn selection_dispatches_to_the_partner_arm(#[case] model: &str, #[case] arm: &'static str) {
-    let prepared =
-        prepare(input(model, "{}"), &ModelCatalog::default()).expect("the partner model prepares");
+    let prepared = prepare(input(model, "{}"), Arc::default()).expect("the partner model prepares");
     assert_eq!(arm_name(&prepared), arm);
     let (dispatched_arm, status) = dispatched(&prepared).await;
     assert_eq!(dispatched_arm, arm);
@@ -349,8 +347,7 @@ async fn selection_dispatches_to_the_partner_arm(#[case] model: &str, #[case] ar
     "https://partner.example/v1/projects/partner-project/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6:rawPredict"
 )]
 fn partner_url_keeps_the_versioned_model(#[case] model: &str, #[case] expected: &str) {
-    let prepared =
-        prepare(input(model, "{}"), &ModelCatalog::default()).expect("the partner model prepares");
+    let prepared = prepare(input(model, "{}"), Arc::default()).expect("the partner model prepares");
     let call = handler_call(&prepared).expect("a partner call carries its URL");
     assert_eq!(call.url, expected);
 }
@@ -359,7 +356,7 @@ fn partner_url_keeps_the_versioned_model(#[case] model: &str, #[case] expected: 
 fn vertex_url_uses_the_captured_partner_base() {
     let prepared = prepare(
         input("meta/llama-3.3-70b-instruct-maas", "{}"),
-        &ModelCatalog::default(),
+        Arc::default(),
     )
     .expect("the partner model prepares");
     let call = handler_call(&prepared).expect("a partner call carries its URL");
@@ -373,7 +370,7 @@ fn vertex_url_uses_the_captured_partner_base() {
 fn claude_stream_url_asks_for_sse() {
     let prepared = prepare(
         input("claude-sonnet-4-6", r#"{"stream": true}"#),
-        &ModelCatalog::default(),
+        Arc::default(),
     )
     .expect("the partner model prepares");
     let call = handler_call(&prepared).expect("a partner call carries its URL");
@@ -386,7 +383,7 @@ fn claude_stream_url_asks_for_sse() {
 #[case::disabled(r#"{"stream": false}"#, false)]
 #[case::enabled(r#"{"stream": true}"#, true)]
 fn stream_is_normalized_and_written_back(#[case] params: &str, #[case] expected: bool) {
-    let prepared = prepare(input("claude-sonnet-4-6", params), &ModelCatalog::default())
+    let prepared = prepare(input("claude-sonnet-4-6", params), Arc::default())
         .expect("the partner model prepares");
     let call = handler_call(&prepared).expect("a partner call");
     assert_eq!(
@@ -399,7 +396,7 @@ fn stream_is_normalized_and_written_back(#[case] params: &str, #[case] expected:
 fn stream_of_a_wrong_type_names_the_field() {
     let error = prepare(
         input("claude-sonnet-4-6", r#"{"stream": "yes"}"#),
-        &ModelCatalog::default(),
+        Arc::default(),
     )
     .expect_err("a text stream flag is refused");
     let vertex = vertex_error(&error);
@@ -415,7 +412,7 @@ fn stream_of_a_wrong_type_names_the_field() {
 fn codestral_fim_selection(#[case] model: &str, #[case] params: &str, #[case] fim: bool) {
     let mut request = input(model, "{}");
     request.litellm_params = object(params);
-    let prepared = prepare(request, &ModelCatalog::default()).expect("the partner model prepares");
+    let prepared = prepare(request, Arc::default()).expect("the partner model prepares");
     let call = handler_call(&prepared).expect("a partner call");
     let stripped = model.split('@').next().expect("a version suffix");
     assert_eq!(call.model, stripped);
@@ -439,7 +436,7 @@ fn with_credentials(route: VertexPartnerRoute, model: &str) -> VertexPartnerPrep
     request.text_headers = serde_json::from_str(
         r#"{"x-trace":"visible","Cookie":"credential-sentinel","Authorization":"untrusted","x-scope":"first","X-Scope":"second"}"#,
     ).unwrap();
-    let prepared = prepare(request, &ModelCatalog::default()).unwrap();
+    let prepared = prepare(request, Arc::default()).unwrap();
     let debug = format!("{prepared:?}");
     assert!(!debug.contains("credential-sentinel"));
     assert!(!debug.contains("direct-sentinel"));
@@ -480,7 +477,7 @@ fn claude_headers_are_fresh_and_authorized() {
     let shared = BTreeMap::from([("x-shared".to_owned(), "kept".to_owned())]);
     let mut request = input("claude-sonnet-4-6", "{}");
     request.extra_headers = shared.clone();
-    let prepared = prepare(request, &ModelCatalog::default()).expect("the partner prepares");
+    let prepared = prepare(request, Arc::default()).expect("the partner prepares");
     let call = handler_call(&prepared).expect("a partner call");
     let authorization = format!("Bearer {TOKEN}");
     let kept = "kept".to_owned();
@@ -495,8 +492,8 @@ fn claude_headers_are_fresh_and_authorized() {
 
 #[test]
 fn claude_request_carries_vertex_body_flags() {
-    let prepared = prepare(input("claude-sonnet-4-6", "{}"), &ModelCatalog::default())
-        .expect("the partner prepares");
+    let prepared =
+        prepare(input("claude-sonnet-4-6", "{}"), Arc::default()).expect("the partner prepares");
     let call = handler_call(&prepared).expect("a partner call");
     assert_eq!(
         call.optional_params.get("anthropic_version"),
@@ -512,13 +509,13 @@ fn claude_request_carries_vertex_body_flags() {
 fn a_missing_project_is_a_vertex_500() {
     let mut request = input("claude-sonnet-4-6", "{}");
     request.vertex_project = Some(String::new());
-    let error = prepare(request, &ModelCatalog::default()).expect_err("the URL needs a project");
+    let error = prepare(request, Arc::default()).expect_err("the URL needs a project");
     assert_eq!(vertex_error(&error).status_code, 500_u16);
 }
 
 #[test]
 fn unknown_partner_model_is_a_vertex_500() {
-    let error = prepare(input("gemini-2.0-flash", "{}"), &ModelCatalog::default())
+    let error = prepare(input("gemini-2.0-flash", "{}"), Arc::default())
         .expect_err("gemini is not a partner model");
     let vertex = vertex_error(&error);
     assert_eq!(vertex.status_code, 500_u16);
@@ -534,11 +531,8 @@ async fn each_route_is_a_distinct_operation_arm(
     #[case] route: VertexPartnerRoute,
     #[case] arm: &'static str,
 ) {
-    let prepared = prepare(
-        routed(route, "gemma/gemma-3-12b-it"),
-        &ModelCatalog::default(),
-    )
-    .expect("the route prepares");
+    let prepared =
+        prepare(routed(route, "gemma/gemma-3-12b-it"), Arc::default()).expect("the route prepares");
     assert_eq!(arm_name(&prepared), arm);
     let (dispatched_arm, status) = dispatched(&prepared).await;
     assert_eq!(dispatched_arm, arm);
@@ -680,7 +674,7 @@ async fn completion_resolves_credentials_before_selecting_a_handler() {
     let handlers = production_handlers();
     let error = completion(
         input("claude-sonnet-4-6", "{}"),
-        &ModelCatalog::default(),
+        CatalogStore::bundled().load(),
         &handlers,
         &client(),
     )

@@ -221,7 +221,7 @@ fn capabilities(provider: ProviderId, deployment: &Deployment) -> (ChatCapabilit
         model: &deployment.model,
         provider: Some(&slug),
     };
-    let found = find_info(&runtime.hosted.catalog, &BEDROCK_NAMES, &query)
+    let found = find_info(&runtime.model_cost.load().catalog, &BEDROCK_NAMES, &query)
         .ok()
         .flatten();
     let chat = ChatCapabilities {

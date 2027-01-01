@@ -27,6 +27,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
@@ -55,13 +57,14 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use url::Url;
 
+use crate::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use crate::vertex_dispatch::convert;
 use crate::vertex_dispatch::gemini;
-use crate::vertex_dispatch::runtime::CatalogLookup;
+use crate::vertex_dispatch::runtime::{CatalogLookup, LiveLookup};
 use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
 
 #[derive(Clone)]
@@ -820,6 +823,89 @@ fn model_catalog(source: &str) -> Arc<ModelCatalog> {
     Arc::new(
         ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).expect("the catalog parses"),
     )
+}
+
+fn snapshot(source: &str) -> Arc<CatalogSnapshot> {
+    Arc::new(CatalogSnapshot {
+        catalog: model_catalog(source),
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).expect("the cost map parses")),
+        provenance: CatalogProvenance::default(),
+    })
+}
+
+fn live(loaded: Arc<CatalogSnapshot>) -> LiveLookup {
+    let catalogs = CapabilityCatalogs::from(Arc::<CatalogSnapshot>::default());
+    LiveLookup {
+        cost: catalogs.model_cost(&loaded),
+        snapshot: loaded,
+    }
+}
+
+fn system_messages(loaded: Arc<CatalogSnapshot>, model: &str) -> bool {
+    live(loaded)
+        .supports(CapabilityKind::SystemMessages, model, "vertex_ai")
+        .expect("the factory answers")
+}
+
+#[test]
+fn vertex_chat_follows_a_swapped_cost_map() {
+    let store = CatalogStore::default();
+    assert!(!system_messages(store.load(), "added"));
+    store.store(snapshot(r#"{"vertex_ai/Added":{}}"#));
+    assert!(!system_messages(store.load(), "added"));
+    let swap = |qualified: &str| {
+        store.store(snapshot(&format!(
+            r#"{{"vertex_ai/Added":{qualified},"added":{{"supports_system_messages":true}}}}"#
+        )));
+    };
+    swap(r#"{"supports_system_messages":false}"#);
+    assert!(!system_messages(store.load(), "added"));
+    swap(r#"{"supports_response_schema":false}"#);
+    assert!(system_messages(store.load(), "added"));
+}
+
+// LiteLLM's lowercase index maps each folded key to the last key the map holds in its order
+#[test]
+fn the_snapshot_lookup_reads_the_last_case_folded_key() {
+    let ordered = |first: bool, second: bool| {
+        snapshot(&format!(
+            r#"{{"vertex_ai/ADDED":{{"supports_system_messages":{first}}},"vertex_ai/Added":{{"supports_system_messages":{second}}}}}"#
+        ))
+    };
+    assert!(system_messages(ordered(false, true), "added"));
+    assert!(!system_messages(ordered(true, false), "added"));
+}
+
+#[test]
+fn the_snapshot_lookup_skips_an_entry_of_another_provider() {
+    let declared = |provider: &str| {
+        snapshot(&format!(
+            r#"{{"added":{{"litellm_provider":"{provider}","supports_system_messages":true}}}}"#
+        ))
+    };
+    assert!(!system_messages(declared("openai"), "added"));
+    assert!(system_messages(
+        declared("vertex_ai-language-models"),
+        "added"
+    ));
+}
+
+#[test]
+fn the_snapshot_lookup_strips_a_stable_vertex_version() {
+    let loaded = || snapshot(r#"{"vertex_ai/added":{"supports_system_messages":true}}"#);
+    assert!(system_messages(loaded(), "added-001"));
+    assert!(!system_messages(loaded(), "added-preview"));
+}
+
+#[test]
+fn the_snapshot_lookup_reads_response_schema_through_its_own_check() {
+    let lookup = live(snapshot(
+        r#"{"vertex_ai/added":{"supports_system_messages":false,"supports_response_schema":true}}"#,
+    ));
+    let schema = lookup.supports(CapabilityKind::ResponseSchema, "added", "vertex_ai");
+    let system = lookup.supports(CapabilityKind::SystemMessages, "added", "vertex_ai");
+    assert!(schema.expect("the factory answers"));
+    assert!(!system.expect("the factory answers"));
 }
 
 // the catalog is read under vertex_ai/<model> first, the key LiteLLM asks the model list for

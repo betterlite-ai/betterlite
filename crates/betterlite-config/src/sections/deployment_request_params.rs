@@ -136,6 +136,8 @@ RawParam => Number, [temperature, top_p, presence_penalty, frequency_penalty];
 RawParam => u32, [choice_count = "n", max_tokens, max_completion_tokens, top_logprobs];
 RawParam => i64, [seed];
 RawParam => String, [reasoning_effort, user, service_tier, prompt_cache_key, prompt_cache_retention, safety_identifier, verbosity];
+RawParam => String, [size, quality, style];
+Json => Json, [image_config = "imageConfig"];
 RawParam => bool, [parallel_tool_calls, logprobs, store];
 RawModalities => Vec<String>, [modalities];
 Json => Json, [stop, logit_bias, response_format, guardrails, tools, tool_choice, prediction, audio, functions, function_call,
@@ -227,6 +229,9 @@ where
     let text = |value, key| text_param(value, &path(key), lookup);
     params.reasoning_effort = text(raw.reasoning_effort.take(), "reasoning_effort")?;
     params.user = text(raw.user.take(), "user")?;
+    params.size = text(raw.size.take(), "size")?;
+    params.quality = text(raw.quality.take(), "quality")?;
+    params.style = text(raw.style.take(), "style")?;
     params.service_tier = text(raw.service_tier.take(), "service_tier")?;
     params.prompt_cache_key = text(raw.prompt_cache_key.take(), "prompt_cache_key")?;
     params.prompt_cache_retention =
@@ -248,6 +253,7 @@ fn fill_shapes(
     prefix: &str,
 ) -> Result<(), ConfigError> {
     let path = |key: &str| format!("{prefix}.{key}");
+    params.image_config = check_shape(raw.image_config, &path("imageConfig"), Shape::Object)?;
     params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
     params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
     // Text formats belong to the speech view. Chat formats still require an object.
