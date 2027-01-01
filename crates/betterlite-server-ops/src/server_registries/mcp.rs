@@ -26,7 +26,7 @@ use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
-use betterlite_mcp::registry::public_list::HeldPublicServers;
+use betterlite_mcp::registry::public_list::{HeldPublicServers, PublicServersSource as _};
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::{ConfigOrigin, ToolRoutingCleanup as _};
@@ -112,9 +112,11 @@ impl McpRegistry {
     where
         L: EnvironmentLookup,
     {
-        let configured = &inputs.config.sections.public_discovery.public_mcp_servers;
-        let ids = RwLock::new(configured.clone().unwrap_or_default());
-        assemble(inputs, Arc::new(HeldPublicServers { ids }))
+        let held = HeldPublicServers::default();
+        if let Some(listed) = &inputs.config.sections.public_discovery.public_mcp_servers {
+            held.set(listed.clone());
+        }
+        assemble(inputs, Arc::new(held))
     }
 
     // the proxy's registry reads and writes its public list in the store the database sync writes
