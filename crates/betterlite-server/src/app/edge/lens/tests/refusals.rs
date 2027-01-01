@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
-use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::auth_identity::errors::AuthError;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -31,13 +32,14 @@ use secrecy::SecretString;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
-use super::{ANALYSIS, analysis_request, identity};
+use super::{ANALYSIS, PEER, analysis_request, identity};
 use crate::app::edge::lens::billing::{Identities, refusal};
 use crate::app::edge::lens::chat::{COST_HEADER, LoopbackChat};
 use crate::app::edge::lens::database::PoolDatabase;
 use crate::app::edge::lens::inference;
 use crate::app::edge::lens::ports::{RandomIds, SystemClock};
 use crate::proxy_router::tests::router_from_config;
+use crate::routes::chat::call_hooks::failure::exception_response;
 use crate::routes::chat::call_hooks::inherited_privacy;
 use crate::routes::tests::{empty_config, state_for};
 
@@ -66,7 +68,10 @@ async fn lens_refusal_keeps_the_proxy_error_and_its_headers() {
     let refused = refusal(refused_reply(StatusCode::TOO_MANY_REQUESTS, SLOW_DOWN)).await;
     assert_eq!(refused.status(), 429);
     assert_eq!(refused.detail(), "slow down");
-    let BillingError::Proxy { status, exception } = refused else {
+    let BillingError::Proxy {
+        status, exception, ..
+    } = refused
+    else {
         panic!("a proxy error: {refused:?}");
     };
     assert_eq!(status, 429);
@@ -98,7 +103,10 @@ async fn lens_refusal_reads_the_envelope_fields_as_sent(
     #[case] error_type: &str,
 ) {
     let refused = refusal((StatusCode::SERVICE_UNAVAILABLE, body).into_response()).await;
-    let BillingError::Proxy { status, exception } = refused else {
+    let BillingError::Proxy {
+        status, exception, ..
+    } = refused
+    else {
         panic!("a proxy error: {refused:?}");
     };
     assert_eq!(status, 503);
@@ -152,6 +160,7 @@ async fn lens_loopback_chat_hands_a_refused_call_back_as_the_proxy_error(
     let Some(BillingError::Proxy {
         status: mapped,
         exception,
+        ..
     }) = refused
     else {
         panic!("a proxy error: {refused:?}");
@@ -239,12 +248,13 @@ async fn stored_repository() -> (PostgresFixture, LensRepository<PoolDatabase>) 
 async fn worker_application(
     key: Result<UserAPIKeyAuth, AuthFailure>,
     chat: Router,
+    config_text: &str,
 ) -> (PostgresFixture, Router) {
     let (fixture, repository) = stored_repository().await;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(PRICED_CONFIG)
+    .load(config_text)
     .unwrap();
     let mut server = state_for(&config);
     let slot = Arc::get_mut(&mut server).unwrap();
@@ -277,6 +287,7 @@ async fn model_call(application: Router) -> (StatusCode, HeaderMap, String) {
     let request = Request::builder()
         .method(Method::POST)
         .uri("/lens/worker/l1/j1/model")
+        .extension(ConnectInfo(PEER))
         .header(header::AUTHORIZATION, format!("Bearer {WORKER_TOKEN}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"prompt":"Summarize","purpose":"cluster"}"#))
@@ -307,7 +318,7 @@ async fn lens_worker_model_returns_the_private_chat_answer_and_billed_cost() {
             ([(COST_HEADER, "0.000225")], REPLY)
         }),
     );
-    let (fixture, application) = worker_application(Ok(analysis_key()), chat).await;
+    let (fixture, application) = worker_application(Ok(analysis_key()), chat, PRICED_CONFIG).await;
     let (status, _headers, body) = model_call(application).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, r#"{"content":"summary","cost":0.000225}"#);
@@ -322,7 +333,7 @@ async fn lens_worker_model_answers_a_provider_429_as_the_proxy_error() {
         CHAT_PATH,
         post(|| async { refused_reply(StatusCode::TOO_MANY_REQUESTS, SLOW_DOWN) }),
     );
-    let (fixture, application) = worker_application(Ok(analysis_key()), chat).await;
+    let (fixture, application) = worker_application(Ok(analysis_key()), chat, PRICED_CONFIG).await;
     let (status, headers, body) = model_call(application).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
     assert_eq!(body, SLOW_DOWN);
@@ -350,6 +361,18 @@ async fn lens_worker_model_answers_a_provider_429_as_the_proxy_error() {
     StatusCode::PAYMENT_REQUIRED,
     BUDGET_DETAIL
 )]
+#[case::strict_reservation(
+    AuthFailure::Proxy {
+        exception: as_proxy_exception(&AuthFailure::BudgetExceeded {
+            message: "Estimated cost exceeds remaining budget".to_owned(),
+            status_code: Some(422),
+            llm_provider: String::new(),
+        }).exception().clone(),
+        invalid_virtual_key: false,
+    },
+    StatusCode::UNPROCESSABLE_ENTITY,
+    r#"{"error":{"message":"Estimated cost exceeds remaining budget","type":"budget_exceeded","param":null,"code":"422"}}"#
+)]
 #[case::invalid_key(
     AuthFailure::Http {
         detail: "invalid virtual key".to_owned(),
@@ -367,9 +390,50 @@ async fn lens_worker_model_answers_a_refused_analysis_key_as_litellm_does(
     #[case] expected_body: &str,
 ) {
     let chat = Router::new().route(CHAT_PATH, post(|| async { StatusCode::OK }));
-    let (fixture, application) = worker_application(Err(failure), chat).await;
+    let (fixture, application) = worker_application(Err(failure), chat, PRICED_CONFIG).await;
     let (status, _headers, body) = model_call(application).await;
     assert_eq!(status, expected, "{body}");
     assert_eq!(body, expected_body);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn lens_worker_preflight_denial_returns_http_detail() {
+    let config = PRICED_CONFIG.replace("model_list:", "  allowed_ips: [10.9.9.9]\nmodel_list:");
+    let (fixture, application) =
+        worker_application(Ok(analysis_key()), Router::new(), &config).await;
+    let (status, _headers, body) = model_call(application).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body,
+        r#"{"detail":"Access forbidden: IP address 10.1.2.3 not allowed."}"#
+    );
+    fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::enabled(true)]
+#[case::disabled(false)]
+#[tokio::test]
+async fn lens_worker_preserves_configured_call_id_on_rate_limit(#[case] enabled: bool) {
+    let chat = Router::new().route(
+        CHAT_PATH,
+        post(move || async move {
+            let refused = refusal(refused_reply(StatusCode::TOO_MANY_REQUESTS, SLOW_DOWN)).await;
+            let BillingError::Proxy { exception, .. } = refused else {
+                panic!("expected a proxy refusal");
+            };
+            exception_response(&exception, Some("call-1"), enabled)
+        }),
+    );
+    let (fixture, application) = worker_application(Ok(analysis_key()), chat, PRICED_CONFIG).await;
+    let (status, headers, body) = model_call(application).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(headers.get("x-litellm-call-id").unwrap(), "call-1");
+    assert_eq!(
+        body.contains(r#""litellm_call_id":"call-1""#),
+        enabled,
+        "{body}"
+    );
     fixture.close_async().await.unwrap();
 }

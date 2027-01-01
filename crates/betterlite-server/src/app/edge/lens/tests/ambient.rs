@@ -15,7 +15,7 @@ use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::request_batch::lock;
 use betterlite_server_mcp::lens_billing::completion::{
-    BillingError, ChatRunner as _, InternalAuthorizer as _,
+    BillingError, ChatRunner as _, InternalAuthorizer as _, OutboundError,
 };
 use betterlite_server_mcp::lens_billing::internal_request::CHAT_PATH;
 use rstest::rstest;
@@ -167,7 +167,7 @@ async fn lens_job_authorizer_checks_allowed_ips_against_the_worker_client(
         Some(message) => {
             let error = outcome.unwrap_err();
             assert!(
-                matches!(&error, BillingError::Proxy { status: 403, exception } if exception.message == message),
+                matches!(&error, BillingError::Http { status: 403, detail } if detail == message),
                 "{error:?}"
             );
             assert!(identities.take(&request).is_none());
@@ -213,4 +213,23 @@ async fn lens_job_authorizer_hands_the_stamped_reservation_to_the_request(
         reserved.is_some(),
         "{cell}"
     );
+}
+
+#[tokio::test]
+async fn lens_bad_internal_uri_preserves_its_source() {
+    let authorizer = JobAuthorizer {
+        server: state_for(&empty_config()),
+        identities: Arc::new(Identities::default()),
+    };
+    let mut request = analysis_request();
+    request.scheme = "invalid scheme".to_owned();
+    let error = authorizer
+        .authorize(KEY_HASH, &request, &ANALYSIS)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), 500);
+    assert!(matches!(
+        error,
+        BillingError::Outbound(OutboundError::Uri(_))
+    ));
 }

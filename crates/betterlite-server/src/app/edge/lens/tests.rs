@@ -38,7 +38,7 @@ use betterlite_server_mcp::lens_access::state::{
     Clock as RoutesClock, IdSource as _, ModelNames as _,
 };
 use betterlite_server_mcp::lens_billing::completion::{
-    BillingError, ChatRunner as _, InternalAuthorizer as _, ReservationRelease as _,
+    BillingError, ChatRunner as _, InternalAuthorizer as _, OutboundError, ReservationRelease as _,
 };
 use betterlite_server_mcp::lens_billing::internal_request::{
     CHAT_PATH, ClientIp as _, Incoming, InternalRequest, MessagePrivacy, build_request,
@@ -62,9 +62,7 @@ use tokio_postgres::{Config as PostgresConfig, NoTls};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::billing::{
-    BudgetRelease, Identities, JobAuthorizer, OutboundError, TrustedClientIp, header_map,
-};
+use super::billing::{BudgetRelease, Identities, JobAuthorizer, TrustedClientIp, header_map};
 use super::chat::{COST_HEADER, LoopbackChat, outbound};
 use super::database::PoolDatabase;
 use super::keys::{StoreKeys, lens_key, store_error};
@@ -298,9 +296,13 @@ fn lens_router_models_refuse_a_catalog_with_an_undecodable_deployment() {
     let broken = DeploymentSpec {
         model_name: "chat".to_owned(),
         litellm_params,
-        model_info: JsonObject::new(),
+        model_info: JsonObject::from([("id".to_owned(), Json::Text("bad-deployment".to_owned()))]),
         extra: JsonObject::new(),
     };
+    let invalid = deployment(&broken).unwrap_err();
+    assert_eq!(invalid.id, "bad-deployment");
+    assert!(invalid.source.is_data());
+    assert!(invalid.to_string().contains("bad-deployment"));
     let mut catalog = (*router.catalog_snapshot()).clone();
     catalog.index_patterns(&broken).unwrap();
     catalog.push(broken);
@@ -323,7 +325,7 @@ fn lens_deployment_params_leave_out_a_deployment_without_a_model() {
         model_info: JsonObject::new(),
         extra: JsonObject::new(),
     };
-    assert_eq!(deployment(&spec), None);
+    assert!(deployment(&spec).unwrap_err().source.is_data());
     spec.litellm_params
         .insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
     let params = DeploymentParams {
@@ -332,10 +334,10 @@ fn lens_deployment_params_leave_out_a_deployment_without_a_model() {
         output_cost_per_token: None,
     };
     assert_eq!(
-        deployment(&spec),
-        Some(Deployment {
+        deployment(&spec).unwrap(),
+        Deployment {
             litellm_params: params
-        })
+        }
     );
 }
 
@@ -369,6 +371,12 @@ fn lens_provider_costs_price_cached_tokens_through_the_cost_service() {
     let discounted = costs.completion_cost(&cached, None).unwrap();
     assert!(discounted > Decimal::ZERO, "charged: {discounted}");
     assert!(discounted < full, "cached {discounted} against {full}");
+    let mut tiered = uncached.clone();
+    tiered.model = "gpt-4.1".to_owned();
+    let base = costs.completion_cost(&tiered, None).unwrap();
+    tiered.service_tier = Some("priority".to_owned());
+    let priority = costs.completion_cost(&tiered, None).unwrap();
+    assert!(priority > base, "priority {priority} against {base}");
     let mut unmapped = uncached;
     unmapped.model = "not-a-mapped-model".to_owned();
     assert!(matches!(
@@ -515,7 +523,11 @@ fn lens_outbound_call_refuses_a_header_it_cannot_send() {
     assert!(message.contains("x-secret"), "{message}");
     assert!(!message.contains("sk-live"), "{message}");
     let billed = BillingError::from(unsendable);
-    assert!(matches!(billed, BillingError::Http { status: 500, .. }));
+    assert_eq!(billed.status(), 500);
+    assert!(matches!(
+        billed,
+        BillingError::Outbound(OutboundError::Value { .. })
+    ));
 }
 
 #[derive(Default)]
@@ -831,7 +843,7 @@ async fn lens_job_authorizer_refuses_an_unknown_key_without_parking_it() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&refused, BillingError::Proxy { status: 401, exception } if exception.message == "Authentication Error, No connected db."),
+        matches!(&refused, BillingError::Proxy { status: 401, exception, .. } if exception.message == "Authentication Error, No connected db."),
         "{refused:?}"
     );
     assert!(identities.take(&request).is_none());
@@ -851,7 +863,7 @@ async fn lens_job_authorizer_refuses_an_unknown_key_without_parking_it() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&refused_header, BillingError::Http { status: 500, detail } if detail.contains("bad header")),
+        matches!(&refused_header, BillingError::Outbound(OutboundError::Name { name, .. }) if name == "bad header"),
         "{refused_header:?}"
     );
     assert!(identities.take(&unsendable).is_none());

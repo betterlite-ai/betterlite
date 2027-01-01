@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::reservation_cost::ModelInfoSource;
 use betterlite_auth::reservation_cost::error::ModelInfoError;
-use betterlite_models::decisions::Json;
+use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -18,11 +18,10 @@ use rand::rngs::StdRng;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::pass_through_logging::response_costing::{
-    ResponseCostRequest, ResponseCostService as _,
-};
+use crate::passthrough_runtime::cost::B068Costs;
 use crate::passthrough_runtime::cost::slot_costs::SlotCosts;
 use crate::proxy_router::handle::RouterHandle;
+use crate::stream_usage_cost::StreamCostCalculator as _;
 
 pub struct SystemClock;
 
@@ -81,16 +80,22 @@ impl ModelNames for RouterModels {
     }
 }
 
-pub(super) fn deployment(spec: &DeploymentSpec) -> Option<Deployment> {
-    let params = serde_json::to_string(&spec.litellm_params)
-        .and_then(|text| serde_json::from_str::<DeploymentParams>(&text));
-    match params {
-        Ok(litellm_params) => Some(Deployment { litellm_params }),
-        Err(error) => {
-            tracing::error!(%error, model_name = %spec.model_name, "a Lens analysis deployment has unreadable litellm_params");
-            None
-        }
-    }
+#[derive(Debug, thiserror::Error)]
+#[error("Lens deployment {id} has unreadable litellm_params: {source}")]
+pub(super) struct DeploymentError {
+    pub(super) id: String,
+    #[source]
+    pub(super) source: serde_json::Error,
+}
+
+pub(super) fn deployment(spec: &DeploymentSpec) -> Result<Deployment, DeploymentError> {
+    let litellm_params = serde_json::to_string(&spec.litellm_params)
+        .and_then(|text| serde_json::from_str::<DeploymentParams>(&text))
+        .map_err(|source| DeploymentError {
+            id: spec.id().unwrap_or("<missing id>").to_owned(),
+            source,
+        })?;
+    Ok(Deployment { litellm_params })
 }
 
 impl ModelCatalog for RouterModels {
@@ -110,8 +115,11 @@ impl ModelCatalog for RouterModels {
             Ok(specs) => specs
                 .iter()
                 .map(deployment)
-                .collect::<Option<Vec<_>>>()
-                .unwrap_or_default(),
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error, model, "the Lens catalog cannot be quoted");
+                    Vec::new()
+                }),
             Err(error) => {
                 tracing::error!(%error, model, "the Lens analysis deployments could not be read from the router");
                 Vec::new()
@@ -165,22 +173,26 @@ impl CostCalculator for ProviderCosts {
                 .and_then(|(prompt_cost, completion_cost)| prompt_cost.checked_add(completion_cost))
                 .ok_or(CostError::Unavailable);
         }
-        let reply: Json = serde_json::to_string(response)
+        let fields: JsonObject = serde_json::to_string(&response.usage)
             .and_then(|text| serde_json::from_str(&text))
             .map_err(|error| {
-                tracing::error!(%error, "the Lens analysis reply could not be read for pricing");
+                tracing::error!(%error, "the Lens usage could not be read for pricing");
                 CostError::Unavailable
             })?;
-        let request = ResponseCostRequest {
-            response: &reply,
-            model: &response.model,
-            custom_llm_provider: None,
-            custom_pricing: None,
-            router_model_id: None,
-        };
-        self.costs.completion_cost(&request).map_err(|error| {
-            tracing::error!(%error, model = %response.model, "the Lens analysis reply could not be priced");
+        let usage = usage_from_mapping(&fields).map_err(|error| {
+            tracing::error!(%error, "the Lens usage could not be priced");
             CostError::Unavailable
-        })
+        })?;
+        let slot = &self.costs.server.cost_service.service;
+        let costs = B068Costs {
+            service: Arc::clone(slot.as_ref().map_err(|error| {
+                tracing::error!(%error, "the Lens cost service is unavailable");
+                CostError::Unavailable
+            })?),
+            counter: Arc::clone(&self.costs.counter),
+        };
+        costs
+            .completion_cost(&usage, &response.model, response.service_tier.as_deref())
+            .ok_or(CostError::Unavailable)
     }
 }

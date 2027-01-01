@@ -164,13 +164,24 @@ fn bearer_refusal() -> Response {
 
 #[derive(Serialize)]
 struct ProxyEnvelope {
-    error: ProxyErrorBody,
+    error: ProxyFields,
 }
 
-fn proxy_refusal(status: u16, exception: &ProxyException) -> Response {
+#[derive(Serialize)]
+struct ProxyFields {
+    #[serde(flatten)]
+    body: ProxyErrorBody,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    litellm_call_id: Option<String>,
+}
+
+fn proxy_refusal(status: u16, exception: &ProxyException, call_id: Option<String>) -> Response {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = ProxyEnvelope {
-        error: exception.to_body(),
+        error: ProxyFields {
+            body: exception.to_body(),
+            litellm_call_id: call_id,
+        },
     };
     let mut response = (code, Json(body)).into_response();
     for (name, value) in &exception.headers {
@@ -195,8 +206,12 @@ where
             Self::NotAuthenticated => return bearer_refusal(),
             Self::Body(error) => return error.into_response(),
             Self::Query(error) => return error.into_response(),
-            Self::Analyze(AnalyzeError::Billing(BillingError::Proxy { status, exception })) => {
-                return proxy_refusal(status, &exception);
+            Self::Analyze(AnalyzeError::Billing(BillingError::Proxy {
+                status,
+                exception,
+                call_id,
+            })) => {
+                return proxy_refusal(status, &exception, call_id);
             }
             other @ (Self::InvalidCredential
             | Self::Access(_)

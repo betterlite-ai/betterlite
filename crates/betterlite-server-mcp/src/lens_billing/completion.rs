@@ -2,6 +2,8 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::http::Error as HttpError;
+use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::chat::response::ChatResponse;
@@ -17,6 +19,25 @@ mod tests;
 
 const BUDGET_DETAIL: &str = "The analysis key or its owner has reached a budget limit";
 
+// the error names the header but never carries its value, since a header can hold a credential
+#[derive(Debug, thiserror::Error)]
+pub enum OutboundError {
+    #[error("the in-process request header name {name:?} is not a valid HTTP header name")]
+    Name {
+        name: String,
+        #[source]
+        source: InvalidHeaderName,
+    },
+    #[error("the in-process request header {name} has a value HTTP cannot carry")]
+    Value {
+        name: String,
+        #[source]
+        source: InvalidHeaderValue,
+    },
+    #[error("the in-process request URI could not be built")]
+    Uri(#[source] HttpError),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BillingError {
     #[error("The analysis key or its owner has reached a budget limit")]
@@ -28,7 +49,10 @@ pub enum BillingError {
     Proxy {
         status: u16,
         exception: Box<ProxyException>,
+        call_id: Option<String>,
     },
+    #[error("{0}")]
+    Outbound(#[from] OutboundError),
     #[error("the in-process request could not be built: {0}")]
     Request(#[from] RequestBuildError),
     #[error("the billed cost header is not a decimal: {value}")]
@@ -41,7 +65,7 @@ impl BillingError {
         match self {
             Self::BudgetExceeded => 402,
             Self::Http { status, .. } | Self::Proxy { status, .. } => *status,
-            Self::Request(_) | Self::BilledCost { .. } => 500,
+            Self::Outbound(_) | Self::Request(_) | Self::BilledCost { .. } => 500,
         }
     }
 
@@ -51,7 +75,7 @@ impl BillingError {
             Self::BudgetExceeded => BUDGET_DETAIL.to_owned(),
             Self::Http { detail, .. } => detail.clone(),
             Self::Proxy { exception, .. } => exception.message.clone(),
-            Self::Request(_) | Self::BilledCost { .. } => self.to_string(),
+            Self::Outbound(_) | Self::Request(_) | Self::BilledCost { .. } => self.to_string(),
         }
     }
 }

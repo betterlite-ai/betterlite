@@ -15,13 +15,15 @@ use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_redis::request_batch::lock;
 use betterlite_server_base::auth_context::AuthContext;
-use betterlite_server_mcp::lens_billing::completion::{BillingError, ChatAnswer, ChatRunner};
+use betterlite_server_mcp::lens_billing::completion::{
+    BillingError, ChatAnswer, ChatRunner, OutboundError,
+};
 use betterlite_server_mcp::lens_billing::internal_request::{CHAT_PATH, InternalRequest};
 use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
 use opentelemetry::Context;
 use tower::ServiceExt as _;
 
-use super::billing::{ANSWER_LIMIT, Identities, OutboundError, header_map, refusal};
+use super::billing::{ANSWER_LIMIT, Identities, header_map, refusal};
 use super::worker_call::WorkerCall;
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::project_principal;

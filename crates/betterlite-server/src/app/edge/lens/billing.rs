@@ -4,20 +4,19 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
-use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
-use axum::http::{Error as HttpError, HeaderMap, HeaderName, HeaderValue, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
 use axum::response::Response;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_error::envelope::is_unsafe_header_name;
-use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::structured::Payload;
 use betterlite_server_mcp::lens_billing::completion::{
-    BillingError, InternalAuthorizer, ReservationRelease,
+    BillingError, InternalAuthorizer, OutboundError, ReservationRelease,
 };
 use betterlite_server_mcp::lens_billing::internal_request::{
     CHAT_PATH, ClientIp, Incoming, InternalRequest, RequestBuildError,
@@ -28,7 +27,7 @@ use opentelemetry::context::FutureExt as _;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use crate::auth::failures::stage_failure_response;
+use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::budget_services::BudgetReleaser;
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::{self, Authorized, Job, JobClient};
@@ -43,6 +42,7 @@ struct ErrorFields {
     error_type: Option<String>,
     param: Option<String>,
     code: Option<String>,
+    litellm_call_id: Option<String>,
     provider_specific_fields: Option<BTreeMap<String, Payload>>,
 }
 
@@ -104,6 +104,7 @@ pub(crate) async fn refusal(reply: Response) -> BillingError {
     BillingError::Proxy {
         status,
         exception: Box::new(exception),
+        call_id: fields.litellm_call_id,
     }
 }
 
@@ -129,34 +130,6 @@ impl Identities {
                 .is_some_and(|live| Arc::ptr_eq(&live, &request.privacy.0))
         })?;
         Some(held.swap_remove(position).1)
-    }
-}
-
-// the error names the header but never carries its value, since a header can hold a credential
-#[derive(Debug, thiserror::Error)]
-pub enum OutboundError {
-    #[error("the in-process request header name {name:?} is not a valid HTTP header name")]
-    Name {
-        name: String,
-        #[source]
-        source: InvalidHeaderName,
-    },
-    #[error("the in-process request header {name} has a value HTTP cannot carry")]
-    Value {
-        name: String,
-        #[source]
-        source: InvalidHeaderValue,
-    },
-    #[error("the in-process request URI could not be built")]
-    Uri(#[source] HttpError),
-}
-
-impl From<OutboundError> for BillingError {
-    fn from(error: OutboundError) -> Self {
-        Self::Http {
-            status: 500,
-            detail: error.to_string(),
-        }
     }
 }
 
@@ -229,9 +202,32 @@ impl JobAuthorizer {
             .await
         {
             Ok(authorized) => Ok(authorized),
-            Err(error) => Err(refusal(stage_failure_response(&error.failure)).await),
+            Err(error) => Err(admission_error(*error.failure).await),
         }
     }
+}
+
+async fn admission_error(failure: StageFailure) -> BillingError {
+    if let StageFailure::ResolvedKey(failed) = &failure
+        && matches!(failed.source.as_ref(), AuthFailure::BudgetExceeded { .. })
+    {
+        return BillingError::BudgetExceeded;
+    }
+    // Preflight runs before the protected authorization block. Central checks already raised a proxy exception.
+    if let StageFailure::AuthRequestPolicy(error) = failure {
+        return BillingError::Http {
+            status: error.code.parse().unwrap_or(500),
+            detail: error.message,
+        };
+    }
+    if let StageFailure::AuthAdmission(exception) = failure {
+        return BillingError::Proxy {
+            status: exception.code.parse().unwrap_or(500),
+            exception,
+            call_id: None,
+        };
+    }
+    refusal(stage_failure_response(&failure)).await
 }
 
 #[async_trait]
@@ -242,24 +238,12 @@ impl InternalAuthorizer for JobAuthorizer {
         request: &InternalRequest,
         _data: &AnalysisBody<'_>,
     ) -> Result<(), BillingError> {
-        let refused = match self.admit(key_id, request).await {
-            Ok(authorized) => {
-                // request.state.budget_reservation, so complete's finally block releases it when no callback took it
-                if let Some(reservation) = &authorized.reservation {
-                    request.reservation.set(reservation.clone());
-                }
-                self.identities.park(request, authorized);
-                return Ok(());
-            }
-            Err(error) => error,
-        };
-        // billing.py's except BudgetExceededError: only a key or owner over its budget turns into the 402
-        if let BillingError::Proxy { exception, .. } = &refused
-            && exception.error_type == ProxyErrorTypes::BudgetExceeded.to_string()
-        {
-            return Err(BillingError::BudgetExceeded);
+        let authorized = self.admit(key_id, request).await?;
+        if let Some(reservation) = &authorized.reservation {
+            request.reservation.set(reservation.clone());
         }
-        Err(refused)
+        self.identities.park(request, authorized);
+        Ok(())
     }
 }
 
