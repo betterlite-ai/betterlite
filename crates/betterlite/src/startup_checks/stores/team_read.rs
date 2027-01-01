@@ -1,12 +1,13 @@
 use std::convert::Infallible;
 
 use betterlite_auth::auth_user_lookup::ports::PortError;
+use betterlite_db::postgres_store::deadline::within_deadline;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::startup_checks::stores::deadline::{begin_write, within_deadline};
+use crate::startup_checks::stores::deadline::begin_write;
 
 const TEAM_WITH_GRANTS: &str = r#"SELECT (to_jsonb(t) || jsonb_build_object(
     'admins', COALESCE(to_jsonb(t.admins), '[]'::jsonb),

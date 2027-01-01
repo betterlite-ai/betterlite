@@ -1,0 +1,9 @@
+task: B10448
+deviations:
+  - what: Failed health probes mask compact API key headers such as X-ApiKey in raw_request_headers.
+    why: This is a security fix. LiteLLM's credential header classifier misses this spelling and detailed health responses expose the key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1226-L1228
+  - what: Failed health probe diagnostics show the JSON body, masked headers and URL betterlite sent upstream.
+    why: LiteLLM records the keyword arguments of its OpenAI SDK call, keeping extra_body separate. betterlite calls providers over HTTP without an SDK layer, so it reports the wire request instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1371-L1379
+kept_bugs: []
