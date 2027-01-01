@@ -1,0 +1,6 @@
+task: B116
+deviations:
+  - what: SlackAlerting and response_taking_too_long_callback join the live callback registry when app::start installs them, after the proxy hooks, while LiteLLM's update_values appends them during load_config, before the router's callbacks and the proxy hooks.
+    why: The alert loggers hold the server state, which exists only after the registry is filled; the registry keeps each logger once either way, so only the order other callbacks see them in differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1331-L1342
+kept_bugs: []
