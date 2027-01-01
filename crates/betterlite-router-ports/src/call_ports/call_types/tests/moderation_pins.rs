@@ -19,7 +19,7 @@ use betterlite_sdk::router_generic::RouterGeneric;
 use rstest::rstest;
 use serde_json::{Number, from_str};
 
-use super::{Fake, Owners, call_types, services};
+use super::{Fake, Owners, call_types, services, table};
 use crate::completion_ports::tests::routed;
 use crate::completion_ports::tests::support::{fallbacks_adapter, named_like_a_model, text};
 use crate::router_source::RouterSource;
@@ -90,6 +90,24 @@ fn gated_table(gate: &Arc<MemberGate>) -> Arc<RouterCallTypes> {
     .unwrap()
 }
 
+#[tokio::test]
+async fn moderation_without_a_hook_restores_the_original_ceiling() {
+    let args = from_str(r#"{"model":"chat","input":"hello","max_tokens":12,"metadata":{"_client_output_ceiling":{"max_completion_tokens":80}}}"#).unwrap();
+    let answer = table().call("moderation", args).await.unwrap();
+    let GenericOutcome::Json(Json::Object(sent)) = answer else {
+        panic!("expected provider arguments")
+    };
+    assert_eq!(
+        sent["max_completion_tokens"],
+        Json::Number(Number::from(80_u8))
+    );
+    assert!(!sent.contains_key("max_tokens"));
+    let Json::Object(info) = &sent["model_info"] else {
+        panic!("missing deployment")
+    };
+    assert!(!info.contains_key("_pre_routing_request_writes"));
+}
+
 #[rstest]
 #[case::authenticated(Some("team-a"), "metadata", "{}")]
 #[case::conflict(
@@ -115,7 +133,7 @@ async fn moderation_routes_by_text_and_authenticated_caller(
     #[case] metadata: &str,
 ) {
     let gate = Arc::new(MemberGate::default());
-    let table = gated_table(&gate);
+    let routes = gated_table(&gate);
     let caller = team.map(|name| {
         let actor = format!(r#"{{"token":"hashed-key","team_id":"{name}"}}"#);
         Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(from_str(&actor).unwrap())).unwrap())
@@ -129,7 +147,7 @@ async fn moderation_routes_by_text_and_authenticated_caller(
             Json::Number(Number::from(900_u16)),
         ),
     ]);
-    let result = table
+    let result = routes
         .call_with(GenericRequest {
             call_type: String::from("moderation"),
             caller,

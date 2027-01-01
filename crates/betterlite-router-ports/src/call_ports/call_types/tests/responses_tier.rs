@@ -53,15 +53,17 @@ impl GenericCallExecutor for TierModelFails {
     }
 }
 
-fn tier_ports(hook: &Arc<TierHook>) -> (Arc<ProxyRouter>, RouterGenericParts) {
-    let mut tier = entry("tier", "dep-tier", "openai/gpt-4o-mini");
-    tier.litellm_params
-        .insert(String::from("timeout"), from_str("30").unwrap());
-    let entries = vec![
+fn tier_ports(hook: &Arc<TierHook>, available: bool) -> (Arc<ProxyRouter>, RouterGenericParts) {
+    let mut entries = vec![
         entry("chat", "dep-marker", "openai/gpt-4o"),
-        tier,
         entry("backup", "dep-backup", "openai/gpt-4.1"),
     ];
+    if available {
+        let mut tier = entry("tier", "dep-tier", "openai/gpt-4o-mini");
+        tier.litellm_params
+            .insert(String::from("timeout"), from_str("30").unwrap());
+        entries.push(tier);
+    }
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     install_applied(
         &router,
@@ -78,7 +80,7 @@ fn tier_ports(hook: &Arc<TierHook>) -> (Arc<ProxyRouter>, RouterGenericParts) {
 }
 
 fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
-    let (router, ports) = tier_ports(hook);
+    let (router, ports) = tier_ports(hook, true);
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     ResponsesAdapter {
         source: Arc::clone(&source),
@@ -93,9 +95,15 @@ fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
 
 const PING: &[u8] = b"event: ping\ndata: {\"type\":\"ping\"}\n\n";
 
+#[rstest]
+#[case::provider_failure(true, &["openai/gpt-4o-mini", "openai/gpt-4.1"])]
+#[case::lookup_failure(false, &["openai/gpt-4.1"])]
 #[tokio::test]
-async fn batch_creation_follows_the_selected_tiers_chain_after_provider_failure() {
-    let (_, ports) = tier_ports(&tier_hook(None, None));
+async fn batch_creation_follows_the_selected_tiers_chain(
+    #[case] available: bool,
+    #[case] expected: &[&str],
+) {
+    let (_, ports) = tier_ports(&tier_hook(None, None), available);
     let executor = Arc::new(TierModelFails::default());
     let batch = RouterBatchCreate::new(ports, Arc::<TierModelFails>::clone(&executor));
     let answer = batch
@@ -103,10 +111,7 @@ async fn batch_creation_follows_the_selected_tiers_chain_after_provider_failure(
         .await
         .unwrap();
     assert!(matches!(answer, GenericOutcome::Json(_)));
-    assert_eq!(
-        lock(&executor.0).as_slice(),
-        ["openai/gpt-4o-mini", "openai/gpt-4.1"]
-    );
+    assert_eq!(lock(&executor.0).as_slice(), expected);
 }
 
 fn messages_wrapper(router: Arc<ProxyRouter>) -> Arc<dyn MessagesAttempt> {
@@ -156,7 +161,7 @@ async fn opened_stream_uses_only_the_selected_tiers_backup(
         logging: None,
     };
     let result = if messages {
-        let (router, ports) = tier_ports(&hook);
+        let (router, ports) = tier_ports(&hook, true);
         let generic = RouterGeneric::new(ports, Vec::new()).unwrap();
         generic
             .generic_call_with_fallbacks(target, Some(messages_wrapper(router)), request)
