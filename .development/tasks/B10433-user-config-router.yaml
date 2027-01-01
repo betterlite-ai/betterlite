@@ -89,6 +89,7 @@ scope:
     - crates/betterlite-server/src/messages_call/tests/**
     - crates/betterlite-server/src/app/inference/router_routing.rs
     - crates/betterlite-server/src/app/inference/router_routing/**
+    - crates/betterlite-server/src/app/inference/router_calls/audio_executors/handoff.rs
     - crates/betterlite-server/src/app/inference/google_generation.rs
     - crates/betterlite-server/src/app/inference/google_generation/**
     - crates/betterlite-server/src/app/inference/google_agents.rs
