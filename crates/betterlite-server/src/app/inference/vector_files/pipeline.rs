@@ -175,14 +175,26 @@ impl VectorFileProcessor {
         held: &mut JsonMap,
         logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
+        // _get_hierarchical_router_settings runs only with llm_router set, and the shared pre-call step always holds a router view
+        if self.state.shared.router_views.current().is_none() {
+            held.remove("router_settings_override");
+            held.remove("_router_weights");
+        }
         let source = held.clone();
         let admin = auth_is_proxy_admin(call.key);
-        let model = source.get("model").and_then(JsonValue::as_str);
-        let attempt = async || {
+        let model = held
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+        // the AsyncFn bound cannot prove Send for a captured reference, so each attempt's future owns its reads
+        let attempt = move || {
             let steps = self.steps(route_type);
-            steps.call(source.clone(), admin, Some(logging)).await
+            let data = source.clone();
+            let shared = Arc::clone(logging);
+            async move { steps.call(data, admin, Some(&shared)).await }
         };
-        let routed = route_with_read_through(model, self.read_through.as_deref(), attempt)
+        let reader = self.read_through.as_deref();
+        let routed = route_with_read_through(model.as_deref(), reader, attempt)
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = route_type
             .parse::<CallType>()

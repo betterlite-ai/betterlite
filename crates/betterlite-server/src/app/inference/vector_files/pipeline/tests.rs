@@ -67,10 +67,13 @@ struct Harness {
     hooks: Arc<RecordingProxyHooks>,
     statuses: Arc<RecordingStatusWriter>,
     refreshed: Arc<InstallingReadThrough>,
+    // the key fields every request's caller carries
+    caller: String,
 }
 
-// what a test changes from the plain routed setup: general_settings lines, the router, the read-through and a CLI model
+// what a test changes from the plain routed setup: the caller's key, general_settings lines, the router, the read-through and a CLI model
 struct Setup<'text> {
+    key: &'text str,
     general: &'text str,
     routed: bool,
     read_through: bool,
@@ -115,6 +118,7 @@ router_settings:
 
 fn configured(deployed: SocketAddr, direct: SocketAddr, routed: bool) -> Harness {
     let setup = Setup {
+        key: "{}",
         general: "",
         routed,
         read_through: false,
@@ -132,18 +136,18 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
     }
     let (hooks, statuses) = recorders(&state);
     let calls = router_calls(&state).unwrap();
-    let mut processor = VectorFileProcessor::new(&state, &calls);
+    let mut built = VectorFileProcessor::new(&state, &calls);
     let refreshed = Arc::new(InstallingReadThrough {
         state: Arc::clone(&state),
         asked: Mutex::new(Vec::new()),
     });
     if setup.read_through {
-        processor.read_through = Some(Arc::<InstallingReadThrough>::clone(&refreshed));
+        built.read_through = Some(Arc::<InstallingReadThrough>::clone(&refreshed));
     }
     if let Some(model) = setup.user_model {
-        processor.user_model = Some(model.to_owned());
+        built.user_model = Some(model.to_owned());
     }
-    let processor = Arc::new(processor);
+    let processor = Arc::new(built);
     let (files, mutations) = route_states(Arc::<VectorFileProcessor>::clone(&processor));
     Harness {
         files,
@@ -152,6 +156,7 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
         hooks,
         statuses,
         refreshed,
+        caller: setup.key.to_owned(),
     }
 }
 
@@ -208,7 +213,7 @@ async fn send(harness: &Harness, method: &str, uri: &str, payload: &str) -> Repl
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-litellm-call-id", CALL_ID)
-        .extension(context("{}"))
+        .extension(context(&harness.caller))
         .body(Body::from(payload.to_owned()))
         .unwrap();
     let router = if method == "GET" {
@@ -524,10 +529,8 @@ async fn a_handled_call_failure_keeps_its_type_param_code_and_the_route_version(
     let caller = context("{}");
     let key = caller.principal.source_key.0.as_ref().unwrap();
     let data = object(r#"{"litellm_call_id":"call-7"}"#);
-    let route_settings = ProcessorSettings {
-        version: version.map(str::to_owned),
-        ..settings()
-    };
+    let mut route_settings = settings();
+    route_settings.version = version.map(str::to_owned);
     let response = harness
         .processor
         .handle_exception(conflict(), &data, key, &route_settings)
@@ -552,6 +555,7 @@ async fn a_registry_refresh_installs_the_first_router_and_the_retry_reaches_the_
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
     let setup = Setup {
+        key: "{}",
         general: "",
         routed: false,
         read_through: true,
@@ -574,12 +578,37 @@ async fn a_registry_refresh_installs_the_first_router_and_the_retry_reaches_the_
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
 
+// without llm_router the key's router_settings never become router_settings_override, so route_request finds no model
+#[tokio::test]
+async fn key_router_settings_without_a_router_still_find_no_model() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let setup = Setup {
+        key: r#"{"router_settings":{"num_retries":2}}"#,
+        general: "",
+        routed: false,
+        read_through: false,
+        user_model: None,
+    };
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let answered = send(&harness, "POST", CREATE_PATH, r#"{"file_id":"file_7"}"#).await;
+    assert_eq!(
+        answered.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        answered.body
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
+}
+
 // route_request's user_model branch: without a router a CLI model sends the call to the SDK function
 #[tokio::test]
 async fn a_cli_model_without_a_router_reaches_the_sdk() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
     let setup = Setup {
+        key: "{}",
         general: "",
         routed: false,
         read_through: false,
@@ -602,6 +631,7 @@ async fn a_model_less_read_takes_the_completion_model_to_the_deployment() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
     let setup = Setup {
+        key: "{}",
         general: "general_settings:\n  completion_model: vs-group\n",
         routed: true,
         read_through: false,
