@@ -12,12 +12,9 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
 use super::audio::Audio;
 use super::failure::{class_failure, generic_failure};
-use super::{A2A_PREFIX, RouterRouting, images, responses, routed, table_call_type};
-use crate::app::inference::router_calls::RouterCalls;
+use super::{A2A_PREFIX, RouterRouting, images, responses, routed};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
-use crate::proxy_router::handle::RouterHandle;
-use crate::router_views::RouterViews;
 
 pub(super) enum RouterTarget {
     Audio(Audio),
@@ -30,28 +27,6 @@ pub(super) enum RouterTarget {
 }
 
 impl RouterRouting {
-    pub(super) fn table(
-        route_type: &'static str,
-        router: &Arc<RouterHandle>,
-        calls: &RouterCalls,
-    ) -> Option<Self> {
-        let call_type = table_call_type(route_type)?;
-        let target = RouterTarget::Table {
-            call_type,
-            call_types: Arc::clone(&calls.call_types),
-        };
-        Some(Self {
-            route_type,
-            views: RouterViews {
-                handle: Arc::clone(router),
-            },
-            target,
-            completion: None,
-            agents: None,
-            single: None,
-        })
-    }
-
     pub(super) async fn agent_call(
         &self,
         data: JsonMap,

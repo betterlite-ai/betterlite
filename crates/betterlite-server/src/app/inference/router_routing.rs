@@ -28,12 +28,10 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 
 use self::failure::{class_failure, stream_failure};
-use self::target::RouterTarget;
-use self::{agents::AgentRoute, completion::CompletionCall};
+use self::{agents::AgentRoute, completion::CompletionCall, target::RouterTarget};
 use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
@@ -116,10 +114,23 @@ pub fn calls_routing(
     router: Arc<RouterHandle>,
     calls: &RouterCalls,
 ) -> Arc<dyn MessagesRouting> {
-    match RouterRouting::table(route_type, &router, calls) {
-        Some(routing) => Arc::new(routing),
-        None => router_routing(route_type, router, Arc::clone(&calls.generic)),
-    }
+    let Some(call_type) = table_call_type(route_type) else {
+        return router_routing(route_type, router, Arc::clone(&calls.generic));
+    };
+    let call_types = Arc::clone(&calls.call_types);
+    let views = RouterViews { handle: router };
+    let target = RouterTarget::Table {
+        call_type,
+        call_types,
+    };
+    Arc::new(RouterRouting {
+        route_type,
+        views,
+        target,
+        completion: None,
+        agents: None,
+        single: None,
+    })
 }
 
 impl DeploymentLookup for RouterRouting {

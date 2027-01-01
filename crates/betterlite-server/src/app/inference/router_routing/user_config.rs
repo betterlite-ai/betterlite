@@ -19,7 +19,7 @@ use super::audio::Audio;
 use super::completion::completion_outcome;
 use super::failure::{class_failure, generic_failure, router_failure};
 use super::single::user_call::user_single;
-use super::{RouterRouting, RouterTarget};
+use super::{RouterRouting, RouterTarget, table_call_type};
 use crate::api::image_routes::provider::GENERATE;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
@@ -121,36 +121,37 @@ impl UserConfigRouter {
         data: JsonMap,
         scope: &AttemptScope,
     ) -> Routed {
-        let routing = RouterRouting::table(route_type, &user.router, &user.calls)
-            .unwrap_or_else(|| self.non_table(route_type, user));
+        let routing = RouterRouting {
+            route_type,
+            views: RouterViews {
+                handle: Arc::clone(&user.router),
+            },
+            target: self.target(route_type, &user.calls),
+            completion: None,
+            agents: None,
+            single: None,
+        };
         let _media = self.shared_media(route_type, &data, user)?;
         let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         routing.dispatch(request, scope).await
     }
 
     // Image generation and audio need the single-call executors even though they have no call table entry.
-    fn non_table(&self, route_type: &'static str, user: &UserRouter) -> RouterRouting {
-        let calls = &user.calls;
-        let target = match route_type {
-            GENERATE => RouterTarget::Generation(
+    fn target(&self, route_type: &str, calls: &RouterCalls) -> RouterTarget {
+        match (table_call_type(route_type), route_type) {
+            (Some(call_type), _) => RouterTarget::Table {
+                call_type,
+                call_types: Arc::clone(&calls.call_types),
+            },
+            (None, GENERATE) => RouterTarget::Generation(
                 Arc::clone(&calls.single),
                 Arc::clone(&calls.completion.settings),
             ),
-            SPEECH | TRANSCRIPTION => RouterTarget::Audio(Audio {
+            (None, SPEECH | TRANSCRIPTION) => RouterTarget::Audio(Audio {
                 single: Arc::clone(&calls.single),
                 caller: self.caller.clone(),
             }),
-            _ => RouterTarget::Generic(Arc::clone(&calls.generic)),
-        };
-        RouterRouting {
-            route_type,
-            views: RouterViews {
-                handle: Arc::clone(&user.router),
-            },
-            target,
-            completion: None,
-            agents: None,
-            single: None,
+            (None, _) => RouterTarget::Generic(Arc::clone(&calls.generic)),
         }
     }
 
