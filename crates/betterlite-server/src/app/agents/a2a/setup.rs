@@ -143,10 +143,11 @@ pub(crate) struct Backend<Auth>(pub(super) Auth);
 impl<Auth: AppAuth> AppAuth for Backend<Auth> {
     type Failure = Auth::Failure;
 
-    async fn resolve(&self, params: &AgentParams) -> Result<Option<HeaderPairs>, Self::Failure> {
-        let headers = self.0.resolve(params).await?;
-        finished_step();
-        Ok(headers)
+    async fn resolve(
+        &self,
+        litellm_params: &AgentParams,
+    ) -> Result<Option<HeaderPairs>, Self::Failure> {
+        stepped(self.0.resolve(litellm_params)).await
     }
 }
 
@@ -155,13 +156,20 @@ impl<Auth: HopAuth> HopAuth for Backend<Auth> {
 
     async fn resolve(
         &self,
-        params: &AgentParams,
-        provider: Option<&str>,
+        litellm_params: &AgentParams,
+        custom_llm_provider: Option<&str>,
     ) -> Result<Option<HeaderPairs>, Self::Failure> {
-        let headers = self.0.resolve(params, provider).await?;
-        finished_step();
-        Ok(headers)
+        stepped(self.0.resolve(litellm_params, custom_llm_provider)).await
     }
+}
+
+async fn stepped<Resolved, Failure>(resolved: Resolved) -> Result<Option<HeaderPairs>, Failure>
+where
+    Resolved: Future<Output = Result<Option<HeaderPairs>, Failure>> + Send,
+{
+    let headers = resolved.await?;
+    finished_step();
+    Ok(headers)
 }
 
 pub(super) struct PushPolicy(pub(super) Vec<String>);

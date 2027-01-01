@@ -22,7 +22,6 @@ use self::state::route_state;
 use crate::state::ServerState;
 
 // B8589's card and invoke routes over the state built once here; LiteLLM loads them lazily, betterlite at startup
-#[must_use]
 pub fn routes(state: &Arc<ServerState>) -> Router {
     let budget = StreamBudget {
         logging: Arc::clone(&state.shared.proxy_logging),
