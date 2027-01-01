@@ -1,9 +1,11 @@
 pub(super) mod attempt;
 pub mod error;
 mod kwargs;
+mod reasoning;
 mod tests;
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,6 +21,8 @@ use self::error::ProviderStepError;
 use super::sdk_hooks::chat::GatewayContinuation;
 
 const STARTUP_INDEX: &str = "_betterlite_startup_index";
+
+pub(crate) struct ModelAliases(pub(crate) BTreeMap<String, String>);
 
 pub(super) async fn run_provider_hooks<Continuation>(
     chat: &ChatLoopCall<'_>,

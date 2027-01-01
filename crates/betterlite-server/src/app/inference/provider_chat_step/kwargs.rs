@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_context::agentic_loop_plan::{JsonMap, get_text};
 use betterlite_core::api::chat_response_stream_tools::fields::object;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
@@ -66,8 +68,9 @@ const SPARSE_FIELDS: &str = "aws_region_name aws_access_key_id aws_secret_access
 pub(super) fn provider_kwargs(
     request: &RequestMap,
     model: &str,
-    deployment_base: &str,
+    deployment_base: Option<&str>,
     global_timeout: Option<f64>,
+    aliases: &BTreeMap<String, String>,
 ) -> serde_json::Result<JsonMap> {
     let mut kwargs = JsonMap::new();
     for name in PROVIDER_FIELDS.split_whitespace() {
@@ -80,9 +83,10 @@ pub(super) fn provider_kwargs(
     }
     let base = text(request, "base_url")
         .or_else(|| text(request, "api_base"))
-        .unwrap_or(deployment_base);
-    let region = infer_openai_data_residency(Some("openai"), Some(base));
-    kwargs.insert("api_base".to_owned(), to_raw_value(base)?);
+        .or(deployment_base);
+    let region = infer_openai_data_residency(Some("openai"), base);
+    kwargs.insert("api_base".to_owned(), to_raw_value(&base)?);
+    kwargs.insert("model_alias_map".to_owned(), to_raw_value(aliases)?);
     kwargs.insert("data_residency".to_owned(), to_raw_value(&region)?);
     kwargs.insert("acompletion".to_owned(), to_raw_value(&true)?);
     kwargs.insert("custom_llm_provider".to_owned(), to_raw_value("openai")?);
@@ -113,9 +117,10 @@ fn defaults(
     ] {
         kwargs.insert(name.to_owned(), to_raw_value(&Json::Null)?);
     }
-    for name in ["model_alias_map", "stream_response"] {
-        kwargs.insert(name.to_owned(), to_raw_value(&RequestMap::new())?);
-    }
+    kwargs.insert(
+        "stream_response".to_owned(),
+        to_raw_value(&RequestMap::new())?,
+    );
     let supplied = |key: &str| {
         request
             .get(key)

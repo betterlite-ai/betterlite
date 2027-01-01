@@ -1,0 +1,200 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Router;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_context::agentic_loop_plan::JsonMap;
+use betterlite_error::error::ErrorClass;
+use betterlite_openai::chat::deployment::Provider;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_server_management::python_hooks::PythonHooks;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use tokio_util::task::TaskTracker;
+
+use super::{
+    ANSWER, ASK, ProviderAttempt, Run, SEARCH, chat, install, post_chat, regional_attempt, upstream,
+};
+use crate::app::inference::completion_target::Client;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app};
+use crate::server::application;
+use crate::server::chat_setup::{chat_executor, legacy_providers::LegacyProviders};
+use crate::server::shared_state::shared_from_process;
+use crate::state::ServerState;
+
+const REGIONAL: &str = "https://eu.api.openai.com/v1";
+
+// The in-memory server needs startup's configured flags and global headers for these calls.
+pub(super) async fn configured_gateway(settings: &str) -> (Router, Arc<ServerState>) {
+    let source = format!(
+        "model_list:
+  - model_name: routed
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: sk-test
+{settings}"
+    );
+    let environment = BTreeMap::from([("OPENAI_BASE_URL".to_owned(), REGIONAL.to_owned())]);
+    let loader = ConfigLoader {
+        lookup: environment.clone(),
+    };
+    let config = loader.load(&source).unwrap();
+    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(5)).unwrap();
+    let hooks = Arc::new(PythonHooks::new(None));
+    let providers = LegacyProviders::load(&config, &executor.deployments, &environment, &hooks)
+        .await
+        .unwrap();
+    let shared = shared_from_process(&config, &executor, hooks).unwrap();
+    let mut memory = Arc::into_inner(shared).unwrap();
+    memory.legacy_providers = Arc::new(providers);
+    application(&config, executor, Arc::new(memory), &TaskTracker::new())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn openai_environment_base_only_configures_transport() {
+    let (_app, state) = configured_gateway("").await;
+    let client = Client::from_server(&state).unwrap();
+    let mut deployment = state.executor.deployments[0].clone();
+    let attempt =
+        ProviderAttempt::new(&mut deployment, &mut RequestMap::new(), &client.calls, None)
+            .await
+            .unwrap();
+    assert_eq!(deployment.api_base, REGIONAL);
+    assert_eq!(attempt.kwargs["api_base"].get(), "null");
+    assert_eq!(attempt.kwargs["data_residency"].get(), "null");
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn openai_global_aliases_reach_the_gate_and_search_followup() {
+    let settings = "litellm_settings:\n  model_alias_map: {short: routed}\n";
+    let (answer, sent, callback) = chat(ASK, &[SEARCH, ANSWER], settings, Some(Run::Forward)).await;
+    assert!(answer.contains("sunny"));
+    let hook = callback.unwrap();
+    let gates = hook.gate_kwargs.lock().unwrap();
+    let aliases = r#"{"short":"routed"}"#;
+    assert_eq!(gates.len(), 2);
+    assert_eq!(gates[0]["model_alias_map"].get(), aliases);
+    assert_eq!(gates[1]["model_alias_map"].get(), aliases);
+    assert_eq!(
+        hook.runs.lock().unwrap()[0]["model_alias_map"].get(),
+        aliases
+    );
+    assert_eq!(sent.len(), 2);
+    assert!(!sent[0].contains("model_alias_map"));
+    assert!(!sent[1].contains("model_alias_map"));
+}
+
+#[rstest]
+#[case::absent("", None)]
+#[case::valid(r#","stream_chunk_size":7"#, Some(r#"{"stream_chunk_size":7}"#))]
+#[case::normalized(r#","stream_chunk_size":"007""#, Some(r#"{"stream_chunk_size":7}"#))]
+#[case::dropped(r#","stream_chunk_size":0,"drop_params":true"#, None)]
+#[case::untrusted(r#","_litellm_control":{"stream_chunk_size":7}"#, None)]
+#[tokio::test]
+async fn openai_gate_sees_only_validated_control_options(
+    #[case] options: &str,
+    #[case] expected: Option<&str>,
+) {
+    let ask = ASK.replace(r#""routed""#, &format!(r#""routed"{options}"#));
+    let (answer, sent, callback) = chat(&ask, &[ANSWER], "", Some(Run::Nothing)).await;
+    assert!(answer.contains("sunny"));
+    let hook = callback.unwrap();
+    let gates = hook.gate_kwargs.lock().unwrap();
+    assert_eq!(
+        gates[0].get("_litellm_control").map(|raw| raw.get()),
+        expected
+    );
+    assert!(!gates[0].contains_key("stream_chunk_size"));
+    assert!(!sent[0].contains("stream_chunk_size"));
+}
+
+#[rstest]
+#[case::bad_control(r#"{"stream_chunk_size":0}"#, Some("stream_chunk_size"))]
+#[case::bad_temperature(r#"{"temperature":0.5}"#, None)]
+#[tokio::test]
+async fn openai_invalid_options_fail_before_dispatch(
+    #[case] options: &str,
+    #[case] param: Option<&str>,
+) {
+    let mut request = serde_json::from_str(options).unwrap();
+    let provider = Provider::OpenAi {
+        model: "o3".to_owned(),
+    };
+    let Err(failure) = regional_attempt(provider, &mut request).await else {
+        panic!("invalid options must fail when drop_params is disabled");
+    };
+    let class = failure.classify("o3");
+    assert_eq!(class.metadata().status_code, 400);
+    if let Some(field) = param {
+        let ErrorClass::BadRequest(details) = class else {
+            panic!("expected an invalid control option");
+        };
+        assert_eq!(details.body_param.as_deref(), Some(field));
+    } else {
+        assert!(matches!(class, ErrorClass::UnsupportedParams(_)));
+    }
+}
+
+#[rstest]
+#[case::converted(
+    "openai/gpt-5",
+    "      additional_drop_params: [max_completion_tokens]\n",
+    r#""max_tokens":64"#,
+    "max_completion_tokens",
+    Some("64")
+)]
+#[case::both("openai/gpt-5", "", r#""max_tokens":64,"max_completion_tokens":23,"additional_drop_params":["max_completion_tokens"]"#, "max_completion_tokens", Some("64"))]
+#[case::legacy_dropped(
+    "openai/gpt-5",
+    "      additional_drop_params: [max_tokens]\n",
+    r#""max_tokens":64"#,
+    "max_completion_tokens",
+    None
+)]
+#[case::unsupported(
+    "openai/o3",
+    "      drop_params: true\n",
+    r#""temperature":0.5"#,
+    "temperature",
+    None
+)]
+#[case::allowed(
+    "openai/o3",
+    "      drop_params: true\n",
+    r#""temperature":1"#,
+    "temperature",
+    Some("1")
+)]
+#[tokio::test]
+async fn openai_reasoning_parameters_match_on_both_requests_and_in_the_callback(
+    #[case] model: &str,
+    #[case] settings: &str,
+    #[case] options: &str,
+    #[case] field: &str,
+    #[case] expected: Option<&str>,
+) {
+    let provider = upstream(&[SEARCH, ANSWER]).await;
+    let (app, state, _logging) = hooked_app(model, provider.address, settings).await;
+    let hook = install(&state, Run::Forward);
+    let ask = ASK.replace(r#""routed""#, &format!(r#""routed",{options}"#));
+    let answer = post_chat(app, &state, &ask).await;
+    assert!(answer.contains("sunny"), "{answer}");
+    let sent = provider.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    let first: JsonMap = serde_json::from_str(&sent[0]).unwrap();
+    let followup: JsonMap = serde_json::from_str(&sent[1]).unwrap();
+    let params = hook.params.lock().unwrap();
+    assert_eq!(params.len(), 1);
+    assert_eq!(params[0].get(field).map(|raw| raw.get()), expected);
+    assert_eq!(first.get(field).map(|raw| raw.get()), expected);
+    assert_eq!(followup.get(field).map(|raw| raw.get()), expected);
+    assert!(!first.contains_key("max_tokens"));
+    assert!(!params[0].contains_key("max_tokens"));
+    assert!(!followup.contains_key("max_tokens"));
+}

@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::{mem, slice};
 
+use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_context::agentic_loop_plan::{FollowupMessage, JsonMap};
 use betterlite_core::api::chat_response_stream_tools::fields::object;
+use betterlite_models::controls::control_options::CONTROL_OPTIONS_KEY;
 use betterlite_models::decisions::Json;
 use betterlite_models::headers::affinity::{AffinityParams, add_provider_affinity_header};
 use betterlite_models::headers::provider_specific::{
@@ -10,16 +13,18 @@ use betterlite_models::headers::provider_specific::{
 };
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Adapter};
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
-use betterlite_openai::reasoning_models::{ReasoningPolicy, select_policy};
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::HeaderEntries;
-use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::completion_options::control::resolve_control_options;
 use betterlite_sdk::completion_options::headers::merge_request_headers;
+use opentelemetry::Context;
 use serde_json::value::to_raw_value;
 
+use super::ModelAliases;
 use super::error::ProviderStepError;
 use super::kwargs::provider_kwargs;
+use super::reasoning::map_reasoning_params;
 use crate::routes::chat::streaming::ChatCalls;
 
 pub(super) struct PreparedInputs {
@@ -28,7 +33,6 @@ pub(super) struct PreparedInputs {
 }
 
 struct OpenAiAttempt {
-    policy: ReasoningPolicy,
     headers: HeaderEntries,
     inputs: Mutex<Option<serde_json::Result<PreparedInputs>>>,
 }
@@ -40,8 +44,8 @@ pub(crate) struct ProviderAttempt {
 }
 
 impl ProviderAttempt {
-    pub(crate) fn new(
-        deployment: &ChatDeployment,
+    pub(crate) async fn new(
+        deployment: &mut ChatDeployment,
         request: &mut RequestMap,
         calls: &ChatCalls,
         global_timeout: Option<f64>,
@@ -52,16 +56,17 @@ impl ProviderAttempt {
                 kwargs: JsonMap::new(),
             });
         };
+        apply_deployment_drops(request, &mut deployment.drop_policy);
         let headers = openai_headers(request, &calls.legacy.settings.headers)?;
-        let kwargs = provider_kwargs(request, model, &deployment.api_base, global_timeout)?;
+        let kwargs = openai_kwargs(deployment, model, request, calls, global_timeout)?;
         // The gateway's SDK target uses default settings, so supply the global flag to its model mapper.
         if deployment.global_drop_params {
             request.insert("drop_params".to_owned(), Json::Bool(true));
         }
         // A nested router record is neither a provider option nor a source of callback kwargs.
         request.shift_remove("litellm_params");
+        map_reasoning_params(deployment, model, request, calls).await?;
         let openai = OpenAiAttempt {
-            policy: model_policy(calls, model),
             headers,
             inputs: Mutex::default(),
         };
@@ -74,14 +79,6 @@ impl ProviderAttempt {
     pub(crate) fn prepare(&self, request: &mut ChatRequest) {
         request.model = None;
         if let Some(attempt) = &self.openai {
-            // The SDK filtered supported fields before this send. Reasoning models use one token limit.
-            if matches!(
-                attempt.policy,
-                ReasoningPolicy::Gpt5Search | ReasoningPolicy::Gpt5 | ReasoningPolicy::OSeries
-            ) {
-                let legacy_limit = request.max_tokens.take();
-                request.max_completion_tokens = request.max_completion_tokens.or(legacy_limit);
-            }
             let inputs = openai_inputs(request, &attempt.headers);
             *attempt
                 .inputs
@@ -103,17 +100,47 @@ impl ProviderAttempt {
     }
 }
 
-fn model_policy(calls: &ChatCalls, model: &str) -> ReasoningPolicy {
-    // ChatExecutor starts with empty model sets. O-series detection needs the live catalog entry.
-    let completion = &calls.completion;
-    let snapshot = completion.model_cost.load();
-    let sets = completion.catalog.get(&snapshot, CompletionCatalog::grown);
-    let name = model.rsplit('/').next().unwrap_or(model);
-    let catalog = CatalogCapabilities {
-        chat_models: sets.chat_models.get(name).cloned().into_iter().collect(),
-        text_models: sets.text_models.get(name).cloned().into_iter().collect(),
-    };
-    select_policy(model, &catalog)
+fn apply_deployment_drops(request: &mut RequestMap, policy: &mut DeploymentDropPolicy) {
+    if let Some(flag) = policy.drop_params
+        && matches!(request.get("drop_params"), None | Some(Json::Null))
+    {
+        request.insert("drop_params".to_owned(), Json::Bool(flag));
+    }
+    // The SDK applies the effective list, including nested paths. The transport must not reapply flat drops.
+    let paths = mem::take(&mut policy.additional_drop_params);
+    if !paths.is_empty()
+        && matches!(
+            request.get("additional_drop_params"),
+            None | Some(Json::Null)
+        )
+    {
+        let drops = Json::List(paths.into_iter().map(Json::Text).collect());
+        request.insert("additional_drop_params".to_owned(), drops);
+    }
+}
+
+fn openai_kwargs(
+    deployment: &ChatDeployment,
+    model: &str,
+    request: &RequestMap,
+    calls: &ChatCalls,
+    global_timeout: Option<f64>,
+) -> Result<JsonMap, ProviderStepError> {
+    // The resolved URL may come from OPENAI_BASE_URL, which only configures the transport.
+    let configured = calls.legacy.configured.get(&deployment.model_id);
+    let base = configured
+        .filter(|flags| flags.base)
+        .map(|_| deployment.api_base.as_str());
+    let context = Context::current();
+    let empty = BTreeMap::new();
+    let aliases = context.get::<ModelAliases>().map_or(&empty, |map| &map.0);
+    let mut kwargs = provider_kwargs(request, model, base, global_timeout, aliases)?;
+    let control = resolve_control_options(request, model, Some(deployment.global_drop_params))?;
+    if let Some(size) = control.stream_chunk_size {
+        let options = BTreeMap::from([("stream_chunk_size", size)]);
+        kwargs.insert(CONTROL_OPTIONS_KEY.to_owned(), to_raw_value(&options)?);
+    }
+    Ok(kwargs)
 }
 
 fn openai_inputs(

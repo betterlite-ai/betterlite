@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use rstest::rstest;
 
 use crate::app::inference::provider_chat_step::kwargs::provider_kwargs;
@@ -31,7 +33,7 @@ fn openai_provider_kwargs_resolve_session_ids_and_retry_policy(
     #[case] retries: &str,
 ) {
     let request = serde_json::from_str(input).unwrap();
-    let kwargs = provider_kwargs(&request, "gpt-4o-mini", "", None).unwrap();
+    let kwargs = provider_kwargs(&request, "gpt-4o-mini", None, None, &BTreeMap::new()).unwrap();
     assert_eq!(kwargs["acompletion"].get(), "true");
     assert_eq!(kwargs["custom_llm_provider"].get(), r#""openai""#);
     assert_eq!(kwargs["drop_params"].get(), "true");
@@ -54,7 +56,8 @@ fn openai_provider_kwargs_resolve_explicit_overrides_before_defaults() {
     }"#,
     )
     .unwrap();
-    let kwargs = provider_kwargs(&request, "fine-tune", "", Some(30.0)).unwrap();
+    let kwargs =
+        provider_kwargs(&request, "fine-tune", None, Some(30.0), &BTreeMap::new()).unwrap();
     assert_eq!(kwargs["force_timeout"].get(), "0");
     assert_eq!(kwargs["verbose"].get(), "true");
     assert_eq!(kwargs["timeout"].get(), "12");
@@ -76,7 +79,14 @@ fn openai_provider_kwargs_resolve_nulls_and_metadata_fallbacks() {
     }"#,
     )
     .unwrap();
-    let kwargs = provider_kwargs(&request, "local", "https://example.test", Some(30.0)).unwrap();
+    let kwargs = provider_kwargs(
+        &request,
+        "local",
+        Some("https://example.test"),
+        Some(30.0),
+        &BTreeMap::new(),
+    )
+    .unwrap();
     assert_eq!(kwargs["force_timeout"].get(), "600");
     assert_eq!(kwargs["verbose"].get(), "false");
     assert_eq!(kwargs["timeout"].get(), "30.0");

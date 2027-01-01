@@ -1,7 +1,9 @@
 #![cfg(test)]
 
+mod inputs;
 mod kwargs;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -59,8 +61,6 @@ const SEARCH: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model
 const ANSWER: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"sunny"},"finish_reason":"stop"}]}"#;
 const CEILING: &str = "      max_agentic_loops: 1\n";
 const DROP_TOOLS: &str = "      additional_drop_params: [tools]\n";
-const DROP_DESCRIPTION: &str = r#"      additional_drop_params: ["tools[0].function.description"]
-"#;
 const DROP_VENDOR_FLAG: &str = "      additional_drop_params: [vendor_flag]
       extra_body: {vendor_flag: true, keep: 1}
 ";
@@ -518,7 +518,8 @@ async fn openai_affinity_uses_global_headers_only_as_fallback(
 litellm_settings:
   headers: {x-session: fixed}
 ";
-    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, settings).await;
+    let base = format!("      api_base: http://{}/v1\n", provider.address);
+    let (app, state) = inputs::configured_gateway(&format!("{base}{settings}")).await;
     let hook = install(&state, Run::Forward);
     let ask = ASK.replace(r#""routed""#, &format!(r#""routed"{extra_headers}"#));
     let answer = post_chat(app, &state, &ask).await;
@@ -657,7 +658,12 @@ async fn openai_search_omits_dropped_extra_body_fields_from_both_requests() {
 
 #[tokio::test]
 async fn openai_search_restores_the_dropped_description_on_the_followup() {
-    let (first, followup) = web_search_requests(DROP_DESCRIPTION, WEB_SEARCH).await;
+    // The config loader only accepts flat deployment drops. Nested paths belong on the request.
+    let ask = WEB_SEARCH.replace(
+        r#""routed""#,
+        r#""routed","additional_drop_params":["tools[0].function.description"]"#,
+    );
+    let (first, followup) = web_search_requests("", &ask).await;
     let mut tools = followup.tools.unwrap();
     assert_eq!(
         serde_json::to_value(&tools).unwrap(),
@@ -692,7 +698,7 @@ async fn prepared(input: &str, drops: &[&str]) -> Result<JsonMap, CompletionRequ
     let model = "openai/gpt-4o-mini";
     let (_app, state, _logging) = hooked_app(model, address, "").await;
     let client = Client::from_server(&state).unwrap();
-    let deployment = state.executor.deployments[0].clone();
+    let mut deployment = state.executor.deployments[0].clone();
     let mut request: RequestMap = serde_json::from_str(input)?;
     request.insert("model".to_owned(), Json::Text(model.to_owned()));
     request.insert(
@@ -705,7 +711,9 @@ async fn prepared(input: &str, drops: &[&str]) -> Result<JsonMap, CompletionRequ
             serde_json::from_value(serde_json::to_value(drops)?)?,
         );
     }
-    let attempt = ProviderAttempt::new(&deployment, &mut request, &client.calls, None).unwrap();
+    let attempt = ProviderAttempt::new(&mut deployment, &mut request, &client.calls, None)
+        .await
+        .unwrap();
     request.shift_remove("_betterlite_startup_index");
     let deadline = Deadline(deployment.timeout);
     let bridge = client.bridge();
@@ -728,7 +736,7 @@ async fn prepared(input: &str, drops: &[&str]) -> Result<JsonMap, CompletionRequ
 async fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
     let request: RequestMap = serde_json::from_str(SEARCH_OPTIONS).unwrap();
     let params = prepared(SEARCH_OPTIONS, &[]).await.unwrap();
-    let kwargs = provider_kwargs(&request, "gpt-4o-mini", "", None).unwrap();
+    let kwargs = provider_kwargs(&request, "gpt-4o-mini", None, None, &BTreeMap::new()).unwrap();
     assert_eq!(params.len(), 3);
     assert!(!params.contains_key("stream_options"));
     assert!(!kwargs.contains_key("stream_options"));
@@ -798,7 +806,7 @@ async fn openai_null_extra_body_cannot_replace_the_merged_provider_fields() {
     let params = prepared(r#"{"extra_body":null,"vendor":0}"#, &[])
         .await
         .unwrap();
-    let kwargs = provider_kwargs(&request, "gpt-4o-mini", "", None).unwrap();
+    let kwargs = provider_kwargs(&request, "gpt-4o-mini", None, None, &BTreeMap::new()).unwrap();
     assert!(!kwargs.contains_key("extra_body"));
     assert_eq!(params["extra_body"].get(), r#"{"vendor":0}"#);
 }
@@ -846,15 +854,12 @@ async fn regional_attempt(
     provider: Adapter,
     request: &mut RequestMap,
 ) -> Result<ProviderAttempt, ProviderStepError> {
-    let address = SocketAddr::from(([127_u8, 0, 0, 1], 8080));
-    let (_app, state, _logging) = hooked_app("openai/gpt-4o-mini", address, "").await;
+    let (_app, state) =
+        inputs::configured_gateway("      api_base: https://eu.api.openai.com/v1\n").await;
     let client = Client::from_server(&state).unwrap();
     let mut deployment = state.executor.deployments[0].clone();
-    deployment
-        .override_base("https://eu.api.openai.com/v1")
-        .unwrap();
     deployment.provider = provider;
-    let attempt = ProviderAttempt::new(&deployment, request, &client.calls, None);
+    let attempt = ProviderAttempt::new(&mut deployment, request, &client.calls, None).await;
     drain_tasks(&state).await;
     attempt
 }
@@ -931,12 +936,15 @@ async fn openai_reasoning_limits_keep_the_explicit_completion_limit(
     let provider = Adapter::OpenAi {
         model: model.to_owned(),
     };
-    let attempt = regional_attempt(provider, &mut RequestMap::new())
-        .await
-        .unwrap();
-    let mut request = ChatRequest::parse(ASK.as_bytes()).unwrap();
-    request.max_tokens = Some(42);
-    request.max_completion_tokens = completion_limit;
+    let mut dispatch: RequestMap =
+        serde_json::from_str(r#"{"messages":[{"role":"user","content":"start"}],"max_tokens":42}"#)
+            .unwrap();
+    dispatch.insert(
+        "max_completion_tokens".to_owned(),
+        serde_json::from_value(serde_json::to_value(completion_limit).unwrap()).unwrap(),
+    );
+    let attempt = regional_attempt(provider, &mut dispatch).await.unwrap();
+    let mut request = ChatRequest::parse(&serde_json::to_vec(&dispatch).unwrap()).unwrap();
     attempt.prepare(&mut request);
     let inputs = attempt.take_inputs().unwrap().unwrap();
     assert_eq!(

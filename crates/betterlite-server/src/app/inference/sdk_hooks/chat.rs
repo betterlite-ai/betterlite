@@ -65,12 +65,13 @@ impl GatewayContinuation {
         let mut dispatch = request.clone();
         let info = dispatch.entry("model_info".to_owned());
         info.or_insert_with(|| model_info(&deployment));
-        let provider = ProviderAttempt::new(
-            &deployment,
+        let provider = Box::pin(ProviderAttempt::new(
+            &mut deployment,
             &mut dispatch,
             &self.target.client.calls,
             self.target.rows.defaults.request_timeout,
-        )
+        ))
+        .await
         .map(Arc::new)
         .map_err(|error| error.classify(&deployment.litellm_model))?;
         let context = Context::current_with_value(Arc::clone(&provider));
