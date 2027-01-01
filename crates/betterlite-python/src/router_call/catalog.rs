@@ -100,7 +100,7 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
     let env = shared.lookup.resolution(&cost_snapshot).environment;
     let session = &router.session;
     let client = Arc::new(session.client.clone());
-    let counter = runtime_counter(&runtime_config(), &client, &session.catalog);
+    let counter = runtime_counter(&runtime_config(), &client, &shared.lookup.model_cost);
     let live = Live {
         config: RouterConstruction::from_snapshot(
             env.clone(),

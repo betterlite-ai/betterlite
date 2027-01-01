@@ -20,10 +20,9 @@ use betterlite_core::api::messages_native_execute::seams::{
 };
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::arguments::json::Object as PromptObject;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -170,7 +169,7 @@ async fn the_clear_editor_rejects_an_invalid_spec() {
     let config = load("");
     let state = state_for(&config);
     let client = Arc::new(state.executor.client.clone());
-    let counter = runtime_counter(&config, &client, &BundledCatalog::default().get()).unwrap();
+    let counter = runtime_counter(&config, &client, &Arc::new(CatalogStore::bundled())).unwrap();
     let result = clear_call(
         Arc::new(counter),
         Handle::current(),

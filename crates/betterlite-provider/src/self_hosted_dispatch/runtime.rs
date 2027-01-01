@@ -87,11 +87,7 @@ impl SelfHostedRuntime {
             settings: config.sections.self_hosted_dispatch.clone(),
             environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-            counter: Arc::new(runtime_counter(
-                config,
-                &media.client,
-                &model_cost.load().catalog,
-            )?),
+            counter: Arc::new(runtime_counter(config, &media.client, &model_cost)?),
             model_cost,
             fetcher: media.fetcher(config)?,
             prompt_factory: PromptFactory {
