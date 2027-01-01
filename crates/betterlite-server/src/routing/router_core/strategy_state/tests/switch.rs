@@ -205,8 +205,7 @@ async fn strategy_switch_sync_selection_reads_the_switched_v2_counters() {
     seed_v2(accounting, "dep-one", "openai/gpt-4o", 1, 101);
     assert_eq!(picked_sync(&adapter).await, "dep-two");
 
-    // A cold tie could also pick dep-two. With dep-one over TPM and dep-two at
-    // its next-request RPM limit, only the real counters exhaust the pool.
+    // A random tie can also pick dep-two, so verify that both limits exhaust the pool.
     seed_v2(accounting, "dep-two", "openai/gpt-4o-mini", 4, 10);
     let request = chat_request();
     let selection = Selection("chat", &Json::Null, None, &request, None, None);
