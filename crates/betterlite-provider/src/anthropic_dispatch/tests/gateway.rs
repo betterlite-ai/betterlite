@@ -34,7 +34,7 @@ pub(super) async fn check(name: &str) {
     }
 }
 
-fn buffered() -> wire::Answer {
+pub(super) fn buffered() -> wire::Answer {
     wire::Answer {
         status: 200,
         content_type: "application/json",
@@ -42,7 +42,7 @@ fn buffered() -> wire::Answer {
     }
 }
 
-fn chat_body(extra: &str) -> String {
+pub(super) fn chat_body(extra: &str) -> String {
     format!(
         r#"{{"model":"{}","messages":{USER}{extra}}}"#,
         support::MODEL
