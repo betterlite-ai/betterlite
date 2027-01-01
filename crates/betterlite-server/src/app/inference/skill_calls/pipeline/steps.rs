@@ -15,6 +15,7 @@ use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::app::inference::router_routing::completion::CompletionCall;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::proxy_logging::state::route_hooks::during_call_hook;
@@ -61,6 +62,7 @@ impl SkillProcessor {
                 read_through: self.state.model_read_through.read_through.clone(),
                 mock: self.state.config.sections.mock_testing_params,
                 user_model: shared.cli.user_model.clone(),
+                user_config: user_config_router(&self.state, Some(Arc::new(call.key.clone()))),
             },
         )
     }

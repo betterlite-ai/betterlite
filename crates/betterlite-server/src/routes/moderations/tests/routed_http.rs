@@ -1,8 +1,11 @@
 use std::future::ready;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
+use betterlite_http_fixture::reply::reply as provider_reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -21,6 +24,67 @@ use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const GUARD_BODY: &str = r#"{"model":"guard","input":"hello"}"#;
+
+#[tokio::test]
+async fn user_config_selects_the_moderation_deployment() {
+    let response = provider_reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        &answer("0.5"),
+    );
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let state = guard_state(
+        "http://127.0.0.1:1/v1",
+        "",
+        "general_settings: {allow_client_side_credentials: true}\n",
+    );
+    let body = format!(
+        r#"{{"model":"guard","input":"hello","user_config":{{"model_list":[{{"model_name":"guard","model_info":{{"id":"client-guard"}},"litellm_params":{{"model":"openai/omni-moderation-latest","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}}}"#,
+        upstream.address
+    );
+    let result = exchange(
+        routes(&state),
+        request("/v1/moderations", &body),
+        ready(Vec::new()),
+    )
+    .await;
+    assert_eq!(result.status, StatusCode::OK, "{}", body_text(&result));
+    assert_eq!(
+        header_text(&result, "x-litellm-model-id"),
+        Some("client-guard")
+    );
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.line.starts_with("POST /v1/moderations "),
+        "{}",
+        sent.line
+    );
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer user-key")
+    );
+    assert!(!sent.body.contains("user_config"));
+    assert!(sent.body.contains(r#""input":"hello""#));
+}
+
+#[tokio::test]
+async fn user_config_keeps_unrelated_moderation_options_unsupported() {
+    let state = guard_state(
+        "http://127.0.0.1:1/v1",
+        "",
+        "general_settings: {allow_client_side_credentials: true}\n",
+    );
+    let body = r#"{"model":"guard","input":"hello","user_config":{},"unknown_option":1}"#;
+    let result = exchange(
+        routes(&state),
+        request("/v1/moderations", body),
+        ready(Vec::new()),
+    )
+    .await;
+    assert_eq!(result.status, StatusCode::BAD_REQUEST);
+    assert!(error_details(&result).message.contains("unknown_option"));
+}
 
 // one guard deployment under a known id, with the model_info and router_settings the case adds
 fn guard_state(base: &str, info: &str, settings: &str) -> Arc<ServerState> {

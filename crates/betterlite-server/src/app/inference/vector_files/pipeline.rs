@@ -39,6 +39,7 @@ use crate::app::inference::json_tail::{LoggedTail, PipelineError, TailCall, fini
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::calls_routing;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -167,7 +168,7 @@ impl VectorFileProcessor {
     }
 
     // route_request's single attempt; built per attempt, since LiteLLM reads proxy_server.llm_router again for the read-through retry
-    fn steps(&self, route_type: &'static str) -> MessagesCallSteps {
+    fn steps(&self, route_type: &'static str, key: &UserAPIKeyAuth) -> MessagesCallSteps {
         let shared = &self.state.shared;
         // LiteLLM's llm_router is None until a router is installed
         let routing = shared
@@ -184,6 +185,7 @@ impl VectorFileProcessor {
             read_through: None,
             mock: self.mock,
             user_model: self.user_model.clone(),
+            user_config: user_config_router(&self.state, Some(Arc::new(key.clone()))),
         };
         MessagesCallSteps::new(route_type, parts)
     }
@@ -210,14 +212,15 @@ impl VectorFileProcessor {
         rewritten: bool,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let source = held.clone();
-        let admin = auth_is_proxy_admin(call.key);
+        let key = call.key;
+        let admin = auth_is_proxy_admin(key);
         let model = held
             .get("model")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
         // the AsyncFn bound cannot prove Send for a captured reference, so each attempt's future owns its reads
         let attempt = move || {
-            let steps = self.steps(route_type);
+            let steps = self.steps(route_type, key);
             let data = source.clone();
             let shared = Arc::clone(logging);
             async move { steps.call(data, admin, Some(&shared)).await }

@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_logging::logging_failure::FailureClock as _;
@@ -40,12 +39,11 @@ impl ResponsesProcessor for ServerProcessor {
         // common_processing_pre_call_logic always sets data["model"], so a read the body names no model for routes with None
         data.entry(String::from("model")).or_insert(JsonValue::Null);
         let route_type = <&'static str>::from(operation.route_type());
-        let admin = auth_is_proxy_admin(auth);
         let success = SuccessExit::for_server(&self.state)
             .map_err(|error| Box::new(internal(&error.to_string())))?;
         // common_processing_pre_call_logic's litellm_logging_obj rides into the call
         let routed =
-            route_request(&self.state, route_type, data.clone(), admin, Some(&shared)).await;
+            route_request(&self.state, route_type, data.clone(), auth, Some(&shared)).await;
         match routed.and_then(|outcome| provider_outcome(operation, outcome)) {
             Ok((outcome, result)) => {
                 // no post-call hook runs on these routes, so the read logs as soon as it answered

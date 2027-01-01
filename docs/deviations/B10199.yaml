@@ -6,9 +6,6 @@ deviations:
   - what: POST /v1beta/agents without a text name answers 400 invalid_request_error with param name, where LiteLLM's acreate(**data) raises a TypeError that _handle_llm_api_exception answers with a 500. A timeout that is not a non-negative number and an argument of the wrong type answer the same 400, naming the field.
     why: A 500 for a missing or malformed required field is a bug no setup relies on.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/agents/main.py#L98-L109
-  - what: A request whose data carries user_config (reachable only with allow_client_side_credentials true) gets a 400 with "user_config is not supported on acreate_agent" or the route type it came with, where LiteLLM builds a Router from it and runs the call.
-    why: B9800 does not build per-request routers; /v1/messages and the Google routes answer the same way.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L513-L514
   - what: The agent calls run none of LiteLLM's @client success or failure callbacks, so logging integrations and spend logs get no row for them; the pre-call and the ProxyLogging hooks still run.
     why: No production port of LiteLLM's client wrapper runs for proxy-side SDK calls yet; these calls cost nothing, so no budget or spend total changes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1976-L2000
