@@ -3,11 +3,10 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, OriginalUri, Request, State};
-use axum::http::header::ALLOW;
 use axum::http::request::Parts;
 use axum::http::{Extensions, Method};
 use axum::middleware::{Next, from_fn_with_state};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
@@ -21,11 +20,11 @@ use tower::ServiceExt as _;
 use super::tables::ProviderEndpointTables;
 use crate::api::file_content_route::catalog::ContentGrants;
 use crate::api::vector_file_mutation_routes::state::VectorFileMutationRoutesState;
-use crate::api::vector_file_routes::failure::detail_response;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_file_routes::state::VectorFileRoutesState;
 use crate::api::vector_search_routes::registry::{FileAccess, Stores};
 use crate::api::vector_search_routes::search_id;
+use crate::api::vector_store_routes::search_method_error;
 use crate::api::{vector_file_mutation_routes, vector_file_routes};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
@@ -81,7 +80,7 @@ pub(crate) fn file_router(
 }
 
 // the six templates the twelve routes share: a create is the list path and an update or delete is the retrieve path
-const FILE_PATHS: [&str; 6] = [
+pub(crate) const FILE_PATHS: [&str; 6] = [
     vector_file_routes::LIST_PATH,
     vector_file_routes::V1_LIST_PATH,
     vector_file_routes::RETRIEVE_PATH,
@@ -160,23 +159,13 @@ pub(crate) async fn route_files(
     let Some(store) = file_store_id(&path) else {
         return next.run(request).await;
     };
+    // axum would send HEAD to the GET handlers, where LiteLLM answers 405; route_match::stage answers it first in production
+    if let Some(response) = search_method_error(&path, request.method()) {
+        return response;
+    }
     // LiteLLM registers the path-valued search route first, so a POST ending in /search is a search
     if request.method() == Method::POST && search_id(&path).is_some() {
         return next.run(request).await;
-    }
-    // axum sends HEAD to the GET handlers and the index permissions would not see it as a read, where LiteLLM answers 405
-    if request.method() == Method::HEAD {
-        // LiteLLM's first route on the path answers the mismatch: the create on a list path, the read elsewhere
-        let lists = [
-            vector_file_routes::LIST_PATH,
-            vector_file_routes::V1_LIST_PATH,
-        ];
-        let allow = if check_route_access(&path, &lists) {
-            "POST"
-        } else {
-            "GET"
-        };
-        return ([(ALLOW, allow)], detail_response(405, "Method Not Allowed")).into_response();
     }
     // axum appends the wildcard's own `tail` to the path parameters, which breaks the file handlers' Path extractors, so the inner router starts from what the handlers and the pre-call step read
     let (mut parts, body) = request.into_parts();

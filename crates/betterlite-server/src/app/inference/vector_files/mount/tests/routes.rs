@@ -172,31 +172,110 @@ async fn a_read_only_index_key_lists_but_cannot_create() {
 #[case::list("/vector_stores/vs_a/files", "POST")]
 #[case::retrieve("/vector_stores/vs_a/files/file_a", "GET")]
 #[case::content("/vector_stores/vs_a/files/file_a/content", "GET")]
+#[case::file_named_search("/vector_stores/vs_a/files/search", "POST")]
 #[tokio::test]
-async fn head_on_a_file_path_is_refused_with_allow_before_any_provider_call(
+async fn head_on_a_file_path_is_refused_with_allow_before_authentication(
     #[case] path: &str,
     #[case] allowed: &str,
     #[values("/v1", "")] prefix: &str,
-    #[values(true, false)] permitted: bool,
+    #[values(Some("Bearer sk-master"), Some("Bearer sk-wrong"), None)] key: Option<&str>,
+) {
+    let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
+    let state = server((mock.address, mock.address), "", ADMIN).await;
+    let app = with_key_auth(
+        vector_search_routes::routes(&state, ProcessorSettings::default()),
+        &state,
+    );
+    let mut request = Request::builder()
+        .method("HEAD")
+        .uri(format!("{prefix}{path}"));
+    if let Some(value) = key {
+        request = request.header("authorization", value);
+    }
+    let response = app
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()["allow"], allowed);
+    assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::list("/vector_stores/vs_a/files", "POST")]
+#[case::content("/vector_stores/vs_a/files/file_a/content", "GET")]
+#[case::file_named_search("/vector_stores/vs_a/files/search", "POST")]
+#[tokio::test]
+async fn head_without_admission_is_refused_whatever_the_index_permissions(
+    #[case] path: &str,
+    #[case] allowed: &str,
 ) {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
     let state = server((mock.address, mock.address), "", "").await;
     let app = vector_search_routes::routes(&state, ProcessorSettings::default());
     let denied = r#"{"metadata":{"allowed_vector_store_indexes":[{"index_name":"vs_other","index_permissions":["read"]}]}}"#;
-    let caller = if permitted {
-        master_caller()
-    } else {
-        context(denied)
-    };
     let request = Request::builder()
         .method("HEAD")
-        .uri(format!("{prefix}{path}"))
-        .extension(caller)
+        .uri(format!("/v1{path}"))
+        .extension(context(denied))
         .body(Body::empty())
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(response.headers()["allow"], allowed);
+    assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::put("PUT", "/v1/vector_stores/vs_a/files/search", "POST")]
+#[case::patch_on_a_store_search("PATCH", "/vector_stores/vs_a/search", "POST")]
+#[tokio::test]
+async fn the_search_route_answers_other_methods_before_authentication(
+    #[case] method: &str,
+    #[case] uri: &str,
+    #[case] allowed: &str,
+) {
+    let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
+    let state = server((mock.address, mock.address), "", ADMIN).await;
+    let app = with_key_auth(
+        vector_search_routes::routes(&state, ProcessorSettings::default()),
+        &state,
+    );
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()["allow"], allowed);
+    assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::create("POST", "/v1/vector_stores/vs_a/files", r#"{"file_id":"file_a"}"#)]
+#[case::content("GET", "/v1/vector_stores/vs_a/files/file_a/content", "")]
+#[case::delete("DELETE", "/vector_stores/vs_a/files/file_a", "")]
+#[tokio::test]
+async fn a_file_request_without_a_key_gets_the_401(
+    #[case] method: &str,
+    #[case] uri: &str,
+    #[case] payload: &str,
+) {
+    let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
+    let state = server((mock.address, mock.address), "", ADMIN).await;
+    let app = with_key_auth(
+        vector_search_routes::routes(&state, ProcessorSettings::default()),
+        &state,
+    );
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(payload.to_owned()))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
 }
 
@@ -281,7 +360,6 @@ async fn a_post_ending_in_search_is_a_search_of_the_path_valued_store(
     assert!(sent.body.contains("hello"), "{}", sent.body);
 }
 
-// route_match::stage refuses these methods on a path ending in search, so this skips admission
 #[rstest]
 #[case::retrieve("GET")]
 #[case::delete("DELETE")]
@@ -291,10 +369,13 @@ async fn a_file_named_search_is_reached_by_get_and_delete(
     #[values("/v1", "")] prefix: &str,
 ) {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
-    let state = server((mock.address, mock.address), "", "").await;
-    let app = vector_search_routes::routes(&state, ProcessorSettings::default());
+    let state = server((mock.address, mock.address), "", ADMIN).await;
+    let app = with_key_auth(
+        vector_search_routes::routes(&state, ProcessorSettings::default()),
+        &state,
+    );
     let uri = format!("{prefix}/vector_stores/vs_a/files/search");
-    let (status, body) = send(&app, (method, &uri), "", Some(master_caller())).await;
+    let (status, body) = send(&app, (method, &uri), "", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sent = finish(mock).await.unwrap();
     assert_eq!(
