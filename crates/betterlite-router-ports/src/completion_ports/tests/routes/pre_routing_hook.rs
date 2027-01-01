@@ -32,12 +32,12 @@ use crate::completion_ports::tests::applied::install_applied;
 use crate::proxy_router::router::ProxyRouter;
 
 // stands in for B021's service: it records each model it saw and whether the call's handle came with it, arms the call when told to, and answers or refuses
-struct TierHook {
+pub(crate) struct TierHook {
     answer: Option<PreRoutingResponse>,
     // None arms nothing; Some carries the name the hook arms with, as B021 arms with the strategy's registered name
     arms: Option<Option<&'static str>>,
     refuses: bool,
-    models: Mutex<Vec<(String, bool)>>,
+    pub(crate) models: Mutex<Vec<(String, bool)>>,
 }
 
 #[async_trait]
@@ -68,7 +68,7 @@ impl PreRoutingHook for TierHook {
 }
 
 // a router whose services register the hook
-struct Hooked(Arc<TierHook>);
+pub(crate) struct Hooked(pub(crate) Arc<TierHook>);
 
 impl RouteServices for Hooked {
     fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
@@ -106,7 +106,7 @@ impl CallCompaction for Arms {
     }
 }
 
-fn tier_hook(params: Option<&str>, arms: Option<Option<&'static str>>) -> Arc<TierHook> {
+pub(crate) fn tier_hook(params: Option<&str>, arms: Option<Option<&'static str>>) -> Arc<TierHook> {
     Arc::new(TierHook {
         answer: Some(PreRoutingResponse {
             model: String::from("tier"),

@@ -2,12 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
-use betterlite_router::automatic_router_pipeline::HookCall;
-use betterlite_router::automatic_router_pipeline::error::HookError;
-use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
-use betterlite_router::cache_cost_routing::PreRoutingResponse;
-use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
-use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -19,52 +13,19 @@ use super::{ResponsesAdapter, services};
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::completion_ports::tests::applied::install_applied;
 use crate::completion_ports::tests::routed;
+use crate::completion_ports::tests::routes::pre_routing_hook::{Hooked, TierHook, tier_hook};
 use crate::completion_ports::tests::support::{
     entry, fallbacks_adapter, lock, parts, server_error, text,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
-// sends the marker to the tier and leaves every other group unrouted, recording each model it saw
-#[derive(Default)]
-struct MarkerToTier(Mutex<Vec<String>>);
-
-#[async_trait]
-impl PreRoutingHook for MarkerToTier {
-    async fn pre_route(
-        &self,
-        call: HookCall<'_>,
-        _arm: Option<&dyn CompactionArm>,
-        _context: CallContext<'_>,
-    ) -> Result<Option<PreRoutingResponse>, HookError> {
-        lock(&self.0).push(call.model.to_owned());
-        if call.model != "chat" {
-            return Ok(None);
-        }
-        Ok(Some(PreRoutingResponse {
-            model: String::from("tier"),
-            messages: None,
-            routing_decision: None,
-            session_affinity_ttl_seconds: None,
-            litellm_params: None,
-        }))
-    }
-}
-
-struct Hooked(Arc<MarkerToTier>);
-
-impl RouteServices for Hooked {
-    fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
-        Some(self.0.as_ref())
-    }
-}
-
 // a responses executor that fails on the tier's model and answers on any other, recording each model it was sent
 #[derive(Default)]
-struct TierFails(Mutex<Vec<String>>);
+struct TierModelFails(Mutex<Vec<String>>);
 
 #[async_trait]
-impl GenericCallExecutor for TierFails {
+impl GenericCallExecutor for TierModelFails {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let Some(Json::Text(model)) = request.args.get("model") else {
             panic!("the attempt sends the deployment's model");
@@ -77,7 +38,7 @@ impl GenericCallExecutor for TierFails {
     }
 }
 
-fn hooked_responses(hook: &Arc<MarkerToTier>) -> ResponsesAdapter {
+fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
     let entries = vec![
         entry("chat", "dep-marker", "openai/gpt-4o"),
         entry("tier", "dep-tier", "openai/gpt-4o-mini"),
@@ -109,10 +70,10 @@ fn hooked_responses(hook: &Arc<MarkerToTier>) -> ResponsesAdapter {
 // Router.aresponses shares the metadata its hook stamped with the fallback walk, so the chain configured only for the tier runs
 #[tokio::test]
 async fn a_responses_call_falls_back_along_the_failed_tiers_chain() {
-    let hook = Arc::new(MarkerToTier::default());
+    let hook = tier_hook(None, None);
     let adapter = hooked_responses(&hook);
-    let executor = Arc::new(TierFails::default());
-    let shared: Executor = Arc::<TierFails>::clone(&executor);
+    let executor = Arc::new(TierModelFails::default());
+    let shared: Executor = Arc::<TierModelFails>::clone(&executor);
     let request = GenericRequest {
         call_type: String::from("aresponses"),
         args: RequestMap::from([
@@ -135,8 +96,9 @@ async fn a_responses_call_falls_back_along_the_failed_tiers_chain() {
             String::from("openai/gpt-4.1")
         ]
     );
-    assert_eq!(
-        *lock(&hook.0),
-        vec![String::from("chat"), String::from("backup")]
-    );
+    let models: Vec<String> = lock(&hook.models)
+        .iter()
+        .map(|(model, _)| model.clone())
+        .collect();
+    assert_eq!(models, vec![String::from("chat"), String::from("backup")]);
 }
