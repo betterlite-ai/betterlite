@@ -32,8 +32,8 @@ use crate::api::responses_read_routes::error::internal;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
-use crate::app::inference::router_routing::responses::{responses_routing, user_responses};
-use crate::app::inference::router_routing::routed;
+use crate::app::inference::router_routing::responses::{opened, user_responses};
+use crate::app::inference::router_routing::{calls_routing, routed};
 use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -93,18 +93,16 @@ async fn invoke(
     let id = &attempts.call_id;
     let (route, scope) = steps(&failure.server, ended, attempts)?;
     let admin = auth_is_proxy_admin(&ended.hooks.key);
-    let context = Context::current_with_value(Arc::clone(attempts));
+    let context = Context::current_with_value(Arc::clone(attempts)).with_value(scope);
     let data = ended.data.clone();
     let logging = &ended.logging;
     let stamped = async {
         let called = route.call(data.clone(), admin, Some(logging)).await;
         let outcome = match called {
-            Err(MessagesCallError::UserConfig) => {
-                user_responses(&failure.server, &data, scope).await?
-            }
+            Err(MessagesCallError::UserConfig) => user_responses(&failure.server, &data).await?,
             result => result?,
         };
-        Ok((outcome, failure.exit.runtime.clock.now()))
+        Ok((opened(outcome).await?, failure.exit.runtime.clock.now()))
     }
     .with_context(context);
     match ended.hooks.during(&mut ended.data, id, stamped).await {
@@ -183,8 +181,11 @@ impl MessagesDispatch for Direct {
             logging: self.1.logging.clone(),
             caller: self.1.caller.clone(),
         };
-        let executors = &self.0.executors;
-        let direct = executors.executor(CALL_TYPE).map_err(generic_failure)?;
+        let direct = self
+            .0
+            .executors
+            .executor(CALL_TYPE)
+            .map_err(generic_failure)?;
         let outcome = direct.call(request).await.map_err(generic_failure)?;
         routed(outcome)
     }
@@ -209,7 +210,7 @@ fn steps(
         .iter()
         .any(|key| hooked.data.contains_key(*key));
     let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
-        .then(|| responses_routing(Arc::clone(&shared.router), &calls, scope.clone()));
+        .then(|| calls_routing(CALL_TYPE, Arc::clone(&shared.router), &calls));
     let parts = MessagesCallParts {
         dispatch: Arc::new(Direct(calls.call_types, scope.clone())),
         routing,

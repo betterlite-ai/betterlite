@@ -98,6 +98,9 @@ pub(crate) async fn open(mut items: ItemStream, hidden: &mut HiddenParams) -> It
     let Some(steps) = context.get::<Arc<Attempts>>() else {
         return items;
     };
+    if steps.state.lock().await.walk.is_none() {
+        return items;
+    }
     let attempts = Arc::clone(steps);
     let mut frames = async_stream::stream! {
         while let Some(item) = items.next().await {
