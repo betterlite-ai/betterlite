@@ -35,7 +35,7 @@ use opentelemetry::Context;
 use serde_json::Number;
 
 use self::fields::{excluded, provider_option};
-use super::{CallExecutors, RouterSeam, chat_target};
+use super::{CallExecutors, RouterSeam};
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::google_sdk_call::{converted, executors::SourceStream};
@@ -68,7 +68,7 @@ pub(super) fn text_executors(
 ) -> CallExecutors {
     let executor: Arc<dyn GenericCallExecutor> = Arc::new(TextExecutor {
         state: Arc::downgrade(state),
-        target: chat_target(state, seam),
+        target: ChatTarget::new(state, seam.config, &seam.calls),
         clock: Arc::clone(&completion.parts.clock),
         metadata: Arc::clone(&completion.parts.metadata),
     });

@@ -22,9 +22,12 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_container::stack::init;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::{JSON_HEADERS, installed, json_request};
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_calls::responses_read_executors::handoff::carry_call_details;
 use crate::app::inference::router_calls::responses_read_executors::route::route_request;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -360,4 +363,77 @@ async fn read_executors_routed_read_stamps_the_supplied_logging() {
         sent.line
     );
     assert!(sent.head.contains("deployment-key"), "{}", sent.head);
+}
+
+fn attempt_details(args: &str, started: &str) -> LoggingState {
+    let mut attempt = supplied_logging("attempt");
+    attempt.model_call_details.extend([
+        (String::from("additional_args"), Json::Text(args.to_owned())),
+        (
+            String::from("first_api_call_start_time"),
+            Json::Text(started.to_owned()),
+        ),
+    ]);
+    attempt
+}
+
+// llm_http_handler's pre_call rewrites additional_args on every attempt and sets the first start time once
+#[test]
+fn read_executors_call_details_reach_the_request_object_and_keep_the_first_start() {
+    let handle = logging(0.0);
+    let mut first = attempt_details("one", "t1");
+    carry_call_details(&handle, &mut first);
+    let mut second = attempt_details("two", "t2");
+    carry_call_details(&handle, &mut second);
+    let held = handle.state.lock().unwrap();
+    assert_eq!(
+        held.model_call_details.get("additional_args"),
+        Some(&Json::Text(String::from("two")))
+    );
+    assert_eq!(
+        held.model_call_details.get("first_api_call_start_time"),
+        Some(&Json::Text(String::from("t1")))
+    );
+    assert!(second.model_call_details.is_empty());
+}
+
+// _pre_call writes the masked base onto both litellm_params copies, and an attempt that never reached it leaves the request's base
+#[rstest]
+#[case::reached(true, "http://provider/v1")]
+#[case::not_reached(false, "kept")]
+fn read_executors_the_attempt_base_reaches_both_litellm_params_copies(
+    #[case] reached: bool,
+    #[case] expected: &str,
+) {
+    let handle = logging(0.0);
+    let kept = Json::Text(String::from("kept"));
+    {
+        let mut prepared = handle.state.lock().unwrap();
+        prepared
+            .litellm_params
+            .insert(String::from("api_base"), kept.clone());
+        let copy = IndexMap::from([(String::from("api_base"), kept)]);
+        prepared
+            .model_call_details
+            .insert(String::from("litellm_params"), Json::Object(copy));
+    }
+    let mut attempt = supplied_logging("attempt");
+    let base = Json::Text(String::from("http://provider/v1"));
+    attempt
+        .litellm_params
+        .insert(String::from("api_base"), base);
+    if reached {
+        let sent = Json::Text(String::from("sent"));
+        attempt
+            .model_call_details
+            .insert(String::from("additional_args"), sent);
+    }
+    carry_call_details(&handle, &mut attempt);
+    let request = handle.state.lock().unwrap();
+    let wanted = Json::Text(expected.to_owned());
+    assert_eq!(request.litellm_params.get("api_base"), Some(&wanted));
+    let Some(Json::Object(copy)) = request.model_call_details.get("litellm_params") else {
+        panic!("the request's details lost their litellm_params");
+    };
+    assert_eq!(copy.get("api_base"), Some(&wanted));
 }

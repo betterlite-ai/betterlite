@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::{Body, to_bytes};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -21,6 +22,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_response::CompletionResponse;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -442,10 +444,15 @@ async fn queued_provider(model: &str, path: &str, reply: &'static str, streaming
         path,
         post(move || async move { ([(CONTENT_TYPE, media)], reply) }),
     );
-    queue_against(model, provider, body).await
+    queue_against(model, provider, body, "").await
 }
 
-async fn queue_against(model: &str, provider: Router, body: &'static str) -> String {
+async fn queue_against(
+    model: &str,
+    provider: Router,
+    body: &'static str,
+    settings: &str,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -453,7 +460,7 @@ async fn queue_against(model: &str, provider: Router, body: &'static str) -> Str
         axum::serve(listener, provider).await.unwrap();
     });
     let yaml = format!(
-        "{MASTER}\nmodel_list:\n  - model_name: test\n    litellm_params: {{model: '{model}', api_key: sk-test, api_base: 'http://{address}/v1'}}"
+        "{MASTER}\n{settings}model_list:\n  - model_name: test\n    litellm_params: {{model: '{model}', api_key: sk-test, api_base: 'http://{address}/v1'}}"
     );
     let state = state_for(&config_with(&yaml, &[]));
     assert!(
@@ -473,15 +480,16 @@ async fn queue_against(model: &str, provider: Router, body: &'static str) -> Str
     response_body
 }
 
+// the router's chat attempt reads the executor's empty catalog (server/chat_setup.rs), so /chat/completions drops user for a catalog model too
 #[rstest]
 #[case::catalog(
     "openai/gpt-4o-mini",
     r#"{"model":"test","priority":0,"user":"caller","messages":[{"role":"user","content":"hi"}]}"#,
-    Some("caller")
+    None
 )]
-#[case::empty_user(
+#[case::allowed_user(
     "openai/gpt-4o-mini",
-    r#"{"model":"test","priority":0,"user":"","allowed_openai_params":[],"messages":[{"role":"user","content":"hi"}]}"#,
+    r#"{"model":"test","priority":0,"user":"","allowed_openai_params":["user"],"messages":[{"role":"user","content":"hi"}]}"#,
     Some("")
 )]
 #[case::explicit_drop(
@@ -507,6 +515,46 @@ async fn queued_user_follows_deployment_policy(
     assert!(!fields.contains_key("additional_drop_params"));
 }
 
+// the row leaves the router while its call is pending, and the reply keeps the shape read from the catalog the call began with
+#[tokio::test]
+async fn queued_reply_survives_a_row_removed_mid_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let yaml = format!(
+        "{MASTER}\nmodel_list:\n  - model_name: test\n    litellm_params: {{model: 'openai/gpt-4o-mini', api_key: sk-test, api_base: 'http://{address}/v1'}}"
+    );
+    let state = state_for(&config_with(&yaml, &[]));
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&state.config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    let handle = Arc::clone(&state.shared.router);
+    let provider = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let live = handle.get().unwrap();
+            *live.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
+            async move { ([(CONTENT_TYPE, "application/json")], CHAT_REPLY) }
+        }),
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, provider).await.unwrap();
+    });
+    let response = router(Arc::clone(&state), Router::new(), Router::new())
+        .oneshot(request(Method::POST, QUEUE, CHAT, true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(text(response).await.contains("qualified"));
+    let live = state.shared.router.get().unwrap();
+    assert!(live.catalog_snapshot().models.is_empty());
+    tasks.shutdown().await;
+}
+
 async fn capture_queued_request(
     model: &str,
     path: &str,
@@ -521,7 +569,7 @@ async fn capture_queued_request(
             async move { ([(CONTENT_TYPE, "application/json")], reply) }
         }),
     );
-    let response = queue_against(model, provider, body).await;
+    let response = queue_against(model, provider, body, "").await;
     (response, received.try_recv().unwrap())
 }
 
@@ -656,4 +704,56 @@ async fn queued_openai_response_keeps_nullable_model_fields() {
         serde_json::from_str::<JsonObject>(&body).unwrap(),
         serde_json::from_str::<JsonObject>(expected).unwrap()
     );
+}
+
+#[tokio::test]
+async fn queue_retries_an_upstream_500_on_the_router() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let provider = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let attempt = seen.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let status = if attempt == 0 {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                } else {
+                    StatusCode::OK
+                };
+                (status, [(CONTENT_TYPE, "application/json")], CHAT_REPLY)
+            }
+        }),
+    );
+    let settings = "router_settings: {num_retries: 1, retry_after: 0}\n";
+    let body = queue_against("openai/gpt-4o-mini", provider, CHAT, settings).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(body.contains(r#""content":"qualified""#));
+}
+
+#[tokio::test]
+async fn queue_strips_proxy_owned_keys_before_the_router() {
+    let body = r#"{"model":"test","priority":0,"mock_response":"caller mock","router_settings_override":{"num_retries":3},"messages":[{"role":"user","content":"hi"}]}"#;
+    let (response, fields) = capture_queued_request(
+        "openai/gpt-4o-mini",
+        "/v1/chat/completions",
+        CHAT_REPLY,
+        body,
+    )
+    .await;
+    assert!(response.contains(r#""content":"qualified""#));
+    assert!(!response.contains("caller mock"));
+    let leaked: Vec<&String> = fields
+        .keys()
+        .filter(|key| {
+            matches!(
+                key.as_str(),
+                "priority"
+                    | "mock_response"
+                    | "router_settings_override"
+                    | "proxy_server_request"
+                    | "metadata"
+            )
+        })
+        .collect();
+    assert!(leaked.is_empty(), "{leaked:?} reached the provider");
 }

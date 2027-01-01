@@ -7,6 +7,7 @@ mod handler_hooks;
 mod headers;
 mod hooks;
 mod hosted;
+mod live_identity;
 pub(super) mod live_secrets;
 mod model_cost;
 mod user_config;

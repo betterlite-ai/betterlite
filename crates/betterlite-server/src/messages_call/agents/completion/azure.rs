@@ -1,8 +1,6 @@
 use super::{Arc, Authorized, GrantHttp, SecretString};
 use crate::redis_cloud_auth::azure_runtime::ProductionClock;
-use betterlite_azure::azure_client_secret::{
-    ClientSecretInput, SecretResolver, provider::ProviderCache,
-};
+use betterlite_azure::azure_client_secret::{ClientSecretInput, provider::ProviderCache};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::azure_username_password::{
     UsernamePasswordError, UsernamePasswordInput, provider::UsernamePasswordProvider,
@@ -16,13 +14,6 @@ use betterlite_foundry::chat::sources::NoSources;
 type Token<'source> = Arc<dyn CallableTokenProvider + 'source>;
 type Source<'source> = Result<Token<'source>, SourceFailure>;
 
-impl SecretResolver for Authorized {
-    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
-        let secrets = &self.server.shared.live_secrets.lookup;
-        let result = secrets.get_secret_str(&self.environment, reference, None);
-        result.ok().flatten()
-    }
-}
 struct Issued(SecretString);
 impl CallableTokenProvider for Issued {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
@@ -47,7 +38,7 @@ impl CredentialSources for Authorized {
             client_secret: record.client_secret.clone(),
             scope: Some(record.scope.clone()),
         };
-        let settings = &self.server.config.sections;
+        let settings = &self.live.server.config.sections;
         let mut providers = ProviderCache::new(
             Arc::<dyn GrantHttp>::clone(&self.http),
             Arc::new(ProductionClock),
@@ -55,7 +46,7 @@ impl CredentialSources for Authorized {
         );
         let host = settings.azure_oidc_exchange.azure_authority_host.as_str();
         let client = providers
-            .provider(&input, self, Some(host))
+            .provider(&input, &self.live.values, Some(host))
             .map_err(unavailable)?;
         Ok(Arc::new(Issued(client.token().map_err(unavailable)?.token)))
     }
@@ -66,7 +57,7 @@ impl CredentialSources for Authorized {
             password: record.password.clone(),
             scope: Some(record.scope.clone()),
         };
-        let settings = &self.server.config.sections;
+        let settings = &self.live.server.config.sections;
         let host = &settings.azure_oidc_exchange.azure_authority_host;
         let user = UsernamePasswordProvider::new(
             &input,
@@ -86,12 +77,12 @@ impl CredentialSources for Authorized {
     }
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
         AzureOidcExchange::new(
-            self.server.config.sections.azure_oidc_exchange.clone(),
-            self.environment.clone(),
+            self.live.server.config.sections.azure_oidc_exchange.clone(),
+            self.live.environment.clone(),
             Arc::<dyn GrantHttp>::clone(&self.http),
             Arc::new(ProductionClock),
         )
-        .and_then(|exchange| exchange.token(input, self))
+        .and_then(|exchange| exchange.token(input, &self.live.values))
         .map_err(|error| SourceFailure {
             class: "AzureOpenAIError".to_owned(),
             status: error.status_code(),

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::ready;
+use std::future::{Future, ready};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -30,19 +30,24 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::DateTime;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinSet;
 use tracing::subscriber::{DefaultGuard, set_default};
 
 use super::call::{RerankCall, ReturnDocuments};
 use super::dispatch::{
     Headers, OptionsRequest, Params, RerankOperations, SendRequest, provider_failure, value_failure,
 };
-use super::plan::{CatalogIdentity, RerankException, RerankIdentity, RerankPlan, rerank};
+use super::plan::{
+    CatalogIdentity, IdentityError, RerankException, RerankIdentity, RerankPlan, lookup_failure,
+    rerank,
+};
 use super::selection::{SelectedConfig, selected_config};
 
 mod families;
@@ -269,6 +274,7 @@ impl RerankOperations for FakeOps {
 
 struct FakeIdentity {
     resolved: Option<ResolvedModel>,
+    unstarted: bool,
 }
 
 impl FakeIdentity {
@@ -280,21 +286,38 @@ impl FakeIdentity {
                 api_base: base.map(str::to_owned),
                 api_key: key.map(|value| SecretString::from(value.to_owned())),
             }),
+            unstarted: false,
         }
     }
 
     const fn missing() -> Self {
-        Self { resolved: None }
+        Self {
+            resolved: None,
+            unstarted: false,
+        }
+    }
+
+    const fn unstarted() -> Self {
+        Self {
+            resolved: None,
+            unstarted: true,
+        }
     }
 }
 
 impl RerankIdentity for FakeIdentity {
-    fn resolve(&self, request: &ResolutionRequest<'_>) -> Result<ResolvedModel, ResolutionError> {
-        self.resolved
-            .clone()
-            .ok_or_else(|| ResolutionError::MissingProvider {
+    fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> impl Future<Output = Result<ResolvedModel, IdentityError>> + Send {
+        if self.unstarted {
+            return ready(Err(IdentityError::Unstarted));
+        }
+        ready(self.resolved.clone().ok_or_else(|| {
+            IdentityError::Rejected(ResolutionError::MissingProvider {
                 model: request.model.to_owned(),
             })
+        }))
     }
 }
 
@@ -856,6 +879,8 @@ fn the_catalog_identity_resolves_a_declared_provider() {
             api_base: None,
             api_key: None,
         })
+        .now_or_never()
+        .expect("the catalog identity answers at once")
         .expect("a declared provider resolves");
     assert_eq!(resolved.provider.slug(), "cohere");
     assert_eq!(resolved.model, "rerank-v1");
@@ -910,4 +935,30 @@ fn watsonx_without_credentials_raises_the_key_error() {
         "Error: Watsonx API key not set. Set WATSONX_API_KEY in environment variables or pass in as parameter - 'api_key='."
     );
     assert!(ops.sends().is_empty());
+}
+
+// tokio's JoinError carries the worker's panic text, and a timeout phrase in it still answers the 500
+#[test]
+fn a_panicked_lookup_job_is_a_server_fault_whatever_its_text() {
+    let runtime = Builder::new_current_thread()
+        .build()
+        .expect("the test runtime builds");
+    let mut jobs: JoinSet<()> = JoinSet::new();
+    let joined = runtime.block_on(async {
+        jobs.spawn(async { panic!("Request timed out") });
+        jobs.join_next().await
+    });
+    let Some(Err(source)) = joined else {
+        panic!("the lookup job panicked");
+    };
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the default redactor compiles");
+    let error = IdentityError::Interrupted { source };
+    let failure = lookup_failure(&redactor, &error, "rerank-v1", "cohere");
+    let ErrorClass::InternalServer(context) = failure.class else {
+        panic!("a panicked lookup job is an internal server error");
+    };
+    assert!(context.message.contains("Request timed out"));
+    assert_eq!(context.model.as_deref(), Some("rerank-v1"));
+    assert_eq!(context.provider.as_deref(), Some("cohere"));
+    assert_eq!(failure.message, context.message);
 }

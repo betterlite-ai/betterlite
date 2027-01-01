@@ -7,10 +7,12 @@ use crate::custom_headers::input::{CustomHeadersError, KeyHeaderView};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router::routing_timeouts::seconds::COMPLETION_FALLBACK;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_sdk::router_single_calls::support::JsonStream;
@@ -52,7 +54,13 @@ pub(super) struct Single {
 
 #[async_trait]
 impl MessagesDispatch for Single {
-    async fn dispatch(&self, data: JsonMap, _logging: Option<Arc<Mutex<LoggingState>>>) -> Outcome {
+    async fn dispatch(
+        &self,
+        mut data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Outcome {
+        let global = self.state.config.sections.routing_timeouts.global;
+        direct_timeout(self.route, &mut data, global);
         let request = GenericRequest {
             call_type: self.route.to_owned(),
             args: converted(data).map_err(|error| class_failure(&error))?,
@@ -67,6 +75,23 @@ impl MessagesDispatch for Single {
         }
         routed(outcome)
     }
+}
+
+// chat and text_completion go through CompletionTimeout.resolve, which takes the global only when a config or REQUEST_TIMEOUT set it; embedding's own timeout defaults to 600
+pub(crate) fn direct_timeout(route: &str, data: &mut JsonMap, global: RequestTimeout) {
+    if data.get("timeout").is_some_and(|value| !value.is_null()) {
+        return;
+    }
+    let given = data.get("request_timeout").filter(|value| !value.is_null());
+    let configured = global.explicitly_set.then_some(global.seconds);
+    let seconds = match route {
+        COMPLETION | "acompletion" => given
+            .cloned()
+            .unwrap_or_else(|| JsonValue::from(configured.unwrap_or(COMPLETION_FALLBACK.0))),
+        EMBEDDING => JsonValue::from(COMPLETION_FALLBACK.0),
+        _ => return,
+    };
+    data.insert("timeout".to_owned(), seconds);
 }
 
 pub(crate) async fn invoke(
@@ -166,7 +191,7 @@ fn parts(
         routing: (state.shared.router.get().is_some() || read_through.is_some()).then_some(routing),
         read_through,
         mock: state.config.sections.mock_testing_params,
-        user_model: None,
+        user_model: state.shared.cli.user_model.clone(),
     })
 }
 

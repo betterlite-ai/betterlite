@@ -1,0 +1,46 @@
+name: vault-held-xai-transcription-key
+native_feature_eligibility: true
+# Vault needs the eligibility hook to run before LiteLLM loads the deployment.
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-master
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys: [XAI_API_KEY]
+    model_list:
+      - model_name: hear
+        litellm_params:
+          model: xai/grok-stt
+          api_base: "{{upstream}}/v1"
+    router_settings: {num_retries: 0}
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {data: {data: {key: vault-xai-key}}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {text: hello, language: en}
+request:
+  method: POST
+  path: /v1/audio/transcriptions
+  headers: {authorization: Bearer oracle-master}
+  body_kind: multipart
+  body:
+    parts:
+      - {name: model, text: hear}
+      - {name: language, text: en}
+      - {name: file, filename: clip.mp3, content_type: audio/mpeg, text: audio-bytes}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []
+  body: whole

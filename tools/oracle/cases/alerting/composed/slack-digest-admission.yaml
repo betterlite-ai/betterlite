@@ -1,0 +1,29 @@
+# alert_type_config.daily_reports turns on a one day digest, so the probe's alert enters a digest bucket instead of the
+# queue, and with a long flush interval nothing is posted before the route answers success.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L1510-L1541
+name: alerting-composed-slack-digest-admission
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+    alert_types: [daily_reports]
+    alert_to_webhook_url:
+      daily_reports: os.environ/ALERT_DAILY_URL
+    alert_type_config:
+      daily_reports: {digest: true, digest_interval: 86400}
+  model_list: []
+env:
+  ALERT_DAILY_URL: "{{upstream}}/slack-daily"
+  DEFAULT_FLUSH_INTERVAL_SECONDS: "86400"
+request:
+  method: GET
+  path: /health/services?service=slack
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -30,9 +30,11 @@ use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_openai::xai_stt::{self, FormValue, error::XaiSttError};
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::{error::SecretLookupError, live::LiveSecrets};
 use futures_util::stream::{self, StreamExt as _};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use url::Url;
 
@@ -42,6 +44,7 @@ pub struct Audio<'call> {
     client: &'call ProxiedClient,
     config: &'call Config,
     deployment: &'call ChatDeployment,
+    secrets: &'call LiveSecrets,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +63,25 @@ pub enum AudioError {
     Url(#[from] url::ParseError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("{name} could not be read through the secret lookup")]
+    Secret {
+        name: &'static str,
+        source: SecretLookupError,
+    },
+}
+
+impl AudioError {
+    #[must_use]
+    pub fn status_code(&self) -> Option<u16> {
+        match self {
+            Self::Mistral(source) => Some(source.status()),
+            Self::Xai(source) => source.status_code(),
+            Self::Operation(OperationError::Provider { response }) => Some(response.status),
+            Self::UnsupportedParams { .. } => Some(400),
+            Self::Secret { .. } => Some(500),
+            Self::Operation(_) | Self::Headers(_) | Self::Url(_) | Self::Json(_) => None,
+        }
+    }
 }
 
 impl<'call> Audio<'call> {
@@ -69,6 +91,7 @@ impl<'call> Audio<'call> {
         redactor: &'call Redactor,
         config: &'call Config,
         deployment: &'call ChatDeployment,
+        secrets: &'call LiveSecrets,
     ) -> Self {
         let base = Some(deployment.api_base.as_str()).filter(|value| !value.is_empty());
         Self {
@@ -77,21 +100,13 @@ impl<'call> Audio<'call> {
             client,
             config,
             deployment,
+            secrets,
         }
     }
 
     #[must_use]
     pub fn failure(&self, error: &AudioError) -> Box<ProxyException> {
-        let status_code = match error {
-            AudioError::Mistral(source) => Some(source.status()),
-            AudioError::Xai(source) => source.status_code(),
-            AudioError::Operation(OperationError::Provider { response }) => Some(response.status),
-            AudioError::UnsupportedParams { .. } => Some(400),
-            AudioError::Operation(_)
-            | AudioError::Headers(_)
-            | AudioError::Url(_)
-            | AudioError::Json(_) => None,
-        };
+        let status_code = error.status_code();
         let (slug, model) = self
             .deployment
             .litellm_model
@@ -124,6 +139,18 @@ impl<'call> Audio<'call> {
         }))
     }
 
+    async fn fallback(
+        &self,
+        held: bool,
+        name: &'static str,
+    ) -> Result<Option<SecretString>, AudioError> {
+        if held {
+            return Ok(None);
+        }
+        let read = self.secrets.secret_str(name).await;
+        read.map_err(|source| AudioError::Secret { name, source })
+    }
+
     async fn send(
         &self,
         url: &str,
@@ -154,11 +181,12 @@ impl<'call> Audio<'call> {
         let provider_kwargs = Object::new();
         let (id, params) = speech::map_openai_params(&options, Some(&voice), &provider_kwargs);
         let data = speech::request_body(request.model, request.input, id.as_deref(), &params);
-        let auth = speech::validate_environment(
-            &request.options.extra_headers,
-            self.deployment.api_key.as_ref(),
-            &self.config.sections.mistral_resources,
-        )?;
+        // the speech config's `api_key or` skips an empty key
+        let given = self.deployment.api_key.as_ref();
+        let key = given.filter(|text| !text.expose_secret().is_empty());
+        let mut settings = self.config.sections.mistral_resources.clone();
+        settings.api_key = self.fallback(key.is_some(), "MISTRAL_API_KEY").await?;
+        let auth = speech::validate_environment(&request.options.extra_headers, key, &settings)?;
         let url = speech::complete_url(self.base);
         let body = RequestBody::Json(serde_json::to_vec(&data.dict_body)?);
         let answer = self
@@ -181,13 +209,15 @@ impl<'call> Audio<'call> {
         mut options: Object,
         file: &ProcessedAudioFile,
     ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
-        let settings = &self.config.sections.xai_identity;
-        let base = xai_stt::stt_url(self.base, settings);
-        let auth = xai_stt::authorization_headers(
-            HeaderMap::new(),
-            self.deployment.api_key.as_ref(),
-            settings,
-        )?;
+        let key = self.deployment.api_key.as_ref();
+        let mut settings = self.config.sections.xai_identity.clone();
+        // validate_environment raises on a missing key before get_complete_url reads the base
+        let held = key.is_some() || settings.xai_key.is_some();
+        settings.environment_key = self.fallback(held, "XAI_API_KEY").await?;
+        let auth = xai_stt::authorization_headers(HeaderMap::new(), key, &settings)?;
+        let base = self.fallback(self.base.is_some(), "XAI_API_BASE").await?;
+        settings.api_base = base.map(|text| text.expose_secret().to_owned());
+        let url = xai_stt::stt_url(self.base, &settings);
         // a form can only carry extra_body as text, which LiteLLM ignores because it is not a mapping
         let extra = options
             .remove("extra_body")
@@ -199,7 +229,7 @@ impl<'call> Audio<'call> {
         direct.sort_by_key(|name, _| xai_stt::SUPPORTED_OPENAI_PARAMS.contains(&name.as_str()));
         let form = xai_stt::transcription_form(model, file, &extra, &direct);
         let body = form::multipart(form.fields, form.file);
-        let answer = self.send(&base, auth, body).await?;
+        let answer = self.send(&url, auth, body).await?;
         let limit = self.client.limits.body_bytes;
         let limits = WireDecodeLimits {
             max_json_bytes: limit,
@@ -215,11 +245,11 @@ impl<'call> Audio<'call> {
         options: &Object,
         file: &ProcessedAudioFile,
     ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
-        let auth = transcription::validate_environment(
-            &IndexMap::new(),
-            self.deployment.api_key.as_ref(),
-            &self.config.sections.mistral_resources,
-        );
+        // the transcription config reads MISTRAL_API_KEY only when the key is None, so an empty one is kept
+        let key = self.deployment.api_key.as_ref();
+        let mut settings = self.config.sections.mistral_resources.clone();
+        settings.api_key = self.fallback(key.is_some(), "MISTRAL_API_KEY").await?;
+        let auth = transcription::validate_environment(&IndexMap::new(), key, &settings);
         let url = transcription::complete_url(self.base);
         let mapped = transcription::transcription_request(model, file, options)?;
         let body = form::voxtral(mapped)?;

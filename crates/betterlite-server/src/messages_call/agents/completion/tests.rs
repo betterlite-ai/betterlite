@@ -20,9 +20,15 @@ impl exchange::Transport for Controlled {
     fn post_form(
         &self,
         _url: &str,
-        _form: &[(String, SecretString)],
+        form: &[(String, SecretString)],
     ) -> io::Result<exchange::HttpReply> {
-        panic!("an explicit grant must not run an OIDC exchange")
+        assert!(form.iter().any(|(name, value)| {
+            name == "client_assertion" && value.expose_secret() == "agent-assertion"
+        }));
+        Ok(exchange::HttpReply {
+            status: 200,
+            body: SecretString::from(r#"{"access_token":"exchanged","expires_in":3600}"#),
+        })
     }
 }
 fn reply(body: &str) -> HttpReply {
@@ -98,19 +104,26 @@ impl PasswordTransport for Controlled {
     }
 }
 
+async fn authorize(params: &str, environment: &[(&str, &str)]) -> Authorized {
+    let server = state_for(&empty_config());
+    let variables = environment
+        .iter()
+        .map(|&(key, value)| (key.to_owned(), value.to_owned()));
+    let live = &server.shared.live_secrets;
+    live.environment.lock().await.extend(variables);
+    let agent = RegisteredA2aAgent {
+        agent_card_params: serde_json::from_str(r#"{"url":"https://example.org/agent"}"#).unwrap(),
+        litellm_params: serde_json::from_str(params).unwrap(),
+    };
+    Authorized::prepare(agent, server, Arc::new(Controlled))
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn agent_client_secret_grant() {
-    let server = state_for(&empty_config());
-    let agent = RegisteredA2aAgent {
-        agent_card_params:serde_json::from_str(r#"{"url":"https://example.org/agent"}"#).unwrap(),
-        litellm_params:serde_json::from_str(r#"{"tenant_id":"tenant","client_id":"client","client_secret":"agent-client-secret","headers":{"Authorization":"Bearer stale","X-Agent":"hello"}}"#).unwrap()
-    };
-    let resolver = Authorized {
-        agent,
-        server,
-        environment: BTreeMap::new(),
-        http: Arc::new(Controlled),
-    };
+    let params = r#"{"tenant_id":"tenant","client_id":"client","client_secret":"os.environ/AGENT_SECRET","headers":{"Authorization":"Bearer stale","X-Agent":"hello"}}"#;
+    let resolver = authorize(params, &[("AGENT_SECRET", "agent-client-secret")]).await;
     let input = RegistryInput {
         agent_name: "support",
         api_base: None,
@@ -129,19 +142,21 @@ async fn agent_client_secret_grant() {
 #[tokio::test]
 async fn agent_password_grant() {
     let params = r#"{"client_id":"agent","azure_username":"user@example.com","azure_password":"agent-password","azure_scope":"custom/.default"}"#;
-    let resolver = Authorized {
-        agent: RegisteredA2aAgent {
-            agent_card_params: Options::new(),
-            litellm_params: serde_json::from_str(params).unwrap(),
-        },
-        server: state_for(&empty_config()),
-        environment: BTreeMap::from([
-            ("AZURE_TENANT_ID".to_owned(), "host-tenant".to_owned()),
-            ("AZURE_CLIENT_SECRET".to_owned(), "host-secret".to_owned()),
-            ("AZURE_TOKEN_CREDENTIALS".to_owned(), "prod".to_owned()),
-        ]),
-        http: Arc::new(Controlled),
-    };
+    let environment = [
+        ("AZURE_TENANT_ID", "host-tenant"),
+        ("AZURE_CLIENT_SECRET", "host-secret"),
+        ("AZURE_TOKEN_CREDENTIALS", "prod"),
+    ];
+    let resolver = authorize(params, &environment).await;
     let token = resolver.token(&resolver.agent.litellm_params).unwrap();
     assert_eq!(token.expose_secret(), "issued");
+}
+
+#[tokio::test]
+async fn agent_oidc_grant() {
+    let params =
+        r#"{"tenant_id":"tenant","client_id":"client","azure_ad_token":"oidc/env/ASSERTION"}"#;
+    let resolver = authorize(params, &[("ASSERTION", "agent-assertion")]).await;
+    let token = resolver.token(&resolver.agent.litellm_params).unwrap();
+    assert_eq!(token.expose_secret(), "exchanged");
 }
