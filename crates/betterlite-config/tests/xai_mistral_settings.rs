@@ -25,7 +25,7 @@ fn load(source: &str, environment: &[(&str, &str)]) -> Sections {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
-    ConfigLoader { lookup }.load(source).unwrap().sections
+    *ConfigLoader { lookup }.load(source).unwrap().sections
 }
 
 #[rstest]

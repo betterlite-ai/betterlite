@@ -70,6 +70,20 @@ pub enum AudioError {
     },
 }
 
+impl AudioError {
+    #[must_use]
+    pub fn status_code(&self) -> Option<u16> {
+        match self {
+            Self::Mistral(source) => Some(source.status()),
+            Self::Xai(source) => source.status_code(),
+            Self::Operation(OperationError::Provider { response }) => Some(response.status),
+            Self::UnsupportedParams { .. } => Some(400),
+            Self::Secret { .. } => Some(500),
+            Self::Operation(_) | Self::Headers(_) | Self::Url(_) | Self::Json(_) => None,
+        }
+    }
+}
+
 impl<'call> Audio<'call> {
     #[must_use]
     pub fn bind(
@@ -92,17 +106,7 @@ impl<'call> Audio<'call> {
 
     #[must_use]
     pub fn failure(&self, error: &AudioError) -> Box<ProxyException> {
-        let status_code = match error {
-            AudioError::Mistral(source) => Some(source.status()),
-            AudioError::Xai(source) => source.status_code(),
-            AudioError::Operation(OperationError::Provider { response }) => Some(response.status),
-            AudioError::UnsupportedParams { .. } => Some(400),
-            AudioError::Secret { .. } => Some(500),
-            AudioError::Operation(_)
-            | AudioError::Headers(_)
-            | AudioError::Url(_)
-            | AudioError::Json(_) => None,
-        };
+        let status_code = error.status_code();
         let (slug, model) = self
             .deployment
             .litellm_model
@@ -135,7 +139,6 @@ impl<'call> Audio<'call> {
         }))
     }
 
-    // get_secret_str, asked only when the call still has no value; the error names the variable only
     async fn fallback(
         &self,
         held: bool,
