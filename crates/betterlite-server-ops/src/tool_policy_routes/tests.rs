@@ -603,16 +603,15 @@ async fn global_update_retries_the_permission_read_after_loading_tools() {
         .await
         .unwrap();
     assert_eq!(reads.get::<_, i64>(0), 2);
-    let registry = harness.registry.lock().unwrap();
-    assert_eq!(
-        registry.output_policies["lookup"],
-        ToolOutputPolicy::Trusted
-    );
-    assert_eq!(
-        registry.blocked_tools_by_permission["existing"],
-        ["private"]
-    );
-    drop(registry);
+    let (output_policy, blocked) = {
+        let registry = harness.registry.lock().unwrap();
+        (
+            registry.output_policies["lookup"],
+            registry.blocked_tools_by_permission["existing"].clone(),
+        )
+    };
+    assert_eq!(output_policy, ToolOutputPolicy::Trusted);
+    assert_eq!(blocked, ["private"]);
     drop(client);
     pool.close();
     harness.close().await;
