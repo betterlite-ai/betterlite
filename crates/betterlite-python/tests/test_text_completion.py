@@ -40,6 +40,7 @@ BAD_KEY: Final = "bad-key"
 TEXT_MODEL: Final = "gpt-3.5-turbo-instruct"
 CHAT_MODEL: Final = "gpt-4o"
 TEXT_PROVIDER: Final = "text-completion-openai"
+NAME_FIELDS: Final = ("additional_drop_params", "allowed_openai_params")
 API_BASE_PATH: Final = "/v1"
 TEXT_PATH: Final = "/v1/completions"
 CHAT_PATH: Final = "/v1/chat/completions"
@@ -675,22 +676,6 @@ def test_text_global_drop_setting(
     assert sent["path"] == "/v1/fim/completions"
     assert "temperature" not in sent["body"]
 
-@pytest.mark.parametrize("field", ["allowed_openai_params", "additional_drop_params"])
-@pytest.mark.parametrize(("count", "length"), [(256, 1), (1, 65_536)])
-def test_text_parameter_limits(field: str, count: int, length: int) -> None:
-    with closing(TextServer()) as server:
-        names: list[str] = ["x" * length] * count
-        args = {field: names}
-        asyncio.run(atext_completion(
-            prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
-        ))
-        names.append("x")
-        with pytest.raises(BadRequestError, match=field):
-            asyncio.run(atext_completion(
-                prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
-            ))
-        assert [call["path"] for call in server.calls] == [TEXT_PATH]
-
 @pytest.mark.parametrize(("model", "allowed"), [
     ("together_ai/model", []),
     (f"openai/{TEXT_MODEL}", ["max_completion_tokens"]),
@@ -705,63 +690,78 @@ def test_keyword_after_stream_drop(
             api_base=policy_server.url, api_key=GOOD_KEY,
         )
 
-@pytest.mark.parametrize("provider", ["fireworks_ai", "text-completion-openai"])
-@pytest.mark.parametrize("by_count", [True, False])
-def test_text_scope_limits(policy_server: TextServer, provider: str, *, by_count: bool) -> None:
-    name = "x-scope"
-    capacity = 65_536 - 2 * (len(provider) + len(name)) - len("end")
-    count, width = (255, 1) if by_count else (1, capacity)
-    scopes: list[JsonValue] = [
-        {"custom_llm_provider": provider, "extra_headers": {name: "x" * width}}
-    ] * count
-    scopes.append({"custom_llm_provider": provider, "extra_headers": {name: "end"}})
-    text_completion(
-        prompt="hi", model=TEXT_MODEL, api_base=policy_server.url, api_key=GOOD_KEY,
-        provider_specific_header=scopes,
-    )
-    if by_count:
-        scopes.append(scopes[-1])
-    else:
-        scopes[-1] = {"custom_llm_provider": provider, "extra_headers": {name: "ends"}}
-    with pytest.raises(BadRequestError, match="provider_specific_header"):
-        text_completion(
-            prompt="hi", model=TEXT_MODEL, api_base=policy_server.url, api_key=GOOD_KEY,
-            provider_specific_header=scopes,
-        )
-    (sent,) = policy_server.calls
-    if provider == TEXT_PROVIDER:
-        assert Headers(sent["headers"]).get(name) == "end"
-    else:
-        assert name not in sent["headers"]
-
 class StreamOptions(TypedDict, total=False):
     engine: str
     max_completion_tokens: int
     allowed_openai_params: list[JsonValue]
     additional_drop_params: list[JsonValue]
 
-class StreamCall(StreamOptions, total=False):
+class TextCall(StreamOptions, total=False):
     model: str | None
     api_base: str
     api_key: str
 
+class CollectionCall(TextCall, total=False):
+    provider_specific_header: list[JsonValue]
+    timeout: str
+
 def direct_call(
-    call: StreamCall, *, asynchronous: bool
+    call: TextCall, *, asynchronous: bool, stream: bool | None = None
 ) -> TextCompletionResponse | TextCompletionStreamWrapper:
     if asynchronous:
-        return asyncio.run(atext_completion(prompt="hi", stream=True, **call))
-    return text_completion(prompt="hi", stream=True, **call)
+        return asyncio.run(atext_completion(prompt="hi", stream=stream, **call))
+    return text_completion(prompt="hi", stream=stream, **call)
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_text_stream_drop(policy_server: TextServer, *, asynchronous: bool) -> None:
-    call: StreamCall = {
+    call: TextCall = {
         "model": TOGETHER_MODEL, "api_base": policy_server.url, "api_key": GOOD_KEY,
         "additional_drop_params": ["stream"],
     }
-    result = direct_call(call, asynchronous=asynchronous)
+    result = direct_call(call, asynchronous=asynchronous, stream=True)
     assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
     (sent,) = policy_server.calls
     assert "stream" not in sent["body"]
+
+# each scope charges its provider, header name and value, matched or not
+def raw_items(kind: str, *, by_count: bool, over: bool) -> list[JsonValue]:
+    if kind in NAME_FIELDS:
+        return ["x"] * (257 if over else 256) if by_count else ["x" * (65_537 if over else 65_536)]
+    width = 1 if by_count else 65_536 - 2 * (len(kind) + len("x-scope")) - len("end")
+    values = ["x" * width] * ((256 if over else 255) if by_count else 1)
+    values.append("ends" if over and not by_count else "end")
+    return [{"custom_llm_provider": kind, "extra_headers": {"x-scope": text}} for text in values]
+
+def raw_call(url: str, kind: str, *, by_count: bool, over: bool) -> CollectionCall:
+    call: CollectionCall = {"model": TEXT_MODEL, "api_key": GOOD_KEY, "api_base": url}
+    items = raw_items(kind, by_count=by_count, over=over)
+    if kind == "additional_drop_params":
+        call["additional_drop_params"] = items
+    elif kind == "allowed_openai_params":
+        call["allowed_openai_params"] = items
+    else:
+        call["provider_specific_header"] = items
+    return call
+
+@pytest.mark.parametrize("kind", [*NAME_FIELDS, "fireworks_ai", TEXT_PROVIDER])
+@pytest.mark.parametrize("by_count", [True, False])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_raw_text_collections(
+    policy_server: TextServer, kind: str, *, by_count: bool, asynchronous: bool,
+) -> None:
+    accepted = raw_call(policy_server.url, kind, by_count=by_count, over=False)
+    result = direct_call(accepted, asynchronous=asynchronous)
+    assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
+    refused = raw_call(policy_server.url, kind, by_count=by_count, over=True)
+    # The collection error must precede TextCallWire's error on the invalid timeout.
+    refused["timeout"] = "soon"
+    field = kind if kind in NAME_FIELDS else "provider_specific_header"
+    with pytest.raises(BadRequestError, match=field) as raised:
+        direct_call(refused, asynchronous=asynchronous)
+    assert raised.value.status_code == BAD_REQUEST
+    (sent,) = policy_server.calls
+    assert sent["path"] == TEXT_PATH
+    assert Headers(sent["headers"]).get("x-scope") == ("end" if kind == TEXT_PROVIDER else None)
 
 NAMES: Final[dict[bool, tuple[str | None, str | None]]] = {
     False: (f"{TEXT_PROVIDER}/{TEXT_MODEL}", "openai"), True: (OPENAI_TEXT, None),
@@ -776,8 +776,8 @@ def opened_stream(
         entry: dict[str, JsonValue] = {"model_name": "text", "litellm_params": params}
         router = Router(model_list=[entry], num_retries=0)
         return STREAM.validate_python(router.text_completion("text", "hi", stream=True, **options))
-    call: StreamCall = {**options, "model": model, "api_base": server.url, "api_key": api_key}
-    return STREAM.validate_python(direct_call(call, asynchronous=asynchronous))
+    call: TextCall = {**options, "model": model, "api_base": server.url, "api_key": api_key}
+    return STREAM.validate_python(direct_call(call, asynchronous=asynchronous, stream=True))
 
 def next_chunk(
     stream: TextCompletionStreamWrapper, *, asynchronous: bool
@@ -835,7 +835,7 @@ def test_text_error_status(
 @pytest.mark.parametrize("positional", [False, True])
 def test_async_text_outer_model(policy_server: TextServer, *, positional: bool) -> None:
     args: tuple[JsonValue, ...] = ("hi", TOGETHER_MODEL) if positional else ("hi",)
-    call: StreamCall = {} if positional else {"model": TOGETHER_MODEL}
+    call: TextCall = {} if positional else {"model": TOGETHER_MODEL}
     outcome = asyncio.run(atext_completion(
         *args, stream=True, max_completion_tokens=2, api_base=policy_server.url,
         api_key=GOOD_KEY, **call,
