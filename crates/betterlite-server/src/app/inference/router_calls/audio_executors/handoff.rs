@@ -102,17 +102,13 @@ impl UploadHandoff {
         };
         let mut file = AudioFile::Bytes(&upload.file_content);
         let checksum = Json::Text(get_audio_file_content_hash(&mut file, &NoFiles));
-        match args.get_mut("metadata") {
-            Some(Json::Object(metadata)) => {
-                metadata.insert("file_checksum".to_owned(), checksum);
-            }
+        let mut metadata = match args.shift_remove("metadata") {
+            Some(Json::Object(fields)) => fields,
             Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-            | None => {
-                let mut metadata = JsonObject::new();
-                metadata.insert("file_checksum".to_owned(), checksum);
-                args.insert("metadata".to_owned(), Json::Object(metadata));
-            }
-        }
+            | None => JsonObject::new(),
+        };
+        metadata.insert("file_checksum".to_owned(), checksum);
+        args.insert("metadata".to_owned(), Json::Object(metadata));
     }
 }
 

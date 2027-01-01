@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_router_ports::classifier_ports::ClassifierRouter;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
@@ -49,7 +49,7 @@ impl ClassifierRouter for SlotClassifierRouter {
         let mut held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
         let prepared = OwnRoute::Completion.prepare(&mut held, &request);
         drop(held);
-        prepared.map_err(|error| refused(ClassifierRouterError::Setup(CallError::from(error))))?;
+        prepared.map_err(|error| refused(ClassifierRouterError::Setup(error)))?;
         let answer = calls
             .completion
             .acompletion(request, Some(&handle), None)
@@ -70,7 +70,7 @@ impl ClassifierRouter for SlotClassifierRouter {
             .state(&request, RouteType::Responses)
             .map_err(|error| refused(ClassifierRouterError::Logging(error)))?;
         let prepared = OwnRoute::Responses.prepare(&mut state, &request);
-        prepared.map_err(|error| refused(ClassifierRouterError::Setup(CallError::from(error))))?;
+        prepared.map_err(|error| refused(ClassifierRouterError::Setup(error)))?;
         let handle = OwnCallLogging::handle(state);
         let call = GenericRequest {
             call_type: "aresponses".to_owned(),
