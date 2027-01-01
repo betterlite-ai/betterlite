@@ -1,0 +1,10 @@
+task: B10433
+deviations:
+  - what: >-
+      An image edit or audio transcription whose user_config arrives as a multipart form field (always text) answers
+      B10467's 400 with param user_config and calls no upstream; LiteLLM's _route_user_config_request calls
+      router_config.items() on the string and answers a 500 from the AttributeError.
+    why: >-
+      The value is the client's input, so a malformed one is a 4xx, and no working setup relies on the 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L40-L45
+kept_bugs: []

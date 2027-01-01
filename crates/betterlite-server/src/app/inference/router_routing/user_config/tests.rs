@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -14,7 +15,7 @@ use betterlite_router::router_observations::logged::request_facts;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 
-use super::user_config_router;
+use super::{refused, user_config_router};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::messages_call::MessagesCallError;
@@ -26,12 +27,13 @@ const CHAT_STREAM: &str = include_str!("../../google_sdk_call/fixtures/chat_stre
 const UNREACHABLE: &str = "127.0.0.1:1";
 const NO_DEPLOYMENT: &str = "There are no healthy deployments for this model";
 const TEXT_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+const IMAGE_ANSWER: &str = r#"{"created":1,"data":[{"url":"https://example.invalid/cat.png"}]}"#;
 const EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
-// config.yaml serves proxy-model and vs-group on the proxy's own host with its own key
+// config.yaml serves proxy-model and vs-group on the proxy's own host with its own key, and a team-a row whose id is team-row
 fn proxy(address: &str) -> Arc<ServerState> {
     let config = format!(
-        "model_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: proxy-key\n  - model_name: vs-group\n    model_info:\n      id: proxy-vs\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{address}\n      api_key: proxy-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  allowed_fails: 0\n"
+        "model_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: proxy-key\n  - model_name: vs-group\n    model_info:\n      id: proxy-vs\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{address}\n      api_key: proxy-key\n  - model_name: team-embedding\n    model_info:\n      id: team-row\n      team_id: team-a\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://{address}/v1\n      api_key: proxy-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  allowed_fails: 0\n"
     );
     let environment = BTreeMap::from([
         (String::from("INITIAL_RETRY_DELAY"), String::from("0")),
@@ -195,30 +197,48 @@ async fn a_vector_file_create_reaches_the_users_vs_group_row() {
     "atext_completion",
     "openai/gpt-3.5-turbo-instruct",
     r#"{"model":"client-model","prompt":"hi"}"#,
-    TEXT_ANSWER,
+    ("application/json", TEXT_ANSWER),
     "POST /v1/completions HTTP/1.1"
 )]
+// team-row is the id of the proxy's team-a row, which a caller without the team may not name, but the user router's group of that name is open
 #[case::embedding(
     "aembedding",
     "openai/text-embedding-3-small",
-    r#"{"model":"client-model","input":"hi"}"#,
-    EMBEDDING_ANSWER,
+    r#"{"model":"team-row","input":"hi"}"#,
+    ("application/json", EMBEDDING_ANSWER),
     "POST /v1/embeddings HTTP/1.1"
+)]
+#[case::image_generation(
+    "aimage_generation",
+    "openai/dall-e-3",
+    r#"{"model":"client-model","prompt":"a cat"}"#,
+    ("application/json", IMAGE_ANSWER),
+    "POST /v1/images/generations HTTP/1.1"
+)]
+#[case::speech(
+    "aspeech",
+    "openai/tts-1",
+    r#"{"model":"client-model","input":"hi","voice":"alloy"}"#,
+    ("audio/mpeg", "ID3"),
+    "POST /v1/audio/speech HTTP/1.1"
 )]
 #[tokio::test]
 async fn a_single_call_reaches_the_user_row(
     #[case] route_type: &'static str,
     #[case] model: &str,
     #[case] data: &str,
-    #[case] reply_body: &str,
+    #[case] reply_with: (&str, &str),
     #[case] line: &str,
 ) {
-    let upstream = serving("application/json", reply_body);
+    let (content_type, reply_body) = reply_with;
+    let upstream = serving(content_type, reply_body);
     let state = proxy(UNREACHABLE);
     let base = format!("http://{}/v1", upstream.address);
-    let config = user_config("client-model", model, &base);
+    let request = map(data);
+    let name = request.get("model").and_then(JsonValue::as_str).unwrap();
+    let config = user_config(name, model, &base);
     user_config_router(&state)
-        .route(route_type, config, map(data), None)
+        .route(route_type, config, request, None)
         .await
         .unwrap();
     let taken = upstream.finish().unwrap();
@@ -233,6 +253,8 @@ async fn a_single_call_reaches_the_user_row(
     None
 )]
 #[case::not_an_object(r#"["model_list"]"#, Some("user_config"))]
+// a multipart form field, as the image edit and transcription routes read user_config, is always text
+#[case::form_text(r#""{\"model_list\":[]}""#, Some("user_config"))]
 #[tokio::test]
 async fn refuse_an_invalid_user_config(#[case] config: &str, #[case] param: Option<&str>) {
     let upstream = serving("application/json", ANSWER);
@@ -251,6 +273,17 @@ async fn refuse_an_invalid_user_config(#[case] config: &str, #[case] param: Opti
     assert_eq!(failure.status, Some(400_u16));
     assert_eq!(failure.param.as_deref(), param);
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[test]
+fn refuse_a_build_failure_with_500_and_no_param() {
+    let answer = refused(UserConfigRefusal::Build(String::from("no calls")));
+    let MessagesCallError::Call(failure) = answer else {
+        panic!("the refusal is not a call failure");
+    };
+    assert_eq!(failure.status, Some(500_u16));
+    assert_eq!(failure.param, None);
+    assert!(failure.message.contains("no calls"), "{}", failure.message);
 }
 
 #[tokio::test]

@@ -74,7 +74,7 @@ impl UserConfigRouting for UserConfigRouter {
         if route_type == ACOMPLETION {
             return self.completion(&user, data, &scope).await;
         }
-        user_single(&self.state, &user.calls, route_type, data, scope).await
+        user_single(&self.state, &user, route_type, data, scope).await
     }
 }
 

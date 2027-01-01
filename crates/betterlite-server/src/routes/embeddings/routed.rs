@@ -2,6 +2,7 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::wildcard::{self, Source};
+use crate::proxy_router::handle::RouterHandle;
 use crate::routes::completions::{completion_state, completions};
 use crate::state::ServerState;
 use axum::body::Bytes;
@@ -148,15 +149,16 @@ pub(super) fn lookup<'a>(model: &'a str, caller: Option<&'a UserAPIKeyAuth>) -> 
     }
 }
 
-// An inaccessible deployment ID must never fall through to a public pattern.
+// An inaccessible deployment ID must never fall through to a public pattern; handle is the router the call runs on.
 pub(crate) fn admit(
     state: &ServerState,
+    handle: &RouterHandle,
     caller: Option<&UserAPIKeyAuth>,
     model: &str,
     args: &mut RequestMap,
 ) -> Result<(), MessagesCallError> {
     Settings::validate_overrides(args).map_err(generic_failure)?;
-    let Some(router) = state.shared.router.get() else {
+    let Some(router) = handle.get() else {
         return Ok(());
     };
     let snapshot = router.catalog_snapshot();

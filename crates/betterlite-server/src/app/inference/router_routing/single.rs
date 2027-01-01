@@ -27,8 +27,10 @@ use super::{
 };
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING, intake_fields};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::app::inference::user_router::UserRouter;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
+use crate::proxy_router::handle::RouterHandle;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked};
 use crate::routes::embeddings::routed::admit;
@@ -45,6 +47,8 @@ pub(crate) struct Intake {
 
 pub(super) struct Single {
     calls: Arc<RouterSingleCalls>,
+    // the router the call runs on: the proxy's, or a user_config request's own
+    router: Arc<RouterHandle>,
     state: Arc<ServerState>,
     executor: Arc<dyn GenericCallExecutor>,
     route: &'static str,
@@ -143,6 +147,7 @@ fn parts(
     let executor = registry.executor(route).map_err(generic_failure)?;
     let direct = Arc::new(Single {
         calls: calls.single,
+        router: Arc::clone(&state.shared.router),
         state: Arc::clone(state),
         executor,
         route,
@@ -175,11 +180,12 @@ fn parts(
 // Router.atext_completion or Router.aembedding on a per-request router's own single calls and executor
 pub(super) async fn user_single(
     state: &Arc<ServerState>,
-    calls: &RouterCalls,
+    user: &UserRouter,
     route: &'static str,
     data: JsonMap,
     scope: AttemptScope,
 ) -> Outcome {
+    let calls = &user.calls;
     let executor = calls
         .call_types
         .executors
@@ -187,6 +193,7 @@ pub(super) async fn user_single(
         .map_err(generic_failure)?;
     let single = Single {
         calls: Arc::clone(&calls.single),
+        router: Arc::clone(&user.router),
         state: Arc::clone(state),
         executor,
         route,
@@ -197,7 +204,7 @@ pub(super) async fn user_single(
 
 impl Single {
     pub(super) async fn call(&self, data: JsonMap, specific: bool) -> Outcome {
-        if self.state.shared.router.get().is_none() {
+        if self.router.get().is_none() {
             return self.dispatch(data, None).await;
         }
         self.routed(data, specific).await
@@ -223,7 +230,8 @@ impl Single {
                 AsyncCall::TextCompletion(&prompt)
             }
             EMBEDDING => {
-                admit(&self.state, self.scope.caller.as_deref(), &model, &mut args)?;
+                let caller = self.scope.caller.as_deref();
+                admit(&self.state, &self.router, caller, &model, &mut args)?;
                 AsyncCall::Embedding(args.shift_remove("input").unwrap_or(Json::Null))
             }
             _ => return Err(class_failure(&plain_error("unsupported single call"))),
