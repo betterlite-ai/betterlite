@@ -10,6 +10,7 @@ use super::{
 use crate::completion::ports::SystemIds;
 use crate::router_call::assembly::Assembled;
 use crate::router_call::endpoints::destination::guard;
+use crate::user_secret_manager::session_lookup;
 use betterlite_bedrock::{
     credentials::chain::AwsCredentialChain, passthrough::sdk_call::BedrockSdkCall,
 };
@@ -27,7 +28,6 @@ use betterlite_sdk::router_call_contract::GenericStream;
 use betterlite_sdk::router_passthrough::{
     ALLM_PASSTHROUGH_ROUTE, PassthroughRuntime, passthrough_executors,
 };
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use std::{cell::Cell, vec::IntoIter};
 pub(super) fn routes(
@@ -36,7 +36,7 @@ pub(super) fn routes(
     env: BTreeMap<String, String>,
     success: Option<Arc<OwnedSuccessHandler>>,
 ) -> Result<Vec<(String, Executor)>, GenericError> {
-    let secrets = Arc::new(SecretLookup::environment_only());
+    let secrets = Arc::new(session_lookup());
     let chain =
         AwsCredentialChain::from_environment(env.clone(), client, secrets).map_err(internal)?;
     let aws = BedrockSdkCall::from_environment(&env, chain, SystemTime::now).map_err(internal)?;
