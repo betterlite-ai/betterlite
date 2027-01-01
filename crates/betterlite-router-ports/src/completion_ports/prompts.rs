@@ -12,7 +12,9 @@ use betterlite_router::prompt_dispatch::ports::{CompilePromptCall, CompiledPromp
 use betterlite_router::prompt_dispatch::predicate::is_prompt_model;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{DeploymentClients, PromptManagement, Routing};
-use betterlite_sdk::router_completion::types::{AsyncAnswer, PromptCalls, RouterError, Selection};
+use betterlite_sdk::router_completion::types::{
+    AsyncAnswer, Picked, PromptCalls, RouterError, Selection,
+};
 
 use super::error_classes::context;
 use super::errors::{deployment_spec, request_model, sdk_deployment};
@@ -53,19 +55,15 @@ struct AdapterPorts<'call> {
     calls: PromptCalls<'call>,
 }
 
-#[async_trait]
-impl PromptPorts for AdapterPorts<'_> {
-    type Error = RouterError;
-    type Response = AsyncAnswer;
-
-    async fn select_deployment(
+impl AdapterPorts<'_> {
+    async fn pick(
         &self,
         model: &str,
         messages: &[Json],
         specific_deployment: Option<&Json>,
-        request: &mut JsonObject,
-    ) -> Result<DeploymentSpec, Self::Error> {
-        let mut messages_value = Json::List(messages.to_vec());
+        request: &JsonObject,
+    ) -> Result<Picked, RouterError> {
+        let messages_value = Json::List(messages.to_vec());
         // specific_deployment is bool | None: True pins the deployment the model names
         let specific = match specific_deployment {
             None | Some(Json::Null | Json::Bool(false)) => None,
@@ -77,10 +75,42 @@ impl PromptPorts for AdapterPorts<'_> {
                 ))));
             }
         };
-        let selection = Selection(model, &messages_value, specific, request, None, None);
-        let picked = self.adapter.routing.select_editing(&selection).await?;
+        let caller = self.calls.1.caller.as_deref();
+        let selection = Selection(model, &messages_value, specific, request, caller, None);
+        self.adapter.routing.select_editing(&selection).await
+    }
+}
+
+#[async_trait]
+impl PromptPorts for AdapterPorts<'_> {
+    type Error = RouterError;
+    type Response = AsyncAnswer;
+
+    async fn select_deployment(
+        &self,
+        model: &str,
+        messages: &[Json],
+        specific_deployment: Option<&Json>,
+        request: &JsonObject,
+    ) -> Result<DeploymentSpec, Self::Error> {
+        let picked = self
+            .pick(model, messages, specific_deployment, request)
+            .await?;
+        deployment_spec(&picked.deployment)
+    }
+
+    async fn select_editing(
+        &self,
+        model: &str,
+        messages: &[Json],
+        specific_deployment: Option<&Json>,
+        request: &mut JsonObject,
+    ) -> Result<DeploymentSpec, Self::Error> {
+        let picked = self
+            .pick(model, messages, specific_deployment, request)
+            .await?;
         // the hook's messages stay a local of async_get_available_deployment, so only the request keeps its writes
-        deployment_spec(&picked.apply(request, &mut messages_value))
+        deployment_spec(&picked.apply(request, &mut Json::Null))
     }
 
     fn update_with_deployment(&self, request: &mut JsonObject, deployment: &DeploymentSpec) {

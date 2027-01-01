@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -161,7 +162,7 @@ async fn the_hooks_pins_reach_the_prompt_call() {
         Arc::new(Renamed("openai/direct")),
     );
     let mut prompts = prompts_over(named_like_a_model());
-    prompts.routing = Arc::new(routed(named_like_a_model(), PinsTier));
+    prompts.routing = Arc::new(routed(named_like_a_model(), PinsTier(Some("team-a"))));
     prompts.compiler = Arc::new(Renamed("openai/direct"));
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), text("greeting"));
@@ -171,7 +172,12 @@ async fn the_hooks_pins_reach_the_prompt_call() {
         String::from("max_completion_tokens"),
         Json::Number(Number::from(900_u16)),
     );
-    let scope = AttemptScope::default();
+    let fields = serde_json::from_str(r#"{"team_id":"team-a"}"#).unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let scope = AttemptScope {
+        caller: Some(Arc::new(caller)),
+        logging: None,
+    };
     prompts
         .factory(PromptCalls(&router, &scope), request)
         .await
@@ -255,7 +261,7 @@ async fn specific_deployment_is_a_boolean(
             "openai/gpt-4o",
             &messages,
             specific.as_ref(),
-            &mut JsonObject::new(),
+            &JsonObject::new(),
         )
         .await;
     match (picked, expected) {

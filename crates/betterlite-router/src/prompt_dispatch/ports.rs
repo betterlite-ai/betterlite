@@ -31,14 +31,25 @@ pub trait PromptPorts: Send + Sync {
     type Error: Error + Send + Sync + 'static;
     type Response;
 
-    // Router.async_get_available_deployment, whose pre-routing hook stamps and pins request_kwargs in place
     async fn select_deployment(
         &self,
         model: &str,
         messages: &[Json],
         specific_deployment: Option<&Json>,
-        request: &mut JsonObject,
+        request: &JsonObject,
     ) -> Result<DeploymentSpec, Self::Error>;
+
+    // A selector with a pre-routing hook also stamps and pins the factory's own request.
+    async fn select_editing(
+        &self,
+        model: &str,
+        messages: &[Json],
+        specific_deployment: Option<&Json>,
+        request: &mut JsonObject,
+    ) -> Result<DeploymentSpec, Self::Error> {
+        self.select_deployment(model, messages, specific_deployment, request)
+            .await
+    }
 
     // Router._update_kwargs_with_deployment
     fn update_with_deployment(&self, request: &mut JsonObject, deployment: &DeploymentSpec);

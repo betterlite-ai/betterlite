@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings as ConfigSettings;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -160,7 +161,7 @@ pub(crate) fn named_like_a_model() -> Arc<ProxyRouter> {
 }
 
 // a router whose pre-routing hook sends every call to the provider-named group with a pinned output ceiling
-pub(crate) struct PinsTier;
+pub(crate) struct PinsTier(pub(crate) Option<&'static str>);
 
 #[async_trait]
 impl PreRoutingHook for PinsTier {
@@ -168,8 +169,9 @@ impl PreRoutingHook for PinsTier {
         &self,
         _call: HookCall<'_>,
         _arm: Option<&dyn CompactionArm>,
-        _context: CallContext<'_>,
+        context: CallContext<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
+        assert_eq!(context.caller.and_then(team_id), self.0);
         Ok(Some(PreRoutingResponse {
             model: String::from("openai/gpt-4o"),
             messages: None,

@@ -37,7 +37,7 @@ async fn the_hooks_pins_reach_the_moderation_call() {
         Arc::new(Walks::default()),
         Arc::new(UnmanagedPrompts),
     );
-    Arc::get_mut(&mut built.parts).unwrap().routing = Arc::new(routed(router, PinsTier));
+    Arc::get_mut(&mut built.parts).unwrap().routing = Arc::new(routed(router, PinsTier(None)));
     let adapter = ModerationAdapter {
         source,
         parts: built.parts,
