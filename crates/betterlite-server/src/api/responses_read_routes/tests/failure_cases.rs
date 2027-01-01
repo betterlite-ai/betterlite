@@ -29,8 +29,8 @@ use crate::state::ServerState;
 
 const MOCK_MODEL_CONFIG: &str = "model_list:\n  - model_name: mock-model\n    litellm_params: {model: openai/mock-model, api_base: 'http://127.0.0.1:9/v1', api_key: sk-upstream}\n";
 
-struct FailingPreCall {
-    failure: PreCallFailure,
+pub(super) struct FailingPreCall {
+    pub(super) failure: PreCallFailure,
 }
 
 #[async_trait]

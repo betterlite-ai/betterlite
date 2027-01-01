@@ -9,6 +9,7 @@ use super::error::PointFiveError;
 use super::pending::PendingQueue;
 use crate::batch::logger::DEFAULT_MAX_QUEUE_SIZE;
 use crate::finops::pointfive::upload::PointFiveUploadClient;
+use crate::logging_privacy::PrivacySource;
 
 pub struct PointFiveCore {
     pub params: PointFiveInitParams,
@@ -17,7 +18,7 @@ pub struct PointFiveCore {
     pub queue: PendingQueue,
     pub flush_lock: AsyncMutex<()>,
     pub flushing: AtomicBool,
-    pub global_message_redaction: bool,
+    pub privacy: Arc<dyn PrivacySource>,
     pub max_queue_size: usize,
 }
 
@@ -27,7 +28,7 @@ impl PointFiveCore {
         params: PointFiveInitParams,
         given_upload_client: Option<PointFiveUploadClient>,
         source: Arc<dyn UploadClientSource>,
-        global_message_redaction: bool,
+        privacy: Arc<dyn PrivacySource>,
     ) -> Self {
         Self {
             params,
@@ -36,7 +37,7 @@ impl PointFiveCore {
             queue: PendingQueue::default(),
             flush_lock: AsyncMutex::new(()),
             flushing: AtomicBool::new(false),
-            global_message_redaction,
+            privacy,
             max_queue_size: DEFAULT_MAX_QUEUE_SIZE,
         }
     }

@@ -14,7 +14,9 @@ use crate::api::rerank_provider_plan::call::{RerankCall, ReturnDocuments};
 use crate::api::rerank_provider_plan::dispatch::{
     RerankOperations, provider_failure, value_failure,
 };
-use crate::api::rerank_provider_plan::plan::{RerankException, RerankIdentity, RerankPlan, rerank};
+use crate::api::rerank_provider_plan::plan::{
+    RerankException, RerankIdentity, RerankPlan, lookup_failure, rerank,
+};
 
 mod tests;
 
@@ -89,8 +91,7 @@ where
     Identity: RerankIdentity + Sync,
     Entry: RerankEntry + Sync,
 {
-    let provider =
-        attribution(plan.identity, &args).map_err(|failure| raised(plan.redactor, failure))?;
+    let provider = attribution(plan.identity, plan.redactor, &args).await?;
     let call = into_call(args, &provider).map_err(|failure| raised(plan.redactor, failure))?;
     match plan.entry.begin(call, logging) {
         Ok(RerankWork::Immediate(response)) => Ok(*response),
@@ -102,19 +103,20 @@ where
 }
 
 // declared_authenticating_provider runs first; get_llm_provider only ever feeds the error attribution
-fn attribution<Identity>(
+async fn attribution<Identity>(
     identity: &Identity,
+    redactor: &Redactor,
     args: &AsyncRerankArgs,
-) -> Result<String, Box<RawException>>
+) -> Result<String, RerankException>
 where
-    Identity: RerankIdentity,
+    Identity: RerankIdentity + Sync,
 {
     if let Some(provider) =
         authenticating_provider(Some(&args.model), args.custom_llm_provider.as_deref())
     {
         return Ok(String::from(<&'static str>::from(provider)));
     }
-    let api_base = api_base_argument(args)?;
+    let api_base = api_base_argument(args).map_err(|failure| raised(redactor, failure))?;
     identity
         .resolve(&ResolutionRequest {
             model: &args.model,
@@ -122,17 +124,9 @@ where
             api_base,
             api_key: None,
         })
+        .await
         .map(|resolved| resolved.provider.slug().to_owned())
-        // get_llm_provider raises BadRequestError with llm_provider "", so exception_type hands it back unchanged
-        .map_err(|error| {
-            Box::new(provider_failure(
-                400,
-                &error.to_string(),
-                &args.model,
-                "",
-                "BadRequestError",
-            ))
-        })
+        .map_err(|error| lookup_failure(redactor, &error, &args.model, ""))
 }
 
 // get_llm_provider reads kwargs["api_base"]; a value that is not text names the field, as the call itself would

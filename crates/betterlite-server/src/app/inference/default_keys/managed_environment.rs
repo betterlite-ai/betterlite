@@ -8,11 +8,11 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 
 // get_secret per name over the live manager and map; the withheld name is one the call's LiteLLM branch never reads
-pub(super) struct ManagedEnvironment {
-    pub(super) secrets: LiveSecrets,
-    pub(super) runtime: Handle,
-    pub(super) withheld: Option<&'static str>,
-    pub(super) asked: AtomicBool,
+pub(crate) struct ManagedEnvironment {
+    pub(crate) secrets: LiveSecrets,
+    pub(crate) runtime: Handle,
+    pub(crate) withheld: Option<&'static str>,
+    pub(crate) asked: AtomicBool,
 }
 
 // a failed read counts as unset, and the warning names the variable only
@@ -39,5 +39,10 @@ impl EnvironmentLookup for ManagedEnvironment {
             return None;
         }
         self.runtime.block_on(read_default(&self.secrets, name))
+    }
+
+    // get_llm_provider's plain endpoint branches overwrite dynamic_api_key with get_secret_str, so the call's key loses
+    fn endpoint_key(&self, _key: Option<&SecretString>, names: &[&str]) -> Option<SecretString> {
+        self.first_secret(names)
     }
 }

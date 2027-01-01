@@ -566,3 +566,118 @@ async fn lifecycle_write_context(
     assert_eq!(cancel_wire.requests().len(), 1);
     assert_eq!(cancel_wire.requests()[0].method, Method::POST);
 }
+
+// the synchronous update writes the decoded id and provider on the given state, sends nothing, and refuses a call with no provider before writing
+#[rstest]
+#[case::delete(LifecycleOperation::Delete)]
+#[case::cancel(LifecycleOperation::Cancel)]
+fn update_call_logging_writes_the_state_and_sends_nothing(#[case] operation: LifecycleOperation) {
+    let settings = credentials();
+    let config = openai_config(&settings);
+    let wire = Wire::returning(200, DELETED);
+    let source = Source::new(wire.clone());
+    let service = writing(&config, &source, configured(&[]));
+    let mut call = configured_call(operation, "resp_a");
+    call.custom_llm_provider = Some(String::from("openai"));
+    call.params.litellm_call_id = Some(String::from("call-a"));
+    let mut state = logging_state("gpt-5", "call-1");
+    service
+        .update_call_logging(&call, &mut state)
+        .expect("openai is supported");
+    assert_eq!(
+        state.optional_params.get("response_id"),
+        Some(&Json::Text(String::from("resp_a")))
+    );
+    assert_eq!(
+        state.litellm_params.get("litellm_call_id"),
+        Some(&Json::Text(String::from("call-a")))
+    );
+    assert!(wire.requests().is_empty());
+
+    let mut bare = logging_state("gpt-5", "call-1");
+    let missing = configured_call(operation, "resp_a");
+    let refused = service
+        .update_call_logging(&missing, &mut bare)
+        .expect_err("the provider is missing");
+    assert!(matches!(
+        refused.error,
+        LifecycleWriteError::MissingProvider
+    ));
+    assert!(bare.optional_params.is_empty());
+}
+
+// the async entry decodes and its sync entry decodes again, so a nested encoded id logs the native id the provider gets
+#[rstest]
+#[case::delete(LifecycleOperation::Delete, DELETED, Method::DELETE, "resp_a")]
+#[case::cancel(LifecycleOperation::Cancel, CANCELLED, Method::POST, "resp_a/cancel")]
+#[tokio::test]
+async fn update_call_logging_decodes_a_nested_encoded_id_twice(
+    #[case] operation: LifecycleOperation,
+    #[case] reply: &str,
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let settings = credentials();
+    let config = openai_config(&settings);
+    let wire = Wire::returning(200, reply);
+    let source = Source::new(wire.clone());
+    let service = writing(&config, &source, configured(&[]));
+    let inner = build_response_id(Some("openai"), Some("model-b"), "resp_a");
+    let outer = build_response_id(Some("openai"), Some("model-a"), &inner);
+    let call = configured_call(operation, &outer);
+    let mut state = logging_state("gpt-5", "call-1");
+    let mut synchronous = logging_state("gpt-5", "call-2");
+    service
+        .update_call_logging(&call, &mut synchronous)
+        .expect("openai is supported");
+    let harness = Harness::new();
+    let env = harness.pre_post();
+    answered(&service, &call, &mut state, &env, true)
+        .await
+        .expect("the nested id reaches the provider");
+    let native = Some(Json::Text(String::from("resp_a")));
+    assert_eq!(state.optional_params.get("response_id"), native.as_ref());
+    assert_eq!(
+        synchronous.optional_params.get("response_id"),
+        native.as_ref()
+    );
+    assert_eq!(wire.requests().len(), 1);
+    assert_wire(&wire.requests()[0], &method, path);
+}
+
+// the caller's metadata stays its own dictionary beside the router's litellm_metadata, and no top-level model_info is written
+#[rstest]
+#[case::delete(LifecycleOperation::Delete)]
+#[case::cancel(LifecycleOperation::Cancel)]
+fn update_call_logging_keeps_the_callers_metadata_beside_the_routers(
+    #[case] operation: LifecycleOperation,
+) {
+    let settings = credentials();
+    let config = openai_config(&settings);
+    let source = Source::new(Wire::returning(200, DELETED));
+    let service = writing(&config, &source, configured(&[]));
+    let mut call = configured_call(operation, "resp_a");
+    call.custom_llm_provider = Some(String::from("openai"));
+    call.params.metadata = Some(serde_json::from_str(r#"{"tag":"caller"}"#).unwrap());
+    let written = r#"{"model_group":"dep-b","model_info":{"id":"dep-b"}}"#;
+    call.params.litellm_metadata = Some(serde_json::from_str(written).unwrap());
+    let mut state = logging_state("gpt-5", "call-1");
+    service
+        .update_call_logging(&call, &mut state)
+        .expect("openai is supported");
+    let Some(Json::Object(caller)) = state.litellm_params.get("metadata") else {
+        panic!("the caller's metadata is missing");
+    };
+    assert_eq!(caller.get("tag"), Some(&Json::Text(String::from("caller"))));
+    assert!(!caller.contains_key("model_group"));
+    let Some(Json::Object(routed)) = state.litellm_params.get("litellm_metadata") else {
+        panic!("the router's metadata is missing");
+    };
+    let deployment = Json::Text(String::from("dep-b"));
+    assert_eq!(routed.get("model_group"), Some(&deployment));
+    let Some(Json::Object(info)) = routed.get("model_info") else {
+        panic!("the router's model_info is missing");
+    };
+    assert_eq!(info.get("id"), Some(&deployment));
+    assert!(!state.litellm_params.contains_key("model_info"));
+}

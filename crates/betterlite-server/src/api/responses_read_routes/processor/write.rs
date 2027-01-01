@@ -10,15 +10,17 @@ use betterlite_core::api::responses_write_http::config::OpenAiResponsesConfig;
 use betterlite_core::api::responses_write_http::error::WriteError;
 use betterlite_core::api::responses_write_http::service::WriteDeps;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use std::sync::PoisonError;
 
 use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
-    ServerProcessor, extra_headers, provider_label, text,
+    ServerProcessor, caller_metadata, extra_headers, provider_label, text,
 };
 use crate::api::vector_search_routes::router_port::text_headers;
 
@@ -42,7 +44,16 @@ pub(super) async fn write(
         },
         request_timeout: calls.request_timeout,
     };
-    let call = write_call(&request.data, deployment, operation);
+    let mut call = write_call(&request.data, deployment, operation);
+    call.params.metadata = caller_metadata(&request.data).map(Json::Object);
+    call.params.litellm_metadata = request.litellm_metadata.map(Json::Object);
+    if let Some(handle) = request.handle {
+        // one lock for the synchronous update only, never across the provider await
+        let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        lifecycle
+            .update_call_logging(&call, &mut state)
+            .map_err(|error| Box::new(write_failure(&error, redactor)))?;
+    }
     let logging = request.logging;
     let body = match operation {
         LifecycleOperation::Delete => lifecycle
