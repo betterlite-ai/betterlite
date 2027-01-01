@@ -1,12 +1,13 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::agents::AgentRoute;
 use crate::api::anthropic_messages_routes::restamp::override_model;
-use crate::api::response_tail::header_cost;
-use crate::app::inference::json_tail::{TailCall, success_headers};
+use crate::api::response_tail::{header_cost, header_input, header_view};
+use crate::custom_headers::custom_headers;
+use crate::custom_headers::input::KeyHeaderView;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use async_trait::async_trait;
-use axum::http::{HeaderMap, request::Parts};
+use axum::http::HeaderMap;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
@@ -76,7 +77,7 @@ pub(crate) async fn invoke(
     state: &Arc<ServerState>,
     route: &'static str,
     step: &mut Hooked,
-    (id, request): (&str, &Parts),
+    id: &str,
     read_through: Option<Arc<dyn ModelReadThrough>>,
 ) -> Result<(MessagesOutcome, HeaderMap), CallFailure<MessagesCallError>> {
     let calls = router_calls(state)
@@ -103,17 +104,15 @@ pub(crate) async fn invoke(
         .hooks
         .during(&mut step.data, id, Box::pin(timed))
         .await?;
-    let tail = TailCall {
-        state,
-        key: &step.hooks.key,
-        request,
-        call_id: Some(id),
-        version: env!("CARGO_PKG_VERSION"),
-    };
+    let fail = |message| CallFailure::Hook(ProxyHookError::Other(message));
+    let key = KeyHeaderView::from_key(&step.hooks.key).map_err(|error| fail(error.to_string()))?;
     let hidden = outcome.hidden_mut();
     let cost = header_cost(hidden, &step.data);
-    let headers = success_headers(&tail, &step.data, hidden, cost)
-        .map_err(|error| CallFailure::Hook(ProxyHookError::from(&error)))?;
+    let mut input = header_input(key, Some(id), hidden, &step.data, cost);
+    input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    let view = header_view(&step.logging.lock().unwrap_or_else(PoisonError::into_inner));
+    input.logging = Some(view.map_err(|error| fail(error.to_string()))?);
+    let headers = custom_headers(&input, state.config.sections.detailed_timing);
     Ok((outcome, headers))
 }
 

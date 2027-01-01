@@ -59,7 +59,7 @@ pub(super) async fn completion(
     };
     let context = Context::current_with_value(Arc::clone(&route));
     let read = state.state.model_read_through.read_through.clone();
-    let future = single::invoke(&state.state, COMPLETION, hook, (id, request.parts), read);
+    let future = single::invoke(&state.state, COMPLETION, hook, id, read);
     let result = Box::pin(future.with_context(context)).await;
     match result {
         Ok((outcome, headers)) => {

@@ -97,11 +97,6 @@ pub(super) async fn finish(
     };
     let saved = &route.reply;
     let own = saved.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(answer) = &own
-        && let Ok(name) = HeaderValue::from_str(&answer.deployment.litellm_model)
-    {
-        headers.insert("x-litellm-model-name", name);
-    }
     let server = &route.state.state;
     let logged = match unhooked.exit.take() {
         Some(success) => match Box::pin(own_reply(&value, own, &step, server, &success)).await {

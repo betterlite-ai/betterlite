@@ -380,6 +380,7 @@ impl Endpoint {
         assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers();
         assert_eq!(headers.contains_key("x-litellm-model-group"), refresh);
+        assert_eq!(headers.contains_key("x-litellm-model-name"), refresh);
         let sent = upstream.finish().unwrap();
         let token = if refresh { "deployment" } else { "direct-key" };
         assert!(sent.head.contains(&format!("Bearer {token}")));

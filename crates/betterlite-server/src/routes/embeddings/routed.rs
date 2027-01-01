@@ -64,8 +64,7 @@ pub(super) async fn embedding(
         result: Arc::clone(&receipt),
     });
     let read = state.read_through.clone();
-    let input = (id, request.parts);
-    let future = single::invoke(&request.server, EMBEDDING, &mut step, input, read);
+    let future = single::invoke(&request.server, EMBEDDING, &mut step, id, read);
     let outcome = Box::pin(future.with_context(context)).await;
     let result = mem::take(&mut *receipt.lock().unwrap_or_else(PoisonError::into_inner));
     match outcome {

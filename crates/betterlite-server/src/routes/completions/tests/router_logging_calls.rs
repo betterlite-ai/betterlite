@@ -112,6 +112,10 @@ async fn router_overrides_generation_options_on_fallback() {
 #[tokio::test]
 async fn router_first_completion() {
     TEXT.empty_handle(true).await;
+}
+
+#[tokio::test]
+async fn router_direct_completion_omits_deployment_headers() {
     TEXT.empty_handle(false).await;
 }
 
