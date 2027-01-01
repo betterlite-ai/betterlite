@@ -436,7 +436,8 @@ async fn enable_redis_auth_cache(
     store: &DatabaseGlobalSpend,
     fixture: &RedisFixture,
 ) -> Arc<RedisCache> {
-    let env = BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]);
+    let url = fixture.as_ref().strip_prefix("redis+").unwrap();
+    let env = BTreeMap::from([("REDIS_URL".to_owned(), url.to_owned())]);
     let wiring = RedisCacheWiring {
         factory: Arc::new(LiveClientFactory::new(None)),
         store: Arc::new(RedisClientStore::new()),
