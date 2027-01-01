@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::{fallback_plans, weighted_failover};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_batch_create::RouterBatchCreate;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Executor, Responses as _};
@@ -24,7 +25,7 @@ use crate::completion_ports::tests::support::{
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
-// a responses executor that fails on the tier's model and answers on any other, recording each model it was sent
+// Fail on the tier's model and record each model the router sends.
 #[derive(Default)]
 struct TierModelFails(Mutex<Vec<String>>);
 
@@ -91,6 +92,22 @@ fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
 }
 
 const PING: &[u8] = b"event: ping\ndata: {\"type\":\"ping\"}\n\n";
+
+#[tokio::test]
+async fn batch_creation_follows_the_selected_tiers_chain_after_provider_failure() {
+    let (_, ports) = tier_ports(&tier_hook(None, None));
+    let executor = Arc::new(TierModelFails::default());
+    let batch = RouterBatchCreate::new(ports, Arc::<TierModelFails>::clone(&executor));
+    let answer = batch
+        .acreate_batch("chat", RequestMap::new())
+        .await
+        .unwrap();
+    assert!(matches!(answer, GenericOutcome::Json(_)));
+    assert_eq!(
+        lock(&executor.0).as_slice(),
+        ["openai/gpt-4o-mini", "openai/gpt-4.1"]
+    );
+}
 
 fn messages_wrapper(router: Arc<ProxyRouter>) -> Arc<dyn MessagesAttempt> {
     let config = MessagesConfig {

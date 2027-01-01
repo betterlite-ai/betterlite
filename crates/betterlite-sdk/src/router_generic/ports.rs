@@ -59,6 +59,18 @@ pub struct AttemptSuccess {
     pub stamps: HookStamps,
 }
 
+impl AttemptSuccess {
+    pub(crate) fn with_stamps(
+        answer: Result<GenericOutcome, GenericError>,
+        stamps: HookStamps,
+    ) -> Result<Self, AttemptFailure> {
+        match answer {
+            Ok(outcome) => Ok(Self { outcome, stamps }),
+            Err(error) => Err(AttemptFailure { error, stamps }),
+        }
+    }
+}
+
 // a failed attempt and the pre-routing stamps its request held
 #[derive(Debug)]
 pub struct AttemptFailure {

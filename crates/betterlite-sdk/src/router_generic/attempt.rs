@@ -21,7 +21,7 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::ports::{CallCompaction, ErrorStamps as _, SelectionFailure};
+use crate::router_completion::ports::{CallCompaction, SelectionFailure};
 use crate::router_completion::types::{AttemptScope, Deployment, DeploymentSlot, Selection};
 
 // One selected deployment's attempt: the group its failures count against, the deployment a stamp names, and the executor it runs.
@@ -107,13 +107,10 @@ async fn failed_pick(
             caller: plain.scope.caller.clone(),
         })
         .await;
-    match answer {
-        Ok(outcome) => Ok(AttemptSuccess { outcome, stamps }),
-        Err(error) => Err(AttemptFailure {
-            error: fail_selection(&plain.parts, group, error),
-            stamps,
-        }),
-    }
+    AttemptSuccess::with_stamps(
+        answer.map_err(|error| fail_selection(&plain.parts, group, error)),
+        stamps,
+    )
 }
 
 // The helper after the pick: the arguments, the slot, the call, then the refusal check before the success count.

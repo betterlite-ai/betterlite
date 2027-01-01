@@ -13,10 +13,12 @@ use crate::call_setup::RequestMap;
 use crate::router_batch_retrieve::{probe_messages, specific_flag};
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use crate::router_completion::ports::HookStamps;
 use crate::router_completion::types::{Deployment, RouterError, Selection};
 use crate::router_completion::{ATTEMPTED_TARGETS, CountKind, ORIGINAL_FUNCTION, RouterCompletion};
 use crate::router_generic::ports::{
-    GenericAttempt, GenericDeployments, GenericFallbacks, GenericProviders,
+    AttemptFailure, AttemptSuccess, GenericAttempt, GenericDeployments, GenericFallbacks,
+    GenericProviders,
 };
 use crate::router_generic::{CACHING, CUSTOM_LLM_PROVIDER, MODEL, RouterGenericParts};
 
@@ -74,24 +76,34 @@ impl RouterBatchCreate {
 
 #[async_trait]
 impl GenericAttempt for CreateAttempt {
-    async fn call(&self, mut request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        // Each hop binds its own group outside kwargs, leaving the deployment model for the provider.
+    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.call_for_retry(request)
+            .await
+            .map(|answer| answer.outcome)
+            .map_err(|failure| failure.error)
+    }
+
+    async fn call_for_retry(
+        &self,
+        mut request: RequestMap,
+    ) -> Result<AttemptSuccess, AttemptFailure> {
         let Some(Json::Text(group)) = request.shift_remove(MODEL) else {
-            return Err(argument(MODEL, "a string"));
+            return Err(AttemptFailure::from(argument(MODEL, "a string")));
         };
         let mut result = match &self.call {
-            OneDeploymentCall::File(uploads) => {
-                uploads.upload_all(self, &group, &mut request).await
-            }
+            OneDeploymentCall::File(uploads) => AttemptSuccess::with_stamps(
+                uploads.upload_all(self, &group, &mut request).await,
+                HookStamps::default(),
+            ),
             OneDeploymentCall::Create
             | OneDeploymentCall::Cancel(_)
-            | OneDeploymentCall::VectorCreate => self.create(&group, &mut request).await,
+            | OneDeploymentCall::VectorCreate => self.create_for_retry(&group, &mut request).await,
         };
-        if let Err(error) = &mut result {
+        if let Err(failure) = &mut result {
             self.completion.record_count(&group, CountKind::Fail);
             // _acreate_file stamps no deployment: each upload updates its own copy of the kwargs
             if !matches!(self.call, OneDeploymentCall::File(_)) {
-                stamp_retry_skip(error, &request);
+                stamp_retry_skip(&mut failure.error, &request);
             }
         }
         result
@@ -99,42 +111,55 @@ impl GenericAttempt for CreateAttempt {
 }
 
 impl CreateAttempt {
-    async fn select(
-        &self,
-        group: &str,
-        request: &mut RequestMap,
-    ) -> Result<Deployment, GenericError> {
-        let specific = specific_flag(request)?.and_then(|flag| flag.then_some(group));
-        let mut messages = Json::List(Vec::from(probe_messages(self.call.names().probe)));
-        let selection = Selection(group, &messages, specific, request, None, None);
-        // the filters edit request_kwargs in place, and the create call sends that map
-        self.completion
-            .parts
-            .routing
-            .select_editing(&selection)
-            .await
-            .map(|picked| picked.apply(request, &mut messages))
-            .map_err(router_error)
-    }
-
-    // One pick and one provider call; the caller counts a failure against the group.
     pub(crate) async fn create(
         &self,
         group: &str,
         request: &mut RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
-        let deployment = self.select(group, request).await?;
-        let data = self.data(&deployment, group)?;
+        self.create_for_retry(group, request)
+            .await
+            .map(|answer| answer.outcome)
+            .map_err(|failure| failure.error)
+    }
+
+    async fn create_for_retry(
+        &self,
+        group: &str,
+        request: &mut RequestMap,
+    ) -> Result<AttemptSuccess, AttemptFailure> {
+        let specific = specific_flag(request)?.and_then(|flag| flag.then_some(group));
+        let mut messages = Json::List(Vec::from(probe_messages(self.call.names().probe)));
+        let selection = Selection(group, &messages, specific, request, None, None);
+        let parts = &self.completion.parts;
+        let picked = parts
+            .routing
+            .select_for_retry(&selection)
+            .await
+            .map_err(|failure| AttemptFailure {
+                error: router_error(*failure.error),
+                stamps: failure.pre_routing,
+            })?;
+        let deployment = picked.apply(request, &mut messages);
+        let stamps = parts.stamps.pre_routing_stamps(request);
+        AttemptSuccess::with_stamps(self.send(group, request, &deployment).await, stamps)
+    }
+
+    async fn send(
+        &self,
+        group: &str,
+        request: &mut RequestMap,
+        deployment: &Deployment,
+    ) -> Result<GenericOutcome, GenericError> {
+        let data = self.data(deployment, group)?;
         let model = deployment_model(&data)?;
         self.deployments
-            .update(&deployment, request, self.call.names().function_name)
+            .update(deployment, request, self.call.names().function_name)
             .map_err(router_error)?;
         let clients = &self.completion.parts.clients;
-        // GenericRequest cannot carry the cached transport, so the provider constructs its own.
-        drop(clients.async_client(&deployment, request));
+        drop(clients.async_client(deployment, request));
         self.completion.record_count(model, CountKind::Total);
         let provider = self.provider(&data, model)?;
-        self.held_call(&deployment, &data, request, provider).await
+        self.held_call(deployment, &data, request, provider).await
     }
 
     // _deployment_slot around the provider call, then the success count and the 200 line under the deployment model.
@@ -265,16 +290,11 @@ pub(crate) fn argument(key: &str, expected: &'static str) -> GenericError {
 }
 
 fn stamp_retry_skip(error: &mut GenericError, request: &RequestMap) {
-    let GenericError::Failed(failure) = error else {
-        return;
-    };
-    let Some(Json::Object(info)) = request.get("model_info") else {
-        return;
-    };
-    let Some(Json::Text(id)) = info.get("id") else {
-        return;
-    };
-    if !id.is_empty() {
+    if let GenericError::Failed(failure) = error
+        && let Some(Json::Object(info)) = request.get("model_info")
+        && let Some(Json::Text(id)) = info.get("id")
+        && !id.is_empty()
+    {
         failure.retry_skip_deployment_id = Some(id.clone());
     }
 }
