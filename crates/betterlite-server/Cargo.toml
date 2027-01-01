@@ -155,6 +155,8 @@ flate2 = "1.1.5"
 getrandom = "0.4.3"
 hyper = { version = "1.13.1", features = ["client", "http2"] }
 mutants = "0.0.4"
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = "0.14.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rmcp = { version = "=3.9.0", default-features = false, features = ["client", "server", "transport-streamable-http-server"] }
 rstest = "=0.27.0"
