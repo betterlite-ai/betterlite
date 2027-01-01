@@ -400,8 +400,6 @@ async fn responses_typed_log_full_create_carries_the_deployment_and_the_answered
     };
     let hidden = &event.payload.hidden_params;
     assert_eq!(hidden.model_id.as_deref(), Some(DEPLOYMENT_ID));
-    let api_base = hidden.api_base.as_deref().unwrap();
-    assert!(api_base.starts_with("http://127.0.0.1:"), "{api_base}");
     let Some(Json::Number(hidden_cost)) = &hidden.response_cost else {
         panic!("the hidden params should carry the answered cost: {hidden:?}");
     };

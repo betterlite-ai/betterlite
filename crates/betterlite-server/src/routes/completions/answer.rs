@@ -64,7 +64,7 @@ pub(super) async fn completion_answer(
     Box::pin(hook_answer(refused, false, deployment, unhooked)).await
 }
 
-// the call's own TextCompletionResponse, read before the post-call hook rewrites the body; the router would stamp the picked deployment on it
+// the call's own TextCompletionResponse, read before the post-call hook rewrites the body; the router would stamp the picked deployment's id on it
 fn own_reply(
     body: &[u8],
     deployment: &ChatDeployment,
@@ -72,11 +72,7 @@ fn own_reply(
 ) -> Result<FullReply, serde_json::Error> {
     let mut logged: JsonObject = serde_json::from_slice(body)?;
     let model_id = LogValue::Text(deployment.model_id.clone());
-    let mut hidden = JsonObject::from([("model_id".to_owned(), model_id)]);
-    if !deployment.api_base.is_empty() {
-        let api_base = LogValue::Text(deployment.api_base.clone());
-        hidden.insert("api_base".to_owned(), api_base);
-    }
+    let hidden = JsonObject::from([("model_id".to_owned(), model_id)]);
     logged.insert("_hidden_params".to_owned(), LogValue::Object(hidden));
     Ok(FullReply {
         result: SuccessResult::Typed(LogValue::Object(logged)),
