@@ -147,9 +147,7 @@ impl<Auth: AppAuth> AppAuth for Backend<Auth> {
         &self,
         litellm_params: &AgentParams,
     ) -> Result<Option<HeaderPairs>, Self::Failure> {
-        let headers = self.0.resolve(litellm_params).await?;
-        finished_step();
-        Ok(headers)
+        stepped(self.0.resolve(litellm_params)).await
     }
 }
 
@@ -161,10 +159,17 @@ impl<Auth: HopAuth> HopAuth for Backend<Auth> {
         litellm_params: &AgentParams,
         custom_llm_provider: Option<&str>,
     ) -> Result<Option<HeaderPairs>, Self::Failure> {
-        let headers = self.0.resolve(litellm_params, custom_llm_provider).await?;
-        finished_step();
-        Ok(headers)
+        stepped(self.0.resolve(litellm_params, custom_llm_provider)).await
     }
+}
+
+async fn stepped<Resolved, Failure>(resolved: Resolved) -> Result<Option<HeaderPairs>, Failure>
+where
+    Resolved: Future<Output = Result<Option<HeaderPairs>, Failure>> + Send,
+{
+    let headers = resolved.await?;
+    finished_step();
+    Ok(headers)
 }
 
 pub(super) struct PushPolicy(pub(super) Vec<String>);
