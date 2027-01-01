@@ -64,6 +64,7 @@ use crate::app::inference::completion_target::Client;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
+use crate::app::inference::google_interactions::executors::interaction_executors;
 use crate::app::inference::google_sdk_call::{GoogleSdkCall, executors::genai_executors};
 use crate::app::inference::route_ports::rerank_executor;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
@@ -138,6 +139,7 @@ pub(crate) fn calls_over(
     executors.extend(vector_store_executors(state)?);
     executors.extend(vector_file_executors(state)?);
     executors.extend(responses_read_executors(state, seam)?);
+    executors.extend(interaction_executors(state)?);
     assemble(state, seam, assembled, executors, sdk_call)
 }
 
@@ -149,7 +151,10 @@ fn assemble(
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
     let mut ports = call_ports(state, seam, &assembled.completion)?;
-    install_fallbacks(&mut ports);
+    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
+        source: Arc::clone(&ports.source),
+        config: Arc::clone(&ports.fallbacks),
+    })));
     let containers = container_sdk(state);
     let mut unwrapped = container_executors(&containers);
     unwrapped.extend(video_executors(video_client(state)?.entries()));
@@ -187,13 +192,6 @@ fn assemble(
         semantic,
         embedding,
     })
-}
-
-fn install_fallbacks(ports: &mut CallPorts) {
-    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
-        source: Arc::clone(&ports.source),
-        config: Arc::clone(&ports.fallbacks),
-    })));
 }
 
 fn bind_generic(

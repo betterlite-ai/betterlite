@@ -7,138 +7,60 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_core::api::request_body::RequestBodyError;
-use betterlite_interactions::poll_settings::{PollSettings, PollSettingsError};
-use betterlite_logging::logging_interactions::reservation::ReservationRelease;
-use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
-use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_vertex::studio_interactions::config::GoogleInteractionsShared;
-use thiserror::Error;
-use tokio_util::task::TaskTracker;
 
+use self::processing::{InteractionCall, InteractionProcessing, Operation};
 use crate::api::agents::collection_routes::merge::{PROVIDER_FIELD, default_provider};
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
-use crate::api::response_tail::logging_view;
-use crate::api::vector_file_routes::failure::internal_error;
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
-use crate::custom_headers::input::KeyHeaderView;
 use crate::mcp::oauth_routes::body_failure;
 use crate::passthrough_saas_routes::body::{JsonBodyError, request_json_body};
-use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::{PreCall, PreCallInput};
-use crate::server::ServerError;
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
-use crate::state::{ServerState, logging_wiring};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::state::ServerState;
 
-use self::polls::Polls;
-use self::reply::Reply;
-
-mod calls;
-mod create;
-mod polls;
+pub mod processing;
 mod reply;
 mod tests;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Debug, Error)]
-pub enum SetupError {
-    #[error("could not start interaction callbacks")]
-    Logging(#[source] Box<ServerError>),
-    #[error(transparent)]
-    Tls(#[from] TlsPolicyError),
-    #[error(transparent)]
-    Poll(#[from] PollSettingsError),
-}
-
-struct Routes<Release> {
+struct Routes {
     server: Arc<ServerState>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    google: Arc<GoogleInteractionsShared>,
-    callbacks: Arc<OwnedSuccessHandler>,
-    tasks: TaskTracker,
-    tls: TlsPolicy,
-    polling: PollSettings,
-    polls: Polls<Release>,
-    release: Release,
+    processing: Arc<dyn InteractionProcessing>,
 }
 
-pub fn routes<Release>(
+// the four interaction routes under both prefixes; the processing runs base_process_llm_request after the pre-call step
+pub fn routes(
     server: &Arc<ServerState>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    tasks: TaskTracker,
-    release: Release,
-) -> Result<Router, SetupError>
-where
-    Release: ReservationRelease + Clone + 'static,
-{
-    let sections = &server.config.sections;
-    let shared = &server.shared;
-    let wiring = logging_wiring::Slot::wiring(server)
-        .map_err(|error| SetupError::Logging(Box::new(error)))?;
+    processing: Arc<dyn InteractionProcessing>,
+) -> Router {
     let state = Routes {
         server: Arc::clone(server),
         step,
-        google: Arc::new(GoogleInteractionsShared {
-            studio: sections.studio_identity.clone(),
-            vertex: sections.vertex_credential_sources.clone(),
-            mint: Arc::new(vertex_credential_cache(server)),
-            tables: CatalogTables::new(Arc::clone(&shared.model_cost)),
-            model_alias_map: sections
-                .bedrock_services_batch_records
-                .model_alias_map
-                .clone(),
-        }),
-        callbacks: Arc::clone(&wiring.success),
-        tasks,
-        tls: TlsPolicy::resolve(&server.config, &shared.environment, None)?,
-        polling: PollSettings::from_env_map(&shared.environment)?,
-        polls: Polls::default(),
-        release,
+        processing,
     };
-    let handler = handle::<Release>;
     let mut router = Router::new();
     for base in ["/interactions", "/v1beta/interactions"] {
         let item = format!("{base}/{{interaction_id}}");
         router = router
-            .route(base, post(handler))
-            .route(&item, get(handler).delete(handler))
-            .route(&format!("{item}/cancel"), post(handler));
+            .route(base, post(handle))
+            .route(&item, get(handle).delete(handle))
+            .route(&format!("{item}/cancel"), post(handle));
     }
-    Ok(router.with_state(Arc::new(state)))
+    router.with_state(Arc::new(state))
 }
 
-#[derive(Clone, Copy)]
-enum Operation {
-    Create,
-    Get,
-    Delete,
-    Cancel,
-}
-
-impl Operation {
-    const fn route(self) -> RouteType {
-        match self {
-            Self::Create => RouteType::CreateInteraction,
-            Self::Get => RouteType::GetInteraction,
-            Self::Delete => RouteType::DeleteInteraction,
-            Self::Cancel => RouteType::CancelInteraction,
-        }
-    }
-}
-
-async fn handle<Release>(
-    State(state): State<Arc<Routes<Release>>>,
+async fn handle(
+    State(state): State<Arc<Routes>>,
     path: Option<Path<String>>,
     mut request: Request,
-) -> Response
-where
-    Release: ReservationRelease + Clone + 'static,
-{
+) -> Response {
     let key = if let Some(key) = request.extensions().get::<UserAPIKeyAuth>() {
         key.clone()
     } else if let Some(context) = request.extensions().get::<AuthContext>() {
@@ -202,16 +124,13 @@ async fn create_data(request: &mut Request) -> Result<Object, Box<Response>> {
     Ok(fields.into_iter().collect())
 }
 
-async fn process<Release>(
-    state: &Routes<Release>,
+async fn process(
+    state: &Routes,
     operation: Operation,
     key: &UserAPIKeyAuth,
     parts: &Parts,
     data: Object,
-) -> Response
-where
-    Release: ReservationRelease + Clone + 'static,
-{
+) -> Response {
     let model = data
         .get("model")
         .and_then(JsonValue::as_str)
@@ -225,29 +144,29 @@ where
         model: model.as_deref(),
         skip_guardrails: false,
     };
-    let Ok(view) = KeyHeaderView::from_key(key) else {
-        return internal_error();
-    };
-    let prepared = match state.step.pre_call(input).await {
+    let PreCallOutput { data, logging } = match state.step.pre_call(input).await {
         Ok(output) => output,
-        Err(error) => return reply::denied(&state.server, view, parts, error),
-    };
-    let Ok((log, data_view)) = logging_view(&prepared) else {
-        return internal_error();
-    };
-    let reply = Reply {
-        server: &state.server,
-        parts,
-        key: view,
-        id: prepared.logging.litellm_call_id.clone(),
-        data: data_view,
-        log: Some(log),
+        Err(error) => {
+            let failure = LlmApiFailure::from(error.failure);
+            return state
+                .processing
+                .handle_exception(failure, &error.data, key)
+                .await;
+        }
     };
     let markers = parts.extensions.get::<Markers>();
     let original = markers.and_then(|marker| marker.client_model.as_deref());
-    let client_model = original.or(model.as_deref());
-    match Box::pin(state.dispatch(operation, prepared, client_model)).await {
-        Ok(answer) => reply.success(answer),
-        Err(error) => reply.exception(error.raised()),
+    let call = InteractionCall {
+        data: &data,
+        logging,
+        request: parts,
+        key,
+        operation,
+        client_model: original.or(model.as_deref()),
+        version: VERSION,
+    };
+    match state.processing.process(call).await {
+        Ok(response) => response,
+        Err(failure) => state.processing.handle_exception(failure, &data, key).await,
     }
 }

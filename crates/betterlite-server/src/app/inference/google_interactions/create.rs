@@ -1,22 +1,15 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::interactions::create::error::operation::{ClassScope, OperationFailure};
 use betterlite_core::api::interactions::create::request::{
     AsyncInteractionCreateDeps, InteractionCreateRequest, InteractionEndpoint,
     InteractionEnvironment, PollingDeps,
 };
-use betterlite_core::api::interactions::create::{AsyncFailure, CreateAnswer, acreate};
+use betterlite_core::api::interactions::create::{CreateAnswer, acreate};
 use betterlite_core::api::interactions::streaming::call_logging::StreamHandles;
-use betterlite_core::api::responses_handler::operation::AsyncResponsesOperation;
-use betterlite_core::api::responses_handler::streams::AsyncResponsesAnswer;
-use betterlite_core::api::responses_transform::request::ResponsesRequest;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::ResponseDetails;
 use betterlite_http::interactions::base::{Logging, Params};
 use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_interactions::types::json::Object as InteractionObject;
@@ -28,10 +21,10 @@ use jiff::tz::TimeZone;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::Routes;
-use super::calls::{Configs, Failure, decode};
+use super::bridge::ResponsesBridge;
+use super::calls::{Configs, Failure, InteractionCalls, decode};
 use super::polls::Registry;
-use super::reply::Answer;
+use super::stream::Answer;
 
 #[derive(Deserialize)]
 struct Creation {
@@ -91,11 +84,11 @@ impl Creation {
 }
 
 pub(super) async fn create<Release>(
-    routes: &Routes<Release>,
+    calls: &InteractionCalls<Release>,
     data: Object,
     handles: StreamHandles,
     configs: &Configs,
-    client_model: Option<&str>,
+    release: Release,
 ) -> Result<Answer, Failure>
 where
     Release: ReservationRelease + Clone + 'static,
@@ -105,17 +98,18 @@ where
         api_base: fields.api_base.take(),
         api_key: fields.api_key.take(),
     };
-    let request = fields.request(routes.server.config.sections.routing_timeouts.global)?;
+    let settings = calls.polling.clone().map_err(Failure::Poll)?;
+    let request = fields.request(calls.state.config.sections.routing_timeouts.global)?;
     let mut registry = Registry::default();
-    let snapshot = routes.google.tables.model_cost.load();
+    let snapshot = calls.google.tables.model_cost.load();
     let deps = AsyncInteractionCreateDeps {
-        clients: &mut routes.clients(),
+        clients: &mut calls.clients(),
         http: &mut Logging::default(),
         logging: &handles.state,
         callbacks: &handles.callbacks,
-        release: routes.release.clone(),
-        redactor: &routes.server.executor.redactor,
-        resolution: &routes.google.tables.context(&snapshot),
+        release,
+        redactor: &calls.state.executor.redactor,
+        resolution: &calls.google.tables.context(&snapshot),
         endpoint: &endpoint,
         now: &SystemTime::now,
         ids: &UuidV4,
@@ -123,50 +117,19 @@ where
         limits: ApiLimits::default(),
         polling: PollingDeps {
             registry: &mut registry,
-            fetch: routes.fetch(configs),
-            settings: routes.polling,
+            fetch: calls.fetch(configs),
+            settings,
         },
     };
-    match Box::pin(acreate(deps, configs, &NativeOnly, (), &request)).await? {
+    let bridge = ResponsesBridge::new(&calls.state, &calls.rows);
+    match Box::pin(acreate(deps, configs, &bridge, (), &request)).await? {
         CreateAnswer::Complete(response) => {
             if let Some(id) = &response.id {
-                routes.track(id, registry);
+                calls.track(id, registry);
             }
-            let model = client_model.map(|name| (name, request.kwargs));
-            Answer::json(response.as_ref(), &response.hidden_params, model)
+            Answer::json(response.as_ref(), &response.hidden_params)
         }
-        CreateAnswer::Native(stream) => Answer::stream(stream),
-        CreateAnswer::Bridge(_) => Err(Failure::Bridge),
-    }
-}
-
-// B098 connects the Responses operation inside the SDK. No Google interaction uses this port.
-#[derive(Debug, thiserror::Error)]
-#[error("this provider requires the Responses bridge")]
-pub(super) struct NativeOnly;
-
-pub(super) type CreateFailure = AsyncFailure<Configs, NativeOnly>;
-
-#[async_trait]
-impl AsyncResponsesOperation for NativeOnly {
-    type Context = ();
-    type Error = Self;
-
-    async fn aresponses(
-        &self,
-        _request: &ResponsesRequest,
-        (): (),
-    ) -> Result<AsyncResponsesAnswer<Self>, Self> {
-        Err(Self)
-    }
-}
-
-impl OperationFailure for NativeOnly {
-    fn operation_class(&self, scope: &ClassScope<'_>) -> ErrorClass {
-        ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(
-            self.to_string(),
-            Some(scope.model.to_owned()),
-            scope.provider,
-        )))
+        CreateAnswer::Native(stream) => Answer::native(stream),
+        CreateAnswer::Bridge(events) => Ok(Answer::bridged(events)),
     }
 }

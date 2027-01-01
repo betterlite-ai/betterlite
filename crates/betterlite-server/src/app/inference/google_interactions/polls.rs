@@ -15,14 +15,13 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_vertex::studio_interactions::config::error::GoogleInteractionError;
 
-use super::Routes;
-use super::calls::Configs;
+use super::calls::{Configs, InteractionCalls};
 
 pub(super) type Registry<Release> = BackgroundPollRegistry<InteractionLoggingObject<Release>>;
 pub(super) type Polls<Release> = Mutex<HashMap<String, Arc<Registry<Release>>>>;
 type FetchError = GetInteractionError<GoogleInteractionError>;
 
-impl<Release: Clone> Routes<Release> {
+impl<Release: Clone> InteractionCalls<Release> {
     // acreate borrows a registry mutably across HTTP, so only publish it once the provider assigns an id.
     pub(super) fn track(&self, id: &str, registry: Registry<Release>) {
         let mut active = self.polls.lock().unwrap_or_else(PoisonError::into_inner);
@@ -39,7 +38,7 @@ impl<Release: Clone> Routes<Release> {
         let studio = Arc::clone(&configs.studio);
         let vertex = Arc::clone(&configs.vertex);
         let tls = self.tls.clone();
-        let proxy = Arc::clone(&self.server.shared.client.policy);
+        let proxy = Arc::clone(&self.state.shared.client.policy);
         Arc::new(move |context| {
             let mut clients = HttpClients::new(tls.clone(), Arc::clone(&proxy));
             let (config, provider) =

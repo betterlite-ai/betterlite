@@ -10,13 +10,16 @@ use crate::api::agents::collection_routes;
 use crate::api::agents::collection_routes::AgentCollectionState;
 use crate::api::genai_routes;
 use crate::api::genai_routes::ports::GenaiRoutesState;
+use crate::api::interaction_routes;
 use crate::app::inference::google_count_tokens::{ContentTranslator, ProxyTokenCounter};
 use crate::app::inference::google_generation::GoogleGeneration;
+use crate::app::inference::google_interactions::pipeline::InteractionProcessor;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
+use crate::app::spend::budget::interaction_release;
 use crate::state::ServerState;
 
-// The Google API routes, merged where the key check covers them; B098 hands this pre-call step to the interaction routes too
+// The Google API routes, merged where the key check covers them; the interaction routes share the generate content pre-call step
 pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     let pre_call = pre_call_step(state);
     let generation = GoogleGeneration {
@@ -32,6 +35,9 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
         token_counter: ProxyTokenCounter::new(state),
         include_call_id_in_error_body: error_body.include_call_id_in_error_body,
     });
+    let processor = InteractionProcessor::new(state, calls, interaction_release(&state.shared));
+    let interactions =
+        interaction_routes::routes(state, Arc::clone(&pre_call), Arc::new(processor));
     let agents = collection_routes::routes::<UserAPIKeyAuth>(AgentCollectionState {
         pre_call,
         processing: Arc::clone(&calls.agents),
@@ -39,5 +45,5 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
         limits: ApiLimits::default(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
     });
-    router.merge(genai).merge(agents)
+    router.merge(genai).merge(interactions).merge(agents)
 }

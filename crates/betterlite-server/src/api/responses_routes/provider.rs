@@ -59,6 +59,7 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
+pub(crate) mod bridge;
 mod configs;
 mod databricks;
 mod derived;
