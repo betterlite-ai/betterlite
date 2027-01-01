@@ -19,7 +19,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
 use super::upload_handoff::UploadHandoff;
 use super::{CallExecutors, RouterCallsError};
-use crate::api::ocr_wiring::call::{Source, execute};
+use crate::api::ocr_routes::dispatch::{Source, execute};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::route_ports::router_metadata;

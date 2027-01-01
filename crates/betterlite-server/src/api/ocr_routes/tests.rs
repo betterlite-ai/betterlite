@@ -30,7 +30,7 @@ use tower::ServiceExt as _;
 
 use super::{Pipeline, mount};
 use crate::api::ocr_request::{FormField, FormValue};
-use crate::api::ocr_wiring::call::{connection_inputs, options};
+use crate::api::ocr_routes::dispatch::{connection_inputs, options};
 use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::tests::started_state;

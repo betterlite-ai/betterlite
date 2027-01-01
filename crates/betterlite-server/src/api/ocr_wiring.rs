@@ -1,5 +1,4 @@
 pub(crate) mod azure;
-pub(crate) mod call;
 mod tests;
 
 use std::error::Error;

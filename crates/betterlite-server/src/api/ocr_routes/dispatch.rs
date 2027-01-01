@@ -15,7 +15,7 @@ use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
 use secrecy::SecretString;
 
-use super::client;
+use crate::api::ocr_wiring::client;
 use crate::state::ServerState;
 
 // where the deployment comes from: the config row named by the model, or the arguments the router merged from its pick

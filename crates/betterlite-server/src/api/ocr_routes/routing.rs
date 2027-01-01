@@ -15,7 +15,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use super::failure::RouteError;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
-use crate::api::ocr_wiring::call::{Source, execute};
+use crate::api::ocr_routes::dispatch::{Source, execute};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};

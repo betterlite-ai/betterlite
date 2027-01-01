@@ -1,3 +1,4 @@
+pub(crate) mod dispatch;
 mod failure;
 mod routing;
 mod tests;
