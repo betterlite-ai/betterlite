@@ -25,8 +25,9 @@ use crate::app::inference::router_calls::audio_executors::{
     AudioExecutor, MEDIA_KEY, SPEECH, TRANSCRIPTION,
 };
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::app::inference::router_routing::audio::audio_routing;
 use crate::app::inference::router_routing::failure::{audio_failure, class_failure};
-use crate::app::inference::router_routing::{audio_routing, routed};
+use crate::app::inference::router_routing::routed;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::state::ServerState;

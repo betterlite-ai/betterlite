@@ -27,7 +27,7 @@ pub fn class_failure(class: &ErrorClass) -> MessagesCallError {
     }))
 }
 
-fn wire_text(field: WireField) -> Option<String> {
+pub(crate) fn wire_text(field: WireField) -> Option<String> {
     match field {
         WireField::Text(text) => Some(text),
         WireField::Missing(_) | WireField::Null => None,

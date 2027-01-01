@@ -140,6 +140,32 @@ async fn bridge_shares_the_tool_calls_cache() {
 }
 
 #[tokio::test]
+async fn unregistered_app_skips_listing() {
+    use crate::app::mcp::transport::responses::{Caller, discover};
+    use uuid::Uuid;
+
+    let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
+    let _app = router(Arc::clone(&provider.server), Router::new(), Router::new());
+    let caller = Caller {
+        auth: Arc::new(provider.auth),
+        address: None,
+    };
+    let call = serde_json::from_str(
+        r#"{"model":"gpt-4o","input":"hello","stream":true,"tools":[{"type":"mcp","server_label":"external","server_url":"https://external.example/mcp/unknown"}]}"#,
+    )
+    .unwrap();
+    let listing = Box::pin(discover(
+        &provider.server,
+        &call,
+        Some(&caller),
+        Uuid::new_v4,
+    ))
+    .await
+    .unwrap();
+    assert!(listing.is_none());
+}
+
+#[tokio::test]
 async fn continuation_uses_the_responses_dispatcher() {
     let upstream = serve(
         reply(
@@ -353,6 +379,7 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         .map_err(Arc::new);
     Continuation {
         provider: Provider {
+            caller: None,
             auth: default_management_auth(None).unwrap(),
             server,
             deployment,

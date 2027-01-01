@@ -1,10 +1,10 @@
+pub(crate) mod audio;
 pub mod failure;
+mod stream;
 mod tests;
 
 use std::sync::{Arc, Mutex};
 
-use crate::api::audio_routes::calls::text_field;
-use crate::app::inference::router_calls::audio_executors::{SPEECH, TRANSCRIPTION};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -16,59 +16,58 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
-use bytes::Bytes;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
-use self::failure::{audio_failure, class_failure, generic_failure, stream_failure};
+use self::failure::{class_failure, generic_failure};
+use self::stream::stream_items;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_stream::call::SharedSource;
-use crate::sse_data_generator::types::ItemStream;
-use crate::stream_chunks::StreamItem;
 
 const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
-struct RouterRouting {
-    route_type: &'static str,
-    views: RouterViews,
-    calls: Calls,
-    caller: Option<Arc<UserAPIKeyAuth>>,
+// the route types route_request hands the router's call type table, each under the call type router.py registers for it
+const TABLE_CALL_TYPES: [(&str, &str); 5] = [
+    ("aget_responses", "aget_responses"),
+    ("adelete_responses", "adelete_responses"),
+    ("acancel_responses", "acancel_responses"),
+    ("alist_input_items", "alist_input_items"),
+    ("amoderation", "moderation"),
+];
+
+#[must_use]
+pub fn table_call_type(route_type: &str) -> Option<&'static str> {
+    TABLE_CALL_TYPES
+        .into_iter()
+        .find(|(route, _call_type)| *route == route_type)
+        .map(|(_route, call_type)| call_type)
 }
 
-enum Calls {
+enum RouterTarget {
     Generic(Arc<RouterGeneric>),
+    Table {
+        call_type: &'static str,
+        call_types: Arc<RouterCallTypes>,
+    },
     Audio(Arc<RouterSingleCalls>),
 }
 
-pub(crate) fn audio_routing(
+struct RouterRouting {
     route_type: &'static str,
-    handle: &Arc<RouterHandle>,
-    single: &Arc<RouterSingleCalls>,
+    views: RouterViews,
+    target: RouterTarget,
     caller: Option<Arc<UserAPIKeyAuth>>,
-    replan: bool,
-) -> Option<Arc<dyn MessagesRouting>> {
-    if !replan {
-        handle.get()?;
-    }
-    Some(Arc::new(RouterRouting {
-        route_type,
-        views: RouterViews {
-            handle: Arc::clone(handle),
-        },
-        calls: Calls::Audio(Arc::clone(single)),
-        caller,
-    }))
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -81,7 +80,31 @@ pub fn router_routing(
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        calls: Calls::Generic(generic),
+        target: RouterTarget::Generic(generic),
+        caller: None,
+    })
+}
+
+// router_routing over all of a router's calls: a route type the call type table owns goes there, any other to the generic call
+#[must_use]
+pub fn calls_routing(
+    route_type: &'static str,
+    router: Arc<RouterHandle>,
+    calls: &RouterCalls,
+) -> Arc<dyn MessagesRouting> {
+    let Some(call_type) = table_call_type(route_type) else {
+        return router_routing(route_type, router, Arc::clone(&calls.generic));
+    };
+    let call_types = Arc::clone(&calls.call_types);
+    let views = RouterViews { handle: router };
+    let target = RouterTarget::Table {
+        call_type,
+        call_types,
+    };
+    Arc::new(RouterRouting {
+        route_type,
+        views,
+        target,
         caller: None,
     })
 }
@@ -166,6 +189,9 @@ impl MessagesRouting for RouterRouting {
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
+        if specific_deployment {
+            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
+        }
         let scope = AttemptScope {
             logging: logging.map(|state| LoggingHandle {
                 state,
@@ -174,21 +200,7 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: self.caller.clone(),
         };
-        let generic = match &self.calls {
-            Calls::Generic(generic) => generic,
-            Calls::Audio(single) => {
-                let route = self.route_type;
-                return audio(single, route, request, specific_deployment, &scope).await;
-            }
-        };
-        if specific_deployment {
-            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
-        }
-        let outcome = generic
-            .dispatch_generic_call_type(self.route_type, request, &scope)
-            .await
-            .map_err(generic_failure)?;
-        routed(outcome)
+        self.dispatch(request, specific_deployment, &scope).await
     }
 
     // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
@@ -202,40 +214,38 @@ impl MessagesRouting for RouterRouting {
     }
 }
 
-async fn audio(
-    single: &RouterSingleCalls,
-    route: &str,
-    mut data: RequestMap,
-    specific: bool,
-    scope: &AttemptScope,
-) -> Result<MessagesOutcome, MessagesCallError> {
-    let missing = |field: &str| class_failure(&plain_error(&format!("missing audio {field}")));
-    let model = text_field(&data, "model")
-        .ok_or_else(|| missing("model"))?
-        .to_owned();
-    if specific {
-        data.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Text(model.clone()));
+impl RouterRouting {
+    // each target maps its own failure: the audio routes keep their ProxyException answer
+    async fn dispatch(
+        &self,
+        request: RequestMap,
+        specific: bool,
+        scope: &AttemptScope,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        let outcome = match &self.target {
+            RouterTarget::Generic(generic) => {
+                generic
+                    .dispatch_generic_call_type(self.route_type, request, scope)
+                    .await
+            }
+            RouterTarget::Table {
+                call_type,
+                call_types,
+            } => {
+                let call = GenericRequest {
+                    call_type: (*call_type).to_owned(),
+                    args: request,
+                    logging: scope.logging.clone(),
+                    caller: None,
+                };
+                Box::pin(call_types.call_with(call)).await
+            }
+            RouterTarget::Audio(single) => {
+                return audio::call(single, self.route_type, request, specific, scope).await;
+            }
+        };
+        routed(outcome.map_err(generic_failure)?)
     }
-    let input = text_field(&data, "input").map(str::to_owned);
-    let voice = text_field(&data, "voice").map(str::to_owned);
-    let call = match route {
-        SPEECH => AsyncCall::Speech {
-            input: input.as_deref().ok_or_else(|| missing("input"))?,
-            voice: voice.as_deref(),
-        },
-        TRANSCRIPTION => {
-            AsyncCall::Transcription(data.shift_remove("file").ok_or_else(|| missing("file"))?)
-        }
-        _ => return Err(missing("route type")),
-    };
-    let answer = single
-        .async_call(&model, call, data, scope)
-        .await
-        .map_err(audio_failure)?;
-    let AsyncAnswer::Response(body) = answer else {
-        return Err(class_failure(&plain_error("audio router streamed")));
-    };
-    routed(GenericOutcome::Json(*body))
 }
 
 // What the router's callable returned, in the shape the messages steps answer
@@ -280,17 +290,4 @@ pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
             HiddenParams::new()
         }
     }
-}
-
-// The router stream's chunks as raw bytes; a failed read ends the stream with its text
-fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
-    stream::unfold(Some(reader), |state| async move {
-        let mut current = state?;
-        match current.next_chunk().await {
-            Ok(Some(chunk)) => Some((Ok(StreamItem::Bytes(Bytes::from(chunk))), Some(current))),
-            Ok(None) => None,
-            Err(error) => Some((Err(stream_failure(error.to_string())), None)),
-        }
-    })
-    .boxed()
 }

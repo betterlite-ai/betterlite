@@ -166,4 +166,5 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
-mod tests;
+pub(crate) mod credentials;
+pub(crate) mod tests;
