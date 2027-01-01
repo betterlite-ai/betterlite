@@ -17,11 +17,12 @@ use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 
 pub(super) const SEEDED_START: &str = "2020-01-02T03:04:05+00:00";
 
-// the hook's answer: two message items of output_text blocks, around an item and a block served_output_texts skips
+// the hook's answer: two message items of output_text blocks, around an item and blocks served_output_texts skips
 const REWRITTEN: &str = r#"{"id":"resp_hooked","model":null,"object":"response","created_at":1,"status":"completed","output":[
     {"type":"custom_item","content":[{"type":"output_text","text":"not a message "}]},
     {"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[
-        {"type":"output_text","text":"first ","annotations":[]},{"type":"refusal","refusal":"not output text"}]},
+        {"type":"output_text","text":"first ","annotations":[]},{"type":"refusal","refusal":"not output text"},
+        {"type":"summary_text","text":"not output text "},{"type":"output_text","text":"and ","annotations":[]}]},
     {"type":"message","id":"msg_2","status":"completed","role":"assistant","content":[
         {"type":"output_text","text":"second","annotations":[]}]}]}"#;
 
@@ -74,21 +75,26 @@ async fn read_hooks_a_guarded_get_logs_the_output_texts_its_hook_served() {
     let [Some(call)] = calls.as_slice() else {
         panic!("the success log ran {} times", calls.len());
     };
-    let served = Json::List(vec![Json::Text(String::from("first second"))]);
+    let served = Json::List(vec![Json::Text(String::from("first and second"))]);
     assert_eq!(call.call_details.get("served_output_texts"), Some(&served));
 }
 
-// a Responses object without output_text, or an object of another kind, records no served texts
+// a Responses object without output_text, an object of another kind, or a block whose type is null records no served texts
 #[rstest]
 #[case::empty_output(None)]
-#[case::other_object(Some("list"))]
+#[case::other_object(Some((r#""object":"response""#, r#""object":"list""#)))]
+#[case::null_block_type(Some((
+    r#"{"type":"refusal","refusal":"not output text"}"#,
+    r#"{"type":null,"text":"x"}"#
+)))]
 #[tokio::test]
 async fn read_hooks_a_get_whose_hook_served_no_output_text_records_none(
-    #[case] object: Option<&str>,
+    #[case] rewrite: Option<(&str, &str)>,
 ) {
     let rig = rig(FakeReply::Get, no_cache_store());
-    if let Some(kind) = object {
-        let served = REWRITTEN.replace(r#""object":"response""#, &format!(r#""object":"{kind}""#));
+    if let Some((from, to)) = rewrite {
+        assert!(REWRITTEN.contains(from));
+        let served = REWRITTEN.replace(from, to);
         rig.test
             .hooks
             .set_success(Ok(serde_json::from_str(&served).unwrap()));
