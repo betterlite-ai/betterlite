@@ -26,6 +26,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{RoleServer, ServerHandler};
 use serde::Deserialize;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -59,6 +60,8 @@ struct Envelope {
 #[derive(Default)]
 pub(super) struct Upstream {
     pub(super) seen: Mutex<Vec<Seen>>,
+    pub(super) entered: Notify,
+    pub(super) release: Notify,
 }
 
 impl Upstream {
@@ -119,10 +122,15 @@ async fn observe(
         .ok()
         .and_then(|envelope| envelope.method)
         .unwrap_or_default();
+    let body_text = String::from_utf8(bytes.to_vec()).unwrap();
+    if method == "tools/call" && body_text.contains("wait-for-response") {
+        upstream.entered.notify_one();
+        upstream.release.notified().await;
+    }
     upstream.seen.lock().unwrap().push(Seen {
         method,
         headers: parts.headers.clone(),
-        body: String::from_utf8(bytes.to_vec()).unwrap(),
+        body: body_text,
     });
     next.run(Request::from_parts(parts, Body::from(bytes)))
         .await
