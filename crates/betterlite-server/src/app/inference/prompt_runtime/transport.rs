@@ -11,9 +11,6 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::ExposeSecret as _;
 use url::Url;
 
-// a prompt template is text, so a body past this size is not one
-const MAX_PROMPT_BYTES: usize = 4_194_304;
-
 // generic_prompt_management's httpx client on the server's shared outbound client
 pub struct GenericPromptTransport {
     pub client: ProxiedClient,
@@ -38,10 +35,7 @@ impl PromptApiTransport for GenericPromptTransport {
         async move {
             let response = self
                 .client
-                .send(outbound?)
-                .await
-                .map_err(io::Error::other)?
-                .buffered(MAX_PROMPT_BYTES)
+                .send_buffered(outbound?)
                 .await
                 .map_err(io::Error::other)?;
             Ok(PromptApiResponse {

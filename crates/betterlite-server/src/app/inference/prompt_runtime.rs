@@ -20,13 +20,16 @@ use betterlite_core::api::prompt_hook_dispatch::hook_call::{
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
-use betterlite_prompts::registry::prompt_registry::{InMemoryPromptRegistry, callback_identity};
+use betterlite_prompts::registry::prompt_registry::{
+    InMemoryPromptRegistry, Registration, callback_identity,
+};
 use betterlite_redact::secret::Redactor;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
+use indexmap::IndexMap;
 use tokio::sync::{RwLock, Semaphore};
 
 use self::managers::SpecManagers;
@@ -45,6 +48,11 @@ pub struct PromptRuntime {
     vector_stores: Arc<VectorStores>,
     managers: SpecManagers,
     files: Files,
+}
+
+enum Callback {
+    Named(String),
+    Registered(Box<PromptSpec>, Registration),
 }
 
 enum Hook<'call> {
@@ -80,23 +88,44 @@ impl PromptRuntime {
         })
     }
 
-    async fn configured(&self) -> Result<Vec<FactoryManager>, PromptRuntimeError> {
+    // Writers take the prompt lock before updating the ordered callback list. Snapshot in
+    // that order so one call cannot mix two revisions while waiting for a manager to initialize.
+    async fn snapshot(&self) -> Vec<Callback> {
         let Some(callbacks) = self.callbacks.upgrade() else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
+        let live = self.registry.read().await;
         let entries = callbacks
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .list_identities(CallbackList::Callbacks)
             .to_vec();
+        let mut keys = IndexMap::new();
+        for (key, client) in &live.prompt_id_to_custom_prompt {
+            keys.entry(callback_identity(client).key()).or_insert(key);
+        }
+        entries
+            .into_iter()
+            .filter_map(|entry| {
+                if entry.class_name != "CustomPromptManagement" {
+                    return Some(Callback::Named(entry.class_name));
+                }
+                let key = *keys.get(&entry.key())?;
+                let spec = live.in_memory_prompts.get(key)?;
+                let slot = live.registrations.get(key)?;
+                Some(Callback::Registered(Box::new(spec.clone()), slot.clone()))
+            })
+            .collect()
+    }
+
+    async fn configured(&self) -> Result<Vec<FactoryManager>, PromptRuntimeError> {
         let mut managers = Vec::new();
-        for entry in entries {
-            let manager = if entry.class_name == "CustomPromptManagement" {
-                self.registered(&entry).await?
-            } else {
-                self.factory
-                    .configured(slice::from_ref(&entry.class_name))
-                    .pop()
+        for entry in self.snapshot().await {
+            let manager = match entry {
+                Callback::Registered(spec, slot) => {
+                    Some(self.managers.manager_for(&spec, &slot).await?)
+                }
+                Callback::Named(name) => self.factory.configured(slice::from_ref(&name)).pop(),
             };
             if let Some(found) = manager
                 && !managers.iter().any(|known| Arc::ptr_eq(known, &found))
@@ -105,33 +134,6 @@ impl PromptRuntime {
             }
         }
         Ok(managers)
-    }
-
-    async fn registered(
-        &self,
-        entry: &CallbackIdentity,
-    ) -> Result<Option<FactoryManager>, PromptRuntimeError> {
-        let live = self.registry.read().await;
-        let snapshot = live
-            .prompt_id_to_custom_prompt
-            .iter()
-            .find_map(|(key, callback)| {
-                if callback_identity(callback) != *entry {
-                    return None;
-                }
-                Some((
-                    live.in_memory_prompts.get(key)?.clone(),
-                    live.registrations.get(key)?.clone(),
-                ))
-            });
-        drop(live);
-        let Some((spec, registration)) = snapshot else {
-            return Ok(None);
-        };
-        self.managers
-            .manager_for(&spec, &registration)
-            .await
-            .map(Some)
     }
 
     async fn dispatch(

@@ -77,13 +77,19 @@ impl InMemoryPromptRegistry {
 // The server supplies the concrete manager type. Keep its lazy slot with the registration
 // so removal drops it as soon as the last in-flight snapshot is released.
 #[derive(Clone, Debug, Default)]
-pub struct Registration(Arc<Mutex<Extensions>>);
+pub struct Registration {
+    managers: Arc<Mutex<Extensions>>,
+}
 
 impl Registration {
     #[must_use]
     pub fn manager_slot<Manager: Send + Sync + 'static>(&self) -> Arc<OnceCell<Manager>> {
-        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(slots.get_or_insert_default::<Arc<OnceCell<Manager>>>())
+        Arc::clone(
+            self.managers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_default::<Arc<OnceCell<Manager>>>(),
+        )
     }
 }
 

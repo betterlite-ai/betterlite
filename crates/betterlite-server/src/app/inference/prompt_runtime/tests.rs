@@ -114,7 +114,6 @@ async fn startup_installs_registry_before_the_first_request() {
     );
     register(&state, &greeting("Hi")).await;
     // A management write in flight must delay lookup, never bypass it.
-    let slot = registration(runtime, &prompt).await;
     let writer = state.shared.prompts.write().await;
     let mut pending = Box::pin(first_request(&state));
     assert!(pending.as_mut().now_or_never().is_none());
@@ -763,11 +762,19 @@ async fn responses_keep_client_sources_and_logging() {
 #[case::blocking(false)]
 #[tokio::test]
 async fn sdk_port_borrows_the_active_log(#[case] asynchronous: bool) {
-    let state = configured(NO_PROMPTS);
+    use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
+    let state = configured(&CONFIG.replace("{{upstream}}", "http://127.0.0.1:1/v1"));
     let handle = OwnCallLogging::handle(logging_state());
     let client = Client::from_server(&state).unwrap();
-    let (_, _, mut runtime) = client.bridge();
-    runtime.logging = Some(handle.clone());
+    let deployment = state.executor.deployments.first().unwrap().clone();
+    let deadline = Deadline(deployment.timeout);
+    let mut bridge = client.bridge();
+    bridge.2.logging = Some(handle.clone());
+    let calls = Arc::clone(&client.calls);
+    let target = client
+        .target(deployment, &bridge, &deadline, calls)
+        .unwrap();
+    let runtime = target.ports.prompt;
     let request = PromptRequest {
         model: "litellm_agent/target".to_owned(),
         messages: serde_json::from_str(r#"[{"role":"user","content":"Hi"}]"#).unwrap(),
@@ -901,4 +908,5 @@ async fn registered_file_uses_the_configured_directory() {
     assert!(rendered.contains("Hello Lin"));
 }
 
+mod errors;
 mod registrations;

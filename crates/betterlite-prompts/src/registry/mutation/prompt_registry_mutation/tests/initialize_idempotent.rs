@@ -22,15 +22,20 @@ fn a_repeat_call_returns_the_stored_spec() {
 
 #[test]
 fn a_repeat_call_adds_no_second_callback() {
+    use std::sync::Arc;
     let prompt = prompt_spec("greeting.v1", "development", "dotprompt");
     let mut callbacks = RecordingCallbacks::default();
     let mut registry = InMemoryPromptRegistry::default();
     registry
         .initialize_prompt(&prompt, None, &mut callbacks)
         .expect("the first call registers");
+    let key = registry_key_for_prompt(&prompt);
+    let original = registry.registrations[&key].manager_slot::<String>();
     registry
         .initialize_prompt(&prompt, None, &mut callbacks)
         .expect("the second call returns the stored prompt");
+    let retained = registry.registrations[&key].manager_slot::<String>();
+    assert!(Arc::ptr_eq(&original, &retained));
     assert_eq!(
         callbacks.calls,
         [CallbackCall::Added(client(Some("greeting")))]
