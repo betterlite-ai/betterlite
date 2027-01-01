@@ -179,11 +179,8 @@ impl VirtualLogging for Gateway<'_> {
             log,
             challenged: AtomicBool::new(false),
         });
-        let resolved = self
-            .servers
-            .get_or_init(|| ready(Resolved::default()))
-            .await;
-        let _stored = resolved.log.set(Arc::clone(&proxy));
+        let resolved = self.servers.get_or_init(|| ready(Resolved::default()));
+        let _stored = resolved.await.log.set(Arc::clone(&proxy));
         Ok(Box::new(Handle(proxy)))
     }
 }
@@ -287,12 +284,14 @@ impl McpOperations for Gateway<'_> {
         match self.backend.execute_with_log(request, self.root, log).await {
             Ok(ToolCallResult::Complete(result)) => Ok(ToolOutcome::Complete(result)),
             Ok(ToolCallResult::InputRequired(result)) => Ok(ToolOutcome::InputRequired(result)),
-            Err(error) => {
-                let challenge = matches!(&error, GatewayError::UpstreamAuth(_))
-                    || matches!(&error, GatewayError::Execution(cause) if matches!(cause.as_ref(), ExecutionError::UpstreamAuth(_)));
-                let _was = proxy.map(|seen| seen.challenged.fetch_or(challenge, Ordering::Release));
-                Err(port_error(error))
-            }
+            Err(error) => Err(execution_error(error, proxy.map(Arc::as_ref))),
         }
     }
+}
+
+fn execution_error(error: GatewayError, proxy: Option<&Proxy>) -> Error {
+    let challenge = matches!(&error, GatewayError::UpstreamAuth(_))
+        || matches!(&error, GatewayError::Execution(cause) if matches!(cause.as_ref(), ExecutionError::UpstreamAuth(_)));
+    let _was = proxy.map(|seen| seen.challenged.fetch_or(challenge, Ordering::Release));
+    port_error(error)
 }
