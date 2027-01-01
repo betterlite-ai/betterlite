@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings, OAUTH_TOKEN_PREFIX};
 use betterlite_core::messages_host_binding::live::{AnthropicReads, anthropic_settings};
-use betterlite_openai::openai_base_config::Headers;
-use betterlite_openai::request::HeaderEntries;
+use betterlite_openai::text_completion_execution::http::headers::Headers;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -128,7 +127,7 @@ fn oauth_bearer(headers: &BTreeMap<String, SecretString>) -> bool {
 }
 
 // an OAuth first authorization replaces every casing, as optionally_handle_anthropic_oauth does; plain ones would all go upstream
-pub(crate) fn caller_headers(entries: HeaderEntries) -> Result<Headers, CallerHeaderError> {
+pub(crate) fn caller_headers(entries: Headers) -> Result<Headers, CallerHeaderError> {
     let oauth = format!("Bearer {OAUTH_TOKEN_PREFIX}");
     let mut casings = entries
         .iter()
@@ -136,10 +135,10 @@ pub(crate) fn caller_headers(entries: HeaderEntries) -> Result<Headers, CallerHe
         .filter(|(_, (name, _))| name.eq_ignore_ascii_case(AUTHORIZATION));
     let first = casings
         .next()
-        .map(|(index, (_, value))| (index, value.starts_with(&oauth)));
+        .map(|(index, (_, value))| (index, value.0.expose_secret().starts_with(&oauth)));
     let repeated = casings.next().is_some();
     if !repeated {
-        return Ok(entries.into_iter().collect());
+        return Ok(entries);
     }
     let Some((bearer, true)) = first else {
         return Err(CallerHeaderError::RepeatedAuthorization);

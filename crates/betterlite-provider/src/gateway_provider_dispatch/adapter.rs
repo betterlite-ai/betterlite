@@ -21,6 +21,7 @@ use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind, success,
 };
+use crate::prepared::body::headers::CallerHeaders as _;
 use crate::prepared::body::headers::{HostedAuth, supplied_error, wire_headers};
 use crate::prepared::body::{chat_fields, convert};
 use crate::prepared::deployment::Deployment;
@@ -141,7 +142,7 @@ fn prepare_chat(
     catalog: &CatalogCapabilities,
 ) -> Result<Box<PreparedChat>, OperationError> {
     let request = &chat.request;
-    let mut entries = request.supplied_header_entries().map_err(supplied_error)?;
+    let mut entries = request.caller_entries().map_err(supplied_error)?;
     if entries.is_empty()
         && let Some(global) = deployment
             .regional

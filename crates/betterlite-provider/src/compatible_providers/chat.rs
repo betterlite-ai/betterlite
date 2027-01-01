@@ -3,7 +3,7 @@ use super::parameters::Parameters;
 use crate::operation::ChatOperation;
 use crate::prepared::body::{
     convert, drop_nested_paths,
-    headers::{mark_sensitive, supplied_error},
+    headers::{insert_compatible, mark_sensitive, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -87,6 +87,9 @@ fn prepare_http(
     drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
     let supplied = chat.request.supplied_headers().map_err(supplied_error)?;
     let mut headers = super::wire::headers(provider, chat, deployment, supplied)?;
+    if let Some(text) = &chat.request.text_headers {
+        insert_compatible(text, &mut headers, provider, false)?;
+    }
     mark_sensitive(&mut headers);
     let url = super::wire::endpoint(provider, deployment, settings, &optional, parameters.json)?;
     let mut body = transform(parameters, chat, deployment, &optional)?;

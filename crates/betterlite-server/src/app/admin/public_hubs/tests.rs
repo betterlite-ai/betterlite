@@ -16,6 +16,7 @@ use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_server_ops::server_registries::mcp::public_source::OverridePublicServers;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -25,6 +26,7 @@ use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 
 const MASTER: &str = "Bearer sk-master";
 const MODEL_LIST: &str = "model_list:\n  - model_name: gpt\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-test\nlitellm_settings:\n  public_model_groups: [gpt]\n";
+const UNPUBLISHED: &str = "model_list:\n  - model_name: gpt\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-test\n";
 
 // SIDE is the fixture side, so the rows match on the writer and the replica
 const SEED: &str = r#"INSERT INTO "LiteLLM_ClaudeCodePluginTable" ("id", "name", "description", "enabled") VALUES ('plugin-on', 'hub-skill', 'SIDE', TRUE), ('plugin-off', 'hidden-skill', 'SIDE', FALSE);
@@ -326,4 +328,76 @@ async fn no_duplicate_route_or_fallback() {
     assert_eq!(body, r#"{"detail":"Not Found"}"#);
     let (posted, _) = send(&app, Method::POST, "/public/model_hub/info", Some(MASTER)).await;
     assert_eq!(posted, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+fn stored(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn db_override_hub_public_model_groups() {
+    let server = state(UNPUBLISHED);
+    server
+        .shared
+        .router
+        .install_from_config(&server.config, false, RouterConstruction::default())
+        .unwrap();
+    let app = application(&server);
+    let (_, before) = send(&app, Method::GET, "/public/model_hub", None).await;
+    assert_eq!(before, "[]");
+    let overrides = &server.shared.config_sync.runtime_overrides;
+    overrides.set("public_model_groups", stored(r#"["gpt"]"#));
+    let (status, after) = send(&app, Method::GET, "/public/model_hub", None).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(after.contains(r#""model_group":"gpt""#), "{after}");
+    let (_, page) = send(&app, Method::GET, "/public/v1/model_hub", None).await;
+    assert!(page.contains(r#""model_group":"gpt""#), "{page}");
+    overrides.set("public_model_groups", stored("[]"));
+    let (_, cleared) = send(&app, Method::GET, "/public/model_hub", None).await;
+    assert_eq!(cleared, "[]");
+}
+
+#[tokio::test]
+async fn db_override_hub_public_model_groups_links() {
+    let server = state("");
+    let app = application(&server);
+    let (_, before) = send(&app, Method::GET, "/public/model_hub/info", None).await;
+    assert!(before.ends_with(r#""useful_links":{}}"#), "{before}");
+    let links = stored(r#"{"Docs":"https://docs","Wiki":{"url":"https://wiki"}}"#);
+    let overrides = &server.shared.config_sync.runtime_overrides;
+    overrides.set("public_model_groups_links", links);
+    let (_, after) = send(&app, Method::GET, "/public/model_hub/info", None).await;
+    assert!(after.contains(r#""Docs":"https://docs""#), "{after}");
+    assert!(
+        after.contains(r#""Wiki":{"url":"https://wiki"}"#),
+        "{after}"
+    );
+}
+
+#[tokio::test]
+async fn db_override_public_mcp_servers_hub() {
+    let server = state("");
+    let app = application(&server);
+    let mut record: MCPServer =
+        serde_json::from_str(r#"{"server_id":"docs","name":"Docs","transport":"http"}"#).unwrap();
+    record.fields.available_on_public_internet = false;
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: true,
+        internal_ip_ranges: None,
+    };
+    let overrides = &server.shared.config_sync.runtime_overrides;
+    let source = OverridePublicServers {
+        overrides: Arc::clone(overrides),
+        startup: Vec::new(),
+    };
+    let registry = ServerRegistry::new(settings, vec![record], Vec::new());
+    *server.shared.mcp_registry.servers.write().await =
+        registry.with_public_source(Arc::new(source));
+    let (_, before) = send(&app, Method::GET, "/public/mcp_hub", None).await;
+    assert_eq!(before, "[]");
+    overrides.set("public_mcp_servers", stored(r#"["docs"]"#));
+    let (_, after) = send(&app, Method::GET, "/public/mcp_hub", None).await;
+    assert!(after.contains(r#""server_id":"docs""#), "{after}");
+    assert!(after.contains(r#""is_public_explicit":true"#), "{after}");
 }
