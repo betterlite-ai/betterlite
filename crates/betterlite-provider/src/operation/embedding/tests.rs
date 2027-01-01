@@ -780,14 +780,16 @@ async fn shared_headers_reach_the_post_but_neither_logging_callback() {
         Ok(())
     };
     let now = Utc::now().fixed_offset();
-    let (mut state, mut env) =
-        logging::state(&TracingSink, &redactor, "embed", "call", now).unwrap();
-    env.logger_fn = Some(&record);
-    let ready = shared_plan(call, &mut state, &env).unwrap();
+    let (mut preview, preview_env) =
+        logging::state(&TracingSink, &redactor, "embed", "preview", now).unwrap();
+    let ready = shared_plan(shared_call(&base), &mut preview, &preview_env).unwrap();
     let printed = format!("{ready:?}");
     assert!(printed.contains("EmbeddingPlan"));
     assert!(!printed.contains("hidden-value"));
-    ready.send(&client, &mut state, &env).await.unwrap();
+    let (mut state, mut env) =
+        logging::state(&TracingSink, &redactor, "embed", "call", now).unwrap();
+    env.logger_fn = Some(&record);
+    send_shared(call, &client, &mut state, &env).await.unwrap();
     let sent = upstream.finish().unwrap();
     assert!(
         sent.body

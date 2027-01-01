@@ -180,19 +180,18 @@ struct WireBody<'a> {
     extra_headers: &'a Json,
 }
 
-impl SharedPlan {
-    pub(crate) async fn send(
-        self,
-        client: &ProxiedClient,
-        state: &mut LoggingState,
-        env: &PrePostEnv<'_>,
-    ) -> Result<EmbeddingResponse, EmbeddingError> {
-        let sent = match &self.extra_headers {
-            Some(extra) => post_with_headers(client, &self.plan, extra).await,
-            None => send_embedding(client, &self.plan).await,
-        };
-        finish_embedding(&self.plan, sent, state, env)
-    }
+pub async fn send_shared(
+    call: EmbeddingCall,
+    client: &ProxiedClient,
+    state: &mut LoggingState,
+    env: &PrePostEnv<'_>,
+) -> Result<EmbeddingResponse, EmbeddingError> {
+    let ready = shared_plan(call, state, env)?;
+    let sent = match &ready.extra_headers {
+        Some(extra) => post_with_headers(client, &ready.plan, extra).await,
+        None => send_embedding(client, &ready.plan).await,
+    };
+    finish_embedding(&ready.plan, sent, state, env)
 }
 
 async fn post_with_headers(
@@ -235,16 +234,6 @@ async fn post_with_headers(
     let text = String::from_utf8(reply.body)
         .map_err(|source| EmbeddingError::StatusBody { status, source })?;
     Err(EmbeddingError::Status { status, text })
-}
-
-pub async fn send_shared(
-    call: EmbeddingCall,
-    client: &ProxiedClient,
-    state: &mut LoggingState,
-    env: &PrePostEnv<'_>,
-) -> Result<EmbeddingResponse, EmbeddingError> {
-    let ready = shared_plan(call, state, env)?;
-    ready.send(client, state, env).await
 }
 
 pub struct CometapiEmbedding<'source> {

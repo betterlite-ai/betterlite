@@ -235,8 +235,7 @@ pub fn checked_input(
     if Supported::should_check(slug, &deployment.model, bypasses_adapter) {
         return checked_request(&request, slug, deployment);
     }
-    // The live self-hosted helper reconstructs typed parameters. Give B5363 just the
-    // free-text format it cannot reconstruct, with the same merged drop policy.
+    // Validate only free-text formats here because the self-hosted adapter checks typed parameters.
     if request.passthrough.contains_key("encoding_format") && SelfHosted::from_slug(slug).is_some()
     {
         let mut format = request.clone();
@@ -258,8 +257,7 @@ pub fn checked_input(
     Ok(request)
 }
 
-// The compatible self-hosted wires flatten extra_body after their typed parameters.
-// Llamafile uses the shared JSON handler, which takes the format as a named option.
+// Llamafile reads a named option while the other compatible adapters flatten extra_body.
 fn forward_format(
     request: &mut EmbeddingRequest,
     slug: &str,
