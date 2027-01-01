@@ -1,10 +1,14 @@
 # With general_settings.litellm_key_header_name set, the Agents page sends "Bearer <session key>" under that header on
 # the add form's POST, the table and detail reads, AgentInfo's PATCH and key list, the key step's POST /key/generate and
 # the table's bodyless DELETE. The key check reads only the configured header, so AgentInfo's save and the delete sent
-# with Authorization alone are refused and the agent keeps its first card. The stored api_key never comes back.
+# with Authorization alone are refused and a refetch still shows the first card and the attached key. The key step's
+# one-time key resolves through /key/info, while the agent's key list holds only its hash: a key_hash lookup finds the
+# listed token and not the raw key. AgentInfo's save sends only the four MCP grant fields, so the model grant stays.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4546-L4572
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6028-L6140
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/agents/_components/agent_config.ts#L357-L362
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1532-L1538
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7022
 name: ui-agents-custom-key-header-form
 config: |
   model_list: [{model_name: gpt-4o-mini, litellm_params: {model: openai/gpt-4o-mini}}]
@@ -45,8 +49,8 @@ steps:
       ignore:
         - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
         - {pointer: /object_permission/object_permission_id, why: &perm each peer generates its own permission row id}
-        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL}
-        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /agent_card_params/supportedInterfaces, why: &interfaces betterlite stores the card without supportedInterfaces as docs/deviations/B4785.yaml lists}
+        - {pointer: /agent_card_params/provider/url, why: &base the card names each peer's own base URL}
         - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
         - {pointer: /updated_at, why: *clock}
   # the table's raw array and the row's detail record
@@ -58,18 +62,19 @@ steps:
       ignore:
         - {pointer: /0/agent_id, why: *id}
         - {pointer: /0/object_permission/object_permission_id, why: *perm}
-        - {pointer: /0/agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /0/agent_card_params/supportedInterfaces, why: *interfaces}
         - {pointer: /0/agent_card_params/provider/url, why: *base}
         - {pointer: /0/created_at, why: *clock}
         - {pointer: /0/updated_at, why: *clock}
-  - request: &detail {method: GET, path: "/v1/agents/{{capture:agent-id:query}}", headers: *page, body: null}
+  - request: {method: GET, path: "/v1/agents/{{capture:agent-id:query}}", headers: *page, body: null}
     compare: *record
-  # the key step's create new sends agent_id, the default alias and no models, with no user_id
+  # the key step's create new sends agent_id, the default alias and no models, with no user_id, and shows the returned key
   - request:
       method: POST
       path: /key/generate
       headers: *page
       body: {agent_id: "{{capture:agent-id:raw}}", key_alias: release_graph-key, models: []}
+    captures: [{name: minted, source: {body: {pointer: /key}}, secret: true}]
     compare:
       headers: [content-type]
       headers_present: []
@@ -92,10 +97,24 @@ steps:
           rust: {}
           why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
-  # AgentInfo's key list for this agent holds the new key by hash, never its secret
+  # the one-time key the page showed resolves to the stored key
+  - request: {method: GET, path: "/key/info?key={{capture:minted:query}}", headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: *minted}
+        - {pointer: /info/token, why: *minted}
+        - {pointer: /info/key_name, why: *minted}
+        - {pointer: /info/agent_id, why: *id}
+        - {pointer: /info/created_at, why: *clock}
+        - {pointer: /info/updated_at, why: *clock}
+  # AgentInfo's key list for this agent holds the new key
   - request: {method: GET, path: "/key/list?agent_id={{capture:agent-id:query}}&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
       headers: *page, body: null}
-    compare:
+    captures: [{name: listed, source: {body: {pointer: /keys/0/token}}, secret: true}]
+    compare: &one_key
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -105,6 +124,11 @@ steps:
         - {pointer: /keys/0/agent_id, why: *id}
         - {pointer: /keys/0/created_at, why: *clock}
         - {pointer: /keys/0/updated_at, why: *clock}
+  # key_hash matches stored hashes only: the listed token finds the key and the raw key finds nothing
+  - request: {method: GET, path: "/key/list?key_hash={{capture:listed:query}}&return_full_object=true", headers: *page, body: null}
+    compare: *one_key
+  - request: {method: GET, path: "/key/list?key_hash={{capture:minted:query}}&return_full_object=true", headers: *page, body: null}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   # AgentInfo's save under the stock header alone is refused, and so is the delete
   - request:
       method: PATCH
@@ -128,7 +152,7 @@ steps:
           api_base: "http://127.0.0.1:9"
           api_key: REDACTED_BY_LITELM
           model: langgraph/release
-        object_permission: {models: [gpt-4o-mini], mcp_servers: [], mcp_access_groups: [], mcp_toolsets: [], mcp_tool_permissions: {}}
+        object_permission: {mcp_servers: [], mcp_access_groups: [], mcp_toolsets: [], mcp_tool_permissions: {}}
         access_group_ids: []
     compare: &refused
       headers: [content-type]
@@ -137,8 +161,8 @@ steps:
       ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
   - request: {method: DELETE, path: "/v1/agents/{{capture:agent-id:query}}", headers: *stock, body: null}
     compare: *refused
-  # the same save under the configured header goes through, with the stored secret kept and still masked
-  - request: {method: PATCH, path: "/v1/agents/{{capture:agent-id:query}}", headers: *page, body: *edit}
+  # the refused writes changed nothing: the first card, the model grant and the attached key are all still there
+  - request: &detail {method: GET, path: "/v1/agents/{{capture:agent-id:query}}", headers: *page, body: null}
     compare: &keyed
       headers: [content-type]
       headers_present: []
@@ -146,12 +170,15 @@ steps:
       ignore:
         - {pointer: /agent_id, why: *id}
         - {pointer: /object_permission/object_permission_id, why: *perm}
-        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /agent_card_params/supportedInterfaces, why: *interfaces}
         - {pointer: /agent_card_params/provider/url, why: *base}
         - {pointer: /created_at, why: *clock}
         - {pointer: /updated_at, why: *clock}
         - {pointer: /keys/0/token, why: *minted}
         - {pointer: /keys/0/key_name, why: *minted}
+  # the same save under the configured header goes through, the stored secret stays masked and the model grant stays
+  - request: {method: PATCH, path: "/v1/agents/{{capture:agent-id:query}}", headers: *page, body: *edit}
+    compare: *keyed
   - request: *detail
     compare: *keyed
   # the table's bodyless delete under the configured header, then an empty table
@@ -162,4 +189,4 @@ steps:
       upstream_headers: []
       ignore: [{pointer: /message, why: the message names the uuid each peer generated}]
   - request: {method: GET, path: /v1/agents, headers: *page, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: *plain
