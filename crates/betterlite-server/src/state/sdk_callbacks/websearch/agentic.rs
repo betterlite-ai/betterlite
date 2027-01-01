@@ -12,6 +12,7 @@ use betterlite_websearch::anthropic_followup::patch::FollowupLogging;
 use betterlite_websearch::anthropic_followup::plan::{AnthropicFollowup, AnthropicPlanRequest};
 use betterlite_websearch::call_transformation::WebSearchTransformation;
 use betterlite_websearch::call_transformation::wire::{Call, Response};
+use betterlite_websearch::chat_responses_followup::ChatResponsesFollowup;
 use betterlite_websearch::chat_responses_followup::chat::FollowupRequest;
 use betterlite_websearch::loop_eligibility::{
     CHAT_COMPLETION_SURFACE, ToolsDict, WebSearchInterceptionState,
@@ -93,19 +94,7 @@ impl AgenticCallback for WebSearchCallback {
         &self,
         call: &AgenticLoopCall<'_>,
     ) -> Result<AgenticLoopPlan, AgenticHookError> {
-        let (tool_calls, format) = chat_tool_calls(call)?;
-        let request = FollowupRequest {
-            model: call.model,
-            messages: call.messages,
-            optional_params: call.optional_params,
-            kwargs: call.kwargs,
-        };
-        let plan = self
-            .followup
-            .followup
-            .build_chat_plan(&tool_calls, &format, &request);
-        plan.await
-            .map_err(|error| AgenticHookError::from(CallbackError::from(error)))
+        Ok(chat_plan(&self.followup.followup, call).await?)
     }
 
     // the legacy follow-up _execute_chat_completion_agentic_loop sends, tool_choice already removed
@@ -113,20 +102,16 @@ impl AgenticCallback for WebSearchCallback {
         &self,
         call: &AgenticLoopCall<'_>,
     ) -> Result<Option<AgenticLoopRequestPatch>, AgenticHookError> {
-        let (tool_calls, format) = chat_tool_calls(call)?;
-        let request = FollowupRequest {
-            model: call.model,
-            messages: call.messages,
-            optional_params: call.optional_params,
-            kwargs: call.kwargs,
-        };
+        let ChatFollowup {
+            tool_calls,
+            format,
+            request,
+        } = chat_followup(call)?;
         let rerun = self
             .followup
             .followup
             .build_chat_rerun(&tool_calls, &format, &request);
-        let built = rerun
-            .await
-            .map_err(|error| AgenticHookError::from(CallbackError::from(error)))?;
+        let built = rerun.await.map_err(CallbackError::from)?;
         Ok(Some(AgenticLoopRequestPatch {
             model: Some(built.model),
             messages: Some(built.messages),
@@ -220,12 +205,39 @@ fn tools_dict(call: &AgenticLoopCall<'_>) -> Result<ToolsDict, CallbackError> {
     })
 }
 
+async fn chat_plan(
+    builder: &ChatResponsesFollowup,
+    call: &AgenticLoopCall<'_>,
+) -> Result<AgenticLoopPlan, CallbackError> {
+    let chat = chat_followup(call)?;
+    let plan = builder.build_chat_plan(&chat.tool_calls, &chat.format, &chat.request);
+    Ok(plan.await?)
+}
+
+// what both chat hooks hand to B4119's chat builders
+struct ChatFollowup<'call> {
+    tool_calls: Vec<Call>,
+    format: String,
+    request: FollowupRequest<'call>,
+}
+
 // the chat hooks get the gate's dict, and Call has no Deserialize, so they detect its calls again in the same response
-fn chat_tool_calls(call: &AgenticLoopCall<'_>) -> Result<(Vec<Call>, String), CallbackError> {
+fn chat_followup<'call>(
+    call: &AgenticLoopCall<'call>,
+) -> Result<ChatFollowup<'call>, CallbackError> {
     let format =
         get_text(call.tools, "response_format").unwrap_or_else(|| CHAT_RESPONSE_FORMAT.to_owned());
     let response: Response = serde_json::from_str(call.response.get())?;
     let (_, tool_calls) =
         WebSearchTransformation::transform_request(&response, call.stream, &format)?;
-    Ok((tool_calls, format))
+    Ok(ChatFollowup {
+        tool_calls,
+        format,
+        request: FollowupRequest {
+            model: call.model,
+            messages: call.messages,
+            optional_params: call.optional_params,
+            kwargs: call.kwargs,
+        },
+    })
 }

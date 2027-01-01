@@ -45,7 +45,35 @@ struct Rerun {
     run: Run,
     gates: AtomicUsize,
     runs: Mutex<Vec<JsonMap>>,
-    loop_gates: Mutex<Vec<String>>,
+    loop_gates: Mutex<Vec<Box<RawValue>>>,
+}
+
+#[derive(Clone, Copy)]
+enum Gate {
+    Main,
+    Chat,
+}
+
+impl Rerun {
+    // the chat gate asks for a run on a search call; B8294's gate only records what it saw
+    fn answer(&self, call: &AgenticCall<'_>, gate: Gate) -> AgenticGate {
+        let mut seen = self.loop_gates.lock().unwrap();
+        match gate {
+            Gate::Main => {
+                seen.push(call.response.to_owned());
+                AgenticGate::default()
+            }
+            Gate::Chat => {
+                self.gates.fetch_add(1, Ordering::SeqCst);
+                assert!(!call.stream);
+                assert_eq!(call.custom_llm_provider, "openai");
+                AgenticGate {
+                    run: call.response.get().contains("tool_calls"),
+                    tools: serde_json::from_str(r#"{"query":"paris"}"#).unwrap(),
+                }
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -68,24 +96,14 @@ impl AgenticCallback for Rerun {
         &self,
         call: &AgenticCall<'_>,
     ) -> Result<AgenticGate, AgenticHookError> {
-        self.loop_gates
-            .lock()
-            .unwrap()
-            .push(call.response.get().to_owned());
-        Ok(AgenticGate::default())
+        Ok(self.answer(call, Gate::Main))
     }
 
     async fn should_run_chat_agentic_loop(
         &self,
         call: &AgenticCall<'_>,
     ) -> Result<AgenticGate, AgenticHookError> {
-        self.gates.fetch_add(1, Ordering::SeqCst);
-        assert!(!call.stream);
-        assert_eq!(call.custom_llm_provider, "openai");
-        Ok(AgenticGate {
-            run: call.response.get().contains("tool_calls"),
-            tools: serde_json::from_str(r#"{"query":"paris"}"#).unwrap(),
-        })
+        Ok(self.answer(call, Gate::Chat))
     }
 
     async fn run_chat_agentic_loop(
@@ -182,7 +200,7 @@ async fn openai_run_patch_sends_the_followup_before_the_main_loop() {
     assert_eq!(runs[0]["custom_llm_provider"].get(), r#""openai""#);
     let loop_gates = hook.loop_gates.lock().unwrap();
     assert_eq!(loop_gates.len(), 2);
-    assert!(loop_gates.iter().all(|seen| seen.contains("sunny")));
+    assert!(loop_gates.iter().all(|seen| seen.get().contains("sunny")));
 }
 
 #[tokio::test]
