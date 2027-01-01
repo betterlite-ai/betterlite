@@ -24,23 +24,46 @@ pub(crate) enum Source {
     Routed,
 }
 
+// an OCR call that failed, with the provider its request resolved when it got that far
+pub(crate) struct Failed {
+    pub(crate) error: OcrError,
+    pub(crate) provider: Option<&'static str>,
+}
+
 pub(crate) async fn execute(
     server: &Arc<ServerState>,
     mut data: Object,
     upload: Option<OcrDocumentInput>,
     source: Source,
-) -> Result<OCRResponse, OcrError> {
-    let document = if let Some(file) = upload {
-        file
-    } else {
-        let inline = data
-            .remove("document")
-            .ok_or(OcrError::MissingField("document"))?;
-        OcrDocumentInput::Document(decode_document(&to_json(&inline)?)?)
+) -> Result<OCRResponse, Failed> {
+    let unresolved = |error| Failed {
+        error,
+        provider: None,
     };
-    let (request, slot) = sdk_request(server, &data, document, source)?;
-    let ports = client(server, slot, request.config).await?;
-    Box::pin(aocr(ports, request)).await
+    let document = input_document(&mut data, upload).map_err(unresolved)?;
+    let (request, slot) = sdk_request(server, &data, document, source).map_err(unresolved)?;
+    let provider = Some(request.config.provider());
+    let ports = match client(server, slot, request.config).await {
+        Ok(ports) => ports,
+        Err(error) => return Err(Failed { error, provider }),
+    };
+    Box::pin(aocr(ports, request))
+        .await
+        .map_err(|error| Failed { error, provider })
+}
+
+fn input_document(
+    data: &mut Object,
+    upload: Option<OcrDocumentInput>,
+) -> Result<OcrDocumentInput, OcrError> {
+    if let Some(file) = upload {
+        return Ok(file);
+    }
+    let inline = data
+        .remove("document")
+        .ok_or(OcrError::MissingField("document"))?;
+    let wire = to_json(&inline)?;
+    Ok(OcrDocumentInput::Document(decode_document(&wire)?))
 }
 
 fn sdk_request(
@@ -90,25 +113,12 @@ fn routed_connection(data: &Object, connection: &mut OcrConnectionInputs) {
     }
 }
 
-#[rustfmt::skip]
+// one variant carries the provider's headers, read the way OcrError::http_status_code reads its status
 pub(crate) fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> {
-    match error {
-        OcrError::Provider { headers, .. } => Some(headers),
-        OcrError::EmptyFile | OcrError::FileRead { .. } | OcrError::DocumentTask(_)
-        | OcrError::InvalidMimeType(_) | OcrError::CohereImageOnly | OcrError::RequestFormat
-        | OcrError::RequestField { .. } | OcrError::MissingField(_) | OcrError::MissingDocumentUrl
-        | OcrError::InvalidDataUri | OcrError::ReductoSource | OcrError::InlineDocumentTooLarge
-        | OcrError::BlockedDocumentUrl | OcrError::DownloadDisabled | OcrError::DownloadTooLarge
-        | OcrError::TooManyRedirects | OcrError::Pages(_) | OcrError::Features | OcrError::DotModel
-        | OcrError::TooLarge { .. } | OcrError::ResponseField { .. } | OcrError::EmptyContent
-        | OcrError::MissingRedirectLocation | OcrError::InvalidRedirect
-        | OcrError::OperationStatus(_) | OcrError::NumericRange(_) | OcrError::PollLocation
-        | OcrError::PollOrigin | OcrError::PollTimeout | OcrError::Unsupported(_)
-        | OcrError::InvalidProvider(_) | OcrError::InvalidModel { .. } | OcrError::InvalidRequest(_)
-        | OcrError::InvalidResponse(_) | OcrError::MissingAzureAiCredentials
-        | OcrError::MissingDocIntelCredentials | OcrError::MissingReductoApiKey
-        | OcrError::Secret(_) | OcrError::Auth(_) | OcrError::Transport(_) | OcrError::Params(_)
-        | OcrError::Headers(_) | OcrError::Http(_) => None,
+    if let OcrError::Provider { headers, .. } = error {
+        Some(headers)
+    } else {
+        None
     }
 }
 

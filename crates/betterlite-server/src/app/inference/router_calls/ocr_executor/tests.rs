@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -173,4 +174,54 @@ async fn ocr_executor_maps_an_unprefixed_model_failure_as_the_default_mistral_pr
     let metadata = error.class().metadata();
     assert_eq!(metadata.provider.as_deref(), Some("mistral"), "{error}");
     assert!(finished(mock).await.line.starts_with("POST /v1/ocr "));
+}
+
+#[tokio::test]
+async fn ocr_executor_maps_a_failure_by_the_provider_its_request_resolved() {
+    let failing = reply(
+        "400 Bad Request",
+        &[("content-type", "application/json")],
+        r#"{"message":"too many tokens"}"#,
+    );
+    let mock = serve(failing, Duration::ZERO).unwrap();
+    let base = format!("http://{}", mock.address);
+    let calls = router_calls(&state()).unwrap();
+    let executor = calls.call_types.executors.executor("aocr").unwrap();
+    let image = document(&[
+        ("type", "image_url"),
+        ("image_url", "data:image/png;base64,YWJj"),
+    ]);
+    let credentials = [("api_key", "sk-picked"), ("api_base", base.as_str())];
+    let mut call = request(image, &credentials);
+    call.args
+        .insert("model".to_owned(), Json::Text("cohere/parse".to_owned()));
+    let empty = Json::Text(String::new());
+    call.args.insert("custom_llm_provider".to_owned(), empty);
+    let Err(error) = executor.call(call).await else {
+        panic!("the provider's 400 fails the call");
+    };
+    let class = error.class();
+    assert!(
+        matches!(class, ErrorClass::ContextWindowExceeded(_)),
+        "{class:?}"
+    );
+    assert_eq!(class.metadata().provider.as_deref(), Some("cohere"));
+    assert!(finished(mock).await.line.starts_with("POST /v2/parse "));
+}
+
+#[tokio::test]
+async fn ocr_executor_names_the_model_prefix_for_a_failure_before_its_request() {
+    let calls = router_calls(&state()).unwrap();
+    let executor = calls.call_types.executors.executor("aocr").unwrap();
+    let mut call = request(Json::Null, &[]);
+    call.args.shift_remove("document");
+    call.args
+        .insert("model".to_owned(), Json::Text("cohere/parse".to_owned()));
+    let empty = Json::Text(String::new());
+    call.args.insert("custom_llm_provider".to_owned(), empty);
+    let Err(error) = executor.call(call).await else {
+        panic!("a call without a document fails");
+    };
+    let metadata = error.class().metadata();
+    assert_eq!(metadata.provider.as_deref(), Some("cohere"), "{error}");
 }

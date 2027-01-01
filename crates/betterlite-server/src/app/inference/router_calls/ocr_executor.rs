@@ -6,7 +6,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::image_generation_call::error::provider_failure;
 use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_models::decisions::{HiddenParams, Json};
-use betterlite_ocr::ocr_error::OcrError;
 use betterlite_ocr::ocr_input::OcrDocumentInput;
 use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
@@ -21,7 +20,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 
 use super::upload_handoff::UploadHandoff;
 use super::{CallExecutors, RouterCallsError};
-use crate::api::ocr_routes::dispatch::{Source, execute, provider_headers};
+use crate::api::ocr_routes::dispatch::{Failed, Source, execute, provider_headers};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::route_ports::router_metadata;
@@ -71,12 +70,17 @@ impl OcrExecutor {
     }
 }
 
-fn failed(server: &ServerState, target: (&str, Option<&str>), error: OcrError) -> GenericError {
+fn failed(server: &ServerState, target: (&str, Option<&str>), failure: Failed) -> GenericError {
     let (model, explicit) = target;
+    let resolved: Option<&str> = failure.provider;
+    let error = failure.error;
     let status = error.http_status_code().unwrap_or(500);
-    // an unprefixed model with no explicit provider is the default, Mistral
-    let provider =
-        explicit.unwrap_or_else(|| model.split_once('/').map_or("mistral", |(name, _)| name));
+    // before its request was built a call names the provider it asked for, the model's prefix or the default, Mistral
+    let provider = resolved.unwrap_or_else(|| {
+        explicit
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| model.split_once('/').map_or("mistral", |(name, _)| name))
+    });
     let raw = provider_failure(status, &error.to_string(), model, provider, "Exception");
     let class = dispatch(
         &DispatchInput::Raw(Box::new(raw)),

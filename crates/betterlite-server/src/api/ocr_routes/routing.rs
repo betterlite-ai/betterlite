@@ -13,7 +13,7 @@ use betterlite_openai::openai_base_config::Object;
 use super::failure::RouteError;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
-use crate::api::ocr_routes::dispatch::{Source, execute, provider_headers};
+use crate::api::ocr_routes::dispatch::{Failed, Source, execute, provider_headers};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
@@ -42,7 +42,7 @@ impl MessagesDispatch for Direct {
         let upload = self.upload.clone();
         match execute(&self.server, data, upload, Source::Config).await {
             Ok(response) => Ok(answer(&response)),
-            Err(error) => Err(MessagesCallError::Call(Box::new(CallFailure {
+            Err(Failed { error, .. }) => Err(MessagesCallError::Call(Box::new(CallFailure {
                 status: error.http_status_code(),
                 message: error.to_string(),
                 error_type: None,
