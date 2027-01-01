@@ -5,10 +5,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, BodyDataStream};
+use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
+use betterlite_openai::stream::SseParser;
 use futures_util::future::join;
+use futures_util::{Stream, StreamExt as _, stream};
+use rmcp::model::{CallToolResult, InitializeResult, JsonRpcResponse, ProtocolVersion, RequestId};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -19,7 +22,7 @@ use tracing_subscriber::layer::{Context as LayerContext, Layer, SubscriberExt as
 use tracing_subscriber::registry;
 
 use super::support::{
-    INITIALIZE, INITIALIZED, MASTER_KEY, Reply, Upstream, alpha, boot, mcp_post, read_until, send,
+    INITIALIZE, INITIALIZED, MASTER_KEY, Reply, Upstream, alpha, boot, mcp_post, send,
     serve_upstream,
 };
 use super::traces::{Message, Rig};
@@ -247,8 +250,29 @@ async fn trace_response_interleave() {
     rig.stop().await;
 }
 
+// A response must end at an event boundary, even when the stream closes.
+fn sse_events(body: Body) -> impl Stream<Item = Vec<u8>> + Unpin {
+    let mut parser = SseParser::default();
+    body.into_data_stream().flat_map(move |chunk| {
+        let bytes = chunk.unwrap();
+        stream::iter(parser.push(&bytes).unwrap())
+    })
+}
+
+#[tokio::test]
+async fn sse_frames_survive_split_utf8_and_require_a_terminator() {
+    let chunks = [
+        Ok::<_, std::convert::Infallible>(&b"data: \xc3"[..]),
+        Ok(&b"\xa9\r\n\r\ndata: second\n\ndata: incomplete"[..]),
+    ];
+    let mut events = sse_events(Body::from_stream(stream::iter(chunks)));
+    assert_eq!(events.next().await.unwrap(), "é".as_bytes());
+    assert_eq!(events.next().await.unwrap(), b"second");
+    assert_eq!(events.next().await, None);
+}
+
 // GET /mcp/sse on the booted application, read up to its endpoint event
-async fn connect_sse(app: &Router) -> (BodyDataStream, String) {
+async fn connect_sse(app: &Router) -> (impl Stream<Item = Vec<u8>> + Unpin, String) {
     let peer: SocketAddr = "127.0.0.1:41361".parse().unwrap();
     let connect = Request::get("/mcp/sse")
         .extension(ConnectInfo(peer))
@@ -261,14 +285,9 @@ async fn connect_sse(app: &Router) -> (BodyDataStream, String) {
         .unwrap()
         .unwrap();
     assert_eq!(opened.status(), StatusCode::OK);
-    let mut events = opened.into_body().into_data_stream();
-    let mut seen = String::new();
-    read_until(&mut events, &mut seen, "\r\n\r\n").await;
-    let target = seen
-        .lines()
-        .find_map(|line| line.strip_prefix("data: "))
-        .unwrap()
-        .to_owned();
+    let mut events = sse_events(opened.into_body());
+    let endpoint = timeout(WAIT, events.next()).await.unwrap().unwrap();
+    let target = String::from_utf8(endpoint).unwrap();
     assert!(target.contains("?session_id="), "{target}");
     (events, target)
 }
@@ -301,14 +320,19 @@ async fn sse_session_lifetime() {
     let booted = boot(&alpha(address, ""), BTreeMap::new(), "").await;
     booted.warmed().await;
     let (mut events, target) = connect_sse(&booted.app).await;
-    let mut seen = String::new();
     accepted(&booted.app, &target, INITIALIZE).await;
-    read_until(&mut events, &mut seen, r#""id":1"#).await;
+    let initialized = timeout(WAIT, events.next()).await.unwrap().unwrap();
+    let init: JsonRpcResponse<InitializeResult> = serde_json::from_slice(&initialized).unwrap();
+    assert_eq!(init.id, RequestId::Number(1));
+    assert_eq!(init.result.protocol_version, ProtocolVersion::V_2025_06_18);
     accepted(&booted.app, &target, INITIALIZED).await;
     accepted(&booted.app, &target, CALL).await;
-    read_until(&mut events, &mut seen, FINISHED).await;
-    assert!(seen.contains(r#""id":3"#), "{seen}");
-    assert!(!seen.contains(FAILED), "{seen}");
+    let completed = timeout(WAIT, events.next()).await.unwrap().unwrap();
+    let call: JsonRpcResponse<CallToolResult> = serde_json::from_slice(&completed).unwrap();
+    assert_eq!(call.id, RequestId::Number(3));
+    assert_ne!(call.result.is_error, Some(true));
+    assert_eq!(call.result.content.len(), 1);
+    assert_eq!(call.result.content[0].as_text().unwrap().text, "orchid");
     drop(events);
     let drained = refused(&booted.app, &target).await;
     assert_eq!(drained, "Could not find session");

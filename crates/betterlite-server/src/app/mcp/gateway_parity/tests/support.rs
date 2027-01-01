@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, BodyDataStream, to_bytes};
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::request::Builder;
 use axum::http::{HeaderMap, Request, StatusCode, header};
@@ -13,7 +13,6 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use futures_util::StreamExt as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rmcp::model::{
@@ -32,6 +31,7 @@ use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use crate::app::mcp::state::McpState;
 use crate::app::start;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
@@ -168,6 +168,7 @@ pub(super) fn alpha(address: SocketAddr, extra: &str) -> String {
 pub(super) struct Booted {
     pub(super) app: Router,
     pub(super) state: Arc<ServerState>,
+    tracker: TaskTracker,
 }
 
 // the production application and its start, over the test's own config, environment and servers
@@ -199,12 +200,16 @@ pub(super) async fn boot(
         .await
         .unwrap();
     }
-    let tasks = TaskTracker::new();
-    let (app, state) = application(&config, chat, Arc::new(values), &tasks)
+    let tracker = TaskTracker::new();
+    let (app, state) = application(&config, chat, Arc::new(values), &tracker)
         .await
         .unwrap();
     start(&state).await.unwrap();
-    Booted { app, state }
+    Booted {
+        app,
+        state,
+        tracker,
+    }
 }
 
 impl Booted {
@@ -221,6 +226,10 @@ impl Booted {
     }
 
     pub(super) async fn stop(self, tasks: &mut JoinSet<()>) {
+        self.state.shared.shutdown.start_shutdown();
+        McpState::shared(&self.state).transport.stop();
+        self.tracker.close();
+        timeout(PATIENCE, self.tracker.wait()).await.unwrap();
         let wiring = logging_wiring::Slot::wiring(&self.state).unwrap();
         wiring.pipeline.stop().await;
         tasks.shutdown().await;
@@ -256,15 +265,4 @@ pub(super) async fn send(app: &Router, request: Request<Body>) -> Reply {
         }
     };
     timeout(PATIENCE, exchange).await.unwrap()
-}
-
-// reads the event stream until its text holds the needle, keeping everything read so far
-pub(super) async fn read_until(events: &mut BodyDataStream, seen: &mut String, needle: &str) {
-    let reading = async {
-        while !seen.contains(needle) {
-            let chunk = events.next().await.unwrap().unwrap();
-            seen.push_str(&String::from_utf8(chunk.to_vec()).unwrap());
-        }
-    };
-    timeout(PATIENCE, reading).await.unwrap();
 }
