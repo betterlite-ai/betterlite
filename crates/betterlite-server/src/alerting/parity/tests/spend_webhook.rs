@@ -1,21 +1,16 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::alert_settings::types::SlackAlertingArgs;
 use betterlite_logging::alert_batching::alert_delivery::WebhookAlertError;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use tokio_util::task::TaskTracker;
 
+use super::served::served;
 use super::support::Webhook;
 use crate::alerting::bindings::ports::BudgetSendError;
 use crate::alerting::budget_alerts::{BudgetAlertError, BudgetAlerts, CustomerSpend};
-use crate::alerting::runtime::AlertRuntime;
-use crate::alerting::runtime::options::RuntimeOptions;
 use crate::app::callbacks::alerting::spend::{SpendCache, SpendSender};
-use crate::routes::tests::{empty_config, state_for};
+
+const SERVER: &str = "general_settings:\n  master_key: sk-parity-master\n  alerting: [webhook]\n";
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct SpendTracked {
@@ -30,21 +25,10 @@ struct SpendTracked {
     event_message: String,
 }
 
-// customer_spend_alert over SpendSender on a runtime whose process environment holds WEBHOOK_URL
-fn customer_alerts(webhook_url: &str) -> BudgetAlerts<SpendCache, SpendSender> {
-    let state = state_for(&empty_config());
-    let environment: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(BTreeMap::from([(
-        "WEBHOOK_URL".to_owned(),
-        webhook_url.to_owned(),
-    )]));
-    let options = RuntimeOptions::standalone(
-        environment,
-        state.shared.client.clone(),
-        Arc::new(|| 1.0_f64),
-        TaskTracker::new(),
-        Arc::clone(&state.shared.model_cost),
-    );
-    let runtime = Arc::new(AlertRuntime::new(options).unwrap());
+// customer_spend_alert over SpendSender on the served runtime, whose process environment holds WEBHOOK_URL
+async fn customer_alerts(webhook_url: &str) -> BudgetAlerts<SpendCache, SpendSender> {
+    let served = served(SERVER, &[("WEBHOOK_URL", webhook_url)]).await;
+    let runtime = served.state.shared.proxy_logging.slack_alerting();
     BudgetAlerts {
         alerting: Some(vec![AlertDestination::Webhook]),
         alert_types: Vec::new(),
@@ -69,7 +53,7 @@ fn spend() -> CustomerSpend<'static> {
 #[tokio::test]
 async fn the_customer_spend_alert_posts_the_structured_event_to_webhook_url() {
     let webhook = Webhook::start().await;
-    let alerts = customer_alerts(&format!("{}/spend", webhook.base));
+    let alerts = customer_alerts(&format!("{}/spend", webhook.base)).await;
     alerts.customer_spend_alert(spend()).await.unwrap();
     let posts = webhook.finish(1_usize).await;
     assert_eq!(posts.len(), 1_usize, "{posts:?}");
@@ -94,7 +78,7 @@ async fn the_customer_spend_alert_posts_the_structured_event_to_webhook_url() {
 
 #[tokio::test]
 async fn a_webhook_url_that_is_no_url_fails_the_customer_spend_alert() {
-    let alerts = customer_alerts("not a url");
+    let alerts = customer_alerts("not a url").await;
     let sent = alerts.customer_spend_alert(spend()).await;
     assert!(
         matches!(
@@ -109,7 +93,7 @@ async fn a_webhook_url_that_is_no_url_fails_the_customer_spend_alert() {
 
 #[tokio::test]
 async fn an_empty_webhook_url_counts_as_unset() {
-    let alerts = customer_alerts("");
+    let alerts = customer_alerts("").await;
     let sent = alerts.customer_spend_alert(spend()).await;
     assert!(
         matches!(

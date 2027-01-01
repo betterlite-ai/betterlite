@@ -8,6 +8,7 @@ use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -44,11 +45,19 @@ struct SlackText {
 #[derive(Clone, Default)]
 struct Seen(Arc<Mutex<Vec<Captured>>>);
 
-// a Slack incoming webhook: it keeps every POST and answers 200
-async fn record(State(seen): State<Seen>, request: Request) -> StatusCode {
+// the answer every request gets, so one fixture stands for a Slack webhook or a provider
+#[derive(Clone)]
+struct Script {
+    seen: Seen,
+    status: StatusCode,
+    reply: &'static str,
+}
+
+// a local HTTP peer: it keeps every request and answers with its script
+async fn record(State(script): State<Script>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let Ok(bytes) = to_bytes(body, MAX_WEBHOOK_BODY).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE;
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     let text = match serde_json::from_slice::<SlackText>(&bytes) {
         Ok(slack) => slack.text,
@@ -59,7 +68,9 @@ async fn record(State(seen): State<Seen>, request: Request) -> StatusCode {
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    seen.0
+    script
+        .seen
+        .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(Captured {
@@ -68,7 +79,12 @@ async fn record(State(seen): State<Seen>, request: Request) -> StatusCode {
             text,
             body: bytes.to_vec(),
         });
-    StatusCode::OK
+    (
+        script.status,
+        [(CONTENT_TYPE, "application/json")],
+        script.reply,
+    )
+        .into_response()
 }
 
 pub(super) struct Webhook {
@@ -80,10 +96,18 @@ pub(super) struct Webhook {
 
 impl Webhook {
     pub(super) async fn start() -> Self {
+        Self::answering(StatusCode::OK, "{}").await
+    }
+
+    pub(super) async fn answering(status: StatusCode, reply: &'static str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Seen::default();
-        let app = Router::new().fallback(record).with_state(seen.clone());
+        let app = Router::new().fallback(record).with_state(Script {
+            seen: seen.clone(),
+            status,
+            reply,
+        });
         let (stop, stopped) = oneshot::channel::<()>();
         let tasks = TaskTracker::new();
         let _server = tasks.spawn(async move {
