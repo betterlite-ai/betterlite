@@ -5,23 +5,144 @@ description: >-
   proxy's routes hand their data to route_request (route_llm_request.py L431-L725) and never shuffle a model list of
   their own. betterlite still carries the copies it used before its routes moved onto the router: routing::simple_shuffle
   (pick_deployment and pick_matching), B9800's standalone routing in messages_call/standalone.rs, the /v1/messages chat
-  adapter's own pick (routes/anthropic_messages/gateway/chat.rs L232-L251) and B023's Scope::pick in
-  routing/router_weights.rs. After B10418 to B10421, B10429, B10430 and B10577 move the routes that called them, no
-  caller is left, so this task deletes them. Paths without a crate are under crates/betterlite-server/src/.
+  adapter's own pick (routes/anthropic_messages/gateway/chat.rs L237-L258) and B023's Scope::pick in
+  routing/router_weights.rs. B10418 to B10421, B10429, B10430 and B10577 moved the big routes, but some callers are
+  still left: the invitation queue, /prompts/test, the realtime and Responses websockets, the Responses websocket's
+  fallback probe and the chat route's test-only bare branch. This task moves each of them onto a router seam that
+  already exists, or says what stays, and then deletes the picks. Paths without a crate are under
+  crates/betterlite-server/src/.
 
 
-  Deletions. Delete routing/simple_shuffle.rs and its tests, B9800's StandaloneRouting and standalone_routing with
-  their tests (B8804 left /v1/messages on the router routing with None for no router), and
-  B023's Scope::pick with whatever of Scope no caller reads after it (keep router_weights' parse,
-  parse_request_settings and strip_untrusted_root_controls, which the key and team writes call). The /v1/messages
-  chat adapter (gateway/chat.rs) finds its ChatDeployment with B9946's resolution over the call's model_info.id and
-  litellm_params instead of its own lookup, so a database row resolves there too. Drop `pub mod simple_shuffle;` from
-  routing.rs. After this no file under crates/betterlite-server/src names pick_deployment or pick_matching.
+  Shared pieces. RouterCalls (app/inference/router_calls.rs) gains `picker: Arc<ChatTarget>`. It is the ChatTarget
+  cache_executor already builds for the image and audio executors, so every caller below resolves a row the way the
+  router's own attempts do. Move router_calls.rs's private chat_target into app/inference/router_completion/chat_target.rs
+  as `ChatTarget::new(state: &ServerState, config: &Config, calls: &Arc<ChatCalls>) -> Self`. Call it from
+  cache_executor, router_calls/text_executors.rs, router_calls/responses_executors.rs,
+  router_calls/responses_read_executors.rs and the /v1/messages gateway. router_calls.rs sits at the 300-line limit, so
+  the move also makes room for the field. Add app/inference/router_routing/selection.rs, declared in router_routing.rs,
+  with the one selection every route that dials its own provider uses. `routed_row(state, calls, model, request:
+  &RequestMap, caller: Option<&UserAPIKeyAuth>)` runs `calls.completion.parts.routing.select(&Selection(model,
+  &Json::Null, None, request, caller, None))` and then load_credentials on the row's litellm_params, as
+  utility_routes/token_count.rs select does today. `row_deployment(calls, litellm_params, model_info)` builds the router
+  attempt's request (the row's litellm_params with model_info added) and returns `calls.picker.pick(&request)`.
+  token_count's select keeps its router checks and its Picked wrapper and calls routed_row, so no second copy of the
+  selection is left.
 
 
-  Tests. routes::anthropic_messages::gateway tests keep passing with the shared resolution, and
-  routing::router_weights tests keep the parse, parse_request_settings and strip_untrusted_root_controls cases. No
-  HTTP case: a deletion changes no answer, and the moves that changed answers carry their own cases.
+  Queue. /queue/chat/completions (app/management/invitations/completion.rs) calls Router.acompletion behind the
+  scheduler, as LiteLLM's schedule_acompletion does (router.py L4436-L4443). ScheduledChat::complete takes RouterCalls
+  with router_routing::realtime::request_calls. It turns the data without `priority` into a RequestMap, runs
+  strip_untrusted_root_controls on it, sets `stream`, and awaits `calls.completion.acompletion(request, Some(&handle),
+  Some(&key))`. The key comes from CallerView::from_principal, as routes/chat/call_hooks.rs gets it. The handle is a
+  LoggingHandle over api/realtime_secret_routes/call.rs logging_state(state, model, "acompletion", &request), as
+  router_routing/realtime.rs send builds one for a route without a pre-call step. LiteLLM's acompletion sets up its
+  own logging object the same way, and the router's deployment callbacks (cooldowns, usage) read it.
+  router_routing::completion::completion_outcome maps the answer. A Message becomes QueueAnswer's Response::Object body.
+  A Stream becomes its StreamSource from the outcome's items, snapshot and hidden params. A RouterError answers its own
+  `class`. LiteLLM's queue route runs no pre-call step, so no _router_weights reach it, and B023's scope goes with
+  nothing in its place. The one-row Dispatch, the pre-call pick, allow_catalog_user, provider_request and
+  invitations/stream.rs's source go, with their tests. The router's chat attempt runs ChatCalls, whose text bridge
+  (routes/chat/streaming.rs L216-L240) and parameter policy /chat/completions already uses. completion/reply.rs stays:
+  the queue answers LiteLLM's ModelResponse with its null fields, so restore_fields runs on the body. Its Shape comes
+  from the served row after the call: look the hidden `model_id` up in the router's catalog_snapshot id_index, resolve
+  that row with selection::row_deployment, and run prepare's chat_endpoint branch (Text, Generated, then chat_shape) on
+  it. prepare keeps that branch and loses only allow_catalog_user.
+
+
+  Messages chat adapter. GatewayChatCompletion (routes/anthropic_messages/gateway/chat.rs) gains `target:
+  Arc<ChatTarget>`. gateway/parts.rs builds it once with ChatTarget::new(state, rows.config, &calls) next to `calls`, and
+  gateway/bridge.rs chat_entry clones it. exchange converts the call's fields (betterlite_prompts Json) into a RequestMap
+  (betterlite_models Json) with google_sdk_call::converted and resolves the deployment with DeploymentPick::pick. B9946's
+  model_info_id reads only the top-level model_info.id, while the router's anthropic_messages call puts the id in
+  litellm_metadata.model_info.id. When the top level has none, copy that id into the request's model_info before the
+  pick. With an id, ChatTarget finds the startup row by it (router_completion/identity/override.rs startup_index), so a
+  routed call keeps its config row and credentials. With no id, the pick builds the row from the request's
+  litellm_params, as litellm.acompletion does; the old lookup took the first startup row with the same litellm_model
+  and that row's config key. A gateway test that sends neither an id nor credentials now needs one of them. Keep the
+  api_base, context api_key and timeout overrides after the pick. Delete the adapter's pick_deployment and
+  model_info_id.
+
+
+  Prompt test. LiteLLM's test_prompt runs is_request_body_safe on the rendered data and then base_process_llm_request
+  with route_type acompletion (prompts/prompt_endpoints.py L1100-L1134), the same processing /chat/completions runs. It
+  answers its own exceptions, not through _handle_llm_api_exception: an HTTPException keeps its status and detail, a
+  ValueError is a 400 and anything else a 500, all as {"detail": ...} (L1142-L1148). So the prompt route shares the
+  chat route's steps but keeps its own failure answers. Split routes/chat/stepped.rs stepped_chat after its pre-call
+  step: the rest (hooks.attach, batch_chat, stepped_prepared and routed_chat) becomes one function that stepped_chat and
+  the prompt route both call with the RouteHooks, the failure exit, the StepRequest and the PreCallOutput. Execution
+  keeps the Arc<ServerState> it is built with. Execution::run (routes/chat/prompt_execution.rs) builds the hooks with
+  stepped.rs route_parts, runs its own pre-call step with the hooks' key, and keeps today's answer for a failed pre-call
+  (ExecutionError::PreCall through prompt_tools/error.rs). Then it plans the step's data with
+  messages_call::plan::plan_messages_route over calls_routing("acompletion", ...) inside route_with_read_through, as
+  startup_row reads through today. NotFound keeps today's 400 {"detail": {"error": ...}} from ProxyModelNotFoundError,
+  since route_request raises it before any call. Every other plan goes to the shared function and through route_request
+  like /chat/completions. send, apply_transport, take_text, prepare and prompt_execution/options.rs go. Their refusals
+  of stream_timeout, num_retries, base_url and api_base were a gap of the direct call; the chat route now answers those
+  fields as it does on /chat/completions, and x-litellm-num-retries now retries on the router. ExecutionError keeps only
+  the variants still raised, and prompt_tools/error.rs maps only those.
+
+
+  Websockets. LiteLLM routes both sessions through route_request (_arealtime at proxy_server.py L13017-L13021,
+  _aresponses_websocket at response_api_endpoints/endpoints.py L1595-L1602) to _dispatch_generic_call_type. Its helper
+  selects with async_get_available_deployment over the request kwargs and merges the row's litellm_params (router.py
+  L5345-L5376). The realtime session (api/realtime_websocket_route/session.rs dispatch) and the Responses transport
+  (api/responses_ws_auth/transport.rs dispatch) each take RouterCalls with request_calls, call selection::routed_row with
+  the request data as a RequestMap and the caller's key, and resolve the ChatDeployment with selection::row_deployment.
+  The realtime parameters read api_base, api_version and timeout from the selected row's litellm_params instead of
+  indexing config.model_list by the row's address. transport::dispatch takes `&Arc<ServerState>`; live.rs already holds
+  one. A failed selection keeps each route's answer for an unknown model today: the Responses transport's 400
+  ProxyModelNotFoundError, and the realtime session's internal error frame through a new RelayError variant in
+  api/realtime_websocket_route/provider.rs. The retries and fallbacks LiteLLM wraps around the session are not built
+  here (see out_of_scope and the deviation).
+
+
+  Fallback probe. LiteLLM's is_valid_fallback_model awaits route_request for acompletion with a fixed message and never
+  awaits the call it gets back (proxy/auth/auth_checks.py L5429-L5451), so it only checks that the model routes.
+  live.rs's FallbackRouteProbe for ModelSource builds `{"model": model, "messages": [{"role": "user", "content": "Who
+  was Alexander?"}]}`, reads messages_call::plan::route_input("acompletion", &data, false, user_model) with the CLI
+  user_model, and plans with plan_messages_route. The routing is `calls_routing("acompletion", router, &calls)` when the
+  router view is installed and None otherwise, and RouterCalls are built only in the first case. NotFound, Blocked and
+  MissingModel deny with the text MessagesCallSteps gives those plans (messages_call.rs L145-L150), through
+  other_message_exception as today. Every other plan passes. ModelSource.state becomes `&Arc<ServerState>` so the probe
+  can call request_calls.
+
+
+  Bare chat branch. chat_completion's branch without a server on the request (routes/chat.rs L184-L205) is reached only
+  by routers built from chat_routes_with_call_id alone, since routes/key_auth.rs layers Extension(Arc<ServerState>) on
+  the whole application. LiteLLM has no such path. It stays, and startup_row (routes/chat/intake.rs) serves the first
+  startup row of the model group in model_list order instead of pick_matching. Delete the row of
+  docs/deviations/B10418.yaml that starts "The chat route without a server", since the prompt path no longer fits it, and
+  add its replacement for the bare test router alone to docs/deviations/B10422.yaml.
+
+
+  Deletions. Delete routing/simple_shuffle.rs with its tests and `pub mod simple_shuffle;` in routing.rs. Delete B9800's
+  messages_call/standalone.rs and messages_call/tests/standalone.rs with their mod lines, and what only they reached.
+  In messages_call/cached.rs that is MessagesCache, CachedOutcome, cached_dispatch, answered and hit_outcome (keep `pub(crate)
+  mod routed;`). In messages_call/stream_cache.rs it is ItemChunks, UnloggedReplay, replayed, written and writer_items (keep
+  StreamTarget, wraps and writer for cached/routed.rs). Delete B023's Key, saved, Scope, scope, resolve and impl Scope
+  from routing/router_weights.rs with their tests. Keep parse, parse_request_settings, strip_untrusted_root_controls and
+  deployments (routes/key_update/context.rs L74). Delete api/video_edit_extension_routes/catalog.rs and
+  api/video_character_routes/catalog.rs: no parent has declared `mod catalog;` since B093 (#4791), and both routes already
+  select through VideoRuntime::bind over RouterCalls.generic. Delete the row of docs/deviations/B9800.yaml that starts
+  "Until a task swaps the production router into B081's route", since the standalone routing it describes is gone.
+
+
+  Tests. app/inference/chat_stream/tests.rs same_id_uses_selected_slot reseeds executor.random until pick_deployment
+  lands on a slot. The route now prices a routed stream with the first startup row carrying the hidden model_id
+  (routes/chat/routed/stream.rs stream_deployment). Drop the seed replay and assert the cost of the row the route
+  reaches; if that leaves one case, keep one and say so in the report.
+  server/chat_setup/provider_call/tests/studio_media.rs finds its one-row groups with `deployments.iter().find(|row|
+  row.model_group == ...)`. A selection test under app/inference/router_routing/tests/ proves routed_row returns the
+  router's pick with its credentials loaded, and row_deployment resolves a row with no startup twin. Route tests prove
+  the queue retries an upstream 500 on the router, and that /prompts/test, the realtime session and the Responses
+  transport serve a model only the live router knows (a model_group_alias or a row added after startup). The old pick
+  answered that model as unknown. Two oracle cases pin the router on the moved HTTP routes: queue-chat-router-retry.yaml and
+  preview-router-retry.yaml. Each sets router_settings num_retries 1 and an upstream that answers 500 and then 200. The
+  websockets have no oracle harness, so their proof stays in the crate tests.
+
+
+  Deviations. docs/deviations/B10422.yaml lists the queue's strip of proxy-owned root keys before Router.acompletion, the
+  bare test router's first startup row, and the websockets running without the generic call's retries and fallbacks.
 scope:
   paths:
   - "crates/betterlite-server/src/routes/chat/intake.rs"
@@ -39,37 +160,133 @@ scope:
   - crates/betterlite-server/src/routing/router_weights/**
   - crates/betterlite-server/src/messages_call.rs
   - crates/betterlite-server/src/messages_call/standalone.rs
+  - crates/betterlite-server/src/messages_call/cached.rs
+  - crates/betterlite-server/src/messages_call/stream_cache.rs
   - crates/betterlite-server/src/messages_call/tests.rs
   - crates/betterlite-server/src/messages_call/tests/**
   - crates/betterlite-server/src/routes/anthropic_messages/gateway/chat.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/parts.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
   - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/text_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors.rs
+  - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+  - crates/betterlite-server/src/app/inference/router_routing.rs
+  - crates/betterlite-server/src/app/inference/router_routing/selection.rs
+  - crates/betterlite-server/src/app/inference/router_routing/tests.rs
+  - crates/betterlite-server/src/app/inference/router_routing/tests/**
+  - crates/betterlite-server/src/utility_routes/token_count.rs
+  - crates/betterlite-server/src/app/management/invitations.rs
+  - crates/betterlite-server/src/app/management/invitations/completion.rs
+  - crates/betterlite-server/src/app/management/invitations/completion/**
+  - crates/betterlite-server/src/app/management/invitations/stream.rs
+  - crates/betterlite-server/src/app/management/invitations/stream/**
+  - crates/betterlite-server/src/app/management/tests.rs
+  - crates/betterlite-server/src/routes/chat.rs
+  - crates/betterlite-server/src/routes/chat/intake.rs
+  - crates/betterlite-server/src/routes/chat/stepped.rs
+  - crates/betterlite-server/src/routes/chat/prompt_execution.rs
+  - crates/betterlite-server/src/routes/chat/prompt_execution/**
+  - crates/betterlite-server/src/routes/chat/tests.rs
+  - crates/betterlite-server/src/routes/chat/tests/**
+  - crates/betterlite-server/src/routes/prompt_tools.rs
+  - crates/betterlite-server/src/routes/prompt_tools/**
+  - crates/betterlite-server/src/api/realtime_websocket_route/session.rs
+  - crates/betterlite-server/src/api/realtime_websocket_route/session/**
+  - crates/betterlite-server/src/api/realtime_websocket_route/provider.rs
+  - crates/betterlite-server/src/api/realtime_websocket_route/tests.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/transport.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/live.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/managed.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/tests.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/tests/**
+  - crates/betterlite-server/src/api/video_edit_extension_routes/catalog.rs
+  - crates/betterlite-server/src/api/video_character_routes/catalog.rs
+  - crates/betterlite-server/src/app/inference/chat_stream/tests.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call/tests/studio_media.rs
+  - docs/deviations/B10418.yaml
+  - docs/deviations/B9800.yaml
+  - tools/oracle/cases/management/wiring/queue-chat-router-retry.yaml
+  - tools/oracle/cases/prompts/tools/preview-router-retry.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
   why: route_request hands every route's data to the router, so no route picks a deployment itself.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4436-L4443
+  why: The queue's schedule_acompletion ends in Router.acompletion once the scheduler lets the request through.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1100-L1148
+  why: /prompts/test streams the rendered data through is_request_body_safe and base_process_llm_request as acompletion, and answers its own exceptions as detail bodies.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/adapters/handler.py#L646-L667
+  why: The messages to chat adapter calls litellm.acompletion with the routed deployment's params and picks nothing.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13017-L13021
+  why: The realtime websocket routes _arealtime through route_request.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L1595-L1602
+  why: The Responses websocket routes _aresponses_websocket through route_request.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5345-L5376
+  why: The generic call selects with async_get_available_deployment over the request kwargs and merges the row's litellm_params.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L5429-L5451
+  why: The fallback probe only routes an acompletion request and never awaits the call.
 dod:
-- text: No gateway code picks a deployment outside the router; simple_shuffle, the standalone routing and the copies are gone.
+- text: No gateway code picks a deployment outside the router; simple_shuffle, the standalone routing, B023's Scope and the copies are gone.
   proof: [no-picks, regressions]
+- text: The queue, /prompts/test, both websockets and the fallback probe select through the router, and the /v1/messages adapter resolves with B9946's ChatTarget.
+  proof: [regressions, router-cases]
 checks:
   optional: []
   commands:
   - id: no-picks
-    why: A deployment pick outside the router is left in the server.
-    run: test ! -e crates/betterlite-server/src/routing/simple_shuffle.rs && test -z "$(grep -rlE 'pick_deployment|pick_matching|standalone_routing|router_weights::scope' crates/betterlite-server/src)"
-  - id: regressions
-    why: The deletions or the shared resolution broke a messages, Anthropic messages or router weights test.
+    why: A deployment pick outside the router, or a definition one could call, is left in the server.
     run: >-
       test ! -e crates/betterlite-server/src/routing/simple_shuffle.rs
-      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^routes::anthropic_messages::/) | test(/^routing::router_weights::/)'
-oracle_cases: []
-deviations: []
+      && test ! -e crates/betterlite-server/src/messages_call/standalone.rs
+      && test ! -e crates/betterlite-server/src/api/video_edit_extension_routes/catalog.rs
+      && test ! -e crates/betterlite-server/src/api/video_character_routes/catalog.rs
+      && test -z "$(grep -nE 'struct (Scope|Key)\b|fn (scope|saved|resolve|pick)\b' crates/betterlite-server/src/routing/router_weights.rs)"
+      && test -z "$(grep -rlE 'pick_deployment|pick_matching|standalone_routing|routing::simple_shuffle|MessagesCache|cached_dispatch|Scope::pick|router_weights::\{[^}]*\b(Scope|scope)\b|router_weights::(Scope|scope)\b' crates/betterlite-server/src)"
+  - id: router-cases
+    why: The moved queue and prompt routes have no oracle case that pins the router's retry.
+    run: >-
+      test -s tools/oracle/cases/management/wiring/queue-chat-router-retry.yaml
+      && test -s tools/oracle/cases/prompts/tools/preview-router-retry.yaml
+  - id: regressions
+    why: A moved caller lost an answer its route tests pin, or the deletions or the shared resolution broke a messages, router weights, router calls or chat stream test.
+    run: >-
+      test ! -e crates/betterlite-server/src/routing/simple_shuffle.rs
+      && test -s crates/betterlite-server/src/app/inference/router_routing/selection.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^routes::anthropic_messages::/) | test(/^routing::router_weights::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_completion::chat_target::/) | test(/^app::inference::router_routing::/) | test(/^app::inference::chat_stream::tests::same_id_uses_selected_slot/) | test(/^server::chat_setup::provider_call::tests::studio_media::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::management::tests::queue/) | test(/^app::management::tests::installed_router/) | test(/^app::management::invitations::/) | test(/^routes::chat::/) | test(/^routes::prompt_tools::/) | test(/^api::realtime_websocket_route::/) | test(/^api::responses_ws_auth::/) | test(/^utility_routes::/)'
+oracle_cases:
+- tools/oracle/cases/management/wiring/queue-chat-router-retry.yaml
+- tools/oracle/cases/prompts/tools/preview-router-retry.yaml
+- tools/oracle/cases/management/wiring/queue-chat-priority.yaml
+- tools/oracle/cases/management/wiring/queue-chat-no-key.yaml
+- tools/oracle/cases/prompts/tools/preview-stream-and-options.yaml
+- tools/oracle/cases/prompts/tools/preview-render.yaml
+deviations:
+- what: 'POST /queue/chat/completions drops the proxy-owned root keys a caller sends (weights, _router_weights, mock_response, router_settings_override and the rest of UNTRUSTED_ROOT_CONTROL_FIELDS) before Router.acompletion reads them. LiteLLM''s queue route passes the body through.'
+  why: 'Security. Those keys steer the router, the mocks and the callbacks, and every other route drops them in its pre-call step; the queue has no pre-call step, so a caller could set them itself.'
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16780-L16830
+- what: 'The chat route without a server on the request (the bare test router, built without a router) serves the first startup row of the model group in model_list order. Every chat request with the server goes through route_request.'
+  why: 'LiteLLM has no route without route_request. Production always layers the server on the request, so only routers built from the chat routes alone reach this branch.'
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
 out_of_scope:
-- "Moving the routes onto the router: B10418 (chat), B10419 (completions, embeddings), B10420 (images), B10421 (Responses create), B10429 (audio), B10430 (Responses reads, moderations) and B10577 (realtime, client secrets, token counting). /v1/messages on the router routing: B8804."
-- "Scoped weights in the router: B10425, which must land first so deleting Scope::pick loses nothing."
+- "Moving the other routes onto the router: B10418 (chat), B10419 (completions, embeddings), B10420 (images), B10421 (Responses create), B10429 (audio), B10430 (Responses reads, moderations) and B10577 (realtime HTTP calls, client secrets, token counting). /v1/messages on the router routing: B8804."
+- "Scoped weights in the router: B10425 (merged), so deleting Scope::pick loses nothing on routes with a pre-call step."
+- "The queue route's auth, scheduler, priority, headers and keepalive: B8599 and B8670. This task changes only the call behind the scheduler."
+- "Generic executors for _arealtime and _aresponses_websocket with the router's retries, fallbacks and cooldowns around the handshake: B10721. This task moves only their selection and lists the rest as a deviation."
+- "Pricing a routed stream for a row the router added after startup: B10418's deviation on the routed stream."
 pitfalls:
-- 'Keep router_weights'' parse, parse_request_settings and strip_untrusted_root_controls; only the pick and the scope resolution it alone reads go.'
-- 'The no-picks check greps the whole server crate for pick_deployment, pick_matching and standalone_routing; rename nothing to dodge it.'
+- 'Keep router_weights'' parse, parse_request_settings, strip_untrusted_root_controls and deployments; only the pick and the scope resolution it alone reads go.'
+- 'The no-picks check greps the whole server crate and checks that router_weights.rs defines no Scope, Key, scope, saved, resolve or pick. Rename nothing to dodge it.'
+- 'The gateway''s fields are betterlite_prompts Json and RequestMap holds betterlite_models Json. Convert with google_sdk_call::converted, not a hand-written match.'
+- 'router_calls.rs, router_routing.rs and utility_routes/token_count.rs sit at the 300-line limit (mod lines do not count), and responses_ws_auth/transport.rs is at 273. New code goes into router_routing/selection.rs and router_completion/chat_target.rs, and new gateway tests go under gateway/tests/, not into the 1004-line gateway/tests.rs.'
+- '/prompts/test keeps today''s failure answers: a failed pre-call through ExecutionError and prompt_tools/error.rs, an unknown model as 400 {"detail": {"error": ...}}. Only the path after the plan is shared with /chat/completions.'
+- 'request_calls builds RouterCalls on a blocking thread when the slot is empty. Call it once per request or session, never per pick.'
+- 'If a queued_* test fails after the move, send the same body to /chat/completions first. The queue must send the provider what the router''s chat attempt sends there; a difference on both routes is the attempt''s, so report it instead of rebuilding a queue-only policy.'
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2800
   max_new_expects: 0
