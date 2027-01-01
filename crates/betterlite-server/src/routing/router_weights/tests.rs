@@ -8,16 +8,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::future::pending;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
-use super::{deployments, parse, parse_request_settings, resolve, scope};
-use crate::api::request_intake::IntakeCaller;
+use super::{deployments, parse, parse_request_settings};
 use crate::routes::tests::state_for;
-use axum::extract::FromRequestParts as _;
-use axum::http::Request;
 use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::availability::Availability;
@@ -27,7 +22,6 @@ use betterlite_models::decisions::Json;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
-use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_inference::router_weights::Invalid;
 use betterlite_server_management::router_weight_references::reference::{
     RouterWeightDeployment, validate_weight_reference,
@@ -42,40 +36,6 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_postgres::NoTls;
-
-const CONFIG: &str = "model_list:
-- model_name: g
-  litellm_params: {model: openai/gpt-4, weight: 1}
-  model_info: {id: a}
-- model_name: g
-  litellm_params: {model: openai/gpt-4o}
-  model_info: {id: b}
-router_settings: {model_group_alias: {alias: g}, weights: {g: {b: 1}}}";
-
-#[rstest]
-#[case::configured("{}", "a")]
-#[case::clear(r#"{"weights":{}}"#, "a")]
-#[case::empty_group(r#"{"weights":{"g":{}}}"#, "a")]
-#[case::none_eligible(r#"{"weights":{"g":{"a":0,"missing":1}}}"#, "a")]
-#[case::invalid_saved(r#"{"weights":{"g":{"a":-1,"b":1}}}"#, "a")]
-#[case::wrong_group(r#"{"weights":{"h":{"b":1}}}"#, "a")]
-#[case::precedence(r#"{"weights":{"g":{"a":0,"b":0.25}}}"#, "b")]
-#[tokio::test]
-async fn router_weights_behaviors(#[case] saved: &str, #[case] expected: &str) {
-    let lookup = BTreeMap::new();
-    let state = state_for(&ConfigLoader { lookup }.load(CONFIG).unwrap());
-    let mut auth = master_caller();
-    let fields = serde_json::from_str(&format!(r#"{{"router_settings":{saved}}}"#)).unwrap();
-    auth.principal.source_key.0 = Some(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap());
-    let mut parts = Request::new(()).into_parts().0;
-    parts.extensions.insert(auth);
-    parts.extensions.insert(Arc::clone(&state));
-    let caller = IntakeCaller::from_request_parts(&mut parts, &())
-        .await
-        .unwrap();
-    let choice = scope(&caller, Some("alias")).await;
-    assert_eq!(choice.pick(&state.executor).unwrap().model_id, expected);
-}
 
 #[tokio::test]
 async fn router_weights_boundaries() {
@@ -108,10 +68,6 @@ async fn router_weights_boundaries() {
   model_info: {id: dep, team_id: red, team_public_model_name: public}";
     let lookup = BTreeMap::new();
     let state = state_for(&ConfigLoader { lookup }.load(yaml).unwrap());
-    let other = resolve("public", Some(&state.config), None, Some("blue"));
-    assert_eq!(other.model, "public");
-    let choice = resolve("public", Some(&state.config), None, Some("red"));
-    assert_eq!(choice.pick(&state.executor).unwrap().model_id, "dep");
     let set = deployments(&state).unwrap();
     let row = &set.catalog.models[set.catalog.id_index["dep"]];
     let deployment = RouterWeightDeployment {

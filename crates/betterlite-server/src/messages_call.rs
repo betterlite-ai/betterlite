@@ -17,7 +17,6 @@ pub mod cached;
 pub mod outcome;
 pub mod plan;
 mod router_call;
-pub mod standalone;
 pub mod steps;
 mod stream_cache;
 

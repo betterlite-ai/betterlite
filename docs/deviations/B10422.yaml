@@ -1,0 +1,12 @@
+task: B10422
+deviations:
+  - what: POST /queue/chat/completions drops the proxy-owned root keys a caller sends (weights, _router_weights, mock_response, router_settings_override and the rest of UNTRUSTED_ROOT_CONTROL_FIELDS) before Router.acompletion reads them. LiteLLM's queue route passes the body through.
+    why: Security. Those keys steer the router, the mocks and the callbacks, and every other route drops them in its pre-call step. The queue has no pre-call step, so a caller could set them itself.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16780-L16830
+  - what: The chat route without a server on the request (the bare test router, built without a router) serves the first startup row of the model group in model_list order. Every chat request with the server goes through route_request.
+    why: LiteLLM has no route without route_request. Production always layers the server on the request, so only routers built from the chat routes alone reach this branch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+  - what: The realtime websocket and the Responses websocket select their deployment through the router and then open one upstream session on it. LiteLLM's _arealtime and _aresponses_websocket run through the router's generic call, so a failed handshake retries, falls back and cools the deployment down.
+    why: The generic executors for those two call types belong to B10721. This task moves only their selection off the gateway's own pick.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5345-L5376
+kept_bugs: []
