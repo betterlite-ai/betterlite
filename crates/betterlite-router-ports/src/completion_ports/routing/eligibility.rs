@@ -1,6 +1,7 @@
 use super::route_inputs::{RouteShape, prepared_route, route_context};
 use super::{RoutingAdapter, RoutingView};
 use crate::completion_ports::error_classes::{context, selection_error};
+use crate::completion_ports::strategy_switch::settle;
 use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
@@ -12,11 +13,14 @@ use betterlite_models::decisions::Json;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
+use betterlite_router::cost_routing::service::CostRouter;
+use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
+use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::prompt_affinity::json::messages_json;
 use betterlite_router::router_core::pipeline::healthy;
@@ -25,7 +29,10 @@ use betterlite_router::router_core::services::{
     CoolingDeploymentsFuture, HealthInputsFuture, RouteServices,
 };
 use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::static_eligibility::rpm::RpmUsage;
+use betterlite_router::usage_routing::window::UsageWindows;
+use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 use std::collections::BTreeMap;
@@ -58,6 +65,18 @@ impl RouteServices for SyncRouteServices {
     }
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
         self.0.least_busy()
+    }
+    fn latency(&self) -> Option<&LatencyObservations> {
+        self.0.latency()
+    }
+    fn usage(&self) -> Option<&(dyn UsageWindows + Send + Sync)> {
+        self.0.usage()
+    }
+    fn usage_v2(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
+        self.0.usage_v2()
+    }
+    fn cost(&self) -> Option<&CostRouter<WindowCounters<RoutingStateStore>>> {
+        self.0.cost()
     }
 }
 pub fn deployments_for_request(
@@ -151,11 +170,13 @@ async fn healthy_deployments(
     } else {
         RouteKind::Selection
     };
+    let settled = settle(&adapter.config, router)?;
     let shape = RouteShape {
         specific_deployment: false,
         affinity: None,
         kind,
         synchronous: false,
+        settled: &settled,
     };
     let (route, _, resolved) = prepared_route(adapter, router, &selection, shape).await?;
     let request = route.request();

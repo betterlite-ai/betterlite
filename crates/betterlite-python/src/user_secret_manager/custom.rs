@@ -62,7 +62,7 @@ impl CustomSecretManager for PythonCustomManager {
         optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
         read_answer(&self.object, ReadKind::Sync, secret_name, optional_params)
-            .map_err(|error| custom_failure(CustomSecretOperation::SyncRead, error))
+            .map_err(|error| custom_failure(CustomSecretOperation::ReadSynchronously, error))
     }
 }
 
@@ -136,6 +136,8 @@ fn custom_failure(operation: CustomSecretOperation, error: UserManagerError) -> 
         | UserManagerError::System { .. }
         | UserManagerError::Settings { .. }
         | UserManagerError::Client { .. }
-        | UserManagerError::Answer { .. }) => host_failure(operation, other),
+        | UserManagerError::Answer { .. }
+        | UserManagerError::Task { .. }
+        | UserManagerError::TaskMissing) => host_failure(operation, other),
     }
 }

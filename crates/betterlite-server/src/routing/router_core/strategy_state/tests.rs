@@ -1,8 +1,11 @@
 #![cfg(test)]
 
+mod switch;
+
 use std::collections::BTreeMap;
 use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -68,11 +71,11 @@ fn state(config: &Config) -> StrategyState {
 // which selector states a config built: least-busy, latency, usage, usage v2 and cost
 fn built(state: &StrategyState) -> [bool; 5] {
     [
-        state.least_busy,
+        state.least_busy.load(Ordering::Relaxed),
         state.latency.is_some(),
-        state.usage,
+        state.usage.load(Ordering::Relaxed),
         state.usage_v2.is_some(),
-        state.cost.is_some(),
+        state.cost.initialized(),
     ]
 }
 
@@ -165,8 +168,8 @@ async fn the_router_services_read_the_runtimes_one_state() {
     assert!(ptr::eq(first.latency().unwrap(), latency));
     let usage = strategies.usage_v2.as_deref().unwrap();
     assert!(ptr::eq(second.usage_v2().unwrap(), usage));
-    let cost = strategies.cost.as_deref().unwrap();
-    assert!(ptr::eq(first.cost().unwrap(), cost));
+    let cost = strategies.cost.get().unwrap();
+    assert!(ptr::eq(first.cost().unwrap(), cost.as_ref()));
     // usage-based-routing names none of the groups, so its windows stay unread
     assert!(first.usage().is_none());
 }

@@ -5,7 +5,7 @@ use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::JoinError;
 use tokio_util::task::TaskTracker;
 
 use crate::db_row_decrypt::deployments::decrypt_model_rows;
@@ -34,8 +34,6 @@ enum DecryptTaskError {
     Decrypt(#[from] DbRowDecryptError),
     #[error("the decryption task failed: {0}")]
     Task(#[from] JoinError),
-    #[error("the decryption task never ran")]
-    Missing,
 }
 
 pub async fn find_model_by_id<Reads>(
@@ -96,7 +94,6 @@ where
     }
 }
 
-// The blocking pool, so a token file or an OIDC provider never holds an async worker.
 async fn decrypted_row(
     row: ProxyModelTable,
     request: Decryption,
@@ -104,21 +101,15 @@ async fn decrypted_row(
     let rows = [row];
     let tasks = request.tasks.clone();
     let task = tasks.spawn(async move {
-        let mut blocking = JoinSet::new();
-        blocking.spawn_blocking(move || {
-            decrypt_model_rows(
-                &rows,
-                &request.cipher,
-                &request.secrets,
-                &request.environment,
-                &request.warnings,
-            )
-        });
-        match blocking.join_next().await {
-            Some(Ok(decrypt_result)) => decrypt_result.map_err(DecryptTaskError::from),
-            Some(Err(error)) => Err(DecryptTaskError::from(error)),
-            None => Err(DecryptTaskError::Missing),
-        }
+        decrypt_model_rows(
+            &rows,
+            &request.cipher,
+            &request.secrets,
+            &request.environment,
+            &request.warnings,
+        )
+        .await
+        .map_err(DecryptTaskError::from)
     });
     task.await.map_err(DecryptTaskError::from)?
 }

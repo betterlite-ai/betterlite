@@ -1,3 +1,4 @@
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
 use betterlite_models::decisions::Json;
@@ -6,6 +7,22 @@ use indexmap::IndexMap;
 
 use super::ReadCall;
 use crate::api::vector_file_read::error::VectorFileReadError;
+
+// A shared logging state can only be borrowed during synchronous preparation, before the GET awaits.
+pub trait ReadLog {
+    fn with_log<Output, Record>(&mut self, record: Record) -> Output
+    where
+        Record: FnOnce(&mut LogContext<'_, '_>) -> Output;
+}
+
+impl ReadLog for &mut LogContext<'_, '_> {
+    fn with_log<Output, Record>(&mut self, record: Record) -> Output
+    where
+        Record: FnOnce(&mut LogContext<'_, '_>) -> Output,
+    {
+        record(self)
+    }
+}
 
 // update_from_kwargs(model=None, optional_params={ids}, litellm_params={vector_store_id, litellm_call_id, **model_dump})
 pub(super) fn log_read(

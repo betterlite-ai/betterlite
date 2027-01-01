@@ -17,8 +17,10 @@ use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selectio
 use rstest::rstest;
 use serde_json::from_str;
 
+use super::super::applied::install_applied;
 use super::super::routed;
 use super::super::support::{Services, chat_request, entry, lock, parts, text};
+use super::picked_id;
 use crate::proxy_router::router::ProxyRouter;
 
 // stands in for B021's service: it records each model it saw, arms the call when told to, and answers or refuses
@@ -158,6 +160,27 @@ async fn the_sync_pick_never_runs_the_hook() {
     let deployment = routing.select_sync(&selection).await.unwrap();
     assert_eq!(deployment.model_info.get("id"), Some(&text("dep-marker")));
     assert!(lock(&hook.models).is_empty());
+}
+
+#[tokio::test]
+async fn switching_the_live_strategy_changes_whether_the_hook_runs() {
+    let router = tiers();
+    let hook = tier_hook(None, None);
+    let routing = routed(Arc::clone(&router), Hooked(Arc::clone(&hook)));
+    let request = chat_request("chat");
+    let messages = request.get("messages").unwrap();
+    let selection = Selection("chat", messages, None, &request, None, None);
+
+    install_applied(&router, &[("routing_strategy", r#""usage-based-routing""#)]);
+    let legacy = routing.select_editing(&selection).await.unwrap();
+    assert_eq!(picked_id(&legacy.deployment), Some(&text("dep-marker")));
+    assert!(legacy.edits.is_empty() && legacy.removed.is_empty());
+    assert!(lock(&hook.models).is_empty());
+
+    install_applied(&router, &[("routing_strategy", r#""simple-shuffle""#)]);
+    let native = routing.select_editing(&selection).await.unwrap();
+    assert_eq!(picked_id(&native.deployment), Some(&text("dep-tier")));
+    assert_eq!(*lock(&hook.models), vec![String::from("chat")]);
 }
 
 // the hook arms the call by its own pick, the arming table only arms a router with no hook, and either way once

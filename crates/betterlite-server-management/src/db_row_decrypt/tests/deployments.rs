@@ -23,8 +23,8 @@ fn info_of(deployment: &JsonObject) -> &JsonObject {
     info
 }
 
-#[test]
-fn resolves_encrypted_and_plain_params() {
+#[tokio::test]
+async fn resolves_encrypted_and_plain_params() {
     let cipher = cipher();
     let rows = [row(&format!(
         r#"{{"model_id":"dep-1","model_name":"gpt","litellm_params":{{"model":"openai/gpt-4o","api_key":"{}","api_base":"https://api.test"}},"model_info":{{"base_model":"gpt-4o"}}}}"#,
@@ -37,6 +37,7 @@ fn resolves_encrypted_and_plain_params() {
         &BTreeMap::new(),
         &Warnings::default(),
     )
+    .await
     .unwrap();
     assert_eq!(deployments.len(), 1);
     let deployment = &deployments[0];
@@ -65,8 +66,8 @@ fn resolves_encrypted_and_plain_params() {
     );
 }
 
-#[test]
-fn resolves_an_os_environ_reference_through_the_secret_lookup() {
+#[tokio::test]
+async fn resolves_an_os_environ_reference_through_the_secret_lookup() {
     let rows = [row(
         r#"{"model_id":"dep-1","model_name":"gpt","litellm_params":{"model":"m","api_key":"os.environ/MY_KEY"}}"#,
     )];
@@ -78,6 +79,7 @@ fn resolves_an_os_environ_reference_through_the_secret_lookup() {
         &environment,
         &Warnings::default(),
     )
+    .await
     .unwrap();
     assert_eq!(
         params_of(&deployments[0]).get("api_key"),
@@ -85,8 +87,8 @@ fn resolves_an_os_environ_reference_through_the_secret_lookup() {
     );
 }
 
-#[test]
-fn a_missing_environment_variable_becomes_an_absent_param() {
+#[tokio::test]
+async fn a_missing_environment_variable_becomes_an_absent_param() {
     let rows = [row(
         r#"{"model_id":"dep-1","model_name":"gpt","litellm_params":{"model":"m","api_key":"os.environ/ABSENT"}}"#,
     )];
@@ -97,12 +99,13 @@ fn a_missing_environment_variable_becomes_an_absent_param() {
         &BTreeMap::new(),
         &Warnings::default(),
     )
+    .await
     .unwrap();
     assert_eq!(params_of(&deployments[0]).get("api_key"), None);
 }
 
-#[test]
-fn a_non_string_param_is_left_alone() {
+#[tokio::test]
+async fn a_non_string_param_is_left_alone() {
     let value = JsonData::Number(Number::from(6379_i64));
     let resolved = resolve_db_param(
         "port",
@@ -111,12 +114,13 @@ fn a_non_string_param_is_left_alone() {
         &secret_lookup(),
         &BTreeMap::new(),
     )
+    .await
     .unwrap();
     assert_eq!(resolved, value);
 }
 
-#[test]
-fn skips_rows_with_invalid_params_and_keeps_the_rest() {
+#[tokio::test]
+async fn skips_rows_with_invalid_params_and_keeps_the_rest() {
     let (logs, _guard) = capture_logs();
     let rows = [
         row(r#"{"model_id":"bad","model_name":"invalid","litellm_params":{"api_key":"x"}}"#),
@@ -129,6 +133,7 @@ fn skips_rows_with_invalid_params_and_keeps_the_rest() {
         &BTreeMap::new(),
         &Warnings::default(),
     )
+    .await
     .unwrap();
     assert_eq!(deployments.len(), 1);
     assert_eq!(
@@ -141,8 +146,8 @@ fn skips_rows_with_invalid_params_and_keeps_the_rest() {
     );
 }
 
-#[test]
-fn normalizes_a_text_max_retries() {
+#[tokio::test]
+async fn normalizes_a_text_max_retries() {
     let rows = [row(
         r#"{"model_id":"dep-1","model_name":"gpt","litellm_params":{"model":"m","max_retries":"3"}}"#,
     )];
@@ -153,6 +158,7 @@ fn normalizes_a_text_max_retries() {
         &BTreeMap::new(),
         &Warnings::default(),
     )
+    .await
     .unwrap();
     assert_eq!(
         params_of(&deployments[0]).get("max_retries"),
@@ -160,8 +166,8 @@ fn normalizes_a_text_max_retries() {
     );
 }
 
-#[test]
-fn defaults_the_router_flags_to_false() {
+#[tokio::test]
+async fn defaults_the_router_flags_to_false() {
     let rows = [row(
         r#"{"model_id":"dep-1","model_name":"gpt","litellm_params":{"model":"m"}}"#,
     )];
@@ -172,6 +178,7 @@ fn defaults_the_router_flags_to_false() {
         &BTreeMap::new(),
         &Warnings::default(),
     )
+    .await
     .unwrap();
     let params = params_of(&deployments[0]);
     assert_eq!(
@@ -187,8 +194,8 @@ fn defaults_the_router_flags_to_false() {
     );
 }
 
-#[test]
-fn drops_reserved_and_null_params_and_normalizes_drop_params() {
+#[tokio::test]
+async fn drops_reserved_and_null_params_and_normalizes_drop_params() {
     let rows = [row(
         r#"{"model_id":"dep-1","model_name":"gpt","litellm_params":{"model":"m","self":1,"params":2,"__class__":3,"empty":null,"drop_params":"true"}}"#,
     )];
@@ -199,6 +206,7 @@ fn drops_reserved_and_null_params_and_normalizes_drop_params() {
         &BTreeMap::new(),
         &Warnings::default(),
     )
+    .await
     .unwrap();
     let params = params_of(&deployments[0]);
     assert_eq!(params.get("self"), None);

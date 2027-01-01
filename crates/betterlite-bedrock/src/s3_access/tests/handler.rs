@@ -74,10 +74,10 @@ fn replay_corpus() -> usize {
     seeds
 }
 
-#[test]
-fn bedrock_services_s3_access_credential_identity_isolation() {
+#[tokio::test]
+async fn bedrock_services_s3_access_credential_identity_isolation() {
     assert_bucket_identity_isolation();
-    assert_setting_identity_isolation();
+    assert_setting_identity_isolation().await;
 }
 
 fn assert_bucket_identity_isolation() {
@@ -117,22 +117,26 @@ fn assert_bucket_identity_isolation() {
     assert!(!first.trusted.allows_legacy());
 }
 
-fn assert_setting_identity_isolation() {
+async fn assert_setting_identity_isolation() {
     let first_keys = settings(&[("s3_encryption_key_id", "key-tenant-a")]);
     let second_keys = settings(&[("s3_encryption_key_id", "key-tenant-b")]);
     let lookup = secrets();
     let no_environment = BTreeMap::new();
     assert_eq!(
-        resolved_setting(&first_keys, &lookup, &no_environment).as_deref(),
+        resolved_setting(&first_keys, &lookup, &no_environment)
+            .await
+            .as_deref(),
         Some("key-tenant-a")
     );
     assert_eq!(
-        resolved_setting(&second_keys, &lookup, &no_environment).as_deref(),
+        resolved_setting(&second_keys, &lookup, &no_environment)
+            .await
+            .as_deref(),
         Some("key-tenant-b")
     );
 }
 
-fn resolved_setting(
+async fn resolved_setting(
     configuration: &SettingMap,
     lookup: &SecretLookup,
     environment: &BTreeMap<String, String>,
@@ -144,12 +148,13 @@ fn resolved_setting(
         environment,
     };
     resolve_s3_setting(S3Setting::EncryptionKeyId, &sources)
+        .await
         .expect("the fixture lookup cannot fail")
         .map(|secret| secret.expose_secret().to_owned())
 }
 
-#[test]
-fn bedrock_services_s3_access_secret_safe_failure() {
+#[tokio::test]
+async fn bedrock_services_s3_access_secret_safe_failure() {
     let bucket_secret = "fixture-secret-bucket";
     let configured = params(snapshot(&[(
         "s3_bucket_name",
@@ -174,8 +179,9 @@ fn bedrock_services_s3_access_secret_safe_failure() {
         secrets: &lookup,
         environment: &secret_environment,
     };
-    let resolved =
-        resolve_s3_setting(S3Setting::EncryptionKeyId, &sources).expect("the lookup cannot fail");
+    let resolved = resolve_s3_setting(S3Setting::EncryptionKeyId, &sources)
+        .await
+        .expect("the lookup cannot fail");
     assert!(resolved.is_some());
     let key_rendered = format!("{resolved:?}");
     assert!(!key_rendered.contains(key_secret));

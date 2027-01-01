@@ -86,10 +86,6 @@ impl VaultTransport for Arc<RecordingVault> {
     ) -> impl Future<Output = Result<VaultResponse, Refused>> + Send {
         ready(Ok(self.answer(request)))
     }
-
-    fn send_blocking(&self, request: VaultRequest) -> Result<VaultResponse, Refused> {
-        Ok(self.answer(request))
-    }
 }
 
 fn vault_manager(
@@ -466,10 +462,6 @@ impl ConjurTransport for Arc<RecordingConjur> {
         request: ConjurRequest<'borrowed>,
     ) -> impl Future<Output = Result<ConjurResponse, Refused>> + Send {
         ready(Ok(self.answer(request)))
-    }
-
-    fn send_blocking(&self, request: ConjurRequest<'_>) -> Result<ConjurResponse, Refused> {
-        Ok(self.answer(request))
     }
 }
 

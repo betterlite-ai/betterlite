@@ -1,0 +1,22 @@
+name: speech-routes-transcribe-body-not-object
+# Binary intake leaves the JSON array for the Transcribe route's own object check after auth.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AWS_REGION_NAME: us-east-1
+request:
+  method: POST
+  path: /transcribe/ListTranscriptionJobs
+  headers:
+    content-type: application/x-protobuf
+    authorization: Bearer oracle-master
+  body:
+    - MaxResults
+    - not an object
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

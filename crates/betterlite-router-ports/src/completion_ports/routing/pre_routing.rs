@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::readers::team_id;
-use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
@@ -10,7 +8,6 @@ use betterlite_router::compaction_executor::is_native_compaction_call;
 use betterlite_router::complexity_placement::params_on_request::{
     TierTarget, pin_tier_params_onto_request,
 };
-use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::select::{
@@ -24,10 +21,11 @@ use betterlite_sdk::router_completion::ports::CallCompaction;
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
 
 use super::RoutingAdapter;
-use super::route_inputs::{request_kwargs, typed_messages};
+use super::route_inputs::{RouteShape, authority, request_kwargs, typed_messages};
 use crate::completion_ports::affinity_parts::AffinityParts;
 use crate::completion_ports::error_classes::selection_error;
 use crate::completion_ports::reasoning::DynSupport;
+use crate::completion_ports::strategy_switch::Settled;
 use crate::proxy_router::router::ProxyRouter;
 
 // B10553's arming table, which arms a call by its requested group when no pre-routing hook arms it
@@ -64,10 +62,11 @@ impl CompactionArm for SelectionArm<'_> {
 }
 
 // the router one async pick runs over once its hook ran
-struct AdapterRoute<'call> {
-    adapter: &'call RoutingAdapter,
-    router: &'call ProxyRouter,
-    selection: &'call Selection<'call>,
+pub(super) struct AdapterRoute<'call> {
+    pub(super) adapter: &'call RoutingAdapter,
+    pub(super) router: &'call ProxyRouter,
+    pub(super) selection: &'call Selection<'call>,
+    pub(super) settled: &'call Settled,
 }
 
 #[async_trait]
@@ -83,8 +82,9 @@ impl SelectionRoute for AdapterRoute<'_> {
         responses_call: bool,
     ) -> Result<bool, RouterError> {
         let snapshot = self.router.catalog_snapshot();
-        let indexes = self.router.indexes_snapshot();
-        let queries = self.router.catalog_queries(&snapshot, &indexes);
+        let queries = self
+            .router
+            .catalog_queries(&snapshot, &self.settled.indexes);
         let support = DynSupport(self.adapter.config.params.as_ref());
         let target = TierTarget {
             lookup: &queries.lookup,
@@ -114,71 +114,65 @@ impl SelectionRoute for AdapterRoute<'_> {
         );
         let services = self.adapter.config.services.as_ref();
         let parts = AffinityParts::lend(services, request, &messages);
-        let affinity = parts.as_ref().map(|held| &held.lent);
-        let deployment = self
-            .adapter
-            .pick(self.router, &selection, affinity, RouteKind::Selection)
-            .await?;
+        let shape = RouteShape {
+            specific_deployment: selection.2.is_some(),
+            affinity: parts.as_ref().map(|held| &held.lent),
+            kind: RouteKind::Selection,
+            synchronous: false,
+            settled: self.settled,
+        };
+        let deployment = self.adapter.pick(self.router, &selection, shape).await?;
         let edits = parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?;
         Ok((deployment, edits))
     }
 }
 
-// Router.async_get_available_deployment for the five strategies with an async selector: the hook, then the route
-pub(super) async fn hooked(
-    adapter: &RoutingAdapter,
-    router: &ProxyRouter,
-    selection: &Selection<'_>,
-) -> Result<Picked, RouterError> {
-    let hook = adapter.config.services.pre_routing();
-    if hook.is_none() {
-        table_arm(selection).await?;
+impl AdapterRoute<'_> {
+    // Router.async_get_available_deployment for the five strategies with an async selector: the hook, then the route
+    pub(super) async fn hooked(&self) -> Result<Picked, RouterError> {
+        let selection = self.selection;
+        let hook = self.adapter.config.services.pre_routing();
+        if hook.is_none() {
+            table_arm(selection).await?;
+        }
+        let held = hook
+            .and(selection.5)
+            .map(|handle| SelectionArm { handle, selection });
+        let messages = typed_messages(selection.1, selection.3)?;
+        let request = hook_request(selection)?;
+        let call = SelectionCall {
+            model: selection.0,
+            messages: messages.as_deref(),
+            input: selection
+                .3
+                .get("input")
+                .filter(|value| !matches!(value, Json::Null)),
+            specific_deployment: selection.2.is_some(),
+            request: &request,
+        };
+        let hooked = Hooked {
+            hook,
+            arm: held.as_ref().map(|found| -> &dyn CompactionArm { found }),
+        };
+        let mut written = selection.3.clone();
+        let (deployment, affinity_edits) = select(hooked, call, &mut written, self)
+            .await
+            .map_err(|error| hook_failure(error, selection.0))?;
+        let (mut edits, removed) = request_writes(selection.3, written);
+        edits.extend(affinity_edits);
+        Ok(Picked {
+            deployment,
+            edits,
+            removed,
+        })
     }
-    let held = hook
-        .and(selection.5)
-        .map(|handle| SelectionArm { handle, selection });
-    let messages = typed_messages(selection.1, selection.3)?;
-    let request = hook_request(selection)?;
-    let call = SelectionCall {
-        model: selection.0,
-        messages: messages.as_deref(),
-        input: selection
-            .3
-            .get("input")
-            .filter(|value| !matches!(value, Json::Null)),
-        specific_deployment: selection.2.is_some(),
-        request: &request,
-    };
-    let hooked = Hooked {
-        hook,
-        arm: held.as_ref().map(|found| -> &dyn CompactionArm { found }),
-    };
-    let route = AdapterRoute {
-        adapter,
-        router,
-        selection,
-    };
-    let mut written = selection.3.clone();
-    let (deployment, affinity_edits) = select(hooked, call, &mut written, &route)
-        .await
-        .map_err(|error| hook_failure(error, selection.0))?;
-    let (mut edits, removed) = request_writes(selection.3, written);
-    edits.extend(affinity_edits);
-    Ok(Picked {
-        deployment,
-        edits,
-        removed,
-    })
 }
 
 // the caller's authority, tags and tag filtering flag, which the hook's strategy lookup reads
 fn hook_request<'call>(selection: &Selection<'call>) -> Result<Request<'call>, RouterError> {
     let kwargs = request_kwargs(selection.3)?;
     Ok(Request {
-        authority: Authority {
-            team_id: selection.4.and_then(team_id),
-            proxy_admin: selection.4.is_some_and(auth_is_proxy_admin),
-        },
+        authority: authority(selection),
         tags: tags_from_request_kwargs(Some(&kwargs), None),
         filter: matches!(
             selection.3.get("enable_tag_filtering"),

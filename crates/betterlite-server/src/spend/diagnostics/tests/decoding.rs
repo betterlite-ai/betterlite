@@ -111,8 +111,8 @@ fn the_tagged_decoder_reads_both_payloads() {
     assert_eq!(decode_spend_diagnostics(b"other\n{}"), None);
 }
 
-#[test]
-fn the_refresh_connection_resolves_the_cli_database_url() {
+#[tokio::test]
+async fn the_refresh_connection_resolves_the_cli_database_url() {
     let settings = DatabaseUrlSettings::default();
     let environment = BTreeMap::from([(
         "DATABASE_URL".to_owned(),
@@ -122,11 +122,13 @@ fn the_refresh_connection_resolves_the_cli_database_url() {
         &settings,
         &environment,
         &SecretLookup::environment_only(),
-    );
+    )
+    .await;
     assert!(configured.is_some());
     let empty = BTreeMap::new();
     let absent =
-        PostgresViewRefresh::from_settings(&settings, &empty, &SecretLookup::environment_only());
+        PostgresViewRefresh::from_settings(&settings, &empty, &SecretLookup::environment_only())
+            .await;
     assert!(absent.is_none());
 }
 
@@ -154,4 +156,18 @@ fn replays_the_spend_diagnostics_corpus(#[files("fuzz/corpus/spend_diagnostics/*
     let decoded = decode_spend_diagnostics(&bytes).expect("the seed names a decoder");
     let again = decode_spend_diagnostics(&bytes).expect("the seed names a decoder");
     assert_eq!(decoded, again);
+}
+
+#[tokio::test]
+async fn connector_task_retains_invalid_database_options() {
+    use crate::spend::runtime::canceller::{ConnectorError, connection_options};
+    use betterlite_db::database_tls::options::ConnectionOptionsError;
+    use secrecy::SecretString;
+
+    let url = SecretString::from("postgresql://localhost/db?pgbouncer=invalid");
+    let error = connection_options(url).await.unwrap_err();
+    assert!(matches!(
+        error,
+        ConnectorError::Options(ConnectionOptionsError::PgbouncerFlag { .. })
+    ));
 }

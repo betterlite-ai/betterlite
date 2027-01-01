@@ -9,9 +9,9 @@ use axum::{
 use betterlite_secret_managers::{
     secret_contracts::{BaseSecretManager, options::SecretOptions, stored_keys::StoredKeyWriter},
     secret_read_dispatch::http_transport::{
-        ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse,
+        ExchangeFuture, HttpExchange, HttpRequest, HttpResponse,
     },
-    secret_read_dispatch::protocols::{SyncSecretReader as _, VaultProbe},
+    secret_read_dispatch::protocols::{ManagerSecretReader as _, VaultProbe},
     secret_types::KeyManagementSystem,
 };
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -35,9 +35,6 @@ impl HttpExchange for Probe {
                 body: Vec::new(),
             })
         })
-    }
-    fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::BlockingInAsyncRuntime)
     }
 }
 
