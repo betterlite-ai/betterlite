@@ -11,6 +11,7 @@ use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 
 const LITELLM_ROOT: &str = "litellm.yaml";
+const ORACLE_PLACEHOLDER: &str = "{{oracle}}";
 
 #[derive(Deserialize, Serialize)]
 struct ConfigDocument {
@@ -42,14 +43,30 @@ pub(super) fn prepare_gateway_configs(
     if let Some((first, second)) = &fixtures.databases {
         let first_url = first.options.url.expose_secret();
         let second_url = second.options.url.expose_secret();
-        let (group_dir, base_config) = artifacts::prepare(root, first_case, upstream)?;
+        let (group_dir, base_config) = prepare_root(root, first_case, upstream)?;
         let first_config = with_database(&base_config, first_url, "config-first.yaml")?;
         let second_config = with_database(&base_config, second_url, "config-second.yaml")?;
         Ok((group_dir, first_config, second_config))
     } else {
-        let (group_dir, config) = artifacts::prepare(root, first_case, upstream)?;
+        let (group_dir, config) = prepare_root(root, first_case, upstream)?;
         Ok((group_dir, config.clone(), config))
     }
+}
+
+// LiteLLM and betterlite start in different directories, so a case names its own files by the oracle's absolute path
+fn prepare_root(
+    root: &Path,
+    case: &Case,
+    upstream: &str,
+) -> Result<(PathBuf, PathBuf), OracleError> {
+    if !case.config.contains(ORACLE_PLACEHOLDER) {
+        return artifacts::prepare(root, case, upstream);
+    }
+    let mut resolved = case.clone();
+    resolved.config = case
+        .config
+        .replace(ORACLE_PLACEHOLDER, env!("CARGO_MANIFEST_DIR"));
+    artifacts::prepare(root, &resolved, upstream)
 }
 
 fn prepare_include_trees(
@@ -58,7 +75,7 @@ fn prepare_include_trees(
     fixtures: &FixtureGuard,
     upstream: &str,
 ) -> Result<(PathBuf, PathBuf, PathBuf), OracleError> {
-    let (group_dir, base_config) = artifacts::prepare(root, case, upstream)?;
+    let (group_dir, base_config) = prepare_root(root, case, upstream)?;
     let root_text = fs::read_to_string(&base_config).map_err(|source| OracleError::Filesystem {
         path: base_config.clone(),
         source,

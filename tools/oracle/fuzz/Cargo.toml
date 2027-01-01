@@ -88,6 +88,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "upstream_form"
+path = "fuzz_targets/upstream_form.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "scenario"
 path = "fuzz_targets/scenario.rs"
 test = false

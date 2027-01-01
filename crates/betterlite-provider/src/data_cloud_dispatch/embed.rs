@@ -48,17 +48,17 @@ pub async fn dispatch(
 }
 
 // LiteLLM's DatabricksBase reads the client id, the secret and the user agent from the environment at call time
-pub fn databricks_environment(
+pub async fn databricks_environment(
     environment: &EnvironmentSource<'_>,
 ) -> Result<DatabricksEnv, DispatchError> {
-    let user_agent_override = match environment.text("LITELLM_USER_AGENT")? {
+    let user_agent_override = match environment.text("LITELLM_USER_AGENT").await? {
         Some(agent) => Some(agent),
-        None => environment.text("DATABRICKS_USER_AGENT")?,
+        None => environment.text("DATABRICKS_USER_AGENT").await?,
     };
     Ok(DatabricksEnv {
-        client_id: environment.text("DATABRICKS_CLIENT_ID")?,
-        client_secret: environment.secret("DATABRICKS_CLIENT_SECRET")?,
-        api_base: environment.text("DATABRICKS_API_BASE")?,
+        client_id: environment.text("DATABRICKS_CLIENT_ID").await?,
+        client_secret: environment.secret("DATABRICKS_CLIENT_SECRET").await?,
+        api_base: environment.text("DATABRICKS_API_BASE").await?,
         user_agent_override,
         version: DEFAULT_LITELLM_VERSION.to_owned(),
     })
@@ -88,7 +88,7 @@ where
 }
 
 // LiteLLM walks base and key through the call, litellm's globals and the environment
-fn databricks_endpoint(
+async fn databricks_endpoint(
     call: &EmbeddingCall,
     context: &EmbeddingContext<'_>,
 ) -> Result<(Option<String>, Option<SecretString>), DispatchError> {
@@ -96,7 +96,7 @@ fn databricks_endpoint(
         Some(base) => Some(base),
         None => match context.globals.api_base {
             Some(base) => Some(base.to_owned()),
-            None => context.env.text("DATABRICKS_API_BASE")?,
+            None => context.env.text("DATABRICKS_API_BASE").await?,
         },
     };
     let candidates = [
@@ -110,7 +110,7 @@ fn databricks_endpoint(
         .find(|value| !value.expose_secret().is_empty());
     let api_key = match usable {
         Some(key) => Some(key.clone()),
-        None => context.env.secret("DATABRICKS_API_KEY")?,
+        None => context.env.secret("DATABRICKS_API_KEY").await?,
     };
     Ok((api_base, api_key))
 }
@@ -120,8 +120,8 @@ async fn databricks(
     call: &EmbeddingCall,
     context: &EmbeddingContext<'_>,
 ) -> Result<EmbeddingReply, DispatchError> {
-    let (api_base, api_key) = databricks_endpoint(call, context)?;
-    let environment = databricks_environment(&context.env)?;
+    let (api_base, api_key) = databricks_endpoint(call, context).await?;
+    let environment = databricks_environment(&context.env).await?;
     let prepared = prepare_embedding(
         EmbeddingPreparation {
             optional_params: call.optional_params.clone(),
@@ -166,7 +166,7 @@ async fn oci(
 ) -> Result<EmbeddingReply, DispatchError> {
     let credentials = resolve_oci_credentials(
         &oci_explicit_params(&call.optional_params)?,
-        &context.env.oci()?,
+        &context.env.oci().await?,
     );
     let given = call.headers.clone().unwrap_or_default();
     let mut headers = header_map(&given).map_err(|source| DispatchError::Headers { source })?;

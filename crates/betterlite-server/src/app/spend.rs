@@ -7,7 +7,6 @@ mod billing;
 mod estimates;
 pub(crate) mod policy;
 mod reports;
-mod secrets;
 pub mod shadow_eval;
 pub(crate) mod tests;
 mod writer;
@@ -19,22 +18,17 @@ use axum::routing::get_service;
 use axum::{Extension, Router};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
-use betterlite_config::loader::startup::process_environment;
-use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::payload::deps::SystemPayloadClock;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_spend::daily_activity_router;
 use betterlite_server_spend::user_agent_analytics;
 use betterlite_server_spend::user_agent_analytics::state::UserAgentAnalyticsState;
 use betterlite_server_spend::user_agent_analytics::store::{
     PostgresAnalyticsStore, UserAgentAnalyticsStore,
 };
-use deadpool_postgres::{Manager, Pool};
-use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use self::accounts::{ServedModels, SpendAccounts, accounts, auth_cache};
@@ -245,40 +239,9 @@ fn tracker(
     }
 }
 
-// The proxy reads the URL the CLI wrote before Prisma starts: general_settings.database_url, else DATABASE_URL, else the DATABASE_* parts.
 pub(crate) fn cli_writer_store(state: &Arc<ServerState>) -> Option<Arc<PostgresStore>> {
-    let secrets = SecretLookup::environment_only();
-    let resolved = state
-        .config
-        .sections
-        .database_urls
-        .cli_writer_url(&process_environment(), &secrets);
-    let url = match resolved {
-        Ok(Some(url)) => url,
-        Ok(None) => return None,
-        Err(error) => {
-            tracing::error!(%error, "the configured database URL cannot be resolved");
-            return None;
-        }
-    };
-    let pool = postgres_pool(url.expose_secret())?;
-    Some(Arc::new(PostgresStore { pool: Some(pool) }))
-}
-
-fn postgres_pool(database_url: &str) -> Option<Pool> {
-    let options = match native_connection_options(database_url) {
-        Ok(options) => options,
-        Err(error) => {
-            tracing::error!(%error, "the database URL cannot open the proxy pool");
-            return None;
-        }
-    };
-    let manager = Manager::new(options.config, options.tls);
-    match Pool::builder(manager).build() {
-        Ok(pool) => Some(pool),
-        Err(error) => {
-            tracing::error!(%error, "the proxy pool cannot be built");
-            None
-        }
+    if state.shared.db.is_none() && state.config.sections.database_urls.config_url.is_some() {
+        tracing::warn!("the configured database has no startup writer");
     }
+    state.shared.db.clone()
 }

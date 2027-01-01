@@ -266,7 +266,7 @@ async fn live_batch_late_router() {
     let absent = StatusCode::INTERNAL_SERVER_ERROR;
     list(gateway.clone(), "model=late", absent).await;
     let live = &server.shared;
-    let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment);
+    let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment).await;
     let parts = RouterParts::from_config(&server.config, false, construction);
     assert!(live.router.install(ProxyRouter::build(parts).unwrap()));
     let base = format!("http://{}", vertex_up.address);

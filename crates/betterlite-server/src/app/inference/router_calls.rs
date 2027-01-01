@@ -11,6 +11,7 @@ pub mod decisions;
 pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
+pub(crate) mod image_executors;
 mod ports;
 pub(crate) mod realtime_executors;
 mod responses_executors;
@@ -19,9 +20,9 @@ pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
+pub(crate) mod upload_handoff;
 mod vector;
 
-use self::assistants::AssistantAdapter;
 use crate::api::responses_routes::attempt::policy::Walks;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
@@ -48,15 +49,15 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
-use self::attempt_executor::attempt_executors;
 use self::audio_executors::{AudioExecutor, audio_executors, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
+use self::image_executors::{ImageExecutor, image_executors};
 use self::ports::{CallPorts, call_ports};
-use self::realtime_executors::realtime_executors;
-use self::responses_executors::responses_executors;
 use self::responses_read_executors::responses_read_executors;
+use self::{assistants::AssistantAdapter, attempt_executor::attempt_executors};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
+use self::{realtime_executors::realtime_executors, responses_executors::responses_executors};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
@@ -66,17 +67,17 @@ use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::{GoogleSdkCall, executors::genai_executors};
 use crate::app::inference::route_ports::rerank_executor;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
-// The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
+use crate::app::inference::vector_files::executors::{FileRouting, vector_file_executors};
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
 use crate::state::ServerState;
 
-// The call types a generic or single call can name, in lookup order.
-pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
+type Executor = Arc<dyn GenericCallExecutor>;
+pub(crate) type CallExecutors = Vec<(String, Executor)>;
 
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 #[derive(Clone)]
@@ -91,13 +92,14 @@ pub struct RouterCalls {
     pub(crate) decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
     pub(crate) genai: Arc<GoogleSdkCall>,
+    pub(crate) images: Arc<ImageExecutor>,
     pub(crate) generic: Arc<RouterGeneric>,
     pub(crate) call_types: Arc<RouterCallTypes>,
     pub(crate) realtime_failure: Arc<FailureExit>,
     pub(crate) single: Arc<RouterSingleCalls>,
     // The cache has a single-text executor and shares the live router's clients and limits.
     pub(crate) semantic: Arc<dyn RoutedEmbeddings>,
-    pub(crate) embedding: Arc<dyn GenericCallExecutor>,
+    pub(crate) embedding: Executor,
 }
 
 // built once per process, so every route shares one router with its counters and scheduler
@@ -123,12 +125,9 @@ pub(crate) fn calls_over(
     seam: &RouterSeam<'_>,
     assembled: AssembledCompletion,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let genai = GoogleSdkCall::new(
-        state,
-        &state.shared.environment,
-        Arc::clone(&seam.calls.executor),
-    )
-    .map_err(RouterCallsError::Genai)?;
+    let chat = Arc::clone(&seam.calls.executor);
+    let genai = GoogleSdkCall::new(state, &state.shared.environment, chat)
+        .map_err(RouterCallsError::Genai)?;
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
@@ -136,6 +135,7 @@ pub(crate) fn calls_over(
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
+    executors.extend(vector_file_executors(state)?);
     executors.extend(responses_read_executors(state, seam)?);
     assemble(state, seam, assembled, executors, sdk_call)
 }
@@ -153,10 +153,13 @@ fn assemble(
     unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
-    let picker = Arc::new(chat_target(state, seam));
-    let (audio, media) = audio_executors(state, seam, picker)?;
+    // A media attempt resolves the same startup rows and TLS overrides as the embedding cache.
+    let (embedding, picker) = cache_executor(state, seam);
+    let (audio, media) = audio_executors(state, seam, Arc::clone(&picker))?;
     unwrapped.extend(media);
     let attempts = attempt_logging(state, seam)?;
+    let (images, image_calls) = image_executors(state, seam, &attempts, picker)?;
+    unwrapped.extend(image_calls);
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
     install_fallbacks(&mut ports);
@@ -164,7 +167,6 @@ fn assemble(
     let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
-    let embedding = cache_executor(state, seam);
     let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
     let semantic = single_calls(&ports, cache)?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
@@ -176,6 +178,7 @@ fn assemble(
         agents: Arc::new(agents),
         decisions,
         genai,
+        images,
         generic,
         call_types: table,
         realtime_failure: Arc::clone(&attempts.exit),
@@ -220,7 +223,7 @@ fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
     }
 }
 
-fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
+fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> (Executor, Arc<ChatTarget>) {
     let deployments = Arc::new(chat_target(state, seam));
     let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
@@ -228,12 +231,13 @@ fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn Generic
         state.shared.cache_reinit.deps.vertex.clone(),
         state.embedding_runtimes(),
     );
-    Arc::new(CacheEmbedding {
+    let embedding = CacheEmbedding {
         gateway: calls,
-        deployments,
+        deployments: Arc::<ChatTarget>::clone(&deployments),
         direct,
         redactor: Arc::clone(&state.redactor),
-    })
+    };
+    (Arc::new(embedding), deployments)
 }
 
 fn single_calls(
@@ -273,8 +277,12 @@ fn single_and_table(
             direct: Arc::new(move || vector::direct(&weak)),
         }),
     };
-    let table = call_types(ports.source, generic, &ports.generic, executors, owners)
+    let mut table = call_types(ports.source, generic, &ports.generic, executors, owners)
         .map_err(RouterCallsError::Executors)?;
+    let types = Arc::get_mut(&mut table).ok_or(RouterCallsError::SharedTable)?;
+    types.generic = Arc::new(FileRouting {
+        engine: Arc::clone(&types.generic),
+    });
     Ok((single, table))
 }
 

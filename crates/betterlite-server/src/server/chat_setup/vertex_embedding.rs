@@ -150,7 +150,7 @@ fn vertex_mesh(
         Arc::<VertexCredentialExecutor>::clone(&executor),
     ));
     let refresh = Arc::new(CredentialRefresh::new(Arc::clone(&cache), tasks.clone()));
-    let counter = runtime_counter(config, &transport, &chat.model_cost.load().catalog)
+    let counter = runtime_counter(config, &transport, &chat.model_cost)
         .map_err(|source| VertexEmbeddingSetupError::Limits { source })?;
     #[rustfmt::skip]
     let mesh = VertexMesh { model_cost: Arc::clone(&chat.model_cost), transport, clock, executor, cache, refresh, counter };

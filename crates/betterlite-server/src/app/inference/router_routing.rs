@@ -3,6 +3,7 @@ pub(crate) mod audio;
 pub mod batch;
 pub mod completion;
 pub mod failure;
+pub(crate) mod images;
 pub(crate) mod realtime;
 pub(crate) mod responses;
 mod target;
@@ -30,6 +31,7 @@ use futures_util::stream;
 use self::failure::{class_failure, stream_failure};
 use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
+use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
@@ -46,7 +48,7 @@ const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
 // the route types route_request hands the router's call type table, each under the call type router.py registers for it
-const TABLE_CALL_TYPES: [(&str, &str); 9] = [
+const TABLE_CALL_TYPES: [(&str, &str); 15] = [
     ("aresponses", "aresponses"),
     ("aget_responses", "aget_responses"),
     ("adelete_responses", "adelete_responses"),
@@ -62,6 +64,12 @@ const TABLE_CALL_TYPES: [(&str, &str); 9] = [
         "acreate_realtime_transcription_session",
         "acreate_realtime_transcription_session",
     ),
+    ("avector_store_file_create", "avector_store_file_create"),
+    ("avector_store_file_list", "avector_store_file_list"),
+    ("avector_store_file_retrieve", "avector_store_file_retrieve"),
+    ("avector_store_file_content", "avector_store_file_content"),
+    ("avector_store_file_update", "avector_store_file_update"),
+    ("avector_store_file_delete", "avector_store_file_delete"),
 ];
 
 #[must_use]
@@ -213,7 +221,10 @@ impl MessagesRouting for RouterRouting {
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: None,
+            caller: match (&self.agents, self.route_type) {
+                (Some(agents), GENERATE | EDIT) => agents.key.clone().map(Arc::new),
+                _ => None,
+            },
         };
         self.dispatch(request, &scope).await
     }

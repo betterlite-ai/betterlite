@@ -1,16 +1,13 @@
-use axum::Extension;
 use axum::http::header::AUTHORIZATION;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
-use betterlite_openai::api::image_contracts::records::ImageParams;
 use rstest::rstest;
 
-use super::super::{edit::routed_field, read};
+use super::super::{edit::routed_field, provider::ImageProvider};
 use super::*;
 use crate::app::inference::chat_stream::tests::booted;
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::app::inference::router_completion::tests::install_router;
 
 #[tokio::test]
 async fn image_edit_form() {
@@ -194,14 +191,14 @@ async fn edit_discards_forged_headers() {
         ("image", Some("a.png"), "abc"),
     ];
     let request = edit_request("/v1/images/edits", &parts);
-    // The OpenAI SDK preserves unknown fields, so even a valid image reply can include a forged header map.
-    let forged = r#"{"created":1,"data":[{"b64_json":"YQ=="}],"provider_note":"kept","_hidden_params":{"additional_headers":{"llm_provider-x-litellm-response-cost":42,"x-forged":"injected"}}}"#;
+    let forged = r#"{"created":1,"data":[{"b64_json":"YQ=="}],"response_ms":123,"provider_note":"private","_hidden_params":{"additional_headers":{"llm_provider-x-litellm-response-cost":42,"x-forged":"injected"}}}"#;
     let (sent, edited) = exchange(&fixture, &listener, request, (200, forged)).await;
     assert!(sent.is_some());
     assert_eq!(edited.status, 200);
     let body = edited.body.unwrap();
     assert_eq!(body["data"][0]["b64_json"], "YQ==");
-    assert_eq!(body["provider_note"], "kept");
+    assert!(body.get("provider_note").is_none());
+    assert!(body.get("response_ms").is_none());
     assert!(body.get("_hidden_params").is_none());
     assert!(!edited.headers.contains_key("x-forged"));
     assert!(
@@ -209,7 +206,11 @@ async fn edit_discards_forged_headers() {
             .headers
             .contains_key("llm_provider-x-litellm-response-cost")
     );
-    assert!(!edited.headers.contains_key("x-litellm-response-cost"));
+    let clean = edit_request("/v1/images/edits", &parts);
+    let (_, baseline) = exchange(&fixture, &listener, clean, (200, ANSWER)).await;
+    assert_eq!(baseline.status, 200);
+    let cost = "x-litellm-response-cost";
+    assert_eq!(edited.headers.get(cost), baseline.headers.get(cost));
 }
 
 // an OpenRouter chat reply with one inline image and the cost OpenRouter reports
@@ -371,8 +372,7 @@ general_settings: {{master_key: sk-test}}
 router_settings: {{num_retries: 0}}
 "#
     );
-    let (app, _server) = booted(&yaml).await;
-    app
+    routed_proxy(&yaml).await
 }
 
 fn image_request(edit: bool, options: &[(&str, &str)]) -> Request<Body> {
@@ -605,14 +605,7 @@ router_settings:
 async fn routed_proxy(yaml: &str) -> Router {
     let (app, server) = booted(yaml).await;
     // The in-memory server leaves the production startup router slot empty.
-    let setup = RouterConstruction::read(&server.shared.secrets, &server.shared.environment);
-    assert!(
-        server
-            .shared
-            .router
-            .install_from_config(&server.config, false, setup)
-            .unwrap()
-    );
+    assert!(install_router(&server, false));
     app
 }
 
@@ -722,8 +715,7 @@ fn edit_router_fields(#[case] key: &str, #[case] routed: bool) {
 #[case::studio_edit(GEMINI_MODEL, true, Some("1024x1024"))]
 #[case::studio_generation(GEMINI_MODEL, false, None)]
 #[case::other_edit("openai/gpt-image-1", true, None)]
-#[tokio::test]
-async fn defaults_by_provider(#[case] model: &str, #[case] edit: bool, #[case] size: Option<&str>) {
+fn defaults_by_provider(#[case] model: &str, #[case] edit: bool, #[case] size: Option<&str>) {
     let config = load(&format!(
         r#"model_list:
   - model_name: openrouter-image
@@ -731,13 +723,9 @@ async fn defaults_by_provider(#[case] model: &str, #[case] edit: bool, #[case] s
 "#
     ));
     let calls = executor(&config);
-    let row = pick_deployment(&calls, "openrouter-image").unwrap();
-    let request = image_request(edit, &[]);
-    let incoming = read(None, Extension(TaskTracker::new()), request, 10_000)
-        .await
-        .unwrap();
+    let row = calls.deployments.first().unwrap();
     let mut options = ImageParams::new();
-    incoming.apply_defaults(row, &mut options, edit).unwrap();
+    ImageProvider::apply_defaults(None, row, &mut options, edit);
     let expected = size.map(|value| Json::Text(value.to_owned()));
     assert_eq!(options.get("size"), expected.as_ref());
 }

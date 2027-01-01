@@ -147,7 +147,8 @@ pub(super) async fn environment_args(
     for key in ENVIRONMENT_KWARGS {
         let name = format!("REDIS_{}", key.to_uppercase());
         // Only the settings resolver needs text. The cache key distinguishes text credentials from booleans.
-        let value = match secrets.secret(&name).await? {
+        let snapshot = secrets.environment.lock().await.clone();
+        let value = match secrets.lookup.get_secret(&snapshot, &name, None).await? {
             Some(SecretValue::Text(text)) => {
                 copy.insert(name, text.expose_secret().to_owned());
                 JsonValue::String(text.expose_secret().to_owned())
