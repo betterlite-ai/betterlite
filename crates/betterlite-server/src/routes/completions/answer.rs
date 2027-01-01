@@ -20,16 +20,18 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
+use crate::app::inference::router_routing::single::ModelName;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::routes::chat::call_hooks::{Hooked, RouteCall};
 use crate::routes::chat::headers::success_headers;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
-use super::CompletionState;
 use super::blocked::hook_answer;
+use super::cached::log_text_hit;
 use super::error::{FailureAnswer, internal_failure, render};
 use super::hidden::{bridged_hidden, deployment_cost, deployment_hidden, text_hidden};
+use super::routed::TextStep;
 
 // what the call answered, and the model the client named, which common_request_processing._override_openai_response_model answers over the provider's
 pub(super) struct Answered {
@@ -37,21 +39,12 @@ pub(super) struct Answered {
     pub(super) alias: Option<String>,
 }
 
-// the call's own answer as the wrapper logs it: its body, the provider's model, the endpoint that answered and its provider headers
-struct OwnReply<'reply> {
-    body: &'reply [u8],
-    model: Option<String>,
-    endpoint: CompletionEndpoint,
-    upstream: &'reply HeaderMap,
-}
+pub(super) type OwnReply = (ChatDeployment, Source);
 
-// a stepped answer on its way through post_call_success_hook
-struct Hooking<'reply> {
-    step: Hooked,
-    // a cache hit spent the exit on its own log, ahead of the hook
-    exit: Option<SuccessExit>,
-    own: OwnReply<'reply>,
-    headers: HeaderMap,
+pub(super) enum Source {
+    Text,
+    Chat(HeaderMap),
+    Cache(JsonObject),
 }
 
 // update_response_metadata as the call wrapper runs it, with the model it hands the wrapper and the moment the answer came
@@ -63,69 +56,50 @@ pub(super) struct Stamped<'call> {
     pub(super) end: DateTime<FixedOffset>,
 }
 
-// the completion's JSON answer; a stepped request's body is what post_call_success_hook hands back, with the headers hook's headers over the route's
-pub(super) async fn completion_answer(
+// Bare handlers have no pre-call logging state or post-call hook.
+pub(super) fn completion_answer(
     answered: Answered,
     endpoint: CompletionEndpoint,
     deployment: &ChatDeployment,
-    mut call: RouteCall<'_>,
-    state: &CompletionState,
+    call: &RouteCall<'_>,
 ) -> Response {
     let Answered { mut result, alias } = answered;
     // TextCompletionResponse starts a fresh HiddenParams, so a provider's own _hidden_params field reaches neither the client nor the log
     result.response.extra.remove("_hidden_params");
-    let model = result.response.model.clone();
     if let Some(asked) = alias {
         result.response.model = Some(asked);
     }
-    let (upstream, body) = match encoded(&result, endpoint, &call) {
+    let (upstream, body) = match encoded(&result, endpoint, call) {
         Ok(encoded) => encoded,
         Err(response) => return *response,
     };
     let elapsed = call.started.elapsed();
     let upstream_time = result.upstream_time;
     let mut headers = success_headers(&upstream, deployment, call.id, upstream_time, elapsed);
-    let Some(step) = call.stepped.take() else {
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        return (headers, body).into_response();
-    };
-    let own = OwnReply {
-        body: &body,
-        model,
-        endpoint,
-        upstream: &upstream,
-    };
-    let hooking = Hooking {
-        step,
-        exit: call.exit.take(),
-        own,
-        headers,
-    };
-    Box::pin(hooked_answer(hooking, deployment, call, &state.state)).await
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    (headers, body).into_response()
 }
 
 // the post-call hook over the body, with the call's own reply logged around it; a hit queued its log ahead of the hook
-async fn hooked_answer(
-    hooking: Hooking<'_>,
-    deployment: &ChatDeployment,
-    unhooked: RouteCall<'_>,
-    server: &ServerState,
+pub(super) async fn finish(
+    value: JsonValue,
+    mut headers: HeaderMap,
+    mut unhooked: RouteCall<'_>,
+    model: ModelName<'_>,
+    route: &TextStep,
 ) -> Response {
-    let Hooking {
-        mut step,
-        exit,
-        own,
-        mut headers,
-    } = hooking;
     let (id, include) = (unhooked.id, unhooked.include_call_id);
-    let value = match serde_json::from_slice::<JsonValue>(own.body) {
-        Ok(value) => value,
-        Err(error) => return internal_failure(&error.to_string(), id, include),
+    let Some(mut step) = unhooked.stepped.take() else {
+        return internal_failure("missing completion hooks", id, include);
     };
+    let exit = unhooked.exit.take();
+    let server = &route.state.state;
     let logged = match exit {
         Some(success) => {
-            match Box::pin(own_reply(own, deployment, &step, server, &success)).await {
-                Ok(reply) => Some((success, reply)),
+            let saved = &route.reply;
+            let own = saved.lock().unwrap_or_else(PoisonError::into_inner).take();
+            match Box::pin(own_reply(&value, own, &step, server, &success)).await {
+                Ok(reply) => reply.map(|full| (success, full)),
                 Err(error) => return internal_failure(&error.to_string(), id, include),
             }
         }
@@ -138,29 +112,42 @@ async fn hooked_answer(
         None => post_call.await,
     };
     match outcome {
-        Ok(answered) => (headers, Json(answered)).into_response(),
-        Err(refused) => Box::pin(hook_answer(refused, false, deployment, unhooked)).await,
+        Ok(answered) => {
+            let body = ModelName::apply(Some(model), answered, &step.data);
+            (headers, Json(body)).into_response()
+        }
+        Err(refused) => Box::pin(hook_answer(refused, false, None, unhooked)).await,
     }
 }
 
 // the call's own TextCompletionResponse, read before the post-call hook rewrites the body, with the hidden params the router and the call wrapper stamp on it
 async fn own_reply(
-    own: OwnReply<'_>,
-    deployment: &ChatDeployment,
+    value: &JsonValue,
+    own: Option<Box<OwnReply>>,
     step: &Hooked,
     server: &ServerState,
     exit: &SuccessExit,
-) -> Result<FullReply, serde_json::Error> {
-    let mut logged: LogValue = serde_json::from_slice(own.body)?;
-    let mut hidden = match own.endpoint {
-        CompletionEndpoint::Chat => bridged_hidden(own.upstream, deployment, server, &step.data),
-        CompletionEndpoint::Text => text_hidden(&step.logging, exit)?,
+) -> Result<Option<FullReply>, serde_json::Error> {
+    let mut logged: LogValue = serde_json::from_value(value.clone())?;
+    let reply = |body| FullReply {
+        result: SuccessResult::Typed(body),
+        answered_at: step.answered_at,
+    };
+    let Some(answer) = own else {
+        return Ok(Some(reply(logged)));
+    };
+    let deployment = &answer.0;
+    let mut hidden = match answer.1 {
+        Source::Chat(headers) => bridged_hidden(&headers, deployment, server, &step.data),
+        Source::Text => text_hidden(&step.logging, exit, JsonObject::new())?,
+        Source::Cache(mut params) => {
+            deployment_hidden(&mut params, deployment, server);
+            Box::pin(log_text_hit(exit, step, params, deployment, server)).await?;
+            return Ok(None);
+        }
     };
     deployment_hidden(&mut hidden, deployment, server);
     if let LogValue::Object(fields) = &mut logged {
-        // the wrapper logs the provider's answer, before the proxy names the client's model on it
-        let model = own.model.map_or(LogValue::Null, LogValue::Text);
-        fields.insert("model".to_owned(), model);
         fields.insert("_hidden_params".to_owned(), LogValue::Object(hidden));
     }
     let stamped = Stamped {
@@ -170,10 +157,7 @@ async fn own_reply(
         end: step.answered_at,
     };
     Box::pin(stamp_metadata(server, &mut logged, stamped)).await?;
-    Ok(FullReply {
-        result: SuccessResult::Typed(logged),
-        answered_at: step.answered_at,
-    })
+    Ok(Some(reply(logged)))
 }
 
 // update_response_metadata over the logged copy; a server whose chat calls failed to build stamps nothing

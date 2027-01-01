@@ -38,8 +38,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use indexmap::IndexMap;
@@ -469,7 +469,7 @@ async fn estimate_exchange(
         runtime_counter(
             &config,
             &Arc::new(state.executor.client.clone()),
-            &BundledCatalog::default().get(),
+            &Arc::new(CatalogStore::bundled()),
         )
         .unwrap(),
     );
@@ -676,7 +676,7 @@ async fn stream_estimate_reads_the_shared_tool_calls_cache() {
         runtime_counter(
             &config,
             &Arc::new(state.executor.client.clone()),
-            &BundledCatalog::default().get(),
+            &Arc::new(CatalogStore::bundled()),
         )
         .unwrap(),
     );

@@ -24,6 +24,15 @@ use uuid::Uuid;
 
 use super::{HandlerCall, VertexPartnerResult};
 
+impl HandlerCall {
+    pub(super) fn wire_headers(&self) -> HeaderEntries {
+        use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
+        let mut entries = TextHeaders::wire_values(&self.text_headers);
+        entries.extend(self.headers.clone());
+        entries
+    }
+}
+
 pub(super) async fn send_raw(
     client: &ProxiedClient,
     call: &HandlerCall,
@@ -34,15 +43,16 @@ pub(super) async fn send_raw(
     let order = call.litellm_params.get("header_order");
     let names: Vec<String> = order.map(convert).transpose()?.unwrap_or_default();
     let mut ordered = HeaderEntries::new();
-    let mut remaining = call.headers.clone();
+    let mut remaining = call.wire_headers();
     for name in names {
-        if let Some(value) = remaining.remove(&name) {
+        if let Some(value) = remaining.shift_remove(&name) {
             ordered.insert(name, value);
         }
     }
     ordered.extend(remaining);
     let header_map =
         validated_wire_headers(&call.access_token, &ordered).map_err(internal_error)?;
+    drop(ordered);
     let response = client
         .send_following(OutboundRequest {
             method: Method::POST,

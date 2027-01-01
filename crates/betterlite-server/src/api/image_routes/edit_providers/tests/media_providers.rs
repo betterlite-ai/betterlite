@@ -23,8 +23,8 @@ use super::super::openrouter::{EditFailure, OpenRouterEdit, OpenRouterEdits};
 use super::super::{ImageMetadata, edit};
 use super::{
     ImageCalls, ImageEditError, ImageEditFiles, ImageEditResult, ImageHeaders, ImageParams, Json,
-    OPENAI_ANSWER, OPENAI_REPLY, answering, body, edited, field, loaded, one_image, parsed,
-    pick_deployment, reads, recorded,
+    OPENAI_ANSWER, OPENAI_REPLY, RecordingClient, answering, body, edited, field, loaded,
+    one_image, parsed, reads, recorded,
 };
 
 const OPENROUTER_MODEL: &str = "openrouter/google/gemini-2.5-flash-image";
@@ -35,6 +35,7 @@ async fn openrouter_edit_configs_answer_their_params() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
+        client: &RecordingClient::from(&route),
         outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let model = "google/gemini-2.5-flash-image";
@@ -65,6 +66,7 @@ async fn edit_keeps_contract_source() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
+        client: &RecordingClient::from(&route),
         outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let cause = ImageContractError::ApiBaseRequired;
@@ -89,6 +91,7 @@ async fn edit_keeps_reply_status() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
+        client: &RecordingClient::from(&route),
         outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let reply = OpenRouterError {
@@ -114,6 +117,7 @@ async fn edit_handler_error_sources() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
+        client: &RecordingClient::from(&route),
         outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let mut transport = base_exception("client closed", 500, &ImageHeaders::new());
@@ -151,6 +155,7 @@ async fn openrouter_keeps_typed_causes() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
+        client: &RecordingClient::from(&route),
         outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let source = SecretLookupError::EnvironmentVariableMissing {
@@ -171,6 +176,7 @@ async fn openrouter_keeps_typed_causes() {
 
     let missing = OpenRouterEdits {
         calls: &route,
+        client: &RecordingClient::from(&route),
         outcome: Mutex::new(Ok(ImageMetadata::default())),
     };
     let cause = EditFailure::Config(ImageConfigError::MissingApiKey);
@@ -217,7 +223,7 @@ async fn edit_with_metadata(
     route: &ImageCalls,
     options: &ImageParams,
 ) -> (ImageEditResult, ImageMetadata) {
-    let deployment = pick_deployment(&route.executor, "image-model").unwrap();
+    let deployment = route.executor.deployments.first().unwrap();
     let images = [ImageEditFile {
         name: None,
         content: b"abc".to_vec(),
@@ -226,7 +232,8 @@ async fn edit_with_metadata(
         image: Some(&images),
         mask: None,
     };
-    edit(route, deployment, Some("repaint the door"), files, options)
+    let port = (route, &RecordingClient::from(route));
+    edit(port, deployment, Some("repaint the door"), files, options)
         .await
         .unwrap()
 }
@@ -267,6 +274,11 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
             r#"{"model":"google/gemini-2.5-flash-image","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}},{"type":"text","text":"repaint the door"}]}],"modalities":["image","text"],"n":1,"image_config":{"aspect_ratio":"16:9","image_size":"4K"}}"#
         )
     );
+    assert!(reads(&reader).is_empty());
+    assert_openrouter_reply(&answer, hidden);
+}
+
+fn assert_openrouter_reply(answer: &ImageEditResult, hidden: ImageHiddenParams) {
     assert_eq!(answer.reply.created, 1_700_000_000);
     assert_eq!(answer.reply.data[0].b64_json.as_deref(), Some("QUJD"));
     let usage = &answer.reply.usage;
@@ -298,7 +310,6 @@ async fn edit_route_openrouter_edit_posts_one_chat_body() {
         provider["llm_provider-x-ratelimit-remaining-requests"],
         body(r#""9""#)
     );
-    assert!(reads(&reader).is_empty());
 }
 
 // without a key of the deployment's own the edit reads OPENROUTER_API_KEY, then OPENROUTER_API_BASE, and a reply without usage reports no cost

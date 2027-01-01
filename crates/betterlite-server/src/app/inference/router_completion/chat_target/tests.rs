@@ -12,11 +12,12 @@ mod selection;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, SystemTime};
 
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::{startup_ids, startup_row};
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -103,7 +104,13 @@ pub(in crate::app::inference::router_completion) fn target(state: &ServerState) 
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
         callbacks: state.sdk_callbacks.clone(),
+        input: Arc::new(InputHooks {
+            registry: Arc::clone(&state.shared.callbacks),
+            least_busy: None,
+        }),
         failure: Arc::new(exit),
+        server: Weak::new(),
+        now: SystemTime::now,
         picker: ChatTarget {
             client: Arc::new(Client::over_calls(state, seam.calls)),
             rows: Arc::new(RowInputs::new(

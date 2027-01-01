@@ -19,8 +19,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use opentelemetry::{Context, context::FutureExt as _};
 use secrecy::SecretString;
 
+use super::auth_model_patterns::ModelAccessRejection::Denied;
 use super::extract_key;
 use crate::auth::failures::StageFailure;
 use crate::auth::stage_request::StageRequest;
@@ -31,6 +33,8 @@ use crate::state::auth_errors::AuthFailureHook;
 use crate::virtual_key_auth::BrowserKey;
 
 mod tests;
+
+pub(crate) struct ModelDenial;
 
 pub(crate) struct ServerPorts {
     pub(crate) hook: Option<Arc<dyn AuthFailureHook>>,
@@ -146,7 +150,10 @@ impl FailureContext {
                 invalid_virtual_key: false,
             }
         };
-        match handler.handle(original, self.request(failure)).await {
+        let denial = matches!(failure, StageFailure::ModelAccess(_)).then_some(ModelDenial);
+        let trace = denial.map_or_else(Context::current, Context::current_with_value);
+        let handling = handler.handle(original, self.request(failure));
+        match handling.with_context(trace).await {
             Err(HandlerError::Rejected(raised)) => denial_response(raised.failure.exception()),
             Ok(_) => failure_response(failure),
             // a raising callback escapes user_api_key_auth as an unhandled exception
@@ -224,6 +231,7 @@ pub(crate) fn raised_exception(failure: &StageFailure) -> Option<ProxyException>
         | StageFailure::KeyContext(exception)
         | StageFailure::BudgetAdmissionHandoff(exception) => Some((**exception).clone()),
         StageFailure::Authentication(authentication) => authentication_exception(authentication),
+        StageFailure::ModelAccess(rejection) if let Denied(error) = rejection.as_ref() => Some(error.as_proxy_exception().clone()),
         StageFailure::ModelAccess(_) | StageFailure::AuthAdmission(_) | StageFailure::Unhandled => None,
     }
 }

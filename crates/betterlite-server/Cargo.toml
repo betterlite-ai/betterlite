@@ -71,8 +71,10 @@ betterlite-server-mcp = { path = "../betterlite-server-mcp" }
 betterlite-server-ops = { path = "../betterlite-server-ops" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-server-spend = { path = "../betterlite-server-spend" }
+betterlite-sigv4 = { path = "../betterlite-sigv4" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+betterlite-tracing = { path = "../betterlite-tracing" }
 betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 betterlite-websearch = { path = "../betterlite-websearch" }
@@ -108,6 +110,7 @@ redis.workspace = true
 rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
 rust_decimal.workspace = true
 rustls = { workspace = true, features = ["std", "tls12"] }
+scopeguard = "1.2.0"
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde-saphyr.workspace = true
@@ -149,7 +152,6 @@ betterlite-server-ops = { path = "../betterlite-server-ops", features = ["testin
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
-betterlite-tracing = { path = "../betterlite-tracing" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 flate2 = "1.1.5"
 getrandom = "0.4.3"

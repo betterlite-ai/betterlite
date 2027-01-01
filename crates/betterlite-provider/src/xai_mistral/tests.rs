@@ -5,6 +5,7 @@ mod contract;
 mod failure_logging;
 mod live_target;
 mod reasoning;
+mod text_headers;
 
 use super::*;
 use crate::compatible_providers::tests::live_credentials::catalog;

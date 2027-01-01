@@ -3,7 +3,6 @@ use std::sync::Arc;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -18,7 +17,7 @@ use crate::routes::chat::call_hooks::RouteCall;
 use crate::server::logging_start::SuccessInputsError;
 
 use super::CompletionState;
-use super::error::{failure_answer, pre_call_failure, render};
+use super::error::{FailureAnswer, pre_call_failure, render};
 
 // the route's failure exit for a stepped call, built by its first stepped request; a bare call logs no failure
 pub(super) async fn step_failure(
@@ -37,11 +36,10 @@ pub(super) async fn step_failure(
 
 // atext_completion's except branch logs the failed call on the request's state; the handler then awaits post_call_failure_hook, drops what it answers and raises with the call id header alone
 pub(super) async fn call_failed(
-    error: DispatchError,
+    answer: FailureAnswer,
     call: &RouteCall<'_>,
     failure: Option<&FailureExit>,
 ) -> Response {
-    let answer = failure_answer(error);
     if let (Some(step), Some(exit)) = (&call.stepped, failure) {
         // the text completion dispatch keeps no provider body, so the status alone classifies the exception
         let report = FailureReport {

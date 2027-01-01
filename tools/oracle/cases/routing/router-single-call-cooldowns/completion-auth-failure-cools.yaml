@@ -1,0 +1,40 @@
+kind: http_scenario
+name: completion-auth-failure-cools
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0, cooldown_time: 30.0}
+  model_list:
+    - model_name: primary
+      model_info: {id: primary-deployment}
+      litellm_params: {model: text-completion-openai/gpt-3.5-turbo-instruct, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+steps:
+  - name: authenticate
+    request:
+      method: POST
+      path: /v1/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: primary, prompt: hello}
+    upstream:
+      - status: 401
+        headers: {content-type: application/json}
+        body: {error: {message: invalid key, type: invalid_request_error, code: invalid_api_key, param: null}}
+    compare:
+      headers: [retry-after]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: Provider SDKs render the authentication error differently.}
+  - name: cooled
+    request:
+      method: POST
+      path: /v1/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: primary, prompt: hello}
+    upstream: []
+    compare:
+      headers: [retry-after]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: NoDeployment formats deployment ids with Python repr or Rust Debug quotes.}

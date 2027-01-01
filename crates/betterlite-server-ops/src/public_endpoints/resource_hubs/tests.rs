@@ -1,9 +1,11 @@
 #![cfg(test)]
 
 use std::str::from_utf8;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use axum::Json;
 use axum::body::to_bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -16,6 +18,7 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::schema_policy_resources::ADD_CLAUDE_CODE_PLUGIN_TABLE;
+use betterlite_mcp::registry::public_list::PublicServersSource;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -30,7 +33,7 @@ use tokio_postgres::NoTls;
 use super::ResourceHubsState;
 use super::agent_hub::public_agent_cards;
 use super::error::ResourceHubsError;
-use super::mcp_hub::public_mcp_servers;
+use super::mcp_hub::{mcp_hub, public_mcp_servers};
 use super::plugin_table::{PluginRow, PluginTable, PostgresPluginTable};
 use super::plugin_types::ListPluginsResponse;
 use super::skill_hub::{plugin_response, skill_hub};
@@ -295,6 +298,48 @@ fn mcp_hub_serializes_nullable_fields_as_null() {
     assert!(body.contains(r#""server_name":null"#), "{body}");
     assert!(body.contains(r#""spec_path":null"#), "{body}");
     assert!(body.contains(r#""auth_type":null"#), "{body}");
+}
+
+// a database sync publishes the server after the hub's first read of the list
+struct PublishedAfterFirstRead(AtomicUsize);
+
+impl PublicServersSource for PublishedAfterFirstRead {
+    fn current(&self) -> Vec<String> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            Vec::new()
+        } else {
+            listed_ids(&["listed"])
+        }
+    }
+
+    fn set(&self, _ids: Vec<String>) {}
+}
+
+#[tokio::test]
+async fn mcp_hub_reads_the_public_list_once_per_request() {
+    let servers = vec![mcp_server(
+        r#"{"server_id":"listed","name":"Listed","transport":"http"}"#,
+    )];
+    let source = Arc::new(PublishedAfterFirstRead(AtomicUsize::new(0)));
+    let registry =
+        ServerRegistry::new(settings(&[], true), servers, Vec::new()).with_public_source(source);
+    let state = ResourceHubsState {
+        agents: Arc::new(AgentRegistry::default()),
+        public_agent_groups: Arc::new(Groups::new(None)),
+        mcp: Arc::new(RwLock::new(registry)),
+        plugins: None,
+        custom_urls: CustomUrls::default(),
+    };
+    let Json(first) = mcp_hub(State(state.clone()))
+        .await
+        .expect("the hub answers");
+    assert!(first.is_empty(), "{}", encoded(&first));
+    let Json(second) = mcp_hub(State(state)).await.expect("the hub answers");
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        second[0].mcp_info.get("is_public_explicit"),
+        Some(&JsonValue::Bool(true))
+    );
 }
 
 fn row(name: &str, manifest: Option<&str>) -> PluginRow {

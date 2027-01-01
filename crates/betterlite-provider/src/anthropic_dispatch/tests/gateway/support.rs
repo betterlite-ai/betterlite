@@ -78,16 +78,24 @@ impl Harness {
     }
 }
 
-pub(crate) async fn upstream(
+pub(crate) fn prepare(
     harness: &Harness,
-    operation: OperationRequest,
-) -> Result<(PreparedRequest, Upstream), OperationError> {
+    operation: &OperationRequest,
+) -> (Provider, PreparedRequest) {
     let provider = Provider::Anthropic(Anthropic {
         surface: Surface::Messages,
     });
     let prepared = provider
-        .prepare(&operation, &harness.deployment, &catalog())
+        .prepare(operation, &harness.deployment, &catalog())
         .expect("the anthropic adapter prepares chat");
+    (provider, prepared)
+}
+
+pub(crate) async fn upstream(
+    harness: &Harness,
+    operation: OperationRequest,
+) -> Result<(PreparedRequest, Upstream), OperationError> {
+    let (provider, prepared) = prepare(harness, &operation);
     let upstream = provider
         .execute(&harness.client, &prepared, &harness.deployment)
         .await?;
@@ -114,7 +122,7 @@ pub(crate) fn chat(body: &str) -> OperationRequest {
     }))
 }
 
-pub(super) fn stream(body: &str) -> OperationRequest {
+pub(crate) fn stream(body: &str) -> OperationRequest {
     OperationRequest::Stream(Box::new(ChatOperation {
         model: String::from(MODEL),
         request: serde_json::from_str(body).expect("the test request"),
