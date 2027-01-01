@@ -1,0 +1,95 @@
+#![cfg(test)]
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use async_trait::async_trait;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::registry::Registration;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
+use rust_decimal::Decimal;
+
+use crate::app::inference::success_logging::tests::recording::record_successes;
+use crate::state::ServerState;
+
+// what a success or failure event on a call's own state carries
+pub(crate) struct OwnEvent {
+    pub(crate) call_id: Option<String>,
+    pub(crate) call_type: String,
+    pub(crate) model_id: Option<String>,
+    pub(crate) key_hash: Option<String>,
+    pub(crate) cost: Decimal,
+    pub(crate) response: Option<Json>,
+    pub(crate) origin: Option<Json>,
+}
+
+impl From<&LoggerEvent> for OwnEvent {
+    fn from(event: &LoggerEvent) -> Self {
+        let payload = &event.payload;
+        Self {
+            call_id: payload.litellm_call_id.clone(),
+            call_type: payload.call_type.clone(),
+            model_id: payload.model_id.clone(),
+            key_hash: payload.metadata.user_api_key_hash.clone(),
+            cost: payload.response_cost,
+            response: payload.response.clone(),
+            origin: event.litellm_metadata.get("internal_call_origin").cloned(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct OwnLog {
+    successes: Mutex<Vec<OwnEvent>>,
+    failures: Mutex<Vec<OwnEvent>>,
+}
+
+impl OwnLog {
+    pub(crate) fn successes(&self) -> MutexGuard<'_, Vec<OwnEvent>> {
+        self.successes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn failures(&self) -> MutexGuard<'_, Vec<OwnEvent>> {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl CallbackLogger for OwnLog {
+    fn callback_name(&self) -> &'static str {
+        "own_log"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.successes().push(OwnEvent::from(&*event));
+        Ok(())
+    }
+
+    async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.failures().push(OwnEvent::from(&*event));
+        Ok(())
+    }
+}
+
+// the recorder in the wiring's success handler and the server's failure callbacks, before any call builds its exits
+pub(crate) fn record_own(state: &Arc<ServerState>) -> Arc<OwnLog> {
+    let recorder = Arc::new(OwnLog::default());
+    record_successes(state, &recorder);
+    let registered = state.shared.callbacks.write().unwrap().register(
+        CallbackIdentity {
+            class_name: "OwnLog".to_owned(),
+            attributes: IndexMap::new(),
+        },
+        CallbackSink::Logger(Arc::<OwnLog>::clone(&recorder)),
+        CallbackList::Failure,
+    );
+    assert_eq!(registered, Registration::Registered);
+    recorder
+}

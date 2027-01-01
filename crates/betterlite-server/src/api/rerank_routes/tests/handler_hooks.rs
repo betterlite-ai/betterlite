@@ -27,9 +27,9 @@ const BODY: &str =
     r#"{"model":"rank","query":"q","documents":["a","b"],"litellm_call_id":"spoofed"}"#;
 const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 
-fn gateway(address: SocketAddr) -> (Router, Arc<ServerState>, TestProxyLogging) {
+pub(super) fn gateway(address: SocketAddr) -> (Router, Arc<ServerState>, TestProxyLogging) {
     let source = format!(
-        "model_list:\n  - model_name: rank\n    litellm_params:\n      model: hosted_vllm/test-rerank\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\n"
+        "model_list:\n  - model_name: rank\n    model_info: {{id: rank-one}}\n    litellm_params:\n      model: hosted_vllm/test-rerank\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\n"
     );
     let (config, executor, mut shared) = loaded(&source);
     let test = proxy_logging().unwrap();

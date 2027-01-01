@@ -1,3 +1,5 @@
+pub(crate) mod tests;
+
 use std::sync::{Arc, Weak};
 
 use betterlite_error::error::ErrorClass;

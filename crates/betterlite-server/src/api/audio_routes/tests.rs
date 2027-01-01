@@ -8,6 +8,7 @@ mod handler_hooks;
 mod live_secrets;
 mod media;
 mod models;
+mod own_log;
 mod provider_fixture;
 mod provider_reads;
 pub(crate) mod support;

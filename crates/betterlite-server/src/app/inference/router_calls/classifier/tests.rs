@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_router::classifier_context::native::NativePayload;
 use betterlite_router::classifier_verdict::call::RequestKwargs;
@@ -21,12 +21,15 @@ use betterlite_router_ports::classifier_ports::{ClassifierRouter as _, RouterCla
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use uuid::Uuid;
 
 use super::SlotClassifierRouter;
+use crate::app::inference::attempt_logging::own_call::tests::record_own;
 use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::calls_over;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::state::ServerState;
 
 const VERDICT: &str = r#"{"tier": "SIMPLE"}"#;
@@ -133,7 +136,8 @@ struct Responses;
 impl GenericCallExecutor for Responses {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         assert_eq!(request.call_type, "aresponses");
-        assert!(request.logging.is_none());
+        // the classifier's own object, which the attempt executor stamps and fails on
+        assert!(request.logging.is_some());
         assert!(request.caller.is_none());
         assert_eq!(request.args.get("store"), Some(&Json::Bool(false)));
         assert_eq!(
@@ -157,6 +161,7 @@ async fn classifier_responses_table() {
     table.executors =
         GenericExecutors::new(vec![("aresponses".to_owned(), Arc::new(Responses))]).unwrap();
     state.shared.router_calls.get_or_init(|| calls);
+    let logged = record_own(&state);
     let mut request = call();
     request.native = Some(NativePayload {
         input: vec![serde_json::from_str(r#"{"type":"agent_message","id":"item-1"}"#).unwrap()],
@@ -171,6 +176,95 @@ async fn classifier_responses_table() {
     assert_eq!(reply.unwrap().content, "native verdict");
     assert_one_attempt(&state);
     assert!(matches!(sent, Err(FixtureError::NoRequest)));
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    assert_eq!(successes.len(), 1);
+    assert_eq!(successes[0].call_type, "aresponses");
+}
+
+// the metadata forwarded_metadata builds from the parent request, the origin stamp included
+fn forwarded() -> ClassifierCall {
+    let mut request = call();
+    request.metadata = serde_json::from_str(
+        r#"{"user_api_key_hash":"parent-hash","internal_call_origin":"autorouter_classifier"}"#,
+    )
+    .unwrap();
+    request
+}
+
+#[tokio::test]
+async fn own_log_a_classifier_call_logs_once_under_a_fresh_id_with_its_origin_and_key_hash() {
+    let primary = upstream("200 OK", ANSWER);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let reply = router_classifier(&state).complete(&forwarded()).await;
+    assert_eq!(reply.unwrap().content, VERDICT);
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    assert_eq!(successes.len(), 1);
+    let id = successes[0].call_id.as_deref().unwrap();
+    Uuid::parse_str(id).unwrap();
+    let origin = Json::Text(String::from("autorouter_classifier"));
+    assert_eq!(successes[0].origin, Some(origin));
+    assert_eq!(successes[0].key_hash.as_deref(), Some("parent-hash"));
+    assert_eq!(successes[0].model_id.as_deref(), Some("classifier-one"));
+    assert!(logged.failures().is_empty());
+}
+
+#[tokio::test]
+async fn own_log_two_classifier_calls_log_under_two_call_ids() {
+    let answers = vec![
+        reply("200 OK", &JSON_HEADERS, ANSWER),
+        reply("200 OK", &JSON_HEADERS, ANSWER),
+    ];
+    let primary = serve_each(answers).unwrap();
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let classifier = router_classifier(&state);
+    classifier.complete(&forwarded()).await.unwrap();
+    classifier.complete(&forwarded()).await.unwrap();
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    assert_eq!(successes.len(), 2);
+    assert!(successes[0].call_id.is_some());
+    assert_ne!(successes[0].call_id, successes[1].call_id);
+}
+
+#[tokio::test]
+async fn own_log_a_failed_classifier_call_logs_one_failure_and_no_success() {
+    let primary = upstream("500 Internal Server Error", FAILURE);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let answer = router_classifier(&state).complete(&forwarded()).await;
+    assert!(
+        matches!(answer, Err(ClassifierCallError::Failed { .. })),
+        "{answer:?}"
+    );
+    drain_tasks(&state).await;
+    let failures = logged.failures();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].key_hash.as_deref(), Some("parent-hash"));
+    assert!(logged.successes().is_empty());
+}
+
+// LiteLLM picks before it calls litellm.acompletion, so a group the router cannot pick from logs nothing
+#[tokio::test]
+async fn own_log_a_classifier_selection_failure_logs_nothing() {
+    let primary = upstream("200 OK", ANSWER);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let mut request = forwarded();
+    request.model = String::from("unlisted");
+    let Err(_refused) = router_classifier(&state).complete(&request).await else {
+        panic!("the router picked a deployment for an unlisted group");
+    };
+    drain_tasks(&state).await;
+    assert!(logged.failures().is_empty());
+    assert!(logged.successes().is_empty());
 }
 
 #[tokio::test]

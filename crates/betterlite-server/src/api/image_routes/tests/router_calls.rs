@@ -48,12 +48,12 @@ const HEADERS: [(&str, &str); 3] = [
 ];
 const FAILED: &str = r#"{"error":{"message":"provider failed","type":"server_error"}}"#;
 
-enum Setup<'config> {
+pub(super) enum Setup<'config> {
     Routing(&'config str),
     Provider(&'config str, &'config str),
 }
 
-fn fixture(address: SocketAddr, setup: Setup<'_>) -> Fixture {
+pub(super) fn fixture(address: SocketAddr, setup: Setup<'_>) -> Fixture {
     let source = match setup {
         Routing(settings) => format!(
             "model_list:
@@ -83,7 +83,7 @@ router_settings: {{num_retries: 0}}"
     Fixture::new(&config, executor(&config))
 }
 
-fn generate() -> Request<Body> {
+pub(super) fn generate() -> Request<Body> {
     generation_request(
         "/images/generations",
         r#"{"model":"pictures","prompt":"paint","size":"1024x1024","quality":"standard","n":1}"#,
@@ -102,7 +102,7 @@ fn edit() -> Request<Body> {
     )
 }
 
-async fn send(fixture: &Fixture, request: Request<Body>) -> Answer {
+pub(super) async fn send(fixture: &Fixture, request: Request<Body>) -> Answer {
     answer(fixture.router.clone().oneshot(request).await.unwrap()).await
 }
 
@@ -121,7 +121,7 @@ fn assert_success(answered: &Answer, model_id: &str) {
     assert_eq!(answered.body.as_ref(), Some(&expected));
 }
 
-fn replies() -> Vec<Vec<u8>> {
+pub(super) fn replies() -> Vec<Vec<u8>> {
     vec![
         reply("500 Failed", &HEADERS, FAILED),
         reply("200 OK", &HEADERS, ANSWER),

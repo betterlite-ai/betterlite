@@ -73,6 +73,7 @@ mod auth;
 mod edit;
 mod logging;
 mod model;
+mod own_logging;
 mod router_calls;
 mod wiring;
 
