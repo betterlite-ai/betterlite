@@ -29,7 +29,7 @@ use betterlite_logging::http_analytics_loggers::delivery::PooledDelivery;
 use betterlite_logging::langfuse_rest::cache::SystemClock as LangfuseClock;
 use betterlite_logging::langfuse_rest::client::{LangfuseClientConfig, build_langfuse_client};
 use betterlite_logging::langfuse_settings::export::timeout_seconds;
-use betterlite_logging::langfuse_settings::{CredentialRequest, resolve_credentials};
+use betterlite_logging::langfuse_settings::{CredentialRequest, mock_mode, resolve_credentials};
 use betterlite_logging::newrelic_agent::backoff::MetricBackoff;
 use betterlite_logging::newrelic_agent::health as newrelic_health;
 use betterlite_logging::newrelic_agent::init::NewRelicInit;
@@ -245,6 +245,9 @@ impl IntegrationChecks for Checks {
         let timeout =
             Duration::try_from_secs_f64(timeout_seconds(&self.langfuse).map_err(service_error)?)
                 .map_err(service_error)?;
+        let mock = mock_mode(&self.langfuse).map_err(service_error)?;
+        let mut transport = self.client.clone();
+        transport.network_mock |= mock;
         let client = build_langfuse_client(
             LangfuseClientConfig {
                 public_key: credentials.public_key,
@@ -253,12 +256,14 @@ impl IntegrationChecks for Checks {
                 timeout,
                 prompt_cache_ttl: Duration::ZERO,
             },
-            Some(self.client.clone()),
+            Some(transport),
             Arc::new(LangfuseClock),
             self.tasks.clone(),
         )
         .map_err(service_error)?;
-        let _project = client.project_id().await;
+        if !mock {
+            let _project = client.project_id().await;
+        }
         Ok(client.auth_check().await.map(|failure| failure.reason))
     }
 }

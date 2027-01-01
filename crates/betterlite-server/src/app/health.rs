@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use betterlite_logging::langfuse_settings::export::timeout_seconds;
 use serde::Serialize;
 use tokio::time::timeout;
 
@@ -24,12 +25,20 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let sections = &state.config.sections;
     let probe = sections.health_probe_policy.timeout;
     let drain = sections.health_readiness.graceful_shutdown_timeout;
+    let services = timeout_seconds(&sections.langfuse_settings)
+        .ok()
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or_default()
+        .saturating_mul(2);
     let health = state.health.routes(state);
     router.merge(
         health.layer(from_fn(move |request: Request, next: Next| async move {
             let allowance = match request.uri().path() {
                 "/health/drain" => drain,
-                "/health" | "/health/test_connection" => probe,
+                // GET /health budgets its probe waves after loading the request snapshot.
+                "/health" => return next.run(request).await,
+                "/health/test_connection" => probe,
+                "/health/services" => services,
                 _ => Duration::ZERO,
             };
             let deadline = Duration::from_secs(30).saturating_add(allowance);

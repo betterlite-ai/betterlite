@@ -5,6 +5,7 @@ use std::io::Read as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::app::inference::router_completion::tests::install_router;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -30,7 +31,7 @@ use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::sleep;
+use tokio::time::{Instant, advance, pause, resume, sleep, timeout};
 use tower::ServiceExt as _;
 
 use super::capture_logs;
@@ -356,4 +357,95 @@ async fn missing_sqs_queue_is_logged_without_failing_the_service_check() {
             .contains("\"status\":\"healthy\"")
     );
     assert!(logs.text().contains("Error sending to SQS"));
+}
+
+#[tokio::test]
+async fn langfuse_mock_skips_initialization_and_keeps_auth_local() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings = config(BTreeMap::from([
+        (
+            String::from("LANGFUSE_HOST"),
+            listener.local_addr().unwrap().to_string(),
+        ),
+        (String::from("LANGFUSE_PUBLIC_KEY"), String::from("pk-test")),
+        (String::from("LANGFUSE_SECRET_KEY"), String::from("sk-test")),
+        (String::from("LANGFUSE_MOCK"), String::from("true")),
+        (String::from("LANGFUSE_TIMEOUT"), String::from("0.1")),
+    ]));
+    let app = router(state_for(&settings), Router::new(), Router::new());
+    let response = get_health(app, "/health/services?service=langfuse").await;
+    // The mock HTTP reply has no projects, so auth must still validate the reply.
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+async fn elapse(seconds: u64) {
+    pause();
+    advance(Duration::from_secs(seconds)).await;
+    resume();
+}
+
+#[tokio::test]
+async fn langfuse_allows_two_successful_project_lookups_over_thirty_seconds() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings = config(BTreeMap::from([
+        (
+            String::from("LANGFUSE_HOST"),
+            listener.local_addr().unwrap().to_string(),
+        ),
+        (String::from("LANGFUSE_PUBLIC_KEY"), String::from("pk-test")),
+        (String::from("LANGFUSE_SECRET_KEY"), String::from("sk-test")),
+    ]));
+    let vendor = Router::new().route(
+        "/api/public/projects",
+        get(|| async {
+            elapse(16).await;
+            PROJECTS
+        }),
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, vendor).await.unwrap() });
+    let app = router(state_for(&settings), Router::new(), Router::new());
+    let started = Instant::now();
+    let response = get_health(app, "/health/services?service=langfuse").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(started.elapsed() >= Duration::from_secs(32));
+}
+
+#[rstest]
+#[case::policy(60, 50)]
+#[case::deployment(100, 85)]
+#[tokio::test]
+async fn live_health_allows_successive_probe_waves(#[case] limit: u64, #[case] delay: u64) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let yaml = format!(
+        "general_settings:\n  master_key: sk-health-master\n  health_check_concurrency: 1\nmodel_list:\n  - model_name: first\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: http://{0}/v1, api_key: health-provider-key, timeout: 180}}\n    model_info: {{id: first-id, health_check_timeout: {limit}}}\n  - model_name: second\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: http://{0}/v1, api_key: health-provider-key, timeout: 180}}\n    model_info: {{id: second-id, health_check_timeout: {limit}}}\n",
+        listener.local_addr().unwrap()
+    );
+    let settings = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let state = state_for(&settings);
+    assert!(install_router(&state, false));
+    let vendor = Router::new().route("/v1/chat/completions", post(move || async move {
+        elapse(delay).await;
+        ([("content-type","application/json")],r#"{"id":"chatcmpl-health","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#)
+    }));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, vendor).await.unwrap() });
+    let app = router(state, Router::new(), Router::new());
+    let response = get_health(app, "/health").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 8192_usize).await.unwrap();
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("\"healthy_count\":2")
+    );
 }
