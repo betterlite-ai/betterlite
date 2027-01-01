@@ -17,7 +17,9 @@ use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
-use betterlite_server::routing::strategy_registration::{LiveStrategies, catalog as strategies};
+use betterlite_server::routing::strategy_registration::{
+    LiveStrategies, catalog as strategies, catalog_work,
+};
 use betterlite_server::state::shared::StrategiesSlot;
 use jiff::tz::TimeZoneDatabase;
 use thiserror::Error;
@@ -37,7 +39,7 @@ mod tests;
 #[derive(Debug, Error)]
 enum UpsertError {
     #[error("strategy admission failed: {0}")]
-    Rejected(#[source] strategies::CatalogError),
+    Rejected(#[from] strategies::CatalogError),
     #[error(transparent)]
     Invalid(#[from] InvalidDeployment),
     #[error(transparent)]
@@ -71,9 +73,12 @@ impl Admission {
     }
 }
 
-async fn upsert_row(port: &HandleRouter, deployment: JsonObject) -> Result<bool, UpsertError> {
+fn upsert_target(
+    port: &HandleRouter,
+    deployment: JsonObject,
+) -> Result<Option<(Arc<ProxyRouter>, DeploymentSpec)>, UpsertError> {
     let Some(parts) = split_deployment(deployment) else {
-        return Ok(false);
+        return Ok(None);
     };
     let spec = DeploymentSpec::new(
         parts.model_name,
@@ -82,19 +87,45 @@ async fn upsert_row(port: &HandleRouter, deployment: JsonObject) -> Result<bool,
         parts.extra,
         || Uuid::new_v4().to_string(),
     )?;
-    let id = spec.id().unwrap_or_default();
     let Some(router) = port.handle.get() else {
+        let id = spec.id().unwrap_or_default();
         tracing::debug!(id, "no router is installed; skipping the deployment upsert");
+        return Ok(None);
+    };
+    Ok(Some((router, spec)))
+}
+
+async fn upsert_row(port: &HandleRouter, deployment: JsonObject) -> Result<bool, UpsertError> {
+    let Some((router, spec)) = upsert_target(port, deployment)? else {
         return Ok(false);
     };
     let mut admission = Admission::default();
-    if let Some(live) = port.strategies.get() {
+    let installed = port.strategies.get().map(Arc::as_ref);
+    if let Some(live) = installed {
         admission.strategies =
-            strategies::Admission::prefetch(live, &router.catalog_snapshot(), &spec)
-                .await
-                .map_err(UpsertError::Rejected)?;
+            strategies::Admission::prefetch(live, &router.catalog_snapshot(), &spec).await?;
     }
-    reconcile(|| catalog::commit_upsert(port, &router, spec, admission))
+    let owned = port.clone();
+    let commit = move || catalog::commit_upsert(&owned, &router, spec, admission);
+    catalog_work(installed, commit).await?
+}
+
+fn commit_immediate(
+    port: &HandleRouter,
+    router: &ProxyRouter,
+    spec: DeploymentSpec,
+) -> Result<bool, UpsertError> {
+    let mut admission = Admission::default();
+    if let Some(live) = port.strategies.get() {
+        let Some(ready) =
+            strategies::Admission::immediate(live, &router.catalog_snapshot(), &spec)?
+        else {
+            tracing::warn!("the deployment needs asynchronous secret resolution; skipping it");
+            return Ok(false);
+        };
+        admission.strategies = ready;
+    }
+    catalog::commit_upsert(port, router, spec, admission)
 }
 
 fn upsert_failed(error: UpsertError) -> bool {
@@ -123,6 +154,7 @@ pub struct RouterSlots<'slots> {
     pub strategies: &'slots StrategiesSlot,
 }
 
+#[derive(Clone)]
 pub struct HandleRouter {
     handle: Arc<RouterHandle>,
     strategies: StrategiesSlot,

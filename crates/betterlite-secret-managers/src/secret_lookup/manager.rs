@@ -40,6 +40,7 @@ pub(super) async fn read(
         secret_name,
         ReadOptions {
             settings: manager.settings.as_ref(),
+            writer: manager.writer.as_deref(),
             mode,
         },
         environment,

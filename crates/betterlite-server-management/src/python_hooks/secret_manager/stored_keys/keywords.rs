@@ -4,7 +4,7 @@ use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyMap;
 use betterlite_secret_managers::secret_contracts::stored_keys::error::StoredKeyError;
 use secrecy::ExposeSecret as _;
 
-fn stored_params(optional_params: Option<&StoredKeyMap>) -> JsonValue {
+pub(super) fn stored_params(optional_params: Option<&StoredKeyMap>) -> JsonValue {
     optional_params
         .cloned()
         .map_or(JsonValue::Null, JsonValue::Object)

@@ -30,7 +30,10 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
-use super::{Admission, HandleRouter, UpsertError, invalidate_router_caches, upsert_row};
+use super::{
+    Admission, HandleRouter, UpsertError, commit_immediate, invalidate_router_caches, reconcile,
+    upsert_target,
+};
 use cost_map::refresh_live_cost;
 
 mod cost_map;
@@ -223,12 +226,10 @@ pub(super) fn upsert_live(
     port: &HandleRouter,
     deployment: JsonObject,
 ) -> Result<bool, UpsertError> {
-    upsert_row(port, deployment)
-        .now_or_never()
-        .unwrap_or_else(|| {
-            tracing::warn!("the deployment needs asynchronous secret resolution; skipping it");
-            Ok(false)
-        })
+    let Some((router, spec)) = upsert_target(port, deployment)? else {
+        return Ok(false);
+    };
+    reconcile(|| commit_immediate(port, &router, spec))
 }
 
 pub(super) fn commit_upsert(

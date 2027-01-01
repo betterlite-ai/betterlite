@@ -1,8 +1,11 @@
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::jev_classifier::settings::SettingsError;
 use betterlite_router::jev_classifier::verdict::JevClassification;
 use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
@@ -33,9 +36,9 @@ use tokio_util::task::TaskTracker;
 use super::classifier_registration::{classified_router, installed, startup_log};
 use super::{database_row, with_catalog};
 use crate::app::inference::evals::tests::capture;
-use crate::routing::strategy_registration::catalog::{Admission, release};
+use crate::routing::strategy_registration::catalog::{Admission, CatalogError, release};
 use crate::routing::strategy_registration::gateway_classifiers::secret_reader::snapshot;
-use crate::routing::strategy_registration::{SECRET_WAIT, start};
+use crate::routing::strategy_registration::{LiveStrategies, SECRET_WAIT, catalog_work, start};
 use crate::server::ServerError;
 use crate::state::ServerState;
 
@@ -348,10 +351,7 @@ async fn install_typesafe_secrets(state: &ServerState, source: TypesafeSource, b
     };
     let (client, system) = match source {
         TypesafeSource::Environment => {
-            let mut environment = state.shared.live_secrets.environment.lock().await;
-            environment.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
-            environment.insert("TYPESAFE_API_BASE".to_owned(), manager.base);
-            drop(environment);
+            set_connection(state, "secret-key", manager.base).await;
             return;
         }
         TypesafeSource::YieldingManager => (
@@ -381,7 +381,6 @@ fn install_manager(state: &ServerState, client: SecretManagerClient, system: Key
     }));
 }
 
-// the database sync admits on the runtime thread itself when the runtime is current_thread
 #[rstest]
 #[case::environment(TypesafeSource::Environment)]
 #[case::yielding_secret_manager(TypesafeSource::YieldingManager)]
@@ -400,7 +399,9 @@ async fn jev_deployment_update_on_a_current_thread_runtime_registers(
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let started = Instant::now();
     let admission = Admission::prefetch(live, &catalog, &spec).await.unwrap();
-    admission.admit(live, &catalog, &spec).unwrap();
+    admit(live, Arc::new(admission), &catalog, spec)
+        .await
+        .unwrap();
     assert!(started.elapsed() < Duration::from_secs(5_u64));
     assert_database_classifier(&state);
 }
@@ -458,7 +459,9 @@ async fn jev_database_edit_reads_from_the_server_runtime() {
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let spec = database_row("jev-db", "jev-db", JEV_PARAMS);
     let admission = Admission::prefetch(live, &catalog, &spec).await.unwrap();
-    admission.admit(live, &catalog, &spec).unwrap();
+    admit(live, Arc::new(admission), &catalog, spec)
+        .await
+        .unwrap();
     assert_database_classifier(&state);
 }
 
@@ -503,8 +506,25 @@ async fn jev_registration_drains_while_custom_read_is_blocked() {
     ));
 }
 
+async fn admit(
+    live: &Arc<LiveStrategies>,
+    admission: Arc<Admission>,
+    catalog: &Arc<DeploymentCatalog>,
+    spec: DeploymentSpec,
+) -> Result<(), CatalogError> {
+    let owned = Arc::clone(live);
+    let published = Arc::clone(catalog);
+    let runtime_thread = thread::current().id();
+    catalog_work(Some(live), move || {
+        assert_ne!(runtime_thread, thread::current().id());
+        admission.admit(&owned, &published, &spec)
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn jev_rollback_uses_the_previously_registered_secrets() {
+async fn jev_rollback_keeps_the_connection_when_the_manager_is_gone() {
     let state = database_state();
     install_live_vault(&state);
     start(&state).await.unwrap();
@@ -517,6 +537,55 @@ async fn jev_rollback_uses_the_previously_registered_secrets() {
         .await
         .unwrap();
     release(live, previous);
-    admission.admit(live, &catalog, previous).unwrap();
+    admit(live, Arc::new(admission), &catalog, previous.clone())
+        .await
+        .unwrap();
     assert_database_classifier(&state);
+}
+
+#[tokio::test]
+async fn jev_rollback_uses_the_rotated_key_and_base() {
+    let (state, provider) = installed(SYSTEMONE, &|_address| {
+        classified_router("jev", "jev_classifier_config: {}\n")
+    });
+    set_connection(&state, "previous", "http://127.0.0.1:1".to_owned()).await;
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let previous = &catalog.models[0];
+    let replacement = database_row(
+        "invalid",
+        previous.id().unwrap(),
+        r#"{"model":"auto_router/adaptive_router"}"#,
+    );
+    let admission = Arc::new(
+        Admission::prefetch(live, &catalog, &replacement)
+            .await
+            .unwrap(),
+    );
+    release(live, previous);
+    let failure = admit(live, Arc::clone(&admission), &catalog, replacement).await;
+    assert!(matches!(
+        failure,
+        Err(CatalogError::Registration(
+            RegistrationError::MissingAdaptiveConfig
+        ))
+    ));
+    set_connection(&state, "rotated", format!("http://{}", provider.address)).await;
+    admit(live, admission, &catalog, previous.clone())
+        .await
+        .unwrap();
+    let _outcome = classify(&state).await;
+    let sent = capture(provider).await.unwrap();
+    assert!(
+        sent.head
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("authorization: bearer rotated"))
+    );
+}
+
+async fn set_connection(state: &ServerState, key: &str, base: String) {
+    let mut environment = state.shared.live_secrets.environment.lock().await;
+    environment.insert("TYPESAFE_API_KEY".to_owned(), key.to_owned());
+    environment.insert("TYPESAFE_API_BASE".to_owned(), base);
 }

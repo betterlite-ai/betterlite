@@ -15,6 +15,7 @@ use betterlite_router::strategy_registration::error::RegistrationError;
 use super::LiveStrategies;
 use super::adaptive::{config_failures, prepare};
 use super::catalog::{CatalogError, strategy_model};
+use super::gateway_classifiers::secret_reader::secret_deadline;
 
 type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
 type Failure<'row> = (Row<'row>, CatalogError);
@@ -114,7 +115,7 @@ fn register_marker(
             if let Marker::Complexity(declared) = &mut deployment.marker {
                 declared.typesafe = live
                     .runtime
-                    .block_on(live.prefetch(declared.jev.as_ref()))?;
+                    .block_on(live.prefetch(declared.jev.as_ref(), secret_deadline()))?;
             }
             live.registration.upsert(None, deployment, facts).map(drop)
         }

@@ -62,6 +62,21 @@ pub struct LiveStrategies {
     pub(crate) claims: Option<AffinityClaims>,
 }
 
+pub async fn catalog_work<F, T>(live: Option<&LiveStrategies>, work: F) -> Result<T, CatalogError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let dispatch = dispatcher::get_default(Clone::clone);
+    let task = move || dispatcher::with_default(&dispatch, work);
+    let worker = match live {
+        Some(installed) => installed.tasks.spawn_blocking_on(task, &installed.runtime),
+        // Initial database sync can precede installation of the server's strategy slot.
+        None => TaskTracker::new().spawn_blocking(task),
+    };
+    worker.await.map_err(CatalogError::Worker)
+}
+
 #[must_use]
 pub fn strategy_snapshot(state: &ServerState) -> Option<Arc<Registries<RouterRouteEmbedder>>> {
     state

@@ -3,10 +3,11 @@ use std::io;
 
 use betterlite_pyhost::call_error::{CallError, PythonError};
 use betterlite_pyhost::instance_loader::local_file::load_module_file;
-use betterlite_pyhost::json_values::{JsonObject, JsonValue, to_object};
+use betterlite_pyhost::json_values::{JsonValue, to_object};
 use betterlite_secret_managers::custom_interface::{
     CustomOperationFailure, CustomParams, CustomSecretError, CustomSecretOperation,
 };
+use betterlite_secret_managers::secret_read_dispatch::custom_parameters;
 use pyo3::exceptions::PyTypeError;
 use pyo3::types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyTypeMethods as _};
 use pyo3::{Bound, IntoPyObjectExt as _, Py, PyAny, PyErr, PyResult, Python};
@@ -111,12 +112,7 @@ pub(super) fn decode_async_answer(
 
 pub(super) fn optional_params_json(optional_params: Option<&CustomParams>) -> JsonValue {
     optional_params.map_or(JsonValue::Null, |params| {
-        JsonValue::Object(
-            params
-                .iter()
-                .map(|(name, value)| (name.clone(), JsonValue::from(value)))
-                .collect::<JsonObject>(),
-        )
+        JsonValue::Object(custom_parameters(params))
     })
 }
 

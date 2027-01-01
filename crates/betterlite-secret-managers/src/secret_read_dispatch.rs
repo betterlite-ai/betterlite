@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_pyhost::json_values::JsonValue;
 use secrecy::SecretString;
+use tokio::time::Instant;
 
-use crate::custom_interface::CustomSecretManager;
+use crate::custom_interface::{CustomParams, CustomSecretManager};
+use crate::secret_contracts::stored_keys::{StoredKeyMap, StoredKeyWriter};
 use crate::secret_types::KeyManagementSystem;
 use error::SecretDispatchError;
 use protocols::{
@@ -69,12 +72,21 @@ impl SecretManagerClient {
 
 pub(crate) enum ReadMode {
     Standard,
-    Bounded,
+    Bounded(Instant),
 }
 
 pub(crate) struct ReadOptions<'settings> {
     pub(crate) settings: Option<&'settings SecretManagerSettings>,
     pub(crate) mode: ReadMode,
+    pub(crate) writer: Option<&'settings dyn StoredKeyWriter>,
+}
+
+#[must_use]
+pub fn custom_parameters(params: &CustomParams) -> StoredKeyMap {
+    params
+        .iter()
+        .map(|(name, value)| (name.clone(), JsonValue::from(value)))
+        .collect()
 }
 
 pub async fn get_secret_from_manager(
@@ -87,6 +99,7 @@ pub async fn get_secret_from_manager(
     let options = ReadOptions {
         settings,
         mode: ReadMode::Standard,
+        writer: None,
     };
     read(client, key_manager, secret_name, options, environment).await
 }

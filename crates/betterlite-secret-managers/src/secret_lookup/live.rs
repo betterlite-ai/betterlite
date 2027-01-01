@@ -44,7 +44,12 @@ impl LiveSecrets {
             }
             let result = self
                 .lookup
-                .resolve_with_mode(ManagerSource::Live, &environment, name, ReadMode::Bounded)
+                .resolve_with_mode(
+                    ManagerSource::Live,
+                    &environment,
+                    name,
+                    ReadMode::Bounded(deadline),
+                )
                 .await
                 .map(|value| {
                     value

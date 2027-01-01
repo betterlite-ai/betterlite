@@ -1,23 +1,28 @@
+use std::future::{Future, ready};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_pyhost::blocking_work::WorkTracker;
-use betterlite_pyhost::call_error::PythonError;
+use betterlite_pyhost::call_error::{CallError, PythonError};
 use betterlite_pyhost::callable_handle::CallableHandle;
 use betterlite_pyhost::host::PythonHost;
+use betterlite_pyhost::json_values::JsonValue;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager, CustomSecretOperation,
 };
 use betterlite_secret_managers::custom_loader::{
     CustomSecretManagerRuntime, load_custom_secret_manager,
 };
+use futures_util::FutureExt as _;
+use futures_util::future::Either;
 use pyo3::{Py, PyAny, PyResult, Python};
 use secrecy::SecretString;
+use tokio::time::Instant;
 
 use self::calls::{
-    call_error, decode_async_answer, instantiate_manager, load_manager_class, operation_failure,
-    optional_params_json, prepare_async_call, sync_read_in_hooks,
+    PreparedAsyncCall, call_error, decode_async_answer, instantiate_manager, load_manager_class,
+    operation_failure, optional_params_json, prepare_async_call, sync_read_in_hooks,
 };
 use super::deadline::HOOK_DEADLINE;
 use super::{HooksError, HooksRuntime, PythonHooks, StartClaim};
@@ -91,7 +96,7 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
             .ok_or(PythonManagerRuntimeError::ClassNotLoaded)?;
         let (object, name) = self.run(|py| instantiate_manager(py, class))?;
         Ok(PythonSecretManager {
-            object,
+            object: Arc::new(object),
             name,
             host: self.host.clone(),
             tracker: Arc::clone(&self.tracker),
@@ -101,7 +106,7 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
 }
 
 pub struct PythonSecretManager {
-    pub object: Py<PyAny>,
+    pub object: Arc<Py<PyAny>>,
     pub name: String,
     pub host: PythonHost,
     pub tracker: Arc<WorkTracker>,
@@ -119,26 +124,7 @@ impl CustomSecretManager for PythonSecretManager {
         optional_params: Option<&'borrowed CustomParams>,
     ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
         let params = optional_params_json(optional_params);
-        let prepared = self.host.attach(|py| {
-            prepare_async_call(py, &self.object, secret_name, &params)
-                .map_err(|error| operation_failure(py, CustomSecretOperation::AsyncRead, &error))
-        });
-        Box::pin(async move {
-            let (method, keywords) = prepared?;
-            let handle = CallableHandle::new(&self.host, method)
-                .map_err(|error| call_error(CustomSecretOperation::AsyncRead, error))?;
-            let returned = handle
-                .call_raw(
-                    &self.host,
-                    &self.tracker,
-                    self.deadline,
-                    Vec::new(),
-                    keywords,
-                )
-                .await
-                .map_err(|error| call_error(CustomSecretOperation::AsyncRead, error))?;
-            self.host.attach(|py| decode_async_answer(py, &returned))
-        })
+        Box::pin(self.read(secret_name, params, self.deadline))
     }
 
     fn sync_read_secret(
@@ -153,6 +139,65 @@ impl CustomSecretManager for PythonSecretManager {
             })
         })
     }
+}
+
+impl PythonSecretManager {
+    async fn read(
+        &self,
+        secret_name: &str,
+        params: JsonValue,
+        budget: Duration,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        let started = Instant::now();
+        let object = Arc::clone(&self.object);
+        let host = self.host.clone();
+        let tracker = Arc::clone(&self.tracker);
+        let name = secret_name.to_owned();
+        let operation = CustomSecretOperation::AsyncRead;
+        let worker_error = |error| call_error(operation, CallError::Work(error));
+        let call = self
+            .tracker
+            .run(&self.host, budget, move |py| {
+                let prepared = prepare_async_call(py, &object, &name, &params)
+                    .map_err(|error| operation_failure(py, operation, &error))?;
+                begin_call(host, tracker, prepared, started, budget)
+            })
+            .await
+            .map_err(worker_error)??;
+        let returned = call.await.map_err(|error| call_error(operation, error))?;
+        let remaining = budget.saturating_sub(started.elapsed());
+        self.tracker
+            .run(&self.host, remaining, move |py| {
+                decode_async_answer(py, &returned)
+            })
+            .await
+            .map_err(worker_error)?
+    }
+}
+
+fn begin_call(
+    host: PythonHost,
+    tracker: Arc<WorkTracker>,
+    (method, keywords): PreparedAsyncCall,
+    started: Instant,
+    budget: Duration,
+) -> Result<impl Future<Output = Result<Py<PyAny>, CallError>>, CustomSecretError> {
+    let failure = |error| call_error(CustomSecretOperation::AsyncRead, error);
+    let handle = CallableHandle::new(&host, method).map_err(failure)?;
+    let remaining = budget.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Err(failure(CallError::TimedOut { after: budget }));
+    }
+    // call_raw clones its Python callable on first poll. Keep that GIL acquisition on this worker.
+    let mut pending = Box::pin(async move {
+        handle
+            .call_raw(&host, &tracker, remaining, Vec::new(), keywords)
+            .await
+    });
+    Ok(match pending.as_mut().now_or_never() {
+        Some(result) => Either::Left(ready(result)),
+        None => Either::Right(pending),
+    })
 }
 
 pub fn load_secret_manager(

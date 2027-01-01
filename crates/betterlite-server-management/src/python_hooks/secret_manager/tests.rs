@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -11,8 +12,17 @@ use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretManager as _, CustomSecretOperation, CustomValue,
 };
 use betterlite_secret_managers::custom_loader::{CustomLoaderError, load_custom_secret_manager};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use futures_util::FutureExt as _;
+use pyo3::types::PyAnyMethods as _;
 use secrecy::ExposeSecret as _;
 use tempfile::{TempDir, tempdir};
+use tokio::time::{Instant, advance, resume, timeout};
 
 use super::{
     PythonManagerRuntime, PythonManagerRuntimeError, PythonSecretManager, ensure_runtime,
@@ -116,12 +126,22 @@ class Manager(CustomSecretManager):
 
 const SLOW_MANAGER: &str = r#"
 import asyncio
+import threading
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
 
 class Manager(CustomSecretManager):
+    def __init__(self):
+        super().__init__()
+        self.cancelled = threading.Event()
+
     async def async_read_secret(self, secret_name, optional_params=None, timeout=None):
-        await asyncio.sleep(5)
-        return "late"
+        if secret_name == "TYPESAFE_API_KEY":
+            return "first"
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
 
     def sync_read_secret(self, secret_name, optional_params=None, timeout=None):
         return None
@@ -436,4 +456,58 @@ fn secret_manager_missing_file_is_file_not_found() {
         ),
         "got: {error}"
     );
+}
+
+fn live_manager(manager: &Arc<PythonSecretManager>) -> LiveSecrets {
+    let lookup = SecretLookup::environment_only();
+    *lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(Arc::<PythonSecretManager>::clone(manager)),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: Some(Arc::<PythonSecretManager>::clone(manager)),
+    }));
+    LiveSecrets {
+        lookup: Arc::new(lookup),
+        environment: Arc::default(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn jev_slow_python_base_is_cancelled_on_the_key_deadline() {
+    let fixture = Fixture::new();
+    let module = fixture.module("slow_base", SLOW_MANAGER);
+    let manager = Arc::new(fixture.load(&module, "Manager").unwrap());
+    let live = live_manager(&manager);
+    let held = live.environment.lock().await;
+    let deadline = Instant::now().checked_add(HOOK_DEADLINE).unwrap();
+    let mut key = pin!(live.secret_str_until("TYPESAFE_API_KEY", deadline));
+    assert!(key.as_mut().now_or_never().is_none());
+    advance(Duration::from_secs(29)).await;
+    resume();
+    drop(held);
+    assert!(key.await.unwrap().unwrap().is_some());
+    let _elapsed = live
+        .secret_str_until("TYPESAFE_API_BASE", deadline)
+        .await
+        .unwrap_err();
+    let object = Arc::clone(&manager.object);
+    let cancelled = manager
+        .tracker
+        .run(&manager.host, Duration::from_secs(3), move |py| {
+            object
+                .bind(py)
+                .getattr("cancelled")?
+                .call_method1("wait", (2_u32,))?
+                .is_truthy()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cancelled);
+    timeout(Duration::from_secs(2), fixture.service.shutdown())
+        .await
+        .unwrap();
+    assert_eq!(manager.tracker.stats().running, 0);
 }
