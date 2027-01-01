@@ -3,4 +3,7 @@ deviations:
   - what: The attached-file routes take the model catalog from the router installed when the routes mount, and answer as if LiteLLM's llm_router were None when none was installed then, where LiteLLM reads proxy_server.llm_router on every request.
     why: VectorFileRoutesState holds its catalog as one Option<Arc<Catalog>> built once at mount, and the state type is owned by B1076, so it cannot follow a router the database sync installs later.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_files_endpoints/endpoints.py#L118-L119
+  - what: On a file route listed in general_settings.public_routes, a request body that doesn't finish within 30 s answers 408 "request timed out", where LiteLLM's user_api_key_auth waits on the body read with no deadline.
+    why: A stalled upload would otherwise hold the request forever, since the key auth stage skips public routes and the file routes' own 30 s timeout starts only after the body is read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1378
 kept_bugs: []
