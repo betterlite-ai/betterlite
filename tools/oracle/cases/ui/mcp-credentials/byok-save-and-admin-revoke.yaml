@@ -1,0 +1,102 @@
+# ByokCredentialModal posts {credential, save} straight through fetchClient, and the admin's credentials tab lists and
+# revokes per user. A save:false key is used once and never stored, two members then save theirs, the admin list shows
+# both rows typed byok without the key, a member cannot remove another member's key, the admin can with the user_id
+# query, and a member's own DELETE carries no query.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4931-L4960
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2420-L2724
+name: ui-mcp-credentials-byok-save-and-admin-revoke
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-byok-master
+env: {}
+database:
+  seed:
+    users: [{user_id: byok-admin}, {user_id: byok-member-a}, {user_id: byok-member-b}]
+    keys:
+      - {token: sk-byok-admin, user_id: byok-admin, role: proxy_admin}
+      - {token: sk-byok-member-a, user_id: byok-member-a, role: internal_user}
+      - {token: sk-byok-member-b, user_id: byok-member-b, role: internal_user}
+upstream: []
+steps:
+  # config servers never carry is_byok, so the admin creates the BYOK server; allow_all_keys lets both members reach it
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-byok-master, content-type: application/json}
+      body: {server_id: oracle-byok, server_name: oracle_byok, url: "https://mcp.example.test/byok/mcp", transport: http, is_byok: true, allow_all_keys: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: setup step that seats the BYOK server and the server create cases compare its answer}
+  # save:false answers has_credential false and writes nothing
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-byok/user-credential
+      headers: {authorization: Bearer sk-byok-member-a, content-type: application/json}
+      body: {credential: member-a-once-key, save: false}
+    compare: &plain
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-byok/user-credentials
+      headers: {authorization: Bearer sk-byok-admin}
+      body: null
+    compare: *plain
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-byok/user-credential
+      headers: {authorization: Bearer sk-byok-member-a, content-type: application/json}
+      body: {credential: member-a-saved-key, save: true}
+    compare: *plain
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-byok/user-credential
+      headers: {authorization: Bearer sk-byok-member-b, content-type: application/json}
+      body: {credential: member-b-saved-key, save: true}
+    compare: *plain
+  # both persisted rows, each with its user id and credential_type byok, and neither key
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-byok/user-credentials
+      headers: {authorization: Bearer sk-byok-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/updated_at, why: &stamp each database stamps its own row update time}
+        - {pointer: /1/updated_at, why: *stamp}
+  # naming another user is a revocation, and a member is not a proxy admin
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/oracle-byok/user-credential?user_id=byok-member-a
+      headers: {authorization: Bearer sk-byok-member-b}
+      body: null
+    compare: *plain
+  # revokeMCPServerUserCredential: the admin removes member a's key, the answer only reports success
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/oracle-byok/user-credential?user_id=byok-member-a
+      headers: {authorization: Bearer sk-byok-admin}
+      body: null
+    compare: *plain
+  # member b removes its own key without a query
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/oracle-byok/user-credential
+      headers: {authorization: Bearer sk-byok-member-b}
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-byok/user-credentials
+      headers: {authorization: Bearer sk-byok-admin}
+      body: null
+    compare: *plain

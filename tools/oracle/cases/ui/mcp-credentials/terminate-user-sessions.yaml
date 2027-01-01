@@ -1,0 +1,118 @@
+# The Sessions tab's user_id termination. Two members each initialize a stateful gateway session with their own key,
+# fetchMCPGatewaySessions reads the report with no query, terminateMCPGatewaySessions sends only user_id, the toast's
+# terminated_sessions counts member a's one session, a member cannot terminate anyone, and the reread keeps member b's
+# session alone. Only the worker PID, the idle time and the generated session ids are ignored. The server points at an
+# unreachable host like mcp-transport-initialize-stateful, since initialize and the report never reach an upstream.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4931-L4960
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1449-L1506
+name: ui-mcp-credentials-terminate-user-sessions
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-session-master
+  mcp_servers:
+    ledger:
+      server_id: oracle-ledger
+      transport: http
+      url: "https://test.invalid/mcp"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {PROXY_BASE_URL: "https://gateway.example"}
+database:
+  seed:
+    users:
+      - {user_id: session-admin, user_email: admin@example.com}
+      - {user_id: session-member-a, user_email: member-a@example.com}
+      - {user_id: session-member-b, user_email: member-b@example.com}
+    teams: [{team_id: ledger-team, team_alias: Ledger}]
+    keys:
+      - {token: sk-session-admin, user_id: session-admin, role: proxy_admin}
+      - {token: sk-session-member-a, user_id: session-member-a, role: internal_user, team_id: ledger-team}
+      - {token: sk-session-member-b, user_id: session-member-b, role: internal_user}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /mcp
+      headers:
+        authorization: Bearer sk-session-member-a
+        content-type: application/json
+        accept: "application/json, text/event-stream"
+      body:
+        jsonrpc: "2.0"
+        id: 1
+        method: initialize
+        params: {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: ledger-desktop, version: "1.0.0"}}
+    compare: &initialize
+      headers: [content-type]
+      headers_present: [mcp-session-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /mcp
+      headers:
+        authorization: Bearer sk-session-member-b
+        content-type: application/json
+        accept: "application/json, text/event-stream"
+      body:
+        jsonrpc: "2.0"
+        id: 1
+        method: initialize
+        params: {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: ledger-cli, version: "2.1.0"}}
+    compare: *initialize
+  # both sessions in creation order, grouped by client and by user
+  - request:
+      method: GET
+      path: /v1/mcp/sessions
+      headers: {authorization: Bearer sk-session-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker_pid, why: &pid each proxy reports its own process ID}
+        - {pointer: /sessions/0/idle_seconds, why: &idle the idle time depends on when each proxy answers}
+        - {pointer: /sessions/1/idle_seconds, why: *idle}
+        - {pointer: /sessions/0/session_id_prefix, why: &sid each proxy generates its own session ID}
+        - {pointer: /sessions/1/session_id_prefix, why: *sid}
+  # the user_id selector alone: member a's one session is terminated and listed
+  - request:
+      method: DELETE
+      path: /v1/mcp/sessions?user_id=session-member-a
+      headers: {authorization: Bearer sk-session-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker_pid, why: *pid}
+        - {pointer: /sessions/0/idle_seconds, why: *idle}
+        - {pointer: /sessions/0/session_id_prefix, why: *sid}
+  # terminating sessions needs a proxy admin, even for the caller's own user id
+  - request:
+      method: DELETE
+      path: /v1/mcp/sessions?user_id=session-member-b
+      headers: {authorization: Bearer sk-session-member-b}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the reread keeps member b's session only
+  - request:
+      method: GET
+      path: /v1/mcp/sessions
+      headers: {authorization: Bearer sk-session-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker_pid, why: *pid}
+        - {pointer: /sessions/0/idle_seconds, why: *idle}
+        - {pointer: /sessions/0/session_id_prefix, why: *sid}
