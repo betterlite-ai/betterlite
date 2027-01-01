@@ -167,8 +167,8 @@ async fn auto_router_preview_boundaries() {
 mod interrupted {
     use super::{ADMIN, DecisionError, PreRoutingResponse, caller, pending, ready, route_probe};
     use futures_util::FutureExt as _;
-    #[tokio::test]
-    async fn auto_router_preview_boundaries() {
+    #[test]
+    fn auto_router_preview_boundaries() {
         let key = caller(&serde_json::from_str(ADMIN).unwrap()).unwrap();
         let mut request = route_probe(br#"{"prompt":"q","complexity_router_config":{}}"#).unwrap();
         request.prepare();
@@ -184,6 +184,9 @@ mod interrupted {
             let error = call.now_or_never().unwrap().unwrap_err();
             assert!(matches!(error, DecisionError::NoDecision));
         }
+        let failed = request.preview(&key, |_kwargs| ready(Err(DecisionError::Setup)), pending());
+        let error = failed.now_or_never().unwrap().unwrap_err();
+        assert!(matches!(error, DecisionError::Setup));
         let call = request.preview(&key, |_kwargs| pending(), ready(Ok(vec![])));
         assert!(call.now_or_never().is_none());
     }
