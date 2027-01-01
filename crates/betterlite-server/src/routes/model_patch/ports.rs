@@ -36,13 +36,14 @@ use super::ModelPatchState;
 use super::audit::SinkAudit;
 use super::policy::RoutePolicy;
 use super::stores::{CostServiceCatalog, NoRenameCache, PostgresCredentials, PostgresRename};
-use crate::auth::route_match::member_write::{Approved, Members, Original};
+use crate::auth::route_match::member_write::{Approved, Members, Original, Submission};
 use crate::config_fields::records::GENERAL_SETTINGS;
 use crate::routes::model_create::reload::SyncReload;
 use crate::routes::model_create::{UnwiredModelCache, codec};
 
 // The stores and policies one PATCH reads; every borrow outlives the request's own locals.
 pub(super) struct Ports<'db> {
+    submission: Option<Arc<Submission>>,
     store: PostgresPatchStore<'db>,
     settings: ConfigRepository<'db>,
     repository: ModelRepository<'db>,
@@ -67,6 +68,7 @@ impl<'db> Ports<'db> {
         let (store, repository) = row_stores(client, &state.cipher);
         let cost_service = state.server.cost_service.service.as_ref().ok();
         Self {
+            submission: Submission::current(),
             store,
             settings: ConfigRepository::new(Some(client), false),
             repository,
@@ -110,7 +112,9 @@ impl<'db> Ports<'db> {
         let general = self.general_settings().await;
         let (mut reload, before) =
             SyncReload::prepare(&state.server.shared, Some(&self.repository));
-        let members = Members::bind(&state.server, &self.team_rows.stores, &self.cipher, caller);
+        let stores = &self.team_rows.stores;
+        let input = self.submission.as_deref();
+        let members = Members::bind(&state.server, stores, &self.cipher, caller, input);
         let edit = Edit {
             inputs: &members,
             store: &self.store,

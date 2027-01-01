@@ -26,10 +26,11 @@ use betterlite_server_management::team_models::store::PostgresTeamModels;
 
 use super::reload::SyncReload;
 use super::{ModelCreateState, RouteChecks, UnwiredModelCache, codec};
-use crate::auth::route_match::member_write::{Approved, Members};
+use crate::auth::route_match::member_write::{Approved, Members, Submission};
 
 // The stores and checks one /model/new call reads; every borrow outlives the request's own locals.
 pub(super) struct Ports<'db> {
+    submission: Option<Arc<Submission>>,
     table: PostgresModelTable<'db>,
     team_store: PostgresTeamModels<'db>,
     team_rows: WriterTeamRows,
@@ -44,6 +45,7 @@ impl<'db> Ports<'db> {
     pub(super) fn new(state: &'db ModelCreateState, database: &'db RoutedStores) -> Self {
         let client = database.client();
         Self {
+            submission: Submission::current(),
             table: PostgresModelTable::new(
                 Some(client),
                 redis_config_change_publisher::<TableError>(None),
@@ -74,7 +76,9 @@ impl<'db> Ports<'db> {
     ) -> Result<StoredDeployment, CreateFailure> {
         let (mut reload, before) = SyncReload::prepare(&state.server.shared, None);
         let cipher = &self.writer_cipher;
-        let members = Members::bind(&state.server, &self.team_rows.stores, cipher, caller);
+        let stores = &self.team_rows.stores;
+        let input = self.submission.as_deref();
+        let members = Members::bind(&state.server, stores, cipher, caller, input);
         let create = Create(&members);
         let dependencies = Dependencies {
             writer: Some(ModelWriter {

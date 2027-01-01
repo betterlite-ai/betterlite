@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use axum::body::Bytes;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::management_routes::key_routes::KeyManagementRoute;
 use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipReadFailure};
@@ -23,16 +24,21 @@ use betterlite_server_management::model_capability_slot::{SlotError, SlotGrant, 
 use betterlite_server_management::model_team_assignment::store::RedisConfigChangePublisher;
 
 use super::member_rows::Rows;
-use super::models::Submission;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::shared::routed_stores;
 
+// B378 checks the actual key and submitted fields, before model decoding adds generated ids and defaults.
+pub(crate) struct Submission {
+    pub actor: UserAPIKeyAuth,
+    pub body: Bytes,
+}
+
 pub(crate) struct Members<'db> {
     server: &'db Arc<ServerState>,
     pub(super) store: &'db PostgresStore,
-    submission: Option<Arc<Submission>>,
+    submission: Option<&'db Submission>,
     cipher: &'db DbCipher,
     pub(super) publisher: RedisConfigChangePublisher<'db>,
     // The generic management hooks would otherwise flatten both denials and failed reads.
@@ -67,9 +73,11 @@ impl<'db> Members<'db> {
         stores: &'db RoutedStores,
         cipher: &'db DbCipher,
         caller: &TeamCaller,
+        input: Option<&'db Submission>,
     ) -> Self {
-        let submission = Submission::current()
-            .filter(|input| TeamCaller::try_from(&input.actor).is_ok_and(|actor| actor == *caller));
+        let submission = input.filter(|source| {
+            TeamCaller::try_from(&source.actor).is_ok_and(|actor| actor == *caller)
+        });
         Self {
             submission,
             server,
@@ -128,10 +136,7 @@ impl<'db> Members<'db> {
         team: &LiteLLMTeamTable,
         existing: Option<Original>,
     ) -> Result<Decision, MemberRouterError> {
-        let submission = self
-            .submission
-            .as_ref()
-            .ok_or(MemberRouterError::TeamDenied)?;
+        let submission = self.submission.ok_or(MemberRouterError::TeamDenied)?;
         let fields = Fields {
             submitted: serde_json::from_slice(&submission.body).map_err(MemberRouterError::Row)?,
             existing,

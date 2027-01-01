@@ -4,8 +4,7 @@ use super::member_fixture::{
     ANN, MEMBER_CREATE, MEMBER_PATCH, RouterRow, change_before_lock, edit_target, model_state,
     model_write,
 };
-use super::member_write::Members;
-use super::models::Submission;
+use super::member_write::{Members, Submission};
 use crate::routes;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
 use crate::state::shared::routed_stores;
@@ -25,7 +24,6 @@ use betterlite_server_management::member_router_writes::error::MemberRouterError
 use betterlite_server_management::model_capability_slot::member::MemberPolicy as _;
 use betterlite_server_management::model_write_fields::teams::{TeamRows as _, WriterTeamRows};
 use betterlite_server_ops::cache_settings_read::route::stored_cipher;
-use opentelemetry::Context;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -170,7 +168,7 @@ async fn report_route_passes_the_stage_to_its_handler() {
 }
 
 #[derive(Deserialize)]
-struct EvalFailure {
+struct ProxyFailure {
     error: OpenaiErrorBody,
 }
 
@@ -193,7 +191,7 @@ async fn eval_run_provider_after_auth() {
     let rejected = list("azure").bearer_auth("sk-master").send().await.unwrap();
     assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     let bytes = rejected.bytes().await.unwrap();
-    let failure = serde_json::from_slice::<EvalFailure>(&bytes).unwrap();
+    let failure = serde_json::from_slice::<ProxyFailure>(&bytes).unwrap();
     assert_eq!(failure.error.kind.as_deref(), Some("invalid_request_error"));
     assert_eq!(failure.error.code.as_deref(), Some("400"));
     assert_eq!(failure.error.param, None);
@@ -812,15 +810,11 @@ async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
     let context = caller_through_key_stage(ANN);
     let actor = context.principal.source_key.0.unwrap();
     let caller = TeamCaller::try_from(&actor).unwrap();
-    let input = Arc::new(Submission {
+    let input = Submission {
         actor,
         body: Bytes::from_static(MEMBER_CREATE.as_bytes()),
-    });
-    let members = {
-        let _scope = Context::current_with_value(Arc::downgrade(&input)).attach();
-        Members::bind(&state, &teams.stores, &cipher, &caller)
     };
-    assert!(Submission::current().is_none());
+    let members = Members::bind(&state, &teams.stores, &cipher, &caller, Some(&input));
     let mut team = teams.find_team("research").await.unwrap().unwrap();
     let grant = members.approve(&caller, &team, None).await.unwrap();
     grant.authorize_team(&team).await.unwrap();
@@ -851,16 +845,18 @@ async fn member_policy_cannot_reuse_another_callers_key() {
     let team = teams.find_team("research").await.unwrap().unwrap();
     let cipher = stored_cipher(state.config.general_settings.cipher.clone());
     let context = caller_through_key_stage(ANN);
-    let input = Arc::new(Submission {
+    let input = Submission {
         actor: context.principal.source_key.0.unwrap(),
         body: Bytes::from_static(MEMBER_CREATE.as_bytes()),
-    });
-    let mut caller = TeamCaller::try_from(&input.actor).unwrap();
-    caller.user_id = Some("bob".to_owned());
-    let members = {
-        let _scope = Context::current_with_value(Arc::downgrade(&input)).attach();
-        Members::bind(&state, &teams.stores, &cipher, &caller)
     };
+    let mut caller = TeamCaller::try_from(&input.actor).unwrap();
+    let missing = Members::bind(&state, &teams.stores, &cipher, &caller, None);
+    let absent = missing.approve(&caller, &team, None).await;
+    assert!(
+        matches!(absent, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
+    );
+    caller.user_id = Some("bob".to_owned());
+    let members = Members::bind(&state, &teams.stores, &cipher, &caller, Some(&input));
     let outcome = members.approve(&caller, &team, None).await;
     assert!(
         matches!(outcome, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
@@ -909,10 +905,12 @@ UPDATE "LiteLLM_TeamMembership" SET budget_id='ann-budget' WHERE user_id='ann';
         )
         .await;
     let status = StatusCode::FORBIDDEN;
-    let write = || model_write(&app, "/model/new", ANN, MEMBER_CREATE, status);
+    let write = model_write(&app, "/model/new", ANN, MEMBER_CREATE, status);
     let narrow = r#"UPDATE "LiteLLM_BudgetTable" SET allowed_models=ARRAY['small'] WHERE budget_id='ann-budget'"#;
-    change_before_lock(&database, write(), narrow, || {}).await;
-    write().await;
+    change_before_lock(&database, write, narrow, || {}).await;
+    // The next initial check must also see the narrower budget before it can hit a name conflict.
+    let collision = MEMBER_CREATE.replace("advisor", "small");
+    model_write(&app, "/model/new", ANN, &collision, status).await;
     let client = database.pool.session().await.unwrap();
     let rows = client
         .query(r#"SELECT model_id FROM "LiteLLM_ProxyModelTable""#, &[])
@@ -947,20 +945,13 @@ async fn locked_team_check_precedes_revision_conflicts(
 #[tokio::test]
 async fn member_patch_dependency_query_failure_is_an_internal_error() {
     let (database, app, path) = edit_target().await;
-    let write = || {
-        model_write(
-            &app,
-            &path,
-            ANN,
-            MEMBER_PATCH,
-            StatusCode::INTERNAL_SERVER_ERROR,
-        )
-    };
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    let write = || model_write(&app, &path, ANN, MEMBER_PATCH, status);
     let outage = r#"ALTER TABLE "LiteLLM_TeamMembership" RENAME TO missing_membership"#;
     let locked = change_before_lock(&database, write(), outage, || {}).await;
     let initial = write().await;
     for response in [locked, initial] {
-        let failure: EvalFailure = serde_json::from_slice(&response).unwrap();
+        let failure: ProxyFailure = serde_json::from_slice(&response).unwrap();
         assert_eq!(failure.error.kind.as_deref(), Some("internal_server_error"));
         assert_eq!(failure.error.code.as_deref(), Some("500"));
     }

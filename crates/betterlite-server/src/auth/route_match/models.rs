@@ -1,5 +1,6 @@
 use std::sync::{Arc, Weak};
 
+use super::member_write::Submission;
 use crate::app::admin;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::max_body_bytes;
@@ -10,12 +11,11 @@ use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
-use axum::body::{Body, Bytes, to_bytes};
+use axum::body::{Body, to_bytes};
 use axum::extract::{MatchedPath, Request};
 use axum::middleware::Next;
 use axum::response::Response;
 use betterlite_auth::auth_route_patterns::public_routes::check_configured_public_routes;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
 use betterlite_server_ops::public_endpoints::model_hub::{MODEL_HUB_FACET_PATH, MODEL_HUB_PATH};
 use opentelemetry::Context;
@@ -53,14 +53,8 @@ pub(super) fn is_write(request: &Request) -> bool {
     )
 }
 
-// B378 checks the actual key and submitted fields, before model decoding adds generated ids and defaults.
-pub(super) struct Submission {
-    pub actor: UserAPIKeyAuth,
-    pub body: Bytes,
-}
-
 impl Submission {
-    pub(super) fn current() -> Option<Arc<Self>> {
+    pub(crate) fn current() -> Option<Arc<Self>> {
         Context::current()
             .get::<Weak<Self>>()
             .and_then(Weak::upgrade)
