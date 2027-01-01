@@ -82,7 +82,7 @@ fn edit_credentials_are_sensitive_before_the_transport_sees_them(
         client: None,
         asynchronous: true,
     };
-    let outbound = edit_request(deployment, &request).unwrap();
+    let (outbound, _data) = edit_request(deployment, &request).unwrap();
     let header = outbound.headers.get(name).unwrap();
     assert!(header.is_sensitive());
     assert_eq!(header.to_str().unwrap(), value);

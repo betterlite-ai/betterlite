@@ -48,8 +48,13 @@ where
         supplied: None,
     };
     let env = ServerProcessor::env(&calls.executor.redactor);
-    let mut log = LogContext { state, env: &env };
-    async_image_edit_handler(&deps, call, &mut log).await
+    let mut log = LogContext {
+        state: &mut *state,
+        env: &env,
+    };
+    let outcome = async_image_edit_handler(&deps, call, &mut log).await;
+    client.carry(state);
+    outcome
 }
 
 #[async_trait]

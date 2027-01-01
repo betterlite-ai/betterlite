@@ -1,11 +1,11 @@
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::azure_url_policy::AzureCredentials;
 use betterlite_config::types::ModelDeployment;
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
 use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageInput};
 use betterlite_core::api::image_edit_call::entry::ImageEditEntry;
-use betterlite_core::api::image_edit_call::error::{ImageEditError, ImageEditException};
+use betterlite_core::api::image_edit_call::error::ImageEditError;
 use betterlite_core::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
 use betterlite_core::api::image_edit_call::send::{
     CustomEditLookup, CustomEditProviders, ImageEditProvider, ImageEditProviderSource,
@@ -14,12 +14,12 @@ use betterlite_core::api::image_edit_call::service::ImageEdits;
 use betterlite_core::api::image_input_options::options::ImageEditOptionalRequestParams;
 use betterlite_core::api::image_input_options::selection::ImageEditProviderConfig;
 use betterlite_core::operation::image_edit::{ImageEditFiles, ImageEditResult};
-use betterlite_core::operation::image_generation::{ImageGenerationResult, ImageRouteFailure};
+use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::image_contracts::records::{ImageParams, ImageResponse};
+use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::image_edits::file::ImageEditFile;
@@ -32,9 +32,9 @@ use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
 use self::{azure::AzureEdits, bedrock::BedrockEdits, bfl::BflEdits};
 use self::{edit_catalog::EditCatalog, fal::FalEdits, hosted_vllm::HostedVllmEdits};
-use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
+use self::{openai::OpenAiEdits, openai::finish, openrouter::OpenRouterEdits};
 use super::edit::uploaded;
-use super::operations::{answer::generated, count, seam::outbound_base, text};
+use super::operations::{count, seam::outbound_base, text};
 use super::{ImageCalls, error, success::ImageMetadata, transport::RecordingClient};
 
 mod azure;
@@ -76,6 +76,7 @@ impl<'call> RouteEditProviders<'call> {
                 client,
                 deployment,
                 kept,
+                redactor: &calls.executor.redactor,
             },
             azure: AzureEdits {
                 calls,
@@ -159,12 +160,13 @@ impl ImageEditProviderConfig for OpenAiOptions {
 
 // Logging.update_from_kwargs on the call's logging object, with the kwargs image_edit received
 struct RouteEditLogger {
-    state: LoggingState,
+    state: Arc<Mutex<LoggingState>>,
     kwargs: ImageParams,
 }
 
 impl ImageEditLogger for RouteEditLogger {
     fn update_from_kwargs(&mut self, record: PreCallRecord) -> Result<(), PrePostError> {
+        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let update = CallUpdate {
             model: Some(record.model),
             user: record.user,
@@ -175,7 +177,7 @@ impl ImageEditLogger for RouteEditLogger {
             )]),
         };
         updates::update_from_kwargs(
-            &mut self.state,
+            &mut held,
             &self.kwargs,
             Some(&record.litellm_params),
             update,
@@ -215,8 +217,14 @@ pub(super) async fn edit(
     };
     let redactor = &calls.executor.redactor;
     let model = &deployment.litellm_model;
-    let state = logging_state(redactor, "aimage_edit", model, "", &call.kwargs)
-        .map_err(|source| error::provider_failure(500, source.to_string()))?;
+    // a direct edit hands image_edit the request's own object; a routed attempt updates one of its own
+    let state = if let Some(handle) = &client.logging {
+        Arc::clone(&handle.state)
+    } else {
+        let own = logging_state(redactor, "aimage_edit", model, "", &call.kwargs)
+            .map_err(|source| error::provider_failure(500, source.to_string()))?;
+        Arc::new(Mutex::new(own))
+    };
     let mut logger = RouteEditLogger {
         state,
         kwargs: call.kwargs.clone(),
@@ -280,20 +288,4 @@ fn edit_call(
         kwargs,
         client: None,
     })
-}
-
-// OpenAI preserves the raw SDK reply. Other providers return the transformed ImageResponse.
-fn finish(
-    answer: Result<ImageResponse, ImageEditException>,
-    sdk: Option<ImageEditResult>,
-    client: &RecordingClient,
-) -> Result<ImageEditResult, ImageRouteFailure> {
-    match (answer, sdk) {
-        (Ok(_response), Some(result)) => Ok(result),
-        (Ok(response), None) => {
-            let ImageGenerationResult { reply, body } = generated(response)?;
-            Ok(ImageEditResult { reply, body })
-        }
-        (Err(exception), _sdk) => Err(client.mapped(exception.class, exception.message)),
-    }
 }

@@ -15,10 +15,7 @@ const PER_ATTEMPT: [&str; 5] = [
 ];
 
 // llm_http_handler logs pre_call and post_call on the request's own object; the provider call ran on its own state, so its details move over once it returns
-pub(in crate::app::inference::router_calls) fn carry_call_details(
-    handle: &LoggingHandle,
-    provider: &mut LoggingState,
-) {
+pub(crate) fn carry_call_details(handle: &LoggingHandle, provider: &mut LoggingState) {
     let mut held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
     // _pre_call writes the masked provider base onto the object's litellm_params, so an attempt that never reached it leaves the base alone
     let reached = provider.model_call_details.contains_key("additional_args");

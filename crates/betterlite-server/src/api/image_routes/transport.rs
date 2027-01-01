@@ -20,6 +20,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::{
     AdditionalHeaders, HeaderSource, process_response_headers,
 };
@@ -32,6 +33,7 @@ use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::request::is_credential_header;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use http::HeaderMap;
 use serde::Deserialize;
 use url::Url;
@@ -39,6 +41,7 @@ use url::Url;
 use super::provider::{EDIT, ImageProvider};
 use super::success::{ImageMetadata, deployment_cost, reported_cost};
 use super::{ImageCalls, error};
+use crate::app::inference::router_calls::responses_read_executors::handoff::carry_call_details;
 
 // Read the original usage without copying inline images or provider extensions.
 #[derive(Deserialize)]
@@ -136,6 +139,8 @@ pub(crate) struct RecordingClient {
     pub(crate) inner: ProxiedClient,
     pub(super) extra: HeaderMap,
     pub(crate) record: Arc<Mutex<Recorded>>,
+    // a direct litellm.aimage_edit logs on the request's own object; a routed attempt leaves it None
+    pub(crate) logging: Option<LoggingHandle>,
 }
 
 impl From<&ImageCalls> for RecordingClient {
@@ -144,11 +149,19 @@ impl From<&ImageCalls> for RecordingClient {
             inner: calls.executor.client.clone(),
             extra: HeaderMap::new(),
             record: Arc::default(),
+            logging: None,
         }
     }
 }
 
 impl RecordingClient {
+    // the handler logged pre_call on a state of the edit's own, so a direct edit moves those details onto the request's object
+    pub(super) fn carry(&self, provider: &mut LoggingState) {
+        if let Some(handle) = &self.logging {
+            carry_call_details(handle, provider);
+        }
+    }
+
     pub(super) fn record_image(&self, mut metadata: ImageMetadata) {
         // Pricing takes mapped image options and must not receive the request's credential headers.
         metadata.optional_params.shift_remove("extra_headers");
@@ -260,6 +273,7 @@ impl ClientFactory for RecordingClient {
             inner: self.inner.async_client(timeout),
             record: Arc::clone(&self.record),
             extra: self.extra.clone(),
+            logging: self.logging.clone(),
         }
     }
 }

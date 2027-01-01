@@ -126,7 +126,9 @@ impl BflEdits<'_> {
             state: &mut state,
             env: &env,
         };
-        Ok(prepare_call(call, &mut log)?)
+        let prepared = prepare_call(call, &mut log);
+        self.client.carry(&mut state);
+        Ok(prepared?)
     }
 
     // B1518's executor over the route's pooled client, polling on the tokio clock; no call hands in a client of its own

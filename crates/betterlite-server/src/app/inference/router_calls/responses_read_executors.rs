@@ -1,4 +1,4 @@
-pub(super) mod handoff;
+pub(crate) mod handoff;
 mod moderation;
 pub(crate) mod route;
 
