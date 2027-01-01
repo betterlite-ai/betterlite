@@ -1,14 +1,14 @@
 #![cfg(test)]
 
-use std::fs;
 use std::path::Path;
 
+use betterlite_oracle_runner::case::read_case_files;
 use betterlite_postgres_fixture::connection::RandomDatabaseName;
 
 use crate::case::{Case, decode_case};
 use crate::cli::Options;
 use crate::http::Response;
-use crate::runner::run_group_with_url;
+use crate::runner::{group_key, run_group_with_url};
 use crate::tests::booted_pair::capture;
 
 // LiteLLM's own answer to each send case: two sides that fail the same way pass the comparison without sending anything
@@ -48,14 +48,10 @@ const EXPECTED: [(&str, Answer); 11] = [
 
 fn send_cases() -> Vec<Case> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("cases/agents/a2a-sends");
-    let mut paths: Vec<_> = fs::read_dir(folder)
+    read_case_files(&[folder])
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    paths.sort();
-    paths
         .iter()
-        .map(|path| decode_case(path, &fs::read(path).unwrap()).unwrap())
+        .map(|(path, text)| decode_case(path, text.as_bytes()).unwrap())
         .collect()
 }
 
@@ -99,12 +95,14 @@ fn litellm_answers_every_send_case() {
     let names: Vec<_> = cases.iter().map(|case| case.name.as_str()).collect();
     let expected: Vec<_> = EXPECTED.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, expected);
+    // one gateway pair boots from the first case, so every case must carry the same config, env and files
+    let keys: Vec<_> = cases.iter().map(group_key).collect();
+    assert_eq!(keys, vec![group_key(&cases[0]); cases.len()]);
     let root = tempfile::tempdir().unwrap();
     let options = Options {
         self_check: true,
         paths: Vec::new(),
     };
-    // the cases share one config, so one LiteLLM pair answers the whole folder in order
     let outcomes =
         run_group_with_url(&options, root.path(), &cases, None, &mut RandomDatabaseName).unwrap();
     assert_eq!(outcomes, vec![false; cases.len()]);
