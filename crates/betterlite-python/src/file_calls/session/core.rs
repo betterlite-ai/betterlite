@@ -26,18 +26,17 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::files::FilesApi;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use pyo3::PyErr;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use serde::Deserialize;
-use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use crate::file_calls::convert::{Call, ConvertError};
 use crate::file_calls::dispatch::FileCallDispatch;
 use crate::file_calls::error::{read_failure, write_failure};
+use crate::user_secret_manager::session_secrets;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -108,7 +107,8 @@ impl FileCallCore {
         Ok(Self {
             client,
             settings,
-            environment: environment.clone(),
+            secrets: session_secrets(&environment),
+            environment,
             endpoints,
             catalog: BundledCatalog::default().get(),
             known_models: BTreeSet::new(),
@@ -116,10 +116,6 @@ impl FileCallCore {
             registry: JSONProviderRegistry::load(),
             policies: ProviderPolicies::default(),
             globals,
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(environment)),
-            },
         })
     }
 
