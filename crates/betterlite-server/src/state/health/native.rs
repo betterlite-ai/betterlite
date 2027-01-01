@@ -41,6 +41,7 @@ mod images;
 mod ocr;
 mod realtime;
 mod sdk;
+mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum BuildError {

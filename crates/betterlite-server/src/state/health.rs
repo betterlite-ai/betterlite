@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use axum::Router;
-use betterlite_config::sections::health_check_settings::Settings as HealthCheckSettings;
 use betterlite_config::types::Config;
 use betterlite_db::health_check_rows::HealthCheckRows;
 use betterlite_server_management::health_cycle::ports::ProviderHealth;
@@ -26,46 +25,29 @@ mod tests;
 
 pub struct HealthSlot {
     shared_status: Router,
-    settings: HealthCheckSettings,
     results: Arc<HealthResultsCache>,
 }
 
 impl HealthSlot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let shared_status = shared_status::router(config, shared);
         Self {
-            shared_status,
-            settings: config.sections.health_check_settings.clone(),
+            shared_status: shared_status::router(config, shared),
             results: Arc::new(HealthResultsCache::default()),
         }
     }
 
-    pub(crate) fn routes(&self, server: &Arc<ServerState>) -> [Router; 5] {
+    pub(crate) fn routes(&self, server: &Arc<ServerState>) -> Router {
         let entry = native::entry(server);
         let connection = connection::router(server, entry.as_ref().ok());
         let provider: Arc<dyn ProviderHealth> = Arc::new(native::Provider(entry));
         let status = health_status(server, provider, Arc::clone(&self.results));
-        [
-            self.shared_status.clone(),
-            health_status_routes::health_status_routes(status),
-            connection,
-            services::router(server),
-            readiness::routes(server),
-        ]
-    }
-
-    pub(crate) fn start(&self, config: &Config) {
-        tracing::info!(
-            "background_health_check_config enabled={} shared={} interval_seconds={} max_concurrency={:?} details={} health_check_routing={} model_groups={:?}",
-            self.settings.background_health_checks,
-            self.settings.use_shared_health_check,
-            self.settings.health_check_interval,
-            self.settings.health_check_concurrency,
-            self.settings.health_check_details,
-            config.sections.cooldown_state.enable_health_check_routing,
-            config.sections.health_probe_policy.model_groups,
-        );
+        self.shared_status
+            .clone()
+            .merge(health_status_routes::health_status_routes(status))
+            .merge(connection)
+            .merge(services::router(server))
+            .merge(readiness::routes(server))
     }
 }
 

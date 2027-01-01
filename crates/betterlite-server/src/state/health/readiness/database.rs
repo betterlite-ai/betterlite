@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
@@ -8,6 +9,7 @@ use betterlite_db::database_refresh::native::{DatabaseFailureRef, NativePoolErro
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::{PostgresDatabase, count_live_proxy_workers};
+use tokio::time::timeout;
 
 use crate::health_readiness::db_readiness::DatabaseProbe;
 use crate::state::shared::Shared;
@@ -65,11 +67,16 @@ impl DatabaseProbe for Database {
     }
 
     async fn live_worker_count(&self) -> Option<u32> {
-        let client = self.store.as_ref()?.session().await.ok()?;
-        let database = PostgresDatabase { client };
-        count_live_proxy_workers(WriterPinnedClient::Writer(&database))
-            .await
-            .and_then(|count| u32::try_from(count).ok())
+        timeout(Duration::from_secs(10), async {
+            let client = self.store.as_ref()?.session().await.ok()?;
+            let database = PostgresDatabase { client };
+            count_live_proxy_workers(WriterPinnedClient::Writer(&database))
+                .await
+                .and_then(|count| u32::try_from(count).ok())
+        })
+        .await
+        .ok()
+        .flatten()
     }
 }
 

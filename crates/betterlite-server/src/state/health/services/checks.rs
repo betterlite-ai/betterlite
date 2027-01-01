@@ -4,6 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::callback_settings::{CallbackEntry, names::CallbackName};
+use betterlite_config::sections::langfuse_settings::Settings as LangfuseSettings;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 use betterlite_config::tls::Verification;
@@ -27,6 +28,8 @@ use betterlite_logging::galileo::delivery::config::GalileoConfig;
 use betterlite_logging::http_analytics_loggers::delivery::PooledDelivery;
 use betterlite_logging::langfuse_rest::cache::SystemClock as LangfuseClock;
 use betterlite_logging::langfuse_rest::client::{LangfuseClientConfig, build_langfuse_client};
+use betterlite_logging::langfuse_settings::export::timeout_seconds;
+use betterlite_logging::langfuse_settings::{CredentialRequest, resolve_credentials};
 use betterlite_logging::newrelic_agent::backoff::MetricBackoff;
 use betterlite_logging::newrelic_agent::health as newrelic_health;
 use betterlite_logging::newrelic_agent::init::NewRelicInit;
@@ -41,7 +44,6 @@ use betterlite_logging::sqs_logging::settings::{
 };
 use betterlite_logging::sqs_logging::{SqsDeps, SqsLogger};
 use indexmap::IndexMap;
-use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
 use super::service_error;
@@ -56,7 +58,8 @@ pub(super) struct Checks {
     environment: Arc<dyn EnvironmentLookup + Send + Sync>,
     client: ProxiedClient,
     aws: Arc<dyn AwsCredentials>,
-    sqs_params: IndexMap<String, String>,
+    sqs_entry: Option<CallbackEntry>,
+    langfuse: LangfuseSettings,
     pointfive_params: PointFiveInitParams,
     pointfive_service: PointFiveService,
     privacy: PrivacySettings,
@@ -79,22 +82,19 @@ impl Checks {
             )),
             Arc::clone(&environment),
         );
-        let sqs_params = sections
+        let sqs_entry = sections
             .callback_settings
             .callback_settings
             .get(CallbackName::AwsSqs.as_str())
-            .map_or_else(IndexMap::new, CallbackEntry::exposed_variables);
+            .cloned();
+        let pointfive = sections.pointfive_params.params.as_deref();
         Self {
             environment,
             client: shared.client.clone(),
             aws: Arc::new(shared.aws_credentials.clone()),
-            sqs_params,
-            pointfive_params: sections
-                .pointfive_params
-                .params
-                .as_deref()
-                .cloned()
-                .unwrap_or_default(),
+            sqs_entry,
+            langfuse: sections.langfuse_settings.clone(),
+            pointfive_params: pointfive.cloned().unwrap_or_default(),
             pointfive_service,
             privacy: sections.logging_privacy,
             tasks: shared.http.tracker.clone(),
@@ -159,7 +159,10 @@ impl Checks {
 
     fn sqs_logger(&self) -> Result<SqsLogger<PooledDelivery>, ServiceTestError> {
         let settings = SqsSettings::resolve(
-            &self.sqs_params,
+            &self
+                .sqs_entry
+                .as_ref()
+                .map_or_else(IndexMap::new, CallbackEntry::exposed_variables),
             SqsOverrides::default(),
             self.environment.as_ref(),
         )
@@ -229,20 +232,25 @@ impl IntegrationChecks for Checks {
     }
 
     async fn langfuse_auth_check(&self) -> Result<Option<String>, ServiceTestError> {
-        let lookup = |name| {
-            self.environment
-                .lookup(name)
-                .filter(|text| !text.is_empty())
-        };
-        let base_url = lookup("LANGFUSE_HOST")
-            .or_else(|| lookup("LANGFUSE_BASE_URL"))
-            .unwrap_or_else(|| String::from("https://cloud.langfuse.com"));
+        let credentials = resolve_credentials(
+            &self.langfuse,
+            CredentialRequest {
+                public_key: None,
+                secret: None,
+                secret_key: None,
+                host: None,
+                allow_env_credentials: true,
+            },
+        );
+        let timeout =
+            Duration::try_from_secs_f64(timeout_seconds(&self.langfuse).map_err(service_error)?)
+                .map_err(service_error)?;
         let client = build_langfuse_client(
             LangfuseClientConfig {
-                public_key: lookup("LANGFUSE_PUBLIC_KEY"),
-                secret_key: lookup("LANGFUSE_SECRET_KEY").map(SecretString::from),
-                base_url,
-                timeout: Duration::from_secs(5),
+                public_key: credentials.public_key,
+                secret_key: credentials.secret_key,
+                base_url: credentials.host,
+                timeout,
                 prompt_cache_ttl: Duration::ZERO,
             },
             Some(self.client.clone()),
@@ -250,6 +258,7 @@ impl IntegrationChecks for Checks {
             self.tasks.clone(),
         )
         .map_err(service_error)?;
+        let _project = client.project_id().await;
         Ok(client.auth_check().await.map(|failure| failure.reason))
     }
 }

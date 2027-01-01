@@ -19,12 +19,11 @@ use betterlite_prometheus::collector_factory::collector::MetricValue;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::collector_registry::metric::sample::Sample;
 use betterlite_prompts::arguments::json::Json;
-use betterlite_server_ops::semantic_cache::SemanticBackend;
 use rust_decimal::prelude::ToPrimitive as _;
+use tracing::{Level, enabled};
 
 use crate::admission_control::in_flight::InFlightRequests;
-use crate::health_readiness::readiness_routes;
-use crate::health_readiness::readiness_routes::{AdmissionCounter, AdmissionCounters};
+use crate::health_readiness::readiness_routes::{self, AdmissionCounter, AdmissionCounters};
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::build::tracker;
@@ -109,8 +108,7 @@ impl CallbackNameSource for Callbacks {
                 .list_identities(list)
                 .iter()
                 .cloned()
-                .map(CallbackEntry::Registered)
-                .map(|entry| callback_name(&entry))
+                .map(|identity| callback_name(&CallbackEntry::Registered(identity)))
                 .collect()
         };
         CallbackNames {
@@ -118,9 +116,9 @@ impl CallbackNameSource for Callbacks {
             input: names(CallbackList::Input),
             failure: names(CallbackList::Failure),
             success: names(CallbackList::Success),
-            async_success: Vec::new(),
-            async_failure: Vec::new(),
-            async_input: Vec::new(),
+            async_success: names(CallbackList::Success),
+            async_failure: names(CallbackList::Failure),
+            async_input: names(CallbackList::Input),
         }
     }
 }
@@ -142,11 +140,22 @@ impl ReadinessSources for Sources {
         let Some((cache, semantic)) = self.response_cache.snapshot() else {
             return Ok(None);
         };
-        let name: String =
+        let cache_type: String =
             transcode(&cache.cache_type).map_err(|error| ReadinessSourceError::Unavailable {
                 message: error.to_string(),
             })?;
-        Ok(Some(cache_report(&name, semantic.as_deref()).await))
+        if let Some(backend) = semantic
+            && let Some(info) = backend.index_info().await
+        {
+            let index_info = info.unwrap_or_else(|error| {
+                Json::Text(format!("index does not exist - error: {error}"))
+            });
+            return Ok(Some(CacheReport::Semantic {
+                cache_type,
+                index_info,
+            }));
+        }
+        Ok(Some(CacheReport::Plain(cache_type)))
     }
 
     fn redis_configured(&self) -> bool {
@@ -163,25 +172,17 @@ impl ReadinessSources for Sources {
     }
 
     fn log_level(&self) -> String {
-        tracing::level_filters::LevelFilter::current().to_string()
+        match () {
+            () if enabled!(Level::DEBUG) => "DEBUG",
+            () if enabled!(Level::INFO) => "INFO",
+            () if enabled!(Level::WARN) => "WARNING",
+            () if enabled!(Level::ERROR) => "ERROR",
+            () => "NOTSET",
+        }
+        .to_owned()
     }
 
     fn version(&self) -> String {
         env!("CARGO_PKG_VERSION").to_owned()
     }
-}
-
-async fn cache_report(name: &str, semantic: Option<&SemanticBackend>) -> CacheReport {
-    let cache_type = name.to_owned();
-    if let Some(backend) = semantic
-        && let Some(info) = backend.index_info().await
-    {
-        let index_info = info
-            .unwrap_or_else(|error| Json::Text(format!("index does not exist - error: {error}")));
-        return CacheReport::Semantic {
-            cache_type,
-            index_info,
-        };
-    }
-    CacheReport::Plain(cache_type)
 }

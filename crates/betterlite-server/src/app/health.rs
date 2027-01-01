@@ -1,14 +1,18 @@
 use std::future::{Ready, ready};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::StatusCode;
+use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use serde::Serialize;
+use tokio::time::timeout;
 
+use crate::error_body::json_error;
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
@@ -16,11 +20,29 @@ mod tests;
 
 #[cfg_attr(test, mutants::skip)]
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    state
-        .health
-        .routes(state)
-        .into_iter()
-        .fold(router, Router::merge)
+    let sections = &state.config.sections;
+    let probe = sections.health_probe_policy.timeout;
+    let drain = sections.health_readiness.graceful_shutdown_timeout;
+    let health = state.health.routes(state);
+    router.merge(
+        health.layer(from_fn(move |request: Request, next: Next| async move {
+            let allowance = match request.uri().path() {
+                "/health/drain" => drain,
+                "/health" | "/health/test_connection" => probe,
+                _ => Duration::ZERO,
+            };
+            let deadline = Duration::from_secs(30).saturating_add(allowance);
+            match timeout(deadline, next.run(request)).await {
+                Ok(response) => response,
+                Err(_) => json_error(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request timed out",
+                    "invalid_request_error",
+                    "408",
+                ),
+            }
+        })),
+    )
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
@@ -52,6 +74,17 @@ struct ShutdownBody {
 
 #[cfg_attr(test, mutants::skip)]
 pub fn start(state: &Arc<ServerState>) -> Ready<()> {
-    state.health.start(&state.config);
+    let sections = &state.config.sections;
+    let health = &sections.health_check_settings;
+    tracing::info!(
+        "background_health_check_config enabled={} shared={} interval_seconds={} max_concurrency={:?} details={} health_check_routing={} model_groups={:?}",
+        health.background_health_checks,
+        health.use_shared_health_check,
+        health.health_check_interval,
+        health.health_check_concurrency,
+        health.health_check_details,
+        sections.cooldown_state.enable_health_check_routing,
+        sections.health_probe_policy.model_groups,
+    );
     ready(())
 }

@@ -1,4 +1,6 @@
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::alerting::budget_alerts::BudgetAlerts;
 use crate::alerting::spend_report_jobs::SpendJobTarget as _;
@@ -20,14 +22,30 @@ use betterlite_logging::http_analytics_loggers::delivery::{
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use url::Url;
 
 use super::service_error;
 
+mod tests;
+
 pub(super) struct Alerts {
     pub(super) reports: Arc<SpendReportTarget>,
     pub(super) tasks: TaskTracker,
+    pub(super) report_slots: Arc<Semaphore>,
+}
+
+impl Alerts {
+    fn spawn_report(&self, report: impl Future<Output = ()> + Send + 'static) {
+        if let Ok(permit) = Arc::clone(&self.report_slots).try_acquire_owned() {
+            drop(self.tasks.spawn(async move {
+                let _permit = permit;
+                let _result = timeout(Duration::from_secs(30), report).await;
+            }));
+        }
+    }
 }
 
 #[async_trait]
@@ -165,17 +183,11 @@ impl AlertActions for Alerts {
 
     fn send_monthly_spend_report(&self) {
         let target = Arc::clone(&self.reports);
-        drop(
-            self.tasks
-                .spawn(async move { target.monthly_spend_report().await }),
-        );
+        self.spawn_report(async move { target.monthly_spend_report().await });
     }
 
     fn send_weekly_spend_report(&self) {
         let target = Arc::clone(&self.reports);
-        drop(
-            self.tasks
-                .spawn(async move { target.weekly_spend_report(DEFAULT_TIME_RANGE).await }),
-        );
+        self.spawn_report(async move { target.weekly_spend_report(DEFAULT_TIME_RANGE).await });
     }
 }

@@ -17,11 +17,12 @@ pub(super) fn router(
     server: &Arc<ServerState>,
     entry: Option<&Arc<HealthCheckEntry>>,
 ) -> axum::Router {
-    let config = &server.config;
+    let sections = &server.config.sections;
+    let safety = &sections.request_body_safety;
     let probe: Arc<dyn ConnectionProbe> = match entry {
         Some(entry) => Arc::new(EntryProbe {
             entry: Arc::clone(entry),
-            timeout: config.sections.health_probe_policy.timeout,
+            timeout: sections.health_probe_policy.timeout,
         }),
         None => Arc::new(UnavailableConnectionProbe),
     };
@@ -41,11 +42,8 @@ pub(super) fn router(
             .map(|installed| -> Arc<dyn HealthRouter> { installed }),
         probe,
         models: Arc::clone(&server.shared.model_cost.load().catalog),
-        policy: config.sections.health_probe_policy.clone(),
-        allow_client_side_credentials: config
-            .sections
-            .request_body_safety
-            .allow_client_side_credentials,
+        policy: sections.health_probe_policy.clone(),
+        allow_client_side_credentials: safety.allow_client_side_credentials,
         authorizer,
     };
     connection_test::router(state)

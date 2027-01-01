@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use chrono::{DateTime, FixedOffset, Local, Utc};
+use tokio::sync::Semaphore;
 
 use crate::app::callbacks::alerting::jobs::SpendReportTarget;
 use crate::app::inference::completion_target::Client;
@@ -39,6 +40,7 @@ pub(super) fn router(server: &Arc<ServerState>) -> axum::Router {
                 db: shared.db.as_ref().map(Arc::clone),
             }),
             tasks: shared.http.tracker.clone(),
+            report_slots: Arc::new(Semaphore::new(2)),
         }),
         callbacks,
         clock: Arc::new(LocalClock),
@@ -84,6 +86,13 @@ impl MockRequests for Result<CompletionPorts, ServiceTestError> {
             .logging
             .start_dispatch(&mut arguments)
             .map_err(service_error)?;
+        {
+            let mut snapshot = logging.state.lock().unwrap_or_else(PoisonError::into_inner);
+            snapshot.user = Some(request.user.to_owned());
+            snapshot
+                .model_call_details
+                .insert(String::from("user"), text(request.user));
+        }
         let outcome = ports
             .target
             .call(arguments, Some(&logging))

@@ -10,18 +10,27 @@ use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::io;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::time::{advance, pause, resume, timeout};
 use tower::ServiceExt as _;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
+use crate::app::health::start;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::health_readiness::db_readiness::DatabaseProbe as _;
+use crate::routes::guarded;
 use crate::routes::tests::{
-    CatalogDatabase, ServingDatabase, empty_config, executor_and_shared, state_for, state_in,
+    CatalogDatabase, ServingDatabase, empty_config, executor_and_shared, router, state_for,
+    state_in,
 };
-use crate::routes::{guarded, router};
+
+mod alerts;
+mod connection;
+mod readiness;
+mod services;
 
 #[rstest]
 #[case::configured(true, "Arize is healthy")]
@@ -168,6 +177,35 @@ async fn readiness_reads_the_writer_pool() {
     writer.upsert("health-worker", "health-host").await.unwrap();
     assert_eq!(database.live_worker_count().await, Some(1));
     drop(writer);
+    drop(state);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn readiness_worker_census_times_out_independently_of_the_database_ping() {
+    let fixture = CatalogDatabase::open(3).await;
+    let state = fixture.state(&empty_config());
+    let database = super::readiness::database::Database::from(state.shared.as_ref());
+    let lock = fixture.pool.session().await.unwrap();
+    lock.batch_execute(
+        r#"BEGIN; LOCK TABLE "LiteLLM_ProxyWorkerHeartbeat" IN ACCESS EXCLUSIVE MODE"#,
+    )
+    .await
+    .unwrap();
+    database.health_check().await.unwrap();
+    let mut census = pin!(database.live_worker_count());
+    assert!(
+        timeout(Duration::from_millis(100), &mut census)
+            .await
+            .is_err()
+    );
+    pause();
+    advance(Duration::from_secs(10)).await;
+    let report = timeout(Duration::from_secs(1), &mut census).await.unwrap();
+    assert_eq!(report, None);
+    resume();
+    lock.batch_execute("ROLLBACK").await.unwrap();
+    drop(lock);
     drop(state);
     fixture.close().await;
 }
@@ -322,34 +360,6 @@ async fn readiness_observes_the_server_shutdown_state() {
 }
 
 #[tokio::test]
-async fn mock_callback_service_uses_the_mounted_health_service_adapter() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(
-        "general_settings:\n  master_key: sk-health-master\nlitellm_settings:\n  success_callback: [openmeter]\n",
-    )
-    .unwrap();
-    let application = router(state_for(&config), axum::Router::new(), axum::Router::new());
-    let response = application
-        .oneshot(
-            Request::get("/health/services?service=openmeter")
-                .header("authorization", "Bearer sk-health-master")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert!(
-        std::str::from_utf8(&body)
-            .unwrap()
-            .contains("Mock LLM request made - check openmeter.")
-    );
-}
-
-#[tokio::test]
 async fn teams_without_webhook_is_rejected_by_the_mounted_service_adapter() {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -384,11 +394,8 @@ async fn teams_posts_an_adaptive_card(#[case] status: &str, #[case] expected: St
         "MS_TEAMS_WEBHOOK_URL".to_owned(),
         format!("http://{}/teams", webhook.address),
     )]);
-    let app = router(
-        state_in(&config, environment),
-        axum::Router::new(),
-        axum::Router::new(),
-    );
+    let state = alerts::alerting_state(&config, environment, None);
+    let app = router(state, axum::Router::new(), axum::Router::new());
     let response = app
         .oneshot(
             Request::get("/health/services?service=ms_teams")
@@ -409,8 +416,8 @@ async fn teams_posts_an_adaptive_card(#[case] status: &str, #[case] expected: St
     );
 }
 
-#[test]
-fn start_logs_the_background_health_check_configuration() {
+#[tokio::test]
+async fn start_logs_the_background_health_check_configuration() {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -418,7 +425,7 @@ fn start_logs_the_background_health_check_configuration() {
     .unwrap();
     let state = state_for(&config);
     let (logs, _guard) = capture_logs();
-    state.health.start(&state.config);
+    start(&state).await;
     assert!(
         logs.text()
             .contains("background_health_check_config enabled=true")

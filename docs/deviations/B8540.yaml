@@ -1,5 +1,8 @@
 task: B8540
 deviations:
+  - what: Slack health checks cap outstanding spend report jobs at two per worker and cancel each job after 30 seconds.
+    why: A stalled spend report should finish or time out before repeated health requests can schedule more reports.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L517-L531
   - what: Health checks report embedding and text completion deployments as unhealthy.
     why: B10448 supplies the direct provider operations for these modes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/health_check_helpers.py#L216-L223
