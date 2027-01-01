@@ -16,7 +16,6 @@ use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::environment_validation::probe::{check_valid_key, valid_model};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -24,6 +23,7 @@ use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
@@ -91,11 +91,12 @@ impl SessionCore {
         let environment = wire.environment.unwrap_or_else(process_environment);
         let client = outbound_client(&environment)?;
         let transports = mcp_transports(&environment)?;
-        let catalog = BundledCatalog::default().get();
+        let model_cost = Arc::new(CatalogStore::bundled());
+        let catalog = Arc::clone(&model_cost.load().catalog);
         let completion = CompletionCatalog::new(&catalog);
         let mut model_sets = ProviderModelSets::default();
         model_sets.add_known_models(&catalog);
-        let counter = runtime_counter(&runtime_config(), &Arc::new(client.clone()), &catalog)
+        let counter = runtime_counter(&runtime_config(), &Arc::new(client.clone()), &model_cost)
             .map_err(|source| SessionError::Tokenizer { source })?;
         Ok(Self {
             defaults: openai_defaults(&environment),

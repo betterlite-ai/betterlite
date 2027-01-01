@@ -17,6 +17,7 @@ pub mod routing;
 mod routing_helpers;
 pub mod scheduler;
 pub mod stamps;
+pub(crate) mod strategy_switch;
 pub mod stream_codec;
 mod stream_wrapper;
 pub mod streams;

@@ -14,7 +14,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::default_encoding::{DefaultEncoding, DefaultEngine};
 use betterlite_tokenizer::count::settings::Settings;
@@ -63,7 +63,7 @@ pub(super) fn fixture(settings: Settings, directory: &Path) -> Result<Fixture, B
         None,
         Arc::clone(&service),
     ));
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let hub = hub_settings(directory);
     let downloader = Arc::new(HubDownloader::new(
         Arc::new(hub.clone()),
@@ -73,14 +73,14 @@ pub(super) fn fixture(settings: Settings, directory: &Path) -> Result<Fixture, B
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         downloader,
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         false,
     ));
     let concrete: Arc<Selector> = Arc::clone(&selector);
     let default_loader: Arc<dyn DefaultEngine> = concrete;
     Ok(Fixture {
-        counter: Counter::new(selector, service, catalog, settings),
+        counter: Counter::new(selector, service, model_cost, settings),
         default: DefaultEncoding::new(default_loader),
     })
 }

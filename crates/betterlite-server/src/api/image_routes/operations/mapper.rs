@@ -21,7 +21,6 @@ use betterlite_foundry::mai_images::params as mai;
 use betterlite_models::{decisions::Json, source::CatalogStore};
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::compatible_image_hosts::Host;
-use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::dashscope_image::params as dashscope;
 use betterlite_openai::edenai_image;
 use betterlite_openai::image_generation::family::{
@@ -32,7 +31,6 @@ use betterlite_openai::modelscope_image::params as modelscope;
 use betterlite_openai::openrouter_image::generation::get_openrouter_image_generation_config as openrouter_config;
 use betterlite_openai::openrouter_image::shared::SUPPORTED_PARAMS;
 use betterlite_vertex::studio_image_edit::options::SUPPORTED_OPENAI_PARAMS;
-use http::HeaderMap;
 use serde::{Serialize, de::DeserializeOwned};
 
 use self::media::{MediaMapper, MediaMapper::Compatible};
@@ -263,7 +261,7 @@ impl ImageCalls {
         &self,
         options: &ImageParams,
         has_mask: bool,
-    ) -> Result<(ImageParams, HeaderMap), ImageRouteFailure> {
+    ) -> Result<ImageParams, ImageRouteFailure> {
         let controls = GenericParams::read(options)
             .map_err(|source| error::provider_failure(400, source.to_string()))?;
         let drop = self.generation.drop_params || controls.drop_params == Some(true);
@@ -288,8 +286,6 @@ impl ImageCalls {
                 return Err(unsupported(name));
             }
         }
-        let headers = header_map(&controls.merged_headers())
-            .map_err(|source| error::provider_failure(400, source.to_string()))?;
-        Ok((params, headers))
+        Ok(params)
     }
 }
