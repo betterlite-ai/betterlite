@@ -8,6 +8,7 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
@@ -24,6 +25,7 @@ use betterlite_sdk::router_completion::types::Selection;
 use futures_util::future::{Either, select};
 use indexmap::IndexMap;
 use rstest::rstest;
+use serde_json::Number;
 use tokio::time::sleep;
 
 use crate::app::inference::router_completion::router_completion;
@@ -324,5 +326,33 @@ async fn switch_loggers_usage_rebuild_applies_the_new_window_ttl() {
         assert_eq!(live.loggers.usage.as_ref().unwrap().ttl_seconds, 31);
     }
     assert_eq!(listed(&state), (vec![USAGE_NAME.to_owned()], vec![]));
+    Slot::wiring(&state).unwrap().pipeline.stop().await;
+}
+
+#[rstest]
+#[case::already_configured("usage-based-routing-v2")]
+#[case::activated_after_assembly("simple-shuffle")]
+#[tokio::test]
+async fn switch_loggers_v2_reserves_rpm_only_while_registered(#[case] initial: &str) {
+    let (state, completion) = server(&strategy_config(initial, "")).await;
+    let routing = &completion.parts.routing;
+    let request = chat_request();
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
+    let args = serde_json::from_str(r#"{"ttl":31}"#).unwrap();
+    publish(&state, "usage-based-routing-v2", args);
+    let mut deployment = routing.select(&selection).await.unwrap();
+    deployment
+        .litellm_params
+        .insert("rpm".to_owned(), Json::Number(Number::from(1_i64)));
+    let active = strategies(&state).active_v2().unwrap();
+    assert_eq!(active.accounting.ttl, Duration::from_secs(31));
+    routing.check(&deployment, &request).await.unwrap();
+    let refused = routing.check_sync(&deployment, &request).await.unwrap_err();
+    assert!(matches!(refused.class, ErrorClass::RateLimit(_)));
+    publish(&state, "simple-shuffle", JsonValue::Null);
+    pick(&completion).await;
+    assert!(strategies(&state).active_v2().is_none());
+    routing.check_sync(&deployment, &request).await.unwrap();
+    routing.check(&deployment, &request).await.unwrap();
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }

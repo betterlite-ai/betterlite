@@ -179,7 +179,8 @@ async fn strategy_seeded_v2_pre_call_runs_before_the_model_rate_limit_check() {
     let runtime = state.token_limits.as_ref().unwrap();
     let config = inputs.routing_config(seam.config, runtime).unwrap();
     assert_eq!(config.checks.len(), 2);
-    let registered = runtime.strategies.pre_call.as_ref().unwrap();
+    let registered = &runtime.strategies;
+    assert!(registered.active_v2().is_some());
     let leading = config.checks.first().unwrap();
     assert!(ptr::addr_eq(Arc::as_ptr(leading), Arc::as_ptr(registered)));
 }

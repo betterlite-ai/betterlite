@@ -614,7 +614,8 @@ fn routing_config_wires_the_configured_inputs() {
     assert_eq!(config.strategy, RoutingStrategy::SimpleShuffle);
     assert!(config.enable_pre_call_checks);
     assert!(config.drop_params);
-    assert_eq!(config.checks.len(), 1);
+    assert_eq!(config.checks.len(), 2);
+    assert!(runtime.strategies.active_v2().is_none());
     assert_eq!(config.cooldown_time, Seconds(12.5_f64));
     assert_eq!(
         config.content_policy_fallbacks,

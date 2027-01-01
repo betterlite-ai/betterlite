@@ -7,8 +7,6 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::router_core::services::SelectorChanges;
-use betterlite_router::routing_state::counter::RouterCounters;
-use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::strategy_dispatch::args::{SelectorArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::selector::{Selector, SelectorId, SelectorState};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -23,7 +21,6 @@ use super::loggers::usage::{UsageLogger, UsageV2Logger};
 use super::loggers::{SelectorLoggers, lists};
 use super::{StrategyState, UsageV2PreCall, cost_router};
 use crate::routing::io_token_limits::Runtime;
-use crate::routing::router_core::rpm::Clock;
 use crate::routing::router_core::rpm::windows::CacheWindows;
 use crate::state::ServerState;
 
@@ -32,13 +29,11 @@ mod tests;
 // The registry owns loggers that can hold the router. A switch must not keep the registry alive.
 pub struct LiveSelectors {
     registry: Weak<RwLock<CallbackRegistry>>,
-    loggers: SelectorLoggers,
+    pub(super) loggers: SelectorLoggers,
     // Startup knows the kinds in config order. The first dispatch notification supplies their identities.
     listed: Option<Vec<Selector>>,
     in_flight: Option<Arc<LeastBusyLogger>>,
     windows: Arc<CacheWindows>,
-    clock: Clock,
-    counters: Arc<RouterCounters<RoutingStateStore>>,
     tracker: TaskTracker,
 }
 
@@ -89,7 +84,7 @@ fn activate(state: &StrategyState, selector: &Selector) {
 
 // The runtime already starts and drains these counters, including when v2 was absent at startup.
 fn build_usage_v2(state: &StrategyState, args: UsageArgs) {
-    if state.usage_v2.is_some() || state.switched_usage_v2.initialized() {
+    if state.usage_v2_service().is_some() {
         return;
     }
     let accounting = UsageV2Accounting {
@@ -108,11 +103,9 @@ impl LiveSelectors {
             loggers,
             listed: None,
             in_flight: LeastBusyLogger::of_server(state),
-            clock: Arc::clone(&runtime.strategies.clock),
             windows: Arc::new(CacheWindows {
                 cache: Arc::clone(&state.shared.cache),
             }),
-            counters: Arc::clone(&runtime.counters),
             tracker: state.shared.http.tracker.clone(),
         };
         if runtime
@@ -142,6 +135,9 @@ impl LiveSelectors {
                 kept.insert(kind);
             } else {
                 retire(&mut registry, kind);
+                if kind == RoutingStrategy::UsageBasedRoutingV2 {
+                    self.loggers.usage_v2 = None;
+                }
             }
         }
         self.loggers.order.retain(|kind| kept.contains(kind));
@@ -189,7 +185,7 @@ impl LiveSelectors {
             }
             RoutingStrategy::UsageBasedRouting | RoutingStrategy::UsageBasedRoutingV2 => {
                 if let SelectorArgs::Usage(args) = selector.args {
-                    self.prepare_usage(selector.strategy, args.ttl_seconds);
+                    self.prepare_usage(strategies, selector.strategy, args.ttl_seconds);
                 }
             }
             RoutingStrategy::CostBasedRouting => {
@@ -206,29 +202,31 @@ impl LiveSelectors {
         }
     }
 
-    fn prepare_usage(&mut self, kind: RoutingStrategy, ttl_seconds: i64) {
+    fn prepare_usage(
+        &mut self,
+        strategies: &StrategyState,
+        kind: RoutingStrategy,
+        ttl_seconds: i64,
+    ) {
         if kind == RoutingStrategy::UsageBasedRouting {
             self.loggers.usage = Some(Arc::new(UsageLogger {
                 windows: Arc::<CacheWindows>::clone(&self.windows),
                 ttl_seconds,
-                clock: Arc::clone(&self.clock),
+                clock: Arc::clone(&strategies.clock),
             }));
             return;
         }
-        // An existing v2 selector has its own sync loop. Otherwise use the runtime's running counters.
-        let counters = self
-            .loggers
-            .usage_v2
-            .as_ref()
-            .map_or(&self.counters, |logger| &logger.check.accounting.counters);
+        let Some(service) = strategies.usage_v2_service() else {
+            return;
+        };
         let accounting = UsageV2Accounting {
-            counters: Arc::clone(counters),
+            counters: Arc::clone(&service.counters),
             ttl: Duration::from_secs(u64::try_from(ttl_seconds).unwrap_or_default()),
         };
         self.loggers.usage_v2 = Some(Arc::new(UsageV2Logger {
             check: Arc::new(UsageV2PreCall {
                 accounting: Arc::new(accounting),
-                clock: Arc::clone(&self.clock),
+                clock: Arc::clone(&strategies.clock),
             }),
         }));
     }

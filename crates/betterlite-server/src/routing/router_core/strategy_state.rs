@@ -1,5 +1,5 @@
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -107,14 +107,22 @@ impl StrategyState {
         }
     }
 
-    // routing_strategy_pre_call_checks: the checks the registered strategy selectors run, before the optional ones
+    // The adapter outlives each selector. Snapshot the current check before starting any counter I/O.
     #[must_use]
-    pub fn pre_call_checks(&self) -> Vec<Arc<dyn DeploymentPreCallCheck>> {
-        let mut checks: Vec<Arc<dyn DeploymentPreCallCheck>> = Vec::new();
-        if let Some(check) = &self.pre_call {
-            checks.push(Arc::<UsageV2PreCall>::clone(check));
-        }
-        checks
+    pub(crate) fn active_v2(&self) -> Option<Arc<UsageV2PreCall>> {
+        let Some(live) = self.selector_loggers.get() else {
+            return self.pre_call.as_ref().map(Arc::clone);
+        };
+        let current = live.lock().unwrap_or_else(PoisonError::into_inner);
+        let logger = current.loggers.usage_v2.as_ref()?;
+        Some(Arc::clone(&logger.check))
+    }
+
+    #[must_use]
+    pub(crate) fn usage_v2_service(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
+        self.usage_v2
+            .as_deref()
+            .or_else(|| self.switched_usage_v2.get())
     }
 
     // The latency cache outlives a selector, including one created after startup.
@@ -199,11 +207,14 @@ pub struct UsageV2PreCall {
 }
 
 #[async_trait]
-impl DeploymentPreCallCheck for UsageV2PreCall {
+impl DeploymentPreCallCheck for StrategyState {
     fn check(&self, deployment: &DeploymentSpec, _request: &JsonMap) -> Result<(), PreCallError> {
-        let checked = self
+        let Some(active) = self.active_v2() else {
+            return Ok(());
+        };
+        let checked = active
             .accounting
-            .pre_call_now(&facts(deployment), (self.clock)());
+            .pre_call_now(&facts(deployment), (active.clock)());
         refusal(deployment, checked)
     }
 
@@ -212,9 +223,12 @@ impl DeploymentPreCallCheck for UsageV2PreCall {
         deployment: &DeploymentSpec,
         _request: &JsonMap,
     ) -> Result<(), PreCallError> {
-        let checked = self
+        let Some(active) = self.active_v2() else {
+            return Ok(());
+        };
+        let checked = active
             .accounting
-            .pre_call(&facts(deployment), (self.clock)())
+            .pre_call(&facts(deployment), (active.clock)())
             .await;
         refusal(deployment, checked)
     }

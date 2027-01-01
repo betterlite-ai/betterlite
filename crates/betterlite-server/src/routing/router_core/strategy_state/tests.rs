@@ -16,7 +16,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::static_eligibility::optional::PreCallError;
+use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck as _, PreCallError};
 use betterlite_router::usage_routing::window::Counts;
 use betterlite_router_ports::router_caches::RouterCaches;
 use chrono::{DateTime, Utc};
@@ -227,34 +227,29 @@ async fn the_usage_strategy_reads_the_rpm_checks_windows() {
 #[tokio::test]
 async fn v2_pre_call_runs_for_the_configured_v2_strategy() {
     let strategies = state(&strategy_config("usage-based-routing-v2", ""));
-    let checks = strategies.pre_call_checks();
-    assert_eq!(checks.len(), 1);
-    let registered = strategies.pre_call.as_ref().unwrap();
+    let registered = strategies.active_v2().unwrap();
     assert!(Arc::ptr_eq(
         &registered.accounting,
         strategies.usage_v2.as_ref().unwrap()
     ));
     let request = JsonMap::new();
     let limited = deployment("dep-a", Some(1));
-    let check = checks.first().unwrap();
-    assert_eq!(check.check(&limited, &request), Ok(()));
-    assert_eq!(check.check(&limited, &request), rate_limited("dep-a"));
+    assert_eq!(strategies.check(&limited, &request), Ok(()));
+    assert_eq!(strategies.check(&limited, &request), rate_limited("dep-a"));
     let unlimited = deployment("dep-b", None);
-    assert_eq!(check.check(&unlimited, &request), Ok(()));
-    assert_eq!(check.check(&unlimited, &request), Ok(()));
+    assert_eq!(strategies.check(&unlimited, &request), Ok(()));
+    assert_eq!(strategies.check(&unlimited, &request), Ok(()));
 }
 
 #[tokio::test]
 async fn v2_pre_call_async_check_refuses_a_deployment_at_its_rpm_limit() {
     let strategies = state(&strategy_config("usage-based-routing-v2", ""));
-    let checks = strategies.pre_call_checks();
-    let check = checks.first().unwrap();
     let request = JsonMap::new();
     let limited = deployment("dep-a", Some(2));
-    assert_eq!(check.async_check(&limited, &request).await, Ok(()));
-    assert_eq!(check.async_check(&limited, &request).await, Ok(()));
+    assert_eq!(strategies.async_check(&limited, &request).await, Ok(()));
+    assert_eq!(strategies.async_check(&limited, &request).await, Ok(()));
     assert_eq!(
-        check.async_check(&limited, &request).await,
+        strategies.async_check(&limited, &request).await,
         rate_limited("dep-a")
     );
 }
@@ -276,7 +271,7 @@ fn v2_pre_call_is_one_check_when_the_router_or_a_group_names_v2(
         groups(group_strategies)
     };
     let strategies = state(&strategy_config(strategy, &settings));
-    assert_eq!(strategies.pre_call_checks().len(), expected);
+    assert_eq!(usize::from(strategies.active_v2().is_some()), expected);
     assert_eq!(strategies.pre_call.is_some(), expected == 1);
     if let Some(registered) = &strategies.pre_call {
         let accounting = strategies.usage_v2.as_ref().unwrap();
