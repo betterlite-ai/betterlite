@@ -61,7 +61,6 @@ pub(crate) async fn secret_route(
         caller: &caller,
         auth: &auth,
     };
-    // Prove Send while the request borrows have concrete lifetimes.
     let result = attempt(call, &mut request, &mut data).boxed().await;
     finish(result, call, &data).boxed().await
 }

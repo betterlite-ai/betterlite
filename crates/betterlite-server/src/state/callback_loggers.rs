@@ -178,9 +178,11 @@ impl Slot {
     // B8655's one PrometheusHooks, so the guardrail metrics and B111 record through the collectors every caller shares
     #[must_use]
     pub fn prometheus(&self) -> Option<Arc<PrometheusHooks>> {
-        let callbacks = &self.server.callbacks;
-        let callback = callbacks.resolve("prometheus", &BTreeMap::new());
-        match callback? {
+        match self
+            .server
+            .callbacks
+            .resolve("prometheus", &BTreeMap::new())?
+        {
             ResolvedLogger::Prometheus(hooks) => Some(hooks),
             ResolvedLogger::Datadog(_)
             | ResolvedLogger::NewRelicMetrics(_)

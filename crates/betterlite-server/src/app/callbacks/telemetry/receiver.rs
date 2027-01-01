@@ -49,7 +49,6 @@ impl<S: ClickHouseStorage> ReceiverHandle for Receiver<S> {
 }
 
 pub struct Factory<F>(pub F);
-
 impl<S, F> ReceiverFactory for Factory<F>
 where
     S: ClickHouseStorage,

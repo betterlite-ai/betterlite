@@ -1,6 +1,5 @@
-use std::future;
-use std::sync::RwLock;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::{Arc, RwLock};
+use std::{collections::BTreeMap, future};
 
 use crate::proxy_state::ProxyState;
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
@@ -23,12 +22,9 @@ use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::router_views::RouterViews;
-use betterlite_server::server::component::serve_component;
-use betterlite_server::server::error::ChatSetupError;
-use betterlite_server::server::filter::ComponentRoutes;
-use betterlite_server::server::inputs::StartupOutputs;
-use betterlite_server::server::listener::ListenerOptions;
-use betterlite_server::server::{self, ServerError};
+use betterlite_server::server::{self, ServerError, listener::ListenerOptions};
+use betterlite_server::server::{component::serve_component, error::ChatSetupError};
+use betterlite_server::server::{filter::ComponentRoutes, inputs::StartupOutputs};
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server::spend::startup::SpendProducerHandle;

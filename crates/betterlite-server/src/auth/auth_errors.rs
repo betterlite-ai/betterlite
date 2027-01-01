@@ -34,7 +34,6 @@ use crate::virtual_key_auth::BrowserKey;
 
 mod tests;
 
-// Keep the exception class across the public ProxyException projection without copying private grants.
 pub(crate) struct ModelDenial;
 
 pub(crate) struct ServerPorts {
