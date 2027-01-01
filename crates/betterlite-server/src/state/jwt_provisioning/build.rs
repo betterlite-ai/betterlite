@@ -5,7 +5,6 @@ use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::central_auth_checks::CentralPorts;
-use crate::state::central_auth_checks::build::tracker;
 use crate::state::end_user_identity::{production_cache, production_end_users, user_lookup};
 use crate::state::shared::routed_stores;
 use betterlite_auth::auth_backend_dispatch::errors;
@@ -82,7 +81,7 @@ fn membership_rows(
             reader: Arc::clone(&routed.reader),
             availability: Arc::clone(&routed.availability),
             default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
-            tracker: Arc::new(tracker()),
+            tracker: Arc::clone(&state.lookup_stalls),
             tasks: tasks.clone(),
         })
     })

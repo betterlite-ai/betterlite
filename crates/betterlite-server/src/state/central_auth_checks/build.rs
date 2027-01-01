@@ -159,7 +159,13 @@ fn check_collaborators(
     defaults: Arc<dyn DefaultBudgetSource>,
 ) -> Arc<CheckCollaborators> {
     let memberships = parts.store.map(|stores| {
-        memberships::lookup(&parts.cache, stores, parts.deadline_seconds, parts.tasks)
+        memberships::lookup(
+            &parts.cache,
+            stores,
+            parts.deadline_seconds,
+            &parts.state.lookup_stalls,
+            parts.tasks,
+        )
     });
     collaborators::build(collaborators::Parts {
         state: parts.state,
