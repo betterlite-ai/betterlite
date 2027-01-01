@@ -2,7 +2,7 @@ pub mod cost;
 pub mod latency;
 pub mod least_busy;
 pub mod selectors;
-mod tests;
+pub(super) mod tests;
 pub mod usage;
 
 use std::sync::Arc;
@@ -52,6 +52,21 @@ pub struct SelectorLoggers {
     pub order: Vec<RoutingStrategy>,
 }
 
+// Chat setup validates group TTLs before startup. A missing setting uses the selector's default.
+fn usage_logger(state: &ServerState) -> Arc<UsageLogger> {
+    let ttl_seconds = usage_ttl(&state.config, &state.shared.environment).unwrap_or_else(|error| {
+        tracing::error!(%error, "the usage selector keeps the one minute ttl");
+        UsageArgs::default().ttl_seconds
+    });
+    Arc::new(UsageLogger {
+        windows: Arc::new(CacheWindows {
+            cache: Arc::clone(&state.shared.cache),
+        }),
+        ttl_seconds,
+        clock: Arc::new(Utc::now),
+    })
+}
+
 impl SelectorLoggers {
     // the selectors' state lives on the routing Runtime and the in-flight counts on the server's RoutingState
     #[must_use]
@@ -76,20 +91,7 @@ impl SelectorLoggers {
                     observations: Arc::clone(observations),
                 })
             }),
-            usage: strategies.usage.then(|| {
-                Arc::new(UsageLogger {
-                    windows: Arc::new(CacheWindows {
-                        cache: Arc::clone(&state.shared.cache),
-                    }),
-                    // chat setup refused an unreadable ttl before the server started
-                    ttl_seconds: usage_ttl(&state.config, &state.shared.environment)
-                        .unwrap_or_else(|error| {
-                            tracing::error!(%error, "the usage selector keeps the one minute ttl");
-                            UsageArgs::default().ttl_seconds
-                        }),
-                    clock: Arc::new(Utc::now),
-                })
-            }),
+            usage: strategies.usage.then(|| usage_logger(state)),
             usage_v2: strategies.pre_call.as_ref().map(|check| {
                 Arc::new(UsageV2Logger {
                     check: Arc::clone(check),

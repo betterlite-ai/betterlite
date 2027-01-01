@@ -7,14 +7,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
+use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger as _, PreCallEvent};
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_models::decisions::Json;
 use betterlite_router::cost_routing::keys::minute_label;
 use betterlite_router::cost_routing::service::CostRouter;
 use betterlite_router::cost_routing::window::{WindowCounters, WindowUsage};
 use betterlite_router::latency_observations::samples::{LatencySamples, MinuteUsage};
+use betterlite_router::least_busy::SharedCounts;
 use betterlite_router::least_busy::identity::request_count_key;
+use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::{RouteKey, RouteValue, StoreRead};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_routing::window::{Counts, UsageWindows as _, window_keys};
@@ -40,6 +43,7 @@ use crate::routing::router_core::strategy_state::StrategyState;
 use crate::routing::router_core::strategy_state::tests::{
     fixed_minute, groups, names, strategy_config,
 };
+use crate::routing::router_observations::SUCCESS_CALLBACK_NAME;
 use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::state::logging_wiring::Slot;
 
@@ -59,7 +63,11 @@ enum Outcome {
 }
 
 // a routed reply from the deployment in group chat: the given seconds long, four completion and five total tokens
-fn logged(call_type: &str, deployment: &str, seconds: i64) -> Arc<LoggerEvent> {
+pub(in crate::routing::router_core::strategy_state) fn logged(
+    call_type: &str,
+    deployment: &str,
+    seconds: i64,
+) -> Arc<LoggerEvent> {
     let mut reply = payload();
     call_type.clone_into(&mut reply.call_type);
     reply.completion_tokens = 4_i64;
@@ -147,8 +155,8 @@ async fn finish(logger: &LeastBusyLogger, outcome: Outcome, event: Arc<LoggerEve
 async fn least_busy_counts_a_pre_call_until_its_outcome(#[case] outcome: Outcome) {
     let logger = least_busy(&strategy_config("least-busy", ""));
     let pre_call = hooks(&logger, true);
-    pre_call.log_pre_api_call(&routed(ROUTED)).await;
-    pre_call.log_pre_api_call(&routed(ROUTED)).await;
+    pre_call.log_pre_api_call(&routed(ROUTED));
+    pre_call.log_pre_api_call(&routed(ROUTED));
     assert_eq!(in_flight(&logger), Some(2));
     let event = logged("acompletion", DEPLOYMENT, 1_i64);
     finish(&logger, outcome, excluded(&event)).await;
@@ -165,7 +173,7 @@ async fn least_busy_outcome_without_a_counter_releases_nothing(
     #[case] grouped: bool,
 ) {
     let logger = least_busy(&strategy_config("least-busy", ""));
-    hooks(&logger, true).log_pre_api_call(&routed(ROUTED)).await;
+    hooks(&logger, true).log_pre_api_call(&routed(ROUTED));
     let mut event = (*logged(call_type, DEPLOYMENT, 1_i64)).clone();
     if !grouped {
         event.litellm_metadata = Arc::new(IndexMap::new());
@@ -178,39 +186,52 @@ async fn least_busy_outcome_without_a_counter_releases_nothing(
 #[case::no_deployment(r#"{"metadata": {"model_group": "chat"}}"#)]
 #[case::no_group(r#"{"metadata": {}, "model_info": {"id": "dep-a"}}"#)]
 #[case::no_metadata(r#"{"metadata": [], "model_info": {"id": "dep-a"}}"#)]
-#[tokio::test]
-async fn least_busy_pre_call_without_a_deployment_counts_nothing(#[case] request: &str) {
+fn least_busy_pre_call_without_a_deployment_counts_nothing(#[case] request: &str) {
     let logger = least_busy(&strategy_config("least-busy", ""));
-    hooks(&logger, true)
-        .log_pre_api_call(&routed(request))
-        .await;
+    hooks(&logger, true).log_pre_api_call(&routed(request));
     assert_eq!(in_flight(&logger), None);
+}
+
+#[rstest]
+#[case::chat("acompletion", Some(1))]
+#[case::async_batch("aretrieve_batch", None)]
+#[case::sync_batch("retrieve_batch", None)]
+fn least_busy_pre_call_skips_batch_polls(#[case] kind: &str, #[case] expected: Option<i64>) {
+    let logger = least_busy(&strategy_config("least-busy", ""));
+    let details = Json::Object(IndexMap::from([
+        ("call_type".to_owned(), Json::Text(kind.to_owned())),
+        ("litellm_params".to_owned(), Json::Object(routed(ROUTED))),
+    ]));
+    let event = PreCallEvent {
+        model: PROVIDER_MODEL,
+        messages: &Json::Null,
+        details: &details,
+    };
+    logger.log_pre_api_call(&event).unwrap();
+    assert_eq!(in_flight(&logger), expected);
 }
 
 // Logging.pre_call reads litellm.input_callback per call, so an unlisted selector counts nothing
 #[rstest]
 #[case::listed(true, Some(1))]
 #[case::unlisted(false, None)]
-#[tokio::test]
-async fn input_hooks_count_only_a_listed_least_busy_selector(
+fn input_hooks_count_only_a_listed_least_busy_selector(
     #[case] listed: bool,
     #[case] expected: Option<i64>,
 ) {
     let logger = least_busy(&strategy_config("least-busy", ""));
-    hooks(&logger, listed)
-        .log_pre_api_call(&routed(ROUTED))
-        .await;
+    hooks(&logger, listed).log_pre_api_call(&routed(ROUTED));
     assert_eq!(in_flight(&logger), expected);
 }
 
 // the in-flight counts exist under simple-shuffle too, so a later switch to least-busy counts through the same hooks
-#[tokio::test]
-async fn input_hooks_count_from_a_server_started_under_simple_shuffle() {
+#[test]
+fn input_hooks_count_from_a_server_started_under_simple_shuffle() {
     let config = strategy_config("simple-shuffle", "");
     let state = loaded_state(&config, &BTreeMap::new());
     let pre_call = InputHooks::of_server(&state);
     let logger = pre_call.least_busy.as_ref().map(Arc::clone).unwrap();
-    pre_call.log_pre_api_call(&routed(ROUTED)).await;
+    pre_call.log_pre_api_call(&routed(ROUTED));
     assert_eq!(in_flight(&logger), None);
     let loggers = SelectorLoggers {
         least_busy: Some(Arc::clone(&logger)),
@@ -221,7 +242,7 @@ async fn input_hooks_count_from_a_server_started_under_simple_shuffle() {
         order: vec![RoutingStrategy::LeastBusy],
     };
     loggers.register(&mut state.shared.callbacks.write().unwrap());
-    pre_call.log_pre_api_call(&routed(ROUTED)).await;
+    pre_call.log_pre_api_call(&routed(ROUTED));
     assert_eq!(in_flight(&logger), Some(1));
 }
 
@@ -295,6 +316,7 @@ async fn latency_stream_success_records_the_first_token() {
 #[rstest]
 #[case::timeout(r#"{"error_class": "Timeout"}"#, vec![1000.0_f64])]
 #[case::rate_limit(r#"{"error_class": "RateLimitError"}"#, vec![])]
+#[case::redacted("{}", vec![])]
 #[tokio::test]
 async fn latency_failure_penalizes_only_a_timeout(#[case] error: &str, #[case] expected: Vec<f64>) {
     let logger = latency();
@@ -302,11 +324,26 @@ async fn latency_failure_penalizes_only_a_timeout(#[case] error: &str, #[case] e
     let mut failed_payload = (*failed.payload).clone();
     failed_payload.error_information = Some(serde_json::from_str(error).unwrap());
     failed.payload = Arc::new(failed_payload);
+    logger.log_failure_event(&failed).unwrap();
+    assert!(recorded(&logger).latency.is_empty());
     logger
         .async_log_failure_event(Arc::new(failed))
         .await
         .unwrap();
     assert_eq!(recorded(&logger).latency, expected);
+}
+
+#[test]
+fn latency_preserves_elapsed_time_at_zero_tokens_and_bounds_the_window() {
+    let logger = latency();
+    for seconds in 1_i64..=11 {
+        let mut event = (*logged("acompletion", DEPLOYMENT, seconds)).clone();
+        Arc::make_mut(&mut event.payload).completion_tokens = 0;
+        logger.log_success_event(&event).unwrap();
+    }
+    let samples = recorded(&logger);
+    let expected: Vec<_> = (2_i32..=11).map(f64::from).collect();
+    assert_eq!(samples.latency, expected);
 }
 
 fn usage() -> (UsageLogger, Arc<CacheWindows>) {
@@ -398,6 +435,20 @@ async fn usage_success_call_reads_the_reply_an_excluded_payload_hides(
     });
     logger.async_log_success_call(event, call).await.unwrap();
     assert_eq!(usage_counts(&windows), expected);
+}
+
+#[tokio::test]
+async fn usage_success_call_uses_the_attempts_routed_identity() {
+    let (logger, windows) = usage();
+    let event = logged("acompletion", "stale-id", 1);
+    let call = Arc::new(SuccessCall {
+        call_details: IndexMap::from([("litellm_params".to_owned(), Json::Object(routed(ROUTED)))]),
+        response: serde_json::from_str(r#"{"usage":{"total_tokens":7}}"#).unwrap(),
+        message_logging_redacted: false,
+        upstream: None,
+    });
+    logger.async_log_success_call(event, call).await.unwrap();
+    assert_eq!(usage_counts(&windows), (Some(7), Some(1)));
 }
 
 const USAGE_GROUP: &str = "    - group_name: pool-usage\n      models: [chat]\n      routing_strategy: usage-based-routing\n      routing_strategy_args:\n        ttl: 5\n";
@@ -569,6 +620,56 @@ fn cost_minute() -> SystemTime {
         .unwrap()
 }
 
+#[rstest]
+#[case::sync_batch("retrieve_batch", true)]
+#[case::async_batch("aretrieve_batch", true)]
+#[case::unrouted("acompletion", false)]
+#[tokio::test]
+async fn selectors_skip_batch_polls_and_unrouted_successes(
+    #[case] call_type: &str,
+    #[case] routed_call: bool,
+) {
+    let mut event = logged(call_type, DEPLOYMENT, 1);
+    if !routed_call {
+        let raw = Arc::make_mut(&mut event);
+        raw.litellm_metadata = Arc::new(IndexMap::new());
+        Arc::make_mut(&mut raw.payload).model_group = None;
+    }
+    let latency_logger = latency();
+    latency_logger
+        .async_log_success_event(Arc::clone(&event))
+        .await
+        .unwrap();
+    assert!(recorded(&latency_logger).latency.is_empty());
+    let (usage_logger, windows) = usage();
+    usage_logger
+        .async_log_success_event(Arc::clone(&event))
+        .await
+        .unwrap();
+    assert_eq!(usage_counts(&windows), (None, None));
+    let (usage_state, caches) = built("usage-based-routing-v2");
+    let v2 = UsageV2Logger {
+        check: usage_state.pre_call.unwrap(),
+    };
+    v2.async_log_success_event(Arc::clone(&event))
+        .await
+        .unwrap();
+    let key = v2_window_keys(DEPLOYMENT, PROVIDER_MODEL, fixed_minute()).tpm;
+    let stored = caches.local.get(&RouteKey::parse(&key).unwrap()).unwrap();
+    assert_eq!(stored, StoreRead::Missing);
+    let (cost_state, _cost_caches) = built("cost-based-routing");
+    let cost = CostLogger {
+        router: cost_state.cost.unwrap(),
+        tracker: TaskTracker::new(),
+    };
+    cost.async_log_success_event(event).await.unwrap();
+    assert!(
+        cost.router
+            .entries(GROUP, &minute_label(cost_minute()))
+            .is_empty()
+    );
+}
+
 // a chat reply counts its tokens and one request, any other reply only the request
 #[rstest]
 #[case::sync_chat("completion", true, 5_i64)]
@@ -585,16 +686,13 @@ async fn cost_success_counts_the_minute(
         counters: Arc::clone(&caches.counters),
         values: Arc::clone(&caches.local),
     };
-    let tracker = TaskTracker::new();
     let logger = CostLogger {
         router: Arc::new(CostRouter::new(windows, Arc::new(cost_minute))),
-        tracker: tracker.clone(),
+        tracker: TaskTracker::new(),
     };
     let event = excluded(&logged(call_type, DEPLOYMENT, 1_i64));
     if sync {
         logger.log_success_event(&event).unwrap();
-        tracker.close();
-        tracker.wait().await;
     } else {
         logger.async_log_success_event(event).await.unwrap();
     }
@@ -612,11 +710,11 @@ async fn cost_success_counts_the_minute(
 
 // Router.__init__ registers the configured selector before the budget limiter, least-busy in input_callback too
 #[rstest]
-#[case::least_busy("least-busy", Some(LEAST_BUSY_NAME), true)]
-#[case::latency("latency-based-routing", Some(LATENCY_NAME), false)]
-#[case::usage("usage-based-routing", Some(USAGE_NAME), false)]
-#[case::usage_v2("usage-based-routing-v2", Some(USAGE_V2_NAME), false)]
-#[case::cost("cost-based-routing", Some(COST_NAME), false)]
+#[case::least_busy("least-busy", Some("LeastBusyLoggingHandler"), true)]
+#[case::latency("latency-based-routing", Some("LowestLatencyLoggingHandler"), false)]
+#[case::usage("usage-based-routing", Some("LowestTPMLoggingHandler"), false)]
+#[case::usage_v2("usage-based-routing-v2", Some("LowestTPMLoggingHandler_v2"), false)]
+#[case::cost("cost-based-routing", Some("LowestCostLoggingHandler"), false)]
 #[case::simple_shuffle("simple-shuffle", None, false)]
 #[case::lar1("lar1", None, false)]
 #[case::provider_budget("provider-budget-routing", None, false)]
@@ -627,10 +725,18 @@ async fn startup_registers_the_configured_selector_before_the_budget_limiter(
     #[case] input: bool,
 ) {
     let state = started_state(&strategy_config(strategy, BUDGETS)).await;
-    let registry = state.shared.callbacks.read().unwrap();
-    let callbacks = names(&registry, CallbackList::Callbacks);
-    let inputs = names(&registry, CallbackList::Input);
-    drop(registry);
+    let (callbacks, inputs, success) = {
+        let registry = state.shared.callbacks.read().unwrap();
+        let order: Vec<_> = registry
+            .phase_identities(CallbackPhase::Success)
+            .map(|entry| entry.class_name.clone())
+            .collect();
+        (
+            names(&registry, CallbackList::Callbacks),
+            names(&registry, CallbackList::Input),
+            order,
+        )
+    };
     let selectors = [
         LEAST_BUSY_NAME,
         LATENCY_NAME,
@@ -638,21 +744,70 @@ async fn startup_registers_the_configured_selector_before_the_budget_limiter(
         USAGE_V2_NAME,
         COST_NAME,
     ];
-    let listed: Vec<&str> = selectors
-        .into_iter()
-        .filter(|name| callbacks.iter().any(|entry| entry == name))
-        .collect();
+    let listed = |list: Vec<String>| {
+        list.into_iter()
+            .filter(|name| selectors.contains(&name.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(callbacks), selector.into_iter().collect::<Vec<_>>());
     assert_eq!(
-        listed,
-        selector.into_iter().collect::<Vec<_>>(),
-        "{callbacks:?}"
+        listed(inputs),
+        input
+            .then_some(LEAST_BUSY_NAME)
+            .into_iter()
+            .collect::<Vec<_>>()
     );
-    let budget = callbacks.iter().position(|entry| entry == CALLBACK_NAME);
+    let position = |name: &str| success.iter().position(|entry| entry == name).unwrap();
+    let deployment = position(SUCCESS_CALLBACK_NAME);
+    assert!(deployment < position(CALLBACK_NAME), "{success:?}");
     if let Some(name) = selector {
-        let position = callbacks.iter().position(|entry| entry == name);
-        assert!(position < budget, "{callbacks:?}");
+        assert!(position(name) < deployment, "{success:?}");
     }
-    let in_input = inputs.iter().any(|entry| entry == LEAST_BUSY_NAME);
-    assert_eq!(in_input, input, "{inputs:?}");
     Slot::wiring(&state).unwrap().pipeline.stop().await;
+}
+
+#[rstest]
+#[case::success(Outcome::AsyncSuccess)]
+#[case::failure(Outcome::AsyncFailure)]
+#[case::sync_success(Outcome::SyncSuccess)]
+#[case::sync_failure(Outcome::SyncFailure)]
+#[tokio::test]
+async fn least_busy_counts_both_tiers_and_drains_shared_writes(#[case] outcome: Outcome) {
+    let redis = FakeRedis::try_start().await.unwrap();
+    let settings = format!("  redis_host: 127.0.0.1\n  redis_port: {}\n", redis.port());
+    let logger = least_busy(&strategy_config("least-busy", &settings));
+    let pre = hooks(&logger, true);
+    pre.log_pre_api_call(&routed(ROUTED));
+    assert_eq!(in_flight(&logger), Some(1));
+    logger.tracker.close();
+    logger.tracker.wait().await;
+    let keys = [request_count_key(GROUP, DEPLOYMENT).unwrap()];
+    let held = logger.service.shared_counts(&keys).await;
+    assert!(matches!(held, SharedCounts::Values(counts) if counts == [Some(1)]));
+    logger.tracker.reopen();
+    finish(&logger, outcome, logged("acompletion", DEPLOYMENT, 1)).await;
+    assert_eq!(in_flight(&logger), Some(0));
+    logger.tracker.close();
+    logger.tracker.wait().await;
+    let released = logger.service.shared_counts(&keys).await;
+    assert!(matches!(released, SharedCounts::Values(counts) if counts == [Some(0)]));
+}
+
+#[tokio::test]
+async fn least_busy_redis_failure_leaves_the_local_count_usable() {
+    let redis = FakeRedis::try_start().await.unwrap();
+    let settings = format!("  redis_host: 127.0.0.1\n  redis_port: {}\n", redis.port());
+    let logger = least_busy(&strategy_config("least-busy", &settings));
+    redis.set_down(true);
+    hooks(&logger, true).log_pre_api_call(&routed(ROUTED));
+    logger.tracker.close();
+    logger.tracker.wait().await;
+    assert_eq!(in_flight(&logger), Some(1));
+    finish(
+        &logger,
+        Outcome::AsyncFailure,
+        logged("acompletion", DEPLOYMENT, 1),
+    )
+    .await;
+    assert_eq!(in_flight(&logger), Some(0));
 }

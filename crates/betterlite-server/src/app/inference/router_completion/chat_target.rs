@@ -81,7 +81,7 @@ impl LoggedTarget {
                 let leg = Json::Bool(matches!(self.picker.leg, Leg::Async));
                 request.insert("acompletion".to_owned(), leg);
                 let started = attempts.stamp(handle, &request, None)?;
-                self.input.log_pre_api_call(&request).await;
+                self.input.log_pre_api_call(&request);
                 Some((handle, started))
             }
             None => None,

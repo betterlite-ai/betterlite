@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::logging_pre_post::error::PrePostError;
+use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger, PostCallEvent, PreCallEvent};
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
@@ -23,12 +25,12 @@ use crate::state::ServerState;
 // LeastBusyLoggingHandler keeps no guard: pre-call adds one under the attempt's key, and success or failure takes it back
 pub struct LeastBusyLogger {
     pub service: Arc<LeastBusy>,
-    // a synchronous outcome hook cannot await the shared add, so it rides the server's tracker
+    // a synchronous hook cannot await the shared add, so it rides the server's tracker
     pub tracker: TaskTracker,
 }
 
 impl LeastBusyLogger {
-    // _increment from a synchronous outcome hook: this worker's count at once, then the shared floor on the tracker
+    // _increment from a synchronous hook: this worker's count at once, then the shared floor on the tracker
     fn increment(&self, facts: &AttemptFacts<'_>, delta: i64) {
         let Some(key) = counter_key(facts) else {
             return;
@@ -56,16 +58,12 @@ impl LeastBusyLogger {
         }
     }
 
-    // _async_increment: both tiers written before the hook returns, so a later release never overtakes this add
-    pub async fn async_increment(&self, facts: &AttemptFacts<'_>, delta: i64) {
-        let Some(key) = counter_key(facts) else {
+    // The async outcome hooks can await both tiers without handing work to the tracker.
+    async fn release(&self, event: &LoggerEvent) {
+        let Some(key) = counter_key(&logged_facts(event)) else {
             return;
         };
-        let written = match self.service.add_local(&key, delta) {
-            Some(warning) => Some(warning),
-            None => self.service.add_shared(&key, delta).await,
-        };
-        if let Some(warning) = written {
+        if let Some(warning) = self.service.increment(&key, -1).await {
             unwritten(&warning);
         }
     }
@@ -97,6 +95,36 @@ fn logged_facts(event: &LoggerEvent) -> AttemptFacts<'_> {
     }
 }
 
+impl ApiCallLogger for LeastBusyLogger {
+    fn log_pre_api_call(&self, event: &PreCallEvent<'_>) -> Result<(), PrePostError> {
+        let Json::Object(details) = event.details else {
+            return Ok(());
+        };
+        let Some(Json::Object(params)) = details.get("litellm_params") else {
+            return Ok(());
+        };
+        let routed = request_facts(params);
+        let call_type = if let Some(Json::Text(name)) = details.get("call_type") {
+            Some(name.as_str())
+        } else {
+            None
+        };
+        self.increment(
+            &AttemptFacts {
+                model_group: routed.model_group,
+                deployment_id: routed.deployment_id,
+                call_type,
+            },
+            1,
+        );
+        Ok(())
+    }
+
+    fn log_post_api_call(&self, _event: &PostCallEvent<'_>) -> Result<(), PrePostError> {
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl CallbackLogger for LeastBusyLogger {
     fn callback_name(&self) -> &str {
@@ -114,17 +142,17 @@ impl CallbackLogger for LeastBusyLogger {
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.async_increment(&logged_facts(&event), -1).await;
+        self.release(&event).await;
         Ok(())
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.async_increment(&logged_facts(&event), -1).await;
+        self.release(&event).await;
         Ok(())
     }
 }
 
-// litellm.input_callback's pre-call run: a registry entry is a CallbackLogger, which has no log_pre_api_call, so the listed least-busy entry is reached through the in-flight counts it shares
+// The registry erases ApiCallLogger behind CallbackLogger, so keep its typed input hook over the same store.
 pub struct InputHooks {
     pub registry: Arc<RwLock<CallbackRegistry>>,
     // the server's in-flight counts exist under every strategy, so a switch to least-busy counts from its first call
@@ -146,7 +174,7 @@ impl InputHooks {
     }
 
     // Logging.pre_call reads litellm.input_callback on every call, so the live registry decides whether least-busy counts this attempt
-    pub async fn log_pre_api_call(&self, request: &IndexMap<String, Json>) {
+    pub fn log_pre_api_call(&self, request: &IndexMap<String, Json>) {
         let Some(logger) = &self.least_busy else {
             return;
         };
@@ -156,17 +184,33 @@ impl InputHooks {
             .unwrap_or_else(PoisonError::into_inner)
             .list_identities(CallbackList::Input)
             .iter()
-            .any(|identity| identity.class_name == LEAST_BUSY_NAME);
+            .any(|identity| {
+                identity.class_name == LEAST_BUSY_NAME && identity.attributes.is_empty()
+            });
         if !listed {
             return;
         }
-        // the routed request carries the metadata and model_info the router merged in, as model_call_details' litellm_params does
-        let routed = request_facts(request);
-        let facts = AttemptFacts {
-            model_group: routed.model_group,
-            deployment_id: routed.deployment_id,
-            call_type: None,
+        // Only pass the routed identity fields to this hook. The request also carries credentials and messages.
+        let mut params = IndexMap::new();
+        for (bucket, key) in [("metadata", "model_group"), ("model_info", "id")] {
+            if let Some(Json::Object(fields)) = request.get(bucket)
+                && let Some(Json::Text(value)) = fields.get(key)
+            {
+                let field = IndexMap::from([(key.to_owned(), Json::Text(value.clone()))]);
+                params.insert(bucket.to_owned(), Json::Object(field));
+            }
+        }
+        let details = Json::Object(IndexMap::from([(
+            "litellm_params".to_owned(),
+            Json::Object(params),
+        )]));
+        let event = PreCallEvent {
+            model: "",
+            messages: &Json::Null,
+            details: &details,
         };
-        logger.async_increment(&facts, 1).await;
+        if let Err(error) = logger.log_pre_api_call(&event) {
+            tracing::warn!(%error, "the least-busy pre-call hook failed");
+        }
     }
 }

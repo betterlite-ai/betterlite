@@ -25,16 +25,25 @@ pub struct UsageLogger {
 
 impl UsageLogger {
     // only a delivery with call details hands over the reply; without it an excluded payload response falls back to the logged total
-    fn record(&self, event: &LoggerEvent, reply: Option<&Json>) {
+    fn record(&self, event: &LoggerEvent, call: Option<&SuccessCall>) {
         let payload = &event.payload;
+        let reply = call.map(|details| &details.response);
         let total_tokens = match reply.or(payload.response.as_ref()) {
             Some(response) => reported_tokens(response),
             None => Some(payload.total_tokens),
         };
-        let params = litellm_params(event);
+        let projected;
+        let params = if let Some(Json::Object(fields)) =
+            call.and_then(|details| details.call_details.get("litellm_params"))
+        {
+            fields
+        } else {
+            projected = litellm_params(event);
+            &projected
+        };
         let success = SuccessUse {
             call_type: Some(event.payload.call_type.as_str()),
-            litellm_params: &params,
+            litellm_params: params,
             total_tokens,
         };
         record_success(
@@ -87,7 +96,7 @@ impl CallbackLogger for UsageLogger {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        self.record(&event, Some(&call.response));
+        self.record(&event, Some(&call));
         Ok(())
     }
 }

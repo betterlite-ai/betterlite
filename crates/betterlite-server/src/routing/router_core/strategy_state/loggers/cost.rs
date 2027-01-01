@@ -8,6 +8,7 @@ use betterlite_router::cost_routing::service::{CostRouter, SuccessEvent};
 use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::routing_state_store::RoutingStateStore;
+use futures_util::FutureExt as _;
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
@@ -16,7 +17,7 @@ use super::{CHAT_CALL_TYPES, COST_NAME, model_group};
 // LowestCostLoggingHandler: each success counts one request and the chat reply's tokens in the group's minute
 pub struct CostLogger {
     pub router: Arc<CostRouter<WindowCounters<RoutingStateStore>>>,
-    // the map writes through the routing store, so the synchronous hook hands its write to the server's tracker
+    // The local map updates immediately. A saturated counter can also need a remote flush.
     pub tracker: TaskTracker,
 }
 
@@ -41,7 +42,10 @@ impl CallbackLogger for CostLogger {
     fn log_success_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
         let router = Arc::clone(&self.router);
         let owned = event.clone();
-        let write = async move { router.record_success(&logged(&owned)).await };
+        let mut write = Box::pin(async move { router.record_success(&logged(&owned)).await });
+        if write.as_mut().now_or_never().is_some() {
+            return Ok(());
+        }
         match Handle::try_current() {
             Ok(runtime) => {
                 self.tracker.spawn_on(write, &runtime);
