@@ -8,7 +8,7 @@ mod watsonx;
 mod speech_providers;
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
@@ -55,7 +55,7 @@ pub(super) async fn transcription(
     call: TranscriptionCallInput<'_>,
     deployment: &ChatDeployment,
     api_key: Option<&SecretString>,
-    headers: &OnceLock<ResponseHeaders>,
+    headers: &OnceCell<ResponseHeaders>,
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
@@ -171,7 +171,7 @@ fn request<'upload>(
 
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
-    headers: &'deps OnceLock<ResponseHeaders>,
+    headers: &'deps OnceCell<ResponseHeaders>,
     mappers: &'deps SpeechProviderMappers,
     model: &'deps str,
 }

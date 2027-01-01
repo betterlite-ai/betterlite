@@ -1,12 +1,21 @@
+use super::provider_error::client_failure;
 use super::{ProductionCalls, ProviderCall};
 use crate::api::audio_routes::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
 use async_trait::async_trait;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::proxy::bypass::resolve_httpx;
+use betterlite_config::tls::TlsPolicy;
+use betterlite_core::api::runway::speech::response::task_limits;
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
+use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use tokio::sync::OnceCell;
 
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
@@ -69,6 +78,42 @@ impl Routing {
             globals: self.globals.clone(),
         }
     }
+}
+
+pub(super) async fn build_client(
+    state: &ServerState,
+    tls: TlsPolicy,
+    limits: TransportLimits,
+    policy: Arc<ProxyPolicy>,
+) -> Result<ProxiedClient, AudioFailure> {
+    let shared = &state.shared.client;
+    // Applying TLS policy can read SSL_CERT_FILE synchronously.
+    let mut client = shared
+        .tracker
+        .spawn_blocking(move || {
+            let builder = apply_policy(base_builder(), &tls)?;
+            ProxiedClient::build(builder, &policy, limits).map_err(TlsError::Http)
+        })
+        .await
+        .map_err(client_failure)?
+        .map_err(client_failure)?;
+    client.tracker = shared.tracker.clone();
+    client.network_mock = shared.network_mock;
+    Ok(client)
+}
+
+pub(super) async fn task_client(
+    state: &ServerState,
+    environment: &BTreeMap<String, String>,
+    verification: Option<&TlsPolicy>,
+) -> Result<ProxiedClient, AudioFailure> {
+    let limits =
+        task_limits(state.config.sections.routing_timeouts.global).map_err(client_failure)?;
+    let tls = verification
+        .cloned()
+        .map_or_else(|| TlsPolicy::resolve(&state.config, environment, None), Ok)
+        .map_err(client_failure)?;
+    build_client(state, tls, limits, Arc::new(resolve_httpx(environment))).await
 }
 
 fn environment(state: &ServerState) -> BTreeMap<String, String> {
@@ -163,7 +208,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     }
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
         let (provider, row) = self.standalone(call.model)?;
-        provider.speech(row, call).await
+        Box::pin(provider.speech(row, call)).await
     }
     async fn transcription(
         &self,
@@ -191,8 +236,8 @@ impl<Context: AudioContext> ProductionCalls<Context> {
             executor: self.executor.as_ref(),
             vertex_mint: &self.vertex_mint,
             cache: &self.cache,
-            headers: OnceLock::new(),
-            completion: OnceLock::new(),
+            headers: OnceCell::new(),
+            completion: OnceCell::new(),
         };
         Ok((provider, row))
     }
