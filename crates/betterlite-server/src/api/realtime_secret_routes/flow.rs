@@ -13,6 +13,7 @@ use betterlite_core::api::realtime_ephemeral_ids::session::{
     DEFAULT_TRANSCRIPTION_MODEL, RealtimeSessionType,
 };
 use betterlite_models::decisions::Json;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
@@ -149,7 +150,8 @@ async fn exchange(
     *data = pre_call(call.state, call.auth, data, call_type).await?;
     wire::routing_model(data)?;
     let key = call.auth.principal.source_key.0.as_ref();
-    let upstream = Box::pin(realtime::send(&call.state.server, call_type, data, key))
+    let upstream = realtime::send(&call.state.server, call_type, data, key)
+        .boxed()
         .await
         .map_err(Raised::Proxy)?;
     Ok(UpstreamAnswer {
