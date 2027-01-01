@@ -46,7 +46,6 @@ fn router_failure_takes_the_proxy_exception_code(
 
 #[rstest]
 #[case::missing_model(MessagesCallError::MissingModel, 400)]
-#[case::user_config(MessagesCallError::UserConfig, 400)]
 fn router_failure_outside_a_call_has_no_type_or_param(
     #[case] error: MessagesCallError,
     #[case] expected: u16,

@@ -64,9 +64,10 @@ pub(super) enum BuildError {
 #[error("the {0} mode has no available direct health probe")]
 struct Unavailable(&'static str);
 
-pub(crate) fn unclassified<Source: Error + Send + Sync + 'static>(
-    source: Source,
-) -> HealthProbeError {
+pub(crate) fn unclassified<Source>(source: Source) -> HealthProbeError
+where
+    Source: Error + Send + Sync + 'static,
+{
     let message = source.to_string();
     HealthProbeError::Backend {
         class: plain_error(&message),
@@ -75,10 +76,10 @@ pub(crate) fn unclassified<Source: Error + Send + Sync + 'static>(
     }
 }
 
-fn status_failure<Source: Error + Send + Sync + 'static>(
-    status: u16,
-    source: Source,
-) -> HealthProbeError {
+fn status_failure<Source>(status: u16, source: Source) -> HealthProbeError
+where
+    Source: Error + Send + Sync + 'static,
+{
     let message = source.to_string();
     let mut facts = extract_facts(message.as_bytes(), Some(status));
     facts.response = ResponseFacts::base_llm_exception(Some(status));

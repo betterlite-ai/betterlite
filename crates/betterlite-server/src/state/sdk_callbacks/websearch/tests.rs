@@ -690,7 +690,9 @@ async fn search_request_names_only_the_bad_parameter(
         | CallbackError::Request(_)
         | CallbackError::Gate(_)
         | CallbackError::Plan(_)
-        | CallbackError::Transformation(_) => Some("other".to_owned()),
+        | CallbackError::Transformation(_)
+        | CallbackError::Followup(_)
+        | CallbackError::MissingToolCalls => Some("other".to_owned()),
     };
     assert_eq!(found.as_deref(), path);
 }

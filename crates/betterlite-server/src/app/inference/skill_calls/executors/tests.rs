@@ -13,9 +13,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{
-    GenericCallExecutor as _, GenericOutcome, GenericRequest,
-};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use rstest::rstest;
 use tokio::task::JoinSet;

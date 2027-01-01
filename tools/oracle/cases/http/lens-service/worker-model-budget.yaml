@@ -1,4 +1,4 @@
-# A worker model call bills the stored key through the configured deployment, settles the actual custom-priced cost on the lens and the job, and the next call is refused once the saved budget shrinks.
+# A worker model call bills the stored key through the configured deployment: a blocked key is never assigned, a key without model access is refused before the reservation, and the paying key settles the actual custom-priced cost until the saved budget shrinks.
 name: lens-service-worker-model-budget
 config: |
   general_settings:
@@ -15,8 +15,11 @@ env: {}
 database:
   seed:
     users: [{user_id: lens-model-owner}]
-    keys: [{token: sk-lens-model-billing, user_id: lens-model-owner}]
-# the only provider answer; the refused second call must not reach the provider
+    keys:
+      - {token: sk-lens-model-billing, user_id: lens-model-owner}
+      - {token: sk-lens-billing-blocked, user_id: lens-model-owner, blocked: true}
+      - {token: sk-lens-billing-narrow, user_id: lens-model-owner, models: [other-model]}
+# the only provider answer; the calls refused by key access and by the budget must not reach the provider
 upstream:
   - status: 200
     headers: {content-type: application/json, x-request-id: upstream-request-lens-model}
@@ -38,13 +41,26 @@ upstream:
         prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
         completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
 steps:
-  # analysis_key_id is the sha256 of sk-lens-model-billing
+  # analysis_key_id is the sha256 of sk-lens-billing-blocked, and a blocked key cannot pay for analysis
   - request:
       method: POST
       path: /lens/workers/register
       headers: &admin {authorization: Bearer lens-model-master, content-type: application/json}
-      body: {analysis_key_id: "5ac203ec2e64c73bf0426a8f4e1b1515190ba9bfbcf4bc7a03c44a61e5c147bb", name: Model worker}
+      body: {analysis_key_id: "2b4545ff1455886febc297957ce92434b41d3f5d0ae0ed38b0d7bfb131ccc786", name: Blocked worker}
+    compare: &refused
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+  # analysis_key_id is the sha256 of sk-lens-billing-narrow, an active key that may only call other-model
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: *admin
+      body: {analysis_key_id: "1463ee110f79bb263e8c00189f88d1c084163a28393eac2a18ff3aff1b3d6f62", name: Model worker}
     captures:
+      - {name: worker-id, source: {body: {pointer: /worker/id}}}
       - {name: worker-token, source: {body: {pointer: /token}}, secret: true}
     compare:
       headers: [content-type]
@@ -90,11 +106,43 @@ steps:
         - {pointer: /job/end, why: *clock}
         - {pointer: /job/worker_id, why: *uuid}
         - {pointer: /job/lease_until, why: *clock}
-  # 24 prompt and 2 completion tokens at 2^-20 and 2^-19 USD cost exactly 28 * 2^-20 = 0.000026702880859375
+  # the stored key may not call lens-review, so the shared key checks answer with their OpenAI error before the reservation
   - request:
       method: POST
       path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/model"
       headers: &worker-json {authorization: "Bearer {{capture:worker-token:raw}}", content-type: application/json}
+      body: {purpose: extract, prompt: Summarize the screened executions as one JSON object.}
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own auth error message}
+  # moving the worker to the blocked key is refused the same way registering with it was
+  - request:
+      method: PUT
+      path: "/lens/workers/{{capture:worker-id:query}}/billing-key"
+      headers: *admin
+      body: {analysis_key_id: "2b4545ff1455886febc297957ce92434b41d3f5d0ae0ed38b0d7bfb131ccc786"}
+    compare: *refused
+  # analysis_key_id is the sha256 of sk-lens-model-billing, and the next model call reads this key from the worker
+  - request:
+      method: PUT
+      path: "/lens/workers/{{capture:worker-id:query}}/billing-key"
+      headers: *admin
+      body: {analysis_key_id: "5ac203ec2e64c73bf0426a8f4e1b1515190ba9bfbcf4bc7a03c44a61e5c147bb"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /last_seen, why: *clock}
+  # 24 prompt and 2 completion tokens at 2^-20 and 2^-19 USD cost exactly 28 * 2^-20 = 0.000026702880859375
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/model"
+      headers: *worker-json
       body: {purpose: extract, prompt: Summarize the screened executions as one JSON object.}
     compare:
       headers: [content-type]

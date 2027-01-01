@@ -1,0 +1,37 @@
+# user_config is a banned body field, so without allow_client_side_credentials the request is refused before any router is built
+name: routing-user-config-router-refused-without-opt-in
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: proxy-model
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-proxy-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    model: proxy-model
+    messages:
+      - {role: user, content: Say hello.}
+    user_config:
+      model_list:
+        - model_name: proxy-model
+          litellm_params:
+            model: openai/client-model
+            api_key: oracle-client-key
+            mock_response: from the client router
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

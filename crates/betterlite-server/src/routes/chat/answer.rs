@@ -1,9 +1,12 @@
+use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 use crate::api::anthropic_messages_routes::restamp::override_model;
 use axum::Json;
 use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatCompletionAnswer;
+use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::decisions::Json as LogValue;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use std::mem;
 use std::sync::Arc;
@@ -44,11 +47,10 @@ pub(super) async fn completion_response(
     if let Some((headers, _)) = &mut stepped.routed {
         response_headers = mem::take(headers);
     }
-    let (body, reply) = match parse_reply(&answer.body, &stepped) {
+    let (body, reply) = match parse_reply(&answer.body, &stepped, deployment).await {
         Ok(parsed) => parsed,
         Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
     };
-    usage::record(&stepped, deployment, &body).await;
     let logging = Arc::clone(&stepped.hooked.logging);
     let post_call = stepped.hooked.post_call(body, &mut response_headers);
     let logged = stepped.exit.log_around_hook(&logging, reply, post_call);
@@ -63,12 +65,24 @@ pub(super) async fn completion_response(
 }
 
 // Logging needs the original reply before the post-call hook rewrites the body.
-fn parse_reply(
+async fn parse_reply(
     bytes: &[u8],
     stepped: &Stepped,
+    deployment: &ChatDeployment,
 ) -> Result<(JsonValue, FullReply), serde_json::Error> {
     let body = serde_json::from_slice(bytes)?;
-    let reply = chat_reply(bytes, stepped.hooked.answered_at)?;
+    let mut reply = chat_reply(bytes, stepped.hooked.answered_at)?;
+    if let Some((_, params)) = &stepped.routed
+        && params.get("cache_hit") == Some(&JsonValue::Bool(true))
+        && let SuccessResult::Chat(LogValue::Object(fields)) = &mut reply.result
+    {
+        fields.insert(
+            "_hidden_params".to_owned(),
+            LogValue::Object(decision_object(params)),
+        );
+    } else {
+        usage::record(stepped, deployment, &body).await;
+    }
     Ok((body, reply))
 }
 

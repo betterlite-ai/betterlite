@@ -235,7 +235,13 @@ it("roiDemoAndCsv", async () => {
   await waitFor(() => expect(downloads).toEqual(["betterlite-roi.csv"]));
   expect(created).toHaveLength(1);
   expect(created[0].type).toBe("text/csv;charset=utf-8");
-  expect(await created[0].text()).toContain("riley@example.com");
+  // jsdom's Blob has no text(), so the bytes come back through FileReader
+  const reader = new FileReader();
+  const csv = new Promise<string>((resolve) => {
+    reader.onload = () => resolve(String(reader.result));
+  });
+  reader.readAsText(created[0]);
+  expect(await csv).toContain("riley@example.com");
 
   const reads = sent.map((request) => request.path).filter((path) => path !== "/roi-calculator/sync");
   expect(reads).toEqual(["/roi-calculator/settings", "/roi-calculator/report", "/roi-calculator/report?mode=demo"]);
