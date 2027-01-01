@@ -802,12 +802,14 @@ async fn cli_app(
     environment: BTreeMap<String, String>,
 ) -> (Router, Arc<ServerState>) {
     // the loader reads REQUEST_TIMEOUT and the other settings from the same environment the process starts with
-    let lookup = environment.clone();
-    let config = ConfigLoader { lookup }.load(source).unwrap();
-    let (executor, mut shared) = executor_and_shared(&config, environment.clone(), None);
+    let loader = ConfigLoader {
+        lookup: environment,
+    };
+    let config = loader.load(source).unwrap();
+    let (executor, mut shared) = executor_and_shared(&config, loader.lookup.clone(), None);
     // the direct branch reads provider keys through the live secrets, not the startup environment
     let secrets = &shared.live_secrets.environment;
-    secrets.lock().await.extend(environment);
+    secrets.lock().await.extend(loader.lookup);
     shared.cli = cli;
     application(&config, executor, Arc::new(shared), &TaskTracker::new())
         .await
@@ -891,6 +893,7 @@ async fn cli_model_requests_take_the_direct_branch(
 
 #[rstest]
 #[case::chat_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), None, StatusCode::REQUEST_TIMEOUT)]
+#[case::chat_override_beats_cli(("/v1/chat/completions", r#"{"model":"client-model","router_settings_override":{"timeout":1},"messages":[{"role":"user","content":"hi"}]}"#), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(5.0_f64), None, StatusCode::REQUEST_TIMEOUT)]
 #[case::chat_without_a_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, None, None, StatusCode::OK)]
 #[case::chat_environment_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, None, Some("0.5"), StatusCode::REQUEST_TIMEOUT)]
 #[case::stream_ignores_stream_timeout(("/v1/chat/completions", r#"{"model":"client-model","stream":true,"stream_timeout":5,"messages":[{"role":"user","content":"hi"}]}"#), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), None, StatusCode::REQUEST_TIMEOUT)]
@@ -907,7 +910,7 @@ async fn cli_model_request_timeout_bounds_the_direct_calls(
     #[case] expected: StatusCode,
 ) {
     let (path, request) = route;
-    let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::from_secs(2)).unwrap();
+    let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::from_secs(3)).unwrap();
     let mut environment = cli_environment(Some(format!("http://{}/v1", upstream.address)));
     if let Some(seconds) = environment_timeout {
         environment.insert("REQUEST_TIMEOUT".to_owned(), seconds.to_owned());

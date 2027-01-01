@@ -2,10 +2,13 @@ mod direct;
 mod headers;
 pub(super) mod stream;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::env_integer::timeout::RequestTimeout;
+use betterlite_logging::logging_state::LoggingState;
 use chrono::Utc;
 use opentelemetry::{Context, context::FutureExt as _};
 
@@ -27,7 +30,7 @@ use super::blocked::Asked;
 use super::call_hooks::CallFailure;
 use super::failed_call::{hook_failed, routed_failure};
 use super::failure::internal_failure;
-use super::{CallContext, ChatRouteState, PreparedChat, Stepped};
+use super::{CallContext, ChatRouteState, JsonMap, PreparedChat, Stepped};
 
 const ACOMPLETION: &str = "acompletion";
 
@@ -96,13 +99,38 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>
     };
     let routing = agents.routing(&server.shared, ACOMPLETION, calls.generic, Some(completion));
     let parts = MessagesCallParts {
-        dispatch,
+        dispatch: if routing.is_none() {
+            Arc::new(DirectChat {
+                inner: dispatch,
+                global: server.config.sections.routing_timeouts.global,
+            })
+        } else {
+            dispatch
+        },
         routing,
         read_through: server.model_read_through.read_through.clone(),
         mock: server.config.sections.mock_testing_params,
         user_model: server.shared.cli.user_model.clone(),
     };
     Ok(MessagesCallSteps::new(ACOMPLETION, parts))
+}
+
+struct DirectChat {
+    inner: Arc<dyn MessagesDispatch>,
+    global: RequestTimeout,
+}
+
+#[async_trait]
+impl MessagesDispatch for DirectChat {
+    async fn dispatch(
+        &self,
+        mut data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        // MessagesCallSteps must merge router_settings_override.timeout before the CLI fallback.
+        direct_timeout(ACOMPLETION, &mut data, self.global);
+        self.inner.dispatch(data, logging).await
+    }
 }
 
 async fn hooked_call(
@@ -114,12 +142,7 @@ async fn hooked_call(
     let compaction = GatewayCompaction::from(&step.parts);
     let admin = auth_is_proxy_admin(&hooked.hooks.key);
     let logging = Arc::clone(&hooked.logging);
-    let mut data = hooked.data.clone();
-    // with no routing view the call goes direct, so its deadline is resolved here, where the config is
-    if step.server.shared.router_views.current().is_none() {
-        let global = step.server.config.sections.routing_timeouts.global;
-        direct_timeout(ACOMPLETION, &mut data, global);
-    }
+    let data = hooked.data.clone();
     let stamped = async {
         let answer = Box::pin(steps.call(data, admin, Some(&logging))).await;
         hooked.answered_at = Utc::now().fixed_offset();
