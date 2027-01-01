@@ -1,6 +1,5 @@
 use super::{
-    Arc, Attempt, DeploymentSpec, ErrorClass, HookCall, Json, JsonMap, PreRoutingResponse,
-    ServerHook, internal, messages, route, transcode,
+    Arc, DeploymentSpec, HookCall, Json, JsonMap, PreRoutingResponse, ServerHook, route, transcode,
 };
 use crate::{
     app::inference::router_calls::route_embedder::RouterRouteEmbedder,
@@ -10,7 +9,6 @@ use crate::{
     },
 };
 use arc_swap::ArcSwap;
-use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::message_content::Message;
 use betterlite_router::{
     catalog_updates::catalog::DeploymentCatalog,
@@ -150,24 +148,4 @@ pub(crate) async fn preview(
     Box::pin(decision)
         .await
         .map_err(|e| Error::Routing(Box::new(e)))
-}
-
-// Keep all roles on the hook. Only the OpenAI scoring view needs a neutral role for an unknown speaker.
-pub(super) async fn resolve(
-    attempt: &Attempt<'_>,
-    call: &HookCall<'_>,
-) -> Result<Vec<ChatMessage>, ErrorClass> {
-    if attempt.preview.is_none() {
-        return messages::resolve(attempt.service, call).await;
-    }
-    let mut messages = call.messages.unwrap_or_default().to_vec();
-    for message in &mut messages {
-        if !matches!(
-            message.role.as_str(),
-            "user" | "system" | "developer" | "assistant" | "tool" | "function"
-        ) {
-            message.role = "assistant".to_owned();
-        }
-    }
-    transcode(&messages).map_err(internal)
 }

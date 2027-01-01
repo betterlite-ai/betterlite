@@ -219,7 +219,7 @@ impl<'call> Attempt<'call> {
         strategy: &ComplexityStrategy,
         ports: &ComplexityPorts<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        let resolved = preview::resolve(self, &call).await?;
+        let resolved = messages::resolve(self.service, &call).await?;
         let kwargs = &*call.request_kwargs;
         let observations = self.observations(kwargs)?;
         let body = mapping_field(kwargs, "proxy_server_request")

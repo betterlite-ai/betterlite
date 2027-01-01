@@ -1,6 +1,7 @@
 pub mod decision;
 pub mod saved;
 
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::{
     self, Section,
     llm_classifier::{ClassifierType, Raw},
@@ -8,12 +9,13 @@ use betterlite_config::sections::{
 };
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_router::complexity_config::keys::COMPLEXITY_ROUTER_CONFIG_KEYS as ROUTER_KEYS;
 use betterlite_router::tier_definitions::{checks::TierChecks, model::TierSet};
 use betterlite_server_base::json_body::BodyError;
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, object, text};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, slice};
+use std::collections::BTreeMap;
 
 use self::decision::DecisionError as Error;
 use crate::router_preview_validation::{self, error::PreviewError};
@@ -57,10 +59,16 @@ fn project(rows: &mut [JsonObject]) -> Result<(), BodyError> {
         let issue = |reason: &str| {
             BodyError::value_error(&["body", "messages"], format!("messages[{index}] {reason}"))
         };
-        if text(fields.get("role")).is_none_or(|role| role.trim().is_empty()) {
+        let role = text(fields.get("role")).unwrap_or_default();
+        if role.trim().is_empty() {
             return Err(issue("needs a non-empty string role"));
         }
-        fields.retain(|name, _| matches!(name.as_str(), "role" | "content"));
+        let known = ["user", "assistant", "system", "developer", "tool"];
+        if !known.contains(&role) {
+            fields.insert("role".to_owned(), Json::Text("function".to_owned()));
+        }
+        let keys = ["role", "content", "tool_calls", "tool_call_id"];
+        fields.retain(|key, _| keys.contains(&key.as_str()));
         match fields.get_mut("content") {
             None | Some(Json::Null | Json::Text(_)) => {}
             Some(Json::List(parts)) => {
@@ -111,8 +119,14 @@ struct Document {
     negative_threshold: bool,
 }
 
+impl EnvironmentLookup for Document {
+    fn lookup(&self, name: &str) -> Option<String> {
+        Some(format!("os.environ/{name}"))
+    }
+}
+
 impl Document {
-    fn validate(&self) -> Result<ClassifierType, Error> {
+    fn validate(&self, config: &mut Settings) -> Result<ClassifierType, Error> {
         self.section::<sections::classifier_context::Raw>()?;
         self.section::<sections::classifier_message_text::Raw>()?;
         self.section::<sections::complexity_config::Raw>()?;
@@ -120,10 +134,19 @@ impl Document {
         self.section::<sections::routing_plugins::Raw>()?;
         self.section::<sections::custom_dimensions::Raw>()?;
         self.section::<sections::jev_classifier::Raw>()?;
-        self.section::<sections::capability_forecast::Raw>()?;
-        self.section::<sections::two_solver_classifier::Raw>()?;
         self.section::<sections::complexity_sessions::Raw>()?;
-        self.section::<sections::complexity_turn_overrides::Raw>()?;
+        let mut turns = self.section::<sections::complexity_turn_overrides::Raw>()?;
+        let first = turns.deployments.pop().flatten();
+        if let Some(rules) = first.and_then(|row| row.keyword_tier_rules) {
+            let mut rows = Vec::new();
+            for rule in rules {
+                let words = transcode(&rule.keywords).map_err(Error::Tier)?;
+                let fields = [("tier", Json::Text(rule.tier)), ("keywords", words)];
+                rows.push(BTreeMap::from(fields));
+            }
+            let key = "keyword_tier_rules".to_owned();
+            config.insert(key, transcode(&rows).map_err(Error::Tier)?);
+        }
         self.section::<sections::complexity_scoring::Raw>()?;
         self.section::<sections::complexity_adaptive_placement::Raw>()?;
         self.section::<sections::complexity_placement::Raw>()?;
@@ -131,6 +154,8 @@ impl Document {
         self.section::<sections::context_placement::Raw>()?;
         self.section::<sections::cache_cost_routing::Raw>()?;
         self.section::<sections::tier_artifact_predictor::Raw>()?;
+        self.section::<sections::capability_forecast::Raw>()?;
+        self.section::<sections::two_solver_classifier::Raw>()?;
         let mut rows = self.section::<Raw>()?.deployments;
         Ok(rows.pop().flatten().unwrap_or_default().classifier_type)
     }
@@ -138,7 +163,7 @@ impl Document {
     fn section<S: Section>(&self) -> Result<S::Settings, Error> {
         let mut reader = serde_json::Deserializer::from_slice(&self.input);
         let raw: S = serde_path_to_error::deserialize(&mut reader)?;
-        raw.convert(&BTreeMap::new())
+        raw.convert(self)
             .map_err(|source| Error::Section(Box::new(source), self.negative_threshold))
     }
 }
@@ -184,7 +209,7 @@ impl Request {
             input: serde_json::to_vec(&input).map_err(PreviewError::Json)?,
             negative_threshold: matches!(self.config.get("match_threshold"),Some(TierParam::Number(n)) if n.as_f64().is_some_and(f64::is_sign_negative)),
         };
-        let kind = document.validate()?;
+        let kind = document.validate(&mut self.config)?;
         if let Some(error) = router_preview_validation::validate(self.fields()).error {
             return fail(error);
         }
@@ -203,40 +228,37 @@ fn merge_params(config: &mut Settings) -> Result<(), Error> {
     let Some(overrides) = config.shift_remove("tier_model_configs") else {
         return Ok(());
     };
-    let entries: BTreeMap<String, Vec<TierModelEntry>> =
+    let mut entries: BTreeMap<String, Vec<TierModelEntry>> =
         transcode(&overrides).map_err(Error::Tier)?;
-    if !config.contains_key("tiers") {
-        let defaults = TierSet::resolve(&Config::default(), &TierChecks::default())?;
-        let mut pools = Settings::new();
-        for (tier, pool) in defaults.pools {
-            let names: Vec<_> = pool.models().iter().map(|m| &m.model_name).collect();
-            pools.insert(tier, transcode(&names).map_err(Error::Tier)?);
-        }
-        config.insert("tiers".to_owned(), TierParam::Object(pools));
-    }
-    let Some(TierParam::Object(tiers)) = config.get_mut("tiers") else {
-        return Ok(());
-    };
-    for (tier, pool) in tiers {
-        let Some(options) = entries.get(tier) else {
-            continue;
-        };
-        let by_name: BTreeMap<_, _> = options.iter().map(|m| (m.model_name.as_str(), m)).collect();
-        let models = if let TierParam::List(list) = pool {
-            list.as_mut_slice()
-        } else {
-            slice::from_mut(pool)
-        };
-        for model in models {
-            let item = Json::from(model.clone());
-            let name = object(Some(&item))
-                .and_then(|row| text(row.get("model_name")))
-                .or_else(|| text(Some(&item)));
-            if let Some(entry) = name.and_then(|key| by_name.get(key)) {
-                *model = transcode(entry).map_err(Error::Tier)?;
-            }
+    let raw = BTreeMap::from([("tiers", config.get("tiers"))]);
+    let declared: Config = transcode(&raw).map_err(Error::Tier)?;
+    // Reject duplicate names before expanding parameters, even for an otherwise valid pool.
+    let set = TierSet::resolve(&declared, &TierChecks::default())?;
+    if declared.tier_models.is_none() {
+        let opts = entries.values().flatten();
+        let mut keys = opts.flat_map(|m| m.litellm_params.keys());
+        if keys.any(|key| ROUTER_KEYS.contains(&key.as_str())) {
+            let reason = "Misplaced tier parameters".to_owned();
+            let issue = BodyError::value_error(&["body", CONFIG_FIELD], reason);
+            return Err(Error::Invalid(PreviewError::Body(issue)));
         }
     }
+    let mut tiers = Settings::new();
+    for (tier, pool) in set.pools {
+        let options = entries.remove(&tier).unwrap_or_default();
+        let split = |m: TierModelEntry| (m.model_name, m.litellm_params);
+        let mut params = BTreeMap::from_iter(options.into_iter().map(split));
+        let mut models = Vec::new();
+        for m in pool.models() {
+            let fields = params.remove(&m.model_name);
+            models.push(TierModelEntry {
+                model_name: m.model_name.clone(),
+                litellm_params: fields.unwrap_or_else(|| m.params.clone()),
+            });
+        }
+        tiers.insert(tier, transcode(&models).map_err(Error::Tier)?);
+    }
+    config.insert("tiers".to_owned(), TierParam::Object(tiers));
     Ok(())
 }
 
