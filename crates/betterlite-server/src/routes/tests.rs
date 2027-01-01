@@ -829,8 +829,10 @@ fn cli_values(
         user_model: model.map(str::to_owned),
         cli_overrides: CliOverrides {
             temperature,
+            request_timeout: None,
+            max_tokens: None,
             api_base,
-            ..CliOverrides::default()
+            headers: None,
         },
     }
 }
@@ -890,11 +892,8 @@ async fn cli_model_requests_take_the_direct_branch(
     let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1", upstream.address);
     // with a CLI api_base the plan takes the api_base branch, without one the user_model branch
-    let (cli_api_base, environment_base) = if cli_base {
-        (Some(base), None)
-    } else {
-        (None, Some(base))
-    };
+    let environment_base = (!cli_base).then_some(base.clone());
+    let cli_api_base = cli_base.then_some(base);
     let cli = cli_values(Some(cli_model), cli_api_base, temperature);
     let (app, state) = cli_app("", cli, cli_environment(environment_base)).await;
     assert!(state.shared.router.get().is_none());
@@ -930,10 +929,8 @@ async fn cli_model_request_timeout_bounds_the_direct_chat_call(
     let (status, body) = cli_answer(app, path, request).await;
     assert_eq!(status, expected, "{body}");
     let sent: SentBody = serde_json::from_str(&cli_sent(upstream).await.unwrap().body).unwrap();
-    assert_eq!(
-        Some(sent.model.as_str()),
-        cli_model.split_once('/').map(|(_, name)| name)
-    );
+    let upstream_model = cli_model.split_once('/').map(|(_, name)| name);
+    assert_eq!(Some(sent.model.as_str()), upstream_model);
     drain_tasks(&state).await;
 }
 
