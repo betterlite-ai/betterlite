@@ -1,5 +1,10 @@
 use betterlite_openai::watsonx_auth::WatsonxAuth;
-use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
+use betterlite_openai::watsonx_auth::environment::{
+    PROJECT_ID, REGION, SPACE_ID, WATSONX_API_BASE, WATSONX_API_KEY, WATSONX_APIKEY,
+    WATSONX_DEPLOYMENT_SPACE_ID, WATSONX_IAM_URL, WATSONX_PROJECT_ID, WATSONX_REGION,
+    WATSONX_SPACE_ID, WATSONX_TOKEN, WATSONX_URL, WATSONX_ZENAPIKEY, WML_URL, WX_API_KEY,
+    WX_PROJECT_ID, WX_REGION, WX_SPACE_ID, WX_URL, WatsonxEnvironment,
+};
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -11,46 +16,98 @@ use crate::watsonx_rerank::WatsonxRerankConfig;
 use super::context::{ChatContext, ReplacedCall, handler_call};
 use super::error::EnterpriseError;
 
+const SECRET_NAMES: [&str; 5] = [
+    WX_API_KEY,
+    WATSONX_API_KEY,
+    WATSONX_APIKEY,
+    WATSONX_ZENAPIKEY,
+    WATSONX_TOKEN,
+];
+const TEXT_NAMES: [&str; 14] = [
+    WATSONX_API_BASE,
+    WATSONX_URL,
+    WX_URL,
+    WML_URL,
+    WATSONX_PROJECT_ID,
+    WX_PROJECT_ID,
+    PROJECT_ID,
+    WATSONX_REGION,
+    WX_REGION,
+    REGION,
+    WATSONX_DEPLOYMENT_SPACE_ID,
+    WATSONX_SPACE_ID,
+    WX_SPACE_ID,
+    SPACE_ID,
+];
+
 // every name B5970's WatsonxEnvironment carries, read when the call runs
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
-    let iam_url = source.text("WATSONX_IAM_URL").await?;
-    let mut read = WatsonxEnvironment::default();
-    let secrets = [
-        ("WX_API_KEY", &mut read.wx_api_key),
-        ("WATSONX_API_KEY", &mut read.watsonx_api_key),
-        ("WATSONX_APIKEY", &mut read.watsonx_apikey),
-        ("WATSONX_ZENAPIKEY", &mut read.watsonx_zenapikey),
-        ("WATSONX_TOKEN", &mut read.watsonx_token),
-    ];
-    for (name, slot) in secrets {
-        *slot = source.secret(name).await?;
+    let iam_url = source.text(WATSONX_IAM_URL).await?;
+    let secrets = read(source, SECRET_NAMES).await?;
+    let texts = read(source, TEXT_NAMES).await?;
+    Ok(named(
+        iam_url,
+        secrets,
+        texts.map(|value| value.map(|secret| secret.expose_secret().to_owned())),
+    ))
+}
+
+async fn read<const N: usize>(
+    source: &EnvironmentSource<'_>,
+    names: [&'static str; N],
+) -> Result<[Option<SecretString>; N], EnterpriseError> {
+    let mut values = [const { None }; N];
+    for (value, name) in values.iter_mut().zip(names) {
+        *value = source.secret(name).await?;
     }
-    let texts = [
-        ("WATSONX_API_BASE", &mut read.watsonx_api_base),
-        ("WATSONX_URL", &mut read.watsonx_url),
-        ("WX_URL", &mut read.wx_url),
-        ("WML_URL", &mut read.wml_url),
-        ("WATSONX_PROJECT_ID", &mut read.watsonx_project_id),
-        ("WX_PROJECT_ID", &mut read.wx_project_id),
-        ("PROJECT_ID", &mut read.project_id),
-        ("WATSONX_REGION", &mut read.watsonx_region),
-        ("WX_REGION", &mut read.wx_region),
-        ("REGION", &mut read.region),
-        (
-            "WATSONX_DEPLOYMENT_SPACE_ID",
-            &mut read.watsonx_deployment_space_id,
-        ),
-        ("WATSONX_SPACE_ID", &mut read.watsonx_space_id),
-        ("WX_SPACE_ID", &mut read.wx_space_id),
-        ("SPACE_ID", &mut read.space_id),
-    ];
-    for (name, slot) in texts {
-        *slot = source.text(name).await?;
+    Ok(values)
+}
+
+// one literal over every field, so a field added to WatsonxEnvironment stops the build here
+fn named(
+    watsonx_iam_url: Option<String>,
+    [wx_key, watsonx_key, apikey, zen_apikey, token]: [Option<SecretString>; 5],
+    [
+        watsonx_api_base,
+        watsonx_url,
+        wx_url,
+        wml_url,
+        watsonx_project_id,
+        wx_project_id,
+        project_id,
+        watsonx_region,
+        wx_region,
+        region,
+        watsonx_deployment_space_id,
+        watsonx_space_id,
+        wx_space_id,
+        space_id,
+    ]: [Option<String>; 14],
+) -> WatsonxEnvironment {
+    WatsonxEnvironment {
+        watsonx_iam_url,
+        wx_api_key: wx_key,
+        watsonx_api_key: watsonx_key,
+        watsonx_apikey: apikey,
+        watsonx_zenapikey: zen_apikey,
+        watsonx_token: token,
+        watsonx_api_base,
+        watsonx_url,
+        wx_url,
+        wml_url,
+        watsonx_project_id,
+        wx_project_id,
+        project_id,
+        watsonx_region,
+        wx_region,
+        region,
+        watsonx_deployment_space_id,
+        watsonx_space_id,
+        wx_space_id,
+        space_id,
     }
-    read.watsonx_iam_url = iam_url;
-    Ok(read)
 }
 
 // an absent or null value takes the next default, and an explicit text is used as given, empty included
