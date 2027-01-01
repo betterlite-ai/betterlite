@@ -27,6 +27,7 @@ use chrono::{DateTime, Utc};
 use super::fallback_helpers::{Answer, AttemptKind};
 use super::fallback_support::{into_async, into_sync};
 use super::fallbacks::{AsyncWalkOptions, BoxedRun, FallbacksAdapter, WalkResult};
+use super::stream_wrapper::walk_options;
 
 mod tests;
 
@@ -95,7 +96,12 @@ fn timeout_at(state: &LoggingState, now: DateTime<Utc>) -> Option<TimeoutFacts> 
 }
 
 impl LoggedFallbacks {
-    async fn execute(&self, run: FallbackRun, kind: AttemptKind) -> WalkResult<Answer> {
+    async fn execute(
+        &self,
+        run: FallbackRun,
+        kind: AttemptKind,
+        options: AsyncWalkOptions,
+    ) -> WalkResult<Answer> {
         let handle = match &kind {
             AttemptKind::Async(attempt) => attempt.logging(),
             AttemptKind::Sync(attempt) => attempt.logging(),
@@ -104,9 +110,7 @@ impl LoggedFallbacks {
             walks: self,
             logging: handle.cloned(),
         };
-        self.walk
-            .execute(run, kind, AsyncWalkOptions::default(), Some(&cooldown))
-            .await
+        self.walk.execute(run, kind, options, Some(&cooldown)).await
     }
 
     async fn trigger(&self, call: &FallbackFailure<'_>) {
@@ -130,7 +134,7 @@ impl FallbackRuns for LoggedFallbacks {
     }
 
     async fn run(&self, run: BoxedRun, attempt: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {
-        self.execute(*run, AttemptKind::Async(attempt))
+        self.execute(*run, AttemptKind::Async(attempt), walk_options())
             .await
             .and_then(into_async)
     }
@@ -140,9 +144,13 @@ impl FallbackRuns for LoggedFallbacks {
         run: BoxedRun,
         attempt: Arc<dyn SyncAttempt>,
     ) -> WalkResult<SyncAnswer> {
-        self.execute(*run, AttemptKind::Sync(attempt))
-            .await
-            .and_then(into_sync)
+        self.execute(
+            *run,
+            AttemptKind::Sync(attempt),
+            AsyncWalkOptions::default(),
+        )
+        .await
+        .and_then(into_sync)
     }
 
     fn router_chains(&self) -> RouterChains {

@@ -38,6 +38,7 @@ use super::fallback_support::{
     NameTables, answer_from_response, fallback_error, into_async, into_sync, routing_timeout,
 };
 use super::routing_helpers::stamped_attempts;
+use super::stream_wrapper::walk_options;
 use super::successors::Successors;
 use crate::call_ports::chains::chain_json;
 use crate::call_ports::fallbacks::WalkErrors;
@@ -259,8 +260,7 @@ impl FallbackRuns for FallbacksAdapter {
     }
 
     async fn run(&self, run: BoxedRun, attempt: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {
-        self.run_async(run, attempt, AsyncWalkOptions::default())
-            .await
+        self.run_async(run, attempt, walk_options()).await
     }
 
     async fn run_sync(
