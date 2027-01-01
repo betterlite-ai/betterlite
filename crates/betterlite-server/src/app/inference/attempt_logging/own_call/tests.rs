@@ -32,7 +32,8 @@ pub(crate) struct OwnEvent {
     pub(crate) messages: String,
     pub(crate) cache_hit: Option<bool>,
     pub(crate) model_name: Option<String>,
-    pub(crate) overhead: bool,
+    // litellm_overhead_time_ms, the call's window less its provider time or cache read
+    pub(crate) overhead: Option<Decimal>,
     pub(crate) response_time: Decimal,
     pub(crate) provider: Option<String>,
 }
@@ -40,6 +41,7 @@ pub(crate) struct OwnEvent {
 impl From<&LoggerEvent> for OwnEvent {
     fn from(event: &LoggerEvent) -> Self {
         let payload = &event.payload;
+        let hidden = &payload.hidden_params;
         Self {
             call_id: payload.litellm_call_id.clone(),
             call_type: payload.call_type.clone(),
@@ -50,8 +52,11 @@ impl From<&LoggerEvent> for OwnEvent {
             origin: event.litellm_metadata.get("internal_call_origin").cloned(),
             messages: serde_json::to_string(&payload.messages).unwrap(),
             cache_hit: payload.cache_hit,
-            model_name: payload.hidden_params.litellm_model_name.clone(),
-            overhead: payload.hidden_params.litellm_overhead_time_ms.is_some(),
+            model_name: hidden.litellm_model_name.clone(),
+            overhead: hidden
+                .litellm_overhead_time_ms
+                .as_ref()
+                .map(|value| value.0),
             response_time: payload.response_time,
             provider: payload.custom_llm_provider.clone(),
         }
