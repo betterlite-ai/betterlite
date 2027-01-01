@@ -30,7 +30,6 @@ use betterlite_server_ops::app_setup::cors::LITELLM_UI_ALLOW_HEADERS;
 use http_body::Body as _;
 use opentelemetry::global;
 use opentelemetry::trace::{SpanKind, Status};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -759,7 +758,6 @@ fn exporter() -> InMemorySpanExporter {
         .with_simple_exporter(sink.clone())
         .build();
     global::set_tracer_provider(provider);
-    global::set_text_map_propagator(TraceContextPropagator::new());
     sink
 }
 
@@ -786,9 +784,20 @@ fn instrumented(gate: &str, excluded: Option<&str>) -> Router {
 }
 
 #[tokio::test]
-async fn layers_server_span() {
+async fn later_provider_selection_cannot_redirect_an_existing_router() {
+    let first = exporter();
     let router = instrumented("true", None);
+    let second = exporter();
+    let response = send(&router, Request::get(TRACE_PATH)).await;
+    assert_eq!(text(response).await, "models");
+    assert_eq!(first.get_finished_spans().unwrap().len(), 1);
+    assert!(second.get_finished_spans().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn layers_server_span() {
     let sink = exporter();
+    let router = instrumented("true", None);
     let request = Request::get(TRACE_PATH)
         .header(
             "traceparent",
