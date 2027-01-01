@@ -25,9 +25,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime
 use super::{ChatTarget, Client, Leg, handoff, text};
 use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
-use crate::app::inference::completion_target::targets::{
-    Attempt, CallKind, DeploymentPick as _, call_target,
-};
+use crate::app::inference::completion_target::targets::{Attempt, CallKind, call_target};
 use crate::app::inference::router_completion::deadlines::{
     bounded_calls, ordinary_timeout, seconds,
 };
@@ -135,13 +133,13 @@ fn strip_router_fields(request: &mut RequestMap, bedrock: bool) {
     }
 }
 
-pub(super) async fn dispatch(
+pub(in crate::app::inference) async fn dispatch(
     picker: &ChatTarget,
     mut request: RequestMap,
     log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
     attempt: Attempt,
+    deployment: ChatDeployment,
 ) -> Result<CallOutcome, CallError> {
-    let deployment = picker.pick(&request)?;
     let started = Instant::now();
     let calls = bounded_calls(picker, &deployment, &request).await?;
     strip_router_fields(&mut request, calls.attempt.bedrock.is_some());

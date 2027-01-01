@@ -10,8 +10,8 @@ use betterlite_pyhost::host::HostError;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 use thiserror::Error;
+use tokio::sync::OnceCell;
 
 use super::super::super::calls::{AudioFailure, generic_failure};
 
@@ -115,17 +115,17 @@ pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailu
 
 pub(super) fn dispatch_failure(
     source: &TranscriptionError<DispatchFailure>,
-    headers: &OnceLock<ResponseHeaders>,
+    headers: &OnceCell<ResponseHeaders>,
 ) -> AudioFailure {
     if let TranscriptionError::Dispatch(DispatchFailure::Http(http)) = source
         && !http.status_code_is_synthesized
     {
-        headers.get_or_init(|| {
-            http.headers
-                .iter()
-                .filter_map(|(name, value)| Some((name.clone(), as_text(value)?.to_owned())))
-                .collect()
-        });
+        let received = http
+            .headers
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), as_text(value)?.to_owned())))
+            .collect();
+        let _previous = headers.set(received);
     }
     failure(source)
 }
