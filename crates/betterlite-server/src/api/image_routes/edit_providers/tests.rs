@@ -143,6 +143,14 @@ async fn edit_route_azure_edit_logs_its_pre_call_on_the_request_object(
     let handle = logging(0.0);
     let mut client = RecordingClient::from(&route);
     client.logging = Some(handle.clone());
+    let routed_id = Json::Text(String::from("data-call"));
+    let info: Json = serde_json::from_str(r#"{"id":"routed-row"}"#).unwrap();
+    client
+        .logged_kwargs
+        .insert(String::from("litellm_call_id"), routed_id.clone());
+    client
+        .logged_kwargs
+        .insert(String::from("model_info"), info.clone());
     let attempt = Attempt {
         calls: &route,
         client,
@@ -172,12 +180,13 @@ async fn edit_route_azure_edit_logs_its_pre_call_on_the_request_object(
         panic!("pre_call stamped the provider call: {details:?}");
     };
     DateTime::parse_from_rfc3339(started).unwrap();
-    // image_edit's update carries the request's own id into the call's litellm_params
+    // image_edit's update takes the router's litellm_call_id and model_info, and the object keeps its own id
     let Some(Json::Object(call_params)) = details.get("litellm_params") else {
         panic!("image_edit wrote the call's litellm_params: {details:?}");
     };
-    let call_id = Json::Text(String::from("state-call"));
-    assert_eq!(call_params.get("litellm_call_id"), Some(&call_id));
+    assert_eq!(call_params.get("litellm_call_id"), Some(&routed_id));
+    assert_eq!(held.litellm_params.get("model_info"), Some(&info));
+    assert_eq!(held.litellm_call_id, "state-call");
 }
 
 // with no key or base of its own the Stability edit reads STABILITY_API_KEY, then STABILITY_API_BASE, and posts the form to the model's endpoint

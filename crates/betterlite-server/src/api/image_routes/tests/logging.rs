@@ -314,6 +314,66 @@ async fn edit_log_a_failed_edit_answers_the_logging_object_id_over_the_data_id()
     assert_eq!(served.failed_ids(), [Some(CALL_ID.to_owned())]);
 }
 
+// a pre-call step that rewrites litellm_call_id leaves its id in the call's litellm_params, while the object keeps the intake id for the payload
+#[tokio::test]
+async fn edit_log_a_served_edit_logs_the_data_id_in_the_call_params_and_the_object_id_elsewhere() {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let fixture = edit_fixture(upstream.address);
+    let served = Arc::new(Served::default());
+    record_successes(&fixture.server, &served);
+    let data_id = String::from("data-call");
+    fixture.edit.set_mutation(Mutation::SetCallId(data_id));
+    let answered = answer(
+        fixture
+            .router
+            .clone()
+            .oneshot(edit_for("art"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    let logged = served.successes.lock().unwrap();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].call_id.as_deref(), Some(CALL_ID));
+    let state = fixture.hooks.logging.lock().unwrap().take().unwrap();
+    let held = state.lock().unwrap();
+    assert_eq!(held.litellm_call_id, CALL_ID);
+    let details = &held.model_call_details;
+    let Some(Json::Object(call_params)) = details.get("litellm_params") else {
+        panic!("image_edit wrote the call's litellm_params: {details:?}");
+    };
+    let nested = Json::Text(String::from("data-call"));
+    assert_eq!(call_params.get("litellm_call_id"), Some(&nested));
+}
+
+// OpenRouter's defaults drop model_info from the edit options, and the update still keeps the router's deployment, so the failure listener counts it
+#[tokio::test]
+async fn edit_log_a_failed_openrouter_edit_keeps_the_deployment_id_for_the_failure_count() {
+    let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
+    let deployment =
+        "model: openrouter/google/primary, api_base: 'http://{address}', api_key: first";
+    let fixture = routed_fixture(upstream.address, deployment);
+    let served = record_both(&fixture.server);
+    let answered = answer(
+        fixture
+            .router
+            .clone()
+            .oneshot(edit_for("art"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(answered.status, 500, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    let failed = served.failures.lock().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].model_id.as_deref(), Some("edited"));
+    let cooldowns = &fixture.server.token_limits.as_ref().unwrap().cooldowns;
+    assert_eq!(cooldowns.counters.failures_for_minute("edited"), 1);
+}
+
 // the router hands aimage_edit the request's object, so the resolved options, the request's id and the provider's pre_call land on it
 #[rstest]
 #[case::openai(OPENAI, "openai", "/v1/images/edits")]
