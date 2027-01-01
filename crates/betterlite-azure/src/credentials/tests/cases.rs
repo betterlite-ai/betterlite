@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use secrecy::{ExposeSecret as _, SecretString};
+use tracing::subscriber::with_default;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 use betterlite_config::sections::azure_credentials::DeploymentSettings;
 
@@ -12,7 +14,7 @@ use crate::credentials::headers::{
 use crate::credentials::selection::{AzureCredentialRequest, AzureTokenError, get_azure_ad_token};
 use crate::credentials::source::{CallableTokenProvider, SourceFailure};
 
-use super::support::{FixtureSources, Outcome, map, pairs, params, scripted};
+use super::support::{FixtureSources, Logs, Outcome, map, pairs, params, scripted};
 
 fn run(request: &AzureCredentialRequest<'_>) -> Result<Option<String>, AzureTokenError> {
     let token = get_azure_ad_token(request)?;
@@ -289,6 +291,32 @@ fn refresh_other_error_propagates() {
     let error = run(&request).unwrap_err();
     assert_eq!(error.class(), "KeyError");
     assert_eq!(error.to_string(), "AZURE_CLIENT_ID");
+}
+
+pub(super) fn refresh_failure_logs_class_only() {
+    let mut sources = FixtureSources::new();
+    sources.sdk_refresh = Err(failure(
+        "ClientAuthenticationError",
+        "client_secret=fake-secret-value",
+    ));
+    let settings = params();
+    let request = super::support::request(&settings, true, None, &sources);
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::registry().with(logs.clone());
+    let error = with_default(subscriber, || run(&request)).unwrap_err();
+    assert_eq!(error.class(), "ClientAuthenticationError");
+    let lines = logs.lines();
+    let expected = "Error calling Azure AD token provider: ClientAuthenticationError. Follow docs";
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("ERROR ") && line.contains(expected)),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.contains("fake-secret-value")),
+        "{lines:?}"
+    );
 }
 
 fn refresh_disabled_does_nothing() {

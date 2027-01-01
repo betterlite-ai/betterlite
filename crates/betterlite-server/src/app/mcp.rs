@@ -35,6 +35,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         server_management(state, &mcp),
         rest::router(&mcp, state),
         toolsets::routes(state),
+        gateway_sessions::routes(state),
         user_routes::routes(&mcp, state),
     ];
     keyed.into_iter().fold(router, Router::merge)
