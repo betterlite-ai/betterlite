@@ -21,14 +21,21 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::{PostgresDatabase, count_live_proxy_workers};
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
+use betterlite_prometheus::collector_factory::collector::MetricValue;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_prometheus::collector_registry::metric::sample::Sample;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_server_ops::semantic_cache::SemanticBackend;
+use rust_decimal::prelude::ToPrimitive as _;
 
-use crate::admission_control::AdmissionControl;
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::health_readiness::readiness_routes;
+use crate::health_readiness::readiness_routes::{AdmissionCounter, AdmissionCounters};
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
+
+mod tests;
 
 pub(super) fn routes(server: &ServerState) -> axum::Router {
     let config = &server.config;
@@ -44,25 +51,11 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
         readiness_config.disable_no_redis_warning,
     ));
     let callbacks = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
-    let router_has_redis = server
-        .token_limits
-        .as_ref()
-        .is_some_and(|runtime| runtime.io.remote.is_some());
-    let sources: Arc<dyn ReadinessSources> = Arc::new(Sources {
-        callbacks: Arc::clone(&callbacks),
-        response_cache: Arc::clone(&shared.response_cache),
-        redis_configured: shared.redis.usage.is_some() || router_has_redis,
-        sso: Arc::clone(&server.auth_context_sources.sso),
-    });
-    let admission = Arc::new(AdmissionControl::from_settings(
-        &config.sections.admission_control,
-        Arc::clone(&shared.prometheus_registry),
-    ));
     let ports = ReadinessPorts {
         in_flight: Arc::<InFlightRequests>::clone(&shared.in_flight),
-        admission,
+        admission: Arc::new(AdmissionMetrics(Arc::clone(&shared.prometheus_registry))),
         db,
-        sources,
+        sources: Arc::new(Sources::new(server, Arc::clone(&callbacks))),
         callbacks,
     };
     let mut state = ReadinessState::new(
@@ -73,6 +66,38 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
     );
     state.shutdown = Arc::clone(&shared.shutdown);
     readiness_routes(state)
+}
+
+struct AdmissionMetrics(Arc<CollectorRegistry>);
+
+impl AdmissionCounter for AdmissionMetrics {
+    fn counters(&self) -> AdmissionCounters {
+        let value = |name| {
+            self.0
+                .get(name)
+                .and_then(|metric| metric.series(&[]))
+                .map_or(0, sample_count)
+        };
+        let rejected = self
+            .0
+            .get("litellm_admission_rejected_requests_total")
+            .into_iter()
+            .flat_map(|metric| metric.series_in_use_order())
+            .map(|(_labels, sample)| sample_count(sample))
+            .fold(0_u64, u64::saturating_add);
+        AdmissionCounters {
+            admitted: value("litellm_admission_admitted_requests"),
+            queued: value("litellm_admission_queued_requests"),
+            rejected,
+        }
+    }
+}
+
+fn sample_count(sample: Sample) -> u64 {
+    let MetricValue::Finite(number) = sample.total else {
+        return 0;
+    };
+    number.to_u64().unwrap_or_default()
 }
 
 pub(super) struct Database {
@@ -196,6 +221,21 @@ struct Sources {
     sso: Arc<SsoConfiguration>,
 }
 
+impl Sources {
+    fn new(server: &ServerState, callbacks: Arc<Callbacks>) -> Self {
+        let router_has_redis = server
+            .token_limits
+            .as_ref()
+            .is_some_and(|runtime| runtime.io.remote.is_some());
+        Self {
+            callbacks,
+            response_cache: Arc::clone(&server.shared.response_cache),
+            redis_configured: server.shared.redis.usage.is_some() || router_has_redis,
+            sso: Arc::clone(&server.auth_context_sources.sso),
+        }
+    }
+}
+
 #[async_trait]
 impl ReadinessSources for Sources {
     fn success_callback_names(&self) -> Vec<String> {
@@ -206,19 +246,8 @@ impl ReadinessSources for Sources {
         let Some((cache, semantic)) = self.response_cache.snapshot() else {
             return Ok(None);
         };
-        let cache_type = cache_type(&cache.cache_type).to_owned();
-        if let Some(backend) = semantic
-            && let Some(info) = backend.index_info().await
-        {
-            let index_info = info.unwrap_or_else(|error| {
-                Json::Text(format!("index does not exist - error: {error}"))
-            });
-            return Ok(Some(CacheReport::Semantic {
-                cache_type,
-                index_info,
-            }));
-        }
-        Ok(Some(CacheReport::Plain(cache_type)))
+        let name = cache_type(&cache.cache_type);
+        Ok(Some(cache_report(name, semantic.as_deref()).await))
     }
 
     fn redis_configured(&self) -> bool {
@@ -241,6 +270,21 @@ impl ReadinessSources for Sources {
     fn version(&self) -> String {
         env!("CARGO_PKG_VERSION").to_owned()
     }
+}
+
+async fn cache_report(name: &str, semantic: Option<&SemanticBackend>) -> CacheReport {
+    let cache_type = name.to_owned();
+    if let Some(backend) = semantic
+        && let Some(info) = backend.index_info().await
+    {
+        let index_info = info
+            .unwrap_or_else(|error| Json::Text(format!("index does not exist - error: {error}")));
+        return CacheReport::Semantic {
+            cache_type,
+            index_info,
+        };
+    }
+    CacheReport::Plain(cache_type)
 }
 
 fn cache_type(cache: &betterlite_cache::types::cache_type::LiteLlmCacheType) -> &'static str {

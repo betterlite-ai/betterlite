@@ -17,10 +17,10 @@ use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
 use crate::health_readiness::db_readiness::DatabaseProbe as _;
-use crate::routes::router;
 use crate::routes::tests::{
     CatalogDatabase, ServingDatabase, empty_config, executor_and_shared, state_for, state_in,
 };
+use crate::routes::{guarded, router};
 
 #[rstest]
 #[case::configured(true, "Arize is healthy")]
@@ -169,6 +169,35 @@ async fn readiness_reads_the_writer_pool() {
     drop(writer);
     drop(state);
     fixture.close().await;
+}
+
+#[tokio::test]
+async fn backlog_reads_live_admission() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-health-master\n  max_in_flight_requests_per_worker: 1\n  max_queued_requests_per_worker: 0\n")
+    .unwrap();
+    let state = state_for(&config);
+    let stacked = router(Arc::clone(&state), axum::Router::new(), axum::Router::new());
+    let app = guarded(stacked, &config, &state.shared);
+    let request = |path| {
+        Request::get(path)
+            .header("authorization", "Bearer sk-health-master")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let admitted = app.clone().oneshot(request("/test")).await.unwrap();
+    assert_eq!(admitted.status(), StatusCode::OK);
+    let rejected = app.clone().oneshot(request("/test")).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let backlog = app.oneshot(request("/health/backlog")).await.unwrap();
+    let bytes = to_bytes(backlog.into_body(), 4096_usize).await.unwrap();
+    let report = std::str::from_utf8(&bytes).unwrap();
+    assert!(report.contains("\"admitted_requests\":1"));
+    assert!(report.contains("\"queued_requests\":0"));
+    assert!(report.contains("\"rejected_requests\":1"));
+    drop(admitted);
 }
 
 #[derive(Clone, Default)]
