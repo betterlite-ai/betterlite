@@ -228,6 +228,36 @@ async fn live_mantle_the_mantle_route_reads_the_mantle_base() {
     );
 }
 
+// the Mantle base takes api_base, then the row's aws_bedrock_runtime_endpoint, then BEDROCK_MANTLE_API_BASE
+#[tokio::test]
+async fn mantle_route_takes_the_row_endpoint() {
+    let model = "mantle/anthropic.claude-mythos-preview";
+    let mut live = live_deployment(model, NAMED_REGION, None, &[]);
+    live.answer(BEDROCK_MANTLE_API_BASE, "https://reader-mantle.example");
+    live.answer(AWS_BEARER_TOKEN_BEDROCK, "vault-aws-bearer");
+    live.route(None, Some("https://row-mantle.example"), &[]);
+    let (url, _) = signed(&mut live, BedrockChat::Runtime).await;
+    assert_eq!(url, "https://row-mantle.example/anthropic/v1/messages");
+    assert_eq!(live.aws_reads(), [AWS_BEARER_TOKEN_BEDROCK]);
+}
+
+// a dropped endpoint gives way to BEDROCK_MANTLE_API_BASE again
+#[tokio::test]
+async fn mantle_route_dropped_endpoint_reads_the_base() {
+    let model = "mantle/anthropic.claude-mythos-preview";
+    let mut live = live_deployment(model, NAMED_REGION, None, &[]);
+    live.answer(BEDROCK_MANTLE_API_BASE, "https://reader-mantle.example");
+    live.answer(AWS_BEARER_TOKEN_BEDROCK, "vault-aws-bearer");
+    let dropped = ["aws_bedrock_runtime_endpoint"];
+    live.route(None, Some("https://row-mantle.example"), &dropped);
+    let (url, _) = signed(&mut live, BedrockChat::Runtime).await;
+    assert_eq!(url, "https://reader-mantle.example/anthropic/v1/messages");
+    assert_eq!(
+        live.aws_reads(),
+        [BEDROCK_MANTLE_API_BASE, AWS_BEARER_TOKEN_BEDROCK]
+    );
+}
+
 #[tokio::test]
 async fn live_mantle_the_plain_prepare_keeps_the_section_values() {
     let startup = [(BEDROCK_MANTLE_API_KEY, "startup-mantle-key")];

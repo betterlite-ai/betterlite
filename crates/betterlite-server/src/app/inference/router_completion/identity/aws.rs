@@ -17,7 +17,7 @@ pub(in crate::app::inference::router_completion) enum AwsParameterError {
     #[error("{field} must be a string")]
     Text { field: &'static str },
     #[error("additional_drop_params must be a list of strings")]
-    DropList(#[source] GroupInfoError),
+    DropList(#[source] Box<GroupInfoError>),
     #[error("aws_session_tags must be session tags")]
     SessionTags(#[source] serde_json::Error),
 }
@@ -59,7 +59,8 @@ pub(super) fn attempt_keys(
 ) -> Result<AttemptKeys, AwsParameterError> {
     let dropped = match request.get(DROP_LIST) {
         None | Some(Json::Null) => row.drop_policy.additional_drop_params.clone(),
-        Some(list) => text_list(list, DROP_LIST).map_err(AwsParameterError::DropList)?,
+        Some(list) => text_list(list, DROP_LIST)
+            .map_err(|error| AwsParameterError::DropList(Box::new(error)))?,
     };
     let merged = Merged { request, dropped };
     Ok(AttemptKeys {
@@ -80,5 +81,6 @@ pub(super) fn attempt_keys(
         sts_endpoint: merged.text("aws_sts_endpoint")?,
         runtime_endpoint: merged.text("aws_bedrock_runtime_endpoint")?,
         dropped: merged.dropped,
+        resolved: None,
     })
 }

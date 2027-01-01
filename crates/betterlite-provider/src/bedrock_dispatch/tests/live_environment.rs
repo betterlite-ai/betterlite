@@ -69,6 +69,7 @@ impl Live {
             sts_endpoint: None,
             runtime_endpoint: endpoint.map(str::to_owned),
             dropped: dropped.iter().map(|name| (*name).to_owned()).collect(),
+            resolved: None,
         };
         self.inputs.aws_environment = Some(AwsEnvironment {
             region_name: None,
@@ -352,6 +353,35 @@ async fn invalid_region_reads_nothing() {
         .await
         .expect("the stage leaves the region error to prepare");
     assert!(live.aws_reads().is_empty());
+}
+
+// the model family routes this model to Converse, so its region prefix names the region and no region variable is read
+#[tokio::test]
+async fn implicit_converse_prefix_reads_no_region() {
+    let mut live = live_deployment("eu-west-1/openai.gpt-oss-20b-1:0", "", None, &[]);
+    live.answer(AWS_REGION_NAME, "us-east-1");
+    live.inputs.api_base = String::new();
+    live.inputs.api_key = Some(SecretString::from("row-bearer"));
+    let operation = chat_operation(&live.inputs, false);
+    Provider::BedrockChat(BedrockChat::Runtime)
+        .credentials(&operation, &mut live.inputs)
+        .await
+        .expect("the stage reads");
+    assert_eq!(live.aws_reads(), [AWS_BEDROCK_RUNTIME_ENDPOINT]);
+}
+
+// _get_aws_region_name validates the AWS_REGION_NAME it read before the bearer or endpoint lookup
+#[tokio::test]
+async fn invalid_live_region_stops_reads() {
+    let mut live = live_deployment("converse/test", "", None, &[]);
+    live.answer(AWS_REGION_NAME, "EU_WEST_1");
+    live.inputs.api_base = String::new();
+    let operation = chat_operation(&live.inputs, false);
+    Provider::BedrockChat(BedrockChat::Runtime)
+        .credentials(&operation, &mut live.inputs)
+        .await
+        .expect("the stage leaves the region error to prepare");
+    assert_eq!(live.aws_reads(), [AWS_REGION_NAME, AWS_REGION]);
 }
 
 // the router removes a caller's endpoint before it merges the row, so the attempt's endpoint is the database row's own

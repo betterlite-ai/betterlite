@@ -1,4 +1,4 @@
-use betterlite_config::sections::bedrock_settings::SessionTagValue;
+use betterlite_config::sections::bedrock_settings::{AwsSettings, SessionTagValue};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -34,7 +34,7 @@ pub struct AwsEnvironment {
     pub mantle_region: Option<String>,
     pub mantle_api_base: Option<String>,
     pub mantle_api_key: Option<SecretString>,
-    // the selected attempt's own keys, set by the caller before staging; None signs with the startup row's
+    // the router seeds the attempt's keys before staging, and the stage gives a call it did not pin the startup row's
     pub attempt_keys: Option<AttemptKeys>,
 }
 
@@ -56,6 +56,8 @@ pub struct AttemptKeys {
     pub runtime_endpoint: Option<String>,
     // the effective additional_drop_params, which also clear what the startup settings hold
     pub dropped: Vec<String>,
+    // the slot's settings under these parameters, resolved once by the credentials stage for every later step to borrow
+    pub resolved: Option<AwsSettings>,
 }
 
 // the message names the variable and never a value the manager or the environment answered

@@ -4,11 +4,12 @@ use super::runtime::{BedrockRuntime, call_values};
 use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
-use crate::operation::{ChatOperation, OperationError};
+use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
-use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
+use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
+use betterlite_bedrock::model_routes::{BedrockRoute, ModelRouteSelector, ParamMap, ParamValue};
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use indexmap::IndexSet;
@@ -139,4 +140,37 @@ pub(super) fn resolve( input: Call, runtime: &BedrockRuntime, catalog: &CatalogC
         }
     }
     Ok(completion)
+}
+
+const CONVERSE_WRAPPERS: [&str; 3] = ["bedrock/converse/", "bedrock/", "converse/"];
+
+// prepare's route selection over the same request: whether converse_handler.py moves the model's region prefix into aws_region_name, and the model_id it encodes when the drop list keeps it
+pub(super) fn converse_facts(
+    provider: BedrockChat,
+    request: &OperationRequest,
+    deployment: &Deployment,
+) -> Option<(bool, Option<String>)> {
+    let (shared, runtime, _) = deployment.bedrock().ok()?;
+    let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = request.kind() else {
+        return None;
+    };
+    let stream = matches!(request.kind(), RequestKind::Stream(_));
+    let mut plan = parameters(chat, deployment, stream, provider).ok()?.plan;
+    selection::catalog_entries(&shared.map.entries, &mut plan).ok()?;
+    let owned = runtime.policy.is_some();
+    let selector = ModelRouteSelector::new(&plan.price_map, &plan.converse_models, owned).ok()?;
+    let drops = plan.additional_drop_params.as_slice();
+    let route = selector
+        .route_for_request(&plan.model, &plan.request_params, Some(drops))
+        .ok()?;
+    let kept = !drops.iter().any(|name| name == "model_id");
+    let model_id = plan.model_id.filter(|_| kept);
+    let wrapped = CONVERSE_WRAPPERS
+        .iter()
+        .find_map(|wrapper| plan.model.strip_prefix(wrapper));
+    let (region, _) = split_region_prefix(wrapped.unwrap_or(&plan.model));
+    Some((
+        route == BedrockRoute::Converse && model_id.is_none() && region.is_some(),
+        model_id,
+    ))
 }
