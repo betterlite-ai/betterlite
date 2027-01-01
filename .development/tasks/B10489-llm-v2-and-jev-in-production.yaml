@@ -97,6 +97,8 @@ description: >-
   requests, as the routing cases do.
 scope:
   paths:
+  - "crates/betterlite-server-management/src/python_hooks/secret_manager.rs"
+  - "crates/betterlite-server-management/src/python_hooks/secret_manager/**"
   - "crates/betterlite-secret-managers/src/secret_lookup.rs"
   - "crates/betterlite-secret-managers/src/secret_lookup/manager.rs"
   - "crates/betterlite-secret-managers/src/secret_read_dispatch.rs"
