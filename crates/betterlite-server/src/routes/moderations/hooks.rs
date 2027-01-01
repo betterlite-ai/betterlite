@@ -7,7 +7,9 @@ use betterlite_core::api::request_destination::model::{
 };
 use betterlite_core::operation::moderation::{ModerationFailure, route_error};
 use betterlite_openai::moderation_execution::ModerationError;
-use betterlite_openai::moderation_request::{ModerationInput, ModerationRequest};
+use betterlite_openai::moderation_request::{
+    ModerationInput, ModerationRequest, ModerationRequestError,
+};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use serde::Deserialize;
@@ -35,13 +37,25 @@ struct Hooked {
 }
 
 impl Call<'_> {
+    // The proxy consumes user_config before the OpenAI client validates its provider arguments.
+    fn request(&mut self, body: &[u8]) -> Result<ModerationRequest, ModerationRequestError> {
+        let mut request: ModerationRequest = serde_json::from_slice(body)
+            .map_err(|source| ModerationRequestError::Body { source })?;
+        let config = request.passthrough.shift_remove_entry("user_config");
+        if let Some(name) = request.passthrough.keys().next() {
+            return Err(ModerationRequestError::Unsupported { name: name.clone() });
+        }
+        self.data.extend(config);
+        Ok(request)
+    }
+
     pub(super) async fn prepare(
         &mut self,
         state: &ModerationState,
         caller: &IntakeCaller,
         body: &[u8],
     ) -> Result<ModerationRequest, Failure> {
-        let mut request = ModerationRequest::parse(body).map_err(|error| {
+        let mut request = self.request(body).map_err(|error| {
             Failure::Call(route_error(
                 &ModerationError::Request(error),
                 &state.server.redactor,

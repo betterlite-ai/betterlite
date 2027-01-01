@@ -10,11 +10,11 @@ pub(crate) mod selection;
 pub(crate) mod single;
 mod target;
 mod tests;
+pub mod user_config;
 
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
@@ -27,16 +27,13 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 
-use self::failure::{class_failure, stream_failure};
-use self::target::RouterTarget;
-use self::{agents::AgentRoute, completion::CompletionCall};
+use self::failure::{class_failure, class_stream_failure};
+use self::{agents::AgentRoute, completion::CompletionCall, target::RouterTarget};
 use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
-use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::proxy_router::handle::RouterHandle;
@@ -49,8 +46,7 @@ const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
-// the route types route_request hands the router's call type table, each under the call type router.py registers for it
-const TABLE_CALL_TYPES: [(&str, &str); 15] = [
+const TABLE_CALL_TYPES: [(&str, &str); 19] = [
     ("aresponses", "aresponses"),
     ("aget_responses", "aget_responses"),
     ("adelete_responses", "adelete_responses"),
@@ -72,6 +68,10 @@ const TABLE_CALL_TYPES: [(&str, &str); 15] = [
     ("avector_store_file_content", "avector_store_file_content"),
     ("avector_store_file_update", "avector_store_file_update"),
     ("avector_store_file_delete", "avector_store_file_delete"),
+    ("acreate_interaction", "acreate_interaction"),
+    ("aget_interaction", "aget_interaction"),
+    ("adelete_interaction", "adelete_interaction"),
+    ("acancel_interaction", "acancel_interaction"),
 ];
 
 #[must_use]
@@ -82,7 +82,7 @@ pub fn table_call_type(route_type: &str) -> Option<&'static str> {
         .map(|(_route, call_type)| call_type)
 }
 
-struct RouterRouting {
+pub(crate) struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     target: RouterTarget,
@@ -118,28 +118,7 @@ pub fn calls_routing(
     let Some(call_type) = table_call_type(route_type) else {
         return router_routing(route_type, router, Arc::clone(&calls.generic));
     };
-    let call_types = Arc::clone(&calls.call_types);
-    let views = RouterViews { handle: router };
-    let target = RouterTarget::Table {
-        call_type,
-        call_types,
-    };
-    Arc::new(RouterRouting {
-        route_type,
-        views,
-        target,
-        completion: None,
-        agents: None,
-        single: None,
-    })
-}
-
-impl DeploymentLookup for RouterRouting {
-    fn deployments_for(&self, model_name: &str) -> Vec<JsonValue> {
-        self.views
-            .current()
-            .map_or_else(Vec::new, |view| view.deployments_for(model_name))
-    }
+    RouterRouting::table(route_type, call_type, router, calls, None)
 }
 
 #[async_trait]
@@ -293,7 +272,7 @@ pub(crate) fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
         match current.next_chunk().await {
             Ok(Some(chunk)) => Some((Ok(StreamItem::Bytes(Bytes::from(chunk))), Some(current))),
             Ok(None) => None,
-            Err(error) => Some((Err(stream_failure(error.to_string())), None)),
+            Err(error) => Some((Err(class_stream_failure(&error.class())), None)),
         }
     })
     .boxed()

@@ -9,7 +9,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
 
-use super::answers::{json_answer, stream_answer};
+use super::answers::answer;
 use super::direct::DirectCall;
 use super::{GoogleGeneration, RouteKind};
 use crate::api::genai_routes::ports::{GenerateContentCall, GenerationAnswer};
@@ -19,6 +19,7 @@ use crate::api::llm_api_exception::{
 };
 use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_routing::agents::AgentRoute;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -76,14 +77,7 @@ impl GoogleGeneration {
         let outcome = Box::pin(self.call_steps(call.key, kind, held, lent)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
-        match outcome {
-            MessagesOutcome::Stream { source, hidden } => {
-                Box::pin(stream_answer(self, call, held, source, hidden)).await
-            }
-            MessagesOutcome::Message { body, hidden } => {
-                Box::pin(json_answer(self, call, held, body, hidden)).await
-            }
-        }
+        Box::pin(answer(self, call, held, outcome)).await
     }
 
     // the pre-call step over the decoded body; from here every step reads the data it hands back
@@ -146,6 +140,7 @@ impl GoogleGeneration {
                 read_through: None,
                 mock: self.state.config.sections.mock_testing_params,
                 user_model: None,
+                user_config: user_config_router(&self.state, Some(Arc::new(key.clone()))),
             },
         );
         let routed = steps

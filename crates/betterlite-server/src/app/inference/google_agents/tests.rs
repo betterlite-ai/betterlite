@@ -321,6 +321,35 @@ async fn a_proxy_admin_without_api_key_reaches_gemini_with_the_studio_key_past_t
     assert_eq!(sent_key(&sent.head).as_deref(), Some(STUDIO_KEY));
 }
 
+// the user's Router is built and checked, then Router.acreate_agent calls the agents function directly
+#[rstest]
+#[case::built(r#"{"model_list":[]}"#, StatusCode::OK)]
+#[case::refused(r#"{"model_list":[{"model_name":"m","litellm_params":{"model":"openai/x","api_key":"os.environ/OPENAI_API_KEY"}}]}"#, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn create_with_user_config_calls_studio_once_the_user_router_builds(
+    #[case] user_config: &str,
+    #[case] status: StatusCode,
+) {
+    let gemini = upstream("200 OK", AGENT_REPLY);
+    let state = configured(&gemini, CLIENT_CREDENTIALS);
+    let harness = harness(&state);
+    let body = format!(r#"{{"name":"agent-1","user_config":{user_config}}}"#);
+    let created = request(
+        &state,
+        Method::POST,
+        AGENTS_PATH,
+        Some(&body),
+        master_caller(),
+    );
+    let answered = send(harness.router, created).await;
+    assert_eq!(answered.status, status, "{:?}", answered.body);
+    let sent = gemini.finish();
+    assert_eq!(sent.is_ok(), status == StatusCode::OK);
+    if let Ok(taken) = sent {
+        assert_eq!(json(&taken.body), json(r#"{"name":"agent-1"}"#));
+    }
+}
+
 #[tokio::test]
 async fn without_a_router_or_api_key_an_admin_gets_the_route_not_found_error() {
     let gemini = upstream("200 OK", AGENT_REPLY);

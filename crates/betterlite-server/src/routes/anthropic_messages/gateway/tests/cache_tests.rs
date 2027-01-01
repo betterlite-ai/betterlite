@@ -23,6 +23,7 @@ use super::{
     load, no_interceptors, object, raw_snapshot, text_of,
 };
 use crate::app::inference::router_completion::proxy_seam;
+use crate::messages_call::outcome::MessagesDispatch as _;
 use crate::routes::anthropic_messages::dispatch_and_routing;
 use crate::routes::tests::{state_for, state_in};
 
@@ -203,11 +204,11 @@ async fn qualified_cache_policy_follows_a_swapped_cost_map() {
             .contains("cache_control")
     };
     let store = &state.shared.model_cost;
-    store.store(super::raw_snapshot(
+    store.store(raw_snapshot(
         br#"{"claude-example":{"supports_prompt_caching":true},"vertex_ai/Claude-example":{}}"#,
     ));
     assert!(marked());
-    store.store(super::raw_snapshot(
+    store.store(raw_snapshot(
         br#"{"claude-example":{"supports_prompt_caching":true},"vertex_ai/Claude-example":{"supports_prompt_caching":false}}"#,
     ));
     assert!(!marked());

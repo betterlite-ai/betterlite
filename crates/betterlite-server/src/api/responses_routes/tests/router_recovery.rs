@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::success_log::assembling_state;
-use super::{BARE_RESPONSE, BundledCatalog, CARRIED_RESPONSE, runtime_counter};
+use super::{BARE_RESPONSE, CARRIED_RESPONSE, runtime_counter};
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::cache_settings_read::route::stored_cipher;
 use async_trait::async_trait;
@@ -784,7 +784,7 @@ async fn usage_exchange(config: &Config) -> (Vec<Json>, Arc<FailedTokens>, Arc<S
     let counter = runtime_counter(
         config,
         &Arc::new(server.executor.client.clone()),
-        &BundledCatalog::default().get(),
+        &server.shared.model_cost,
     )
     .unwrap();
     let app = router(Arc::clone(&server), Router::new(), Router::new())

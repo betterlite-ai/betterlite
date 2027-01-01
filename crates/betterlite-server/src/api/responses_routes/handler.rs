@@ -86,7 +86,7 @@ pub(super) struct Planned {
     pub(super) failure: CreateExit,
 }
 
-pub(super) fn request_tool_calls(
+pub(crate) fn request_tool_calls(
     server: &ServerState,
     source_key: Option<&UserAPIKeyAuth>,
 ) -> Arc<DualLocalCache> {

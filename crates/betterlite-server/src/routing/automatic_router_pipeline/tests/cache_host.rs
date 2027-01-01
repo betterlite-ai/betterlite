@@ -207,7 +207,7 @@ async fn sources(proxy: Proxy, config: &Config) -> CacheRoutingSources {
         Arc::new(executor),
         Arc::new(shared),
     ));
-    let routed = match proxy {
+    let active = match proxy {
         Proxy::Serving => {
             assert!(state.shared.router.install(router));
             state.shared.router.get().unwrap()
@@ -222,7 +222,7 @@ async fn sources(proxy: Proxy, config: &Config) -> CacheRoutingSources {
         Proxy::Detached => Arc::new(router),
     };
     let clock: Clock = Arc::new(|| 1_700.5_f64);
-    CacheRoutingSources::gather(&state, routed, &caller(proxy.key()), clock)
+    CacheRoutingSources::gather(&state, active, &caller(proxy.key()), clock)
         .await
         .unwrap()
 }
@@ -641,7 +641,7 @@ async fn candidate_must_be_in_the_callers_healthy_pool(
     #[case] expected_id: &str,
 ) {
     use crate::routing::cache_alternatives::candidates::{available, candidate};
-    let config = ConfigLoader { lookup: BTreeMap::new() }.load(r#"
+    let config = ConfigLoader { lookup: BTreeMap::new() }.load("
 model_list:
   - {model_name: shadowed, model_info: {id: global}, litellm_params: {model: openai/gpt-4o}}
   - {model_name: team-internal, model_info: {id: team, team_id: t1, team_public_model_name: shadowed}, litellm_params: {model: anthropic/claude-sonnet-5, api_key: provider}}
@@ -649,7 +649,7 @@ model_list:
   - {model_name: target, model_info: {id: aliased}, litellm_params: {model: anthropic/claude-sonnet-5, api_key: provider}}
 router_settings:
   model_group_alias: {collision: target}
-"#).unwrap();
+").unwrap();
     let mut gathered = sources(Proxy::Detached, &config).await;
     gathered.caller = caller(r#"{"api_key":"sk-open","team_id":"t1"}"#);
     let auth = &gathered.caller;

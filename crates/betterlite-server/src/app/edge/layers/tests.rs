@@ -785,8 +785,7 @@ fn instrumented(gate: &str, excluded: Option<&str>) -> (Router, InMemorySpanExpo
                 "models"
             }),
         );
-    let router = wrap_with_provider(routes, &state, Some(&provider));
-    (router, sink)
+    (wrap_with_provider(routes, &state, Some(&provider)), sink)
 }
 
 #[tokio::test]

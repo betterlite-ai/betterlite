@@ -3,13 +3,16 @@
 mod a2a_agents;
 mod acompletion_calls;
 mod dispatch_list_cases;
+mod interaction_calls;
 mod selection;
+mod tool_calls;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -25,8 +28,8 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -45,7 +48,7 @@ use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::proxy_router::handle::RouterHandle;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
-use crate::sse_data_generator::types::FailureKind;
+use crate::sse_data_generator::types::{FailureKind, FailureType};
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
@@ -191,12 +194,17 @@ fn router_plain(body_type: Option<&str>) -> ErrorClass {
     ErrorClass::Unclassified(context)
 }
 
+#[rstest]
+#[case::generic(routing_for)]
+#[case::table_fallback(table_routing)]
 #[tokio::test]
-async fn agenerate_content_reaches_the_upstream_through_the_router() {
+async fn agenerate_content_reaches_the_upstream_through_the_router(
+    #[case] routing_for_call: fn(&'static str, &Arc<ServerState>) -> Arc<dyn MessagesRouting>,
+) {
     let primary = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = fallback_state(primary.address, backup.address);
-    let routing = routing_for("agenerate_content", &state);
+    let routing = routing_for_call("agenerate_content", &state);
     let outcome = routing
         .route_call(request("primary"), false, None)
         .await
@@ -643,6 +651,55 @@ async fn routed_stream_ends_after_a_failed_read() {
     };
     assert!(failure.message.contains("the provider broke"));
     assert_eq!(failure.kind, FailureKind::Other);
+}
+
+// a read that fails with a class of its own, as a bridged stream's error event does after data
+struct ClassedFailure(Option<GenericError>);
+
+#[async_trait]
+impl GenericStream for ClassedFailure {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        self.0.take().map_or(Ok(None), Err)
+    }
+
+    async fn close(&mut self) {}
+
+    fn hidden_params(&self) -> HiddenParams {
+        HiddenParams::new()
+    }
+
+    fn has_buffered_provider_output(&self) -> bool {
+        false
+    }
+
+    fn chunks(&self) -> Option<Vec<Json>> {
+        None
+    }
+
+    fn messages(&self) -> Option<Vec<Json>> {
+        None
+    }
+
+    fn model(&self) -> Option<String> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn routed_stream_failure_keeps_the_status_type_and_message_of_its_class() {
+    let class = api_class(429, Some("rate_limit_error"), "slow down");
+    let reader = ClassedFailure(Some(GenericError::from(class)));
+    let read: Vec<_> = stream_items(Box::new(reader)).collect().await;
+    assert_eq!(read.len(), 1);
+    let Err(failure) = &read[0] else {
+        panic!("the failed read was not reported");
+    };
+    assert_eq!(failure.status_code, Some(429));
+    assert_eq!(
+        failure.error_type,
+        FailureType::Text("rate_limit_error".to_owned())
+    );
+    assert!(failure.message.contains("slow down"), "{}", failure.message);
 }
 
 // get_hidden_params_dict: an object under _hidden_params is the hidden params and leaves the body; any other value leaves it too and counts as none

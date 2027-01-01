@@ -13,8 +13,9 @@ use axum::http::{HeaderValue, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{serve, serve_each};
 use rstest::rstest;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
@@ -25,8 +26,11 @@ use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::tests::started_state;
+use crate::budget_services::tests::support::{counter, seed_spend, services};
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::key_auth::with_key_auth;
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::{executor_and_shared, router, state_for};
 use crate::state::ServerState;
 
 const CONFIG: &str = "general_settings:
@@ -78,6 +82,11 @@ struct ModelObject {
 struct AgentList {
     agents: Vec<AgentName>,
     next_page_token: String,
+}
+
+#[derive(Deserialize)]
+struct InteractionAnswer {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -275,5 +284,153 @@ async fn a_guardrailed_stream_keeps_the_native_frames(
         sent.line.contains(":streamGenerateContent"),
         "{}",
         sent.line
+    );
+}
+
+#[rstest]
+#[case::create(Method::POST, "/interactions")]
+#[case::create_beta(Method::POST, "/v1beta/interactions")]
+#[case::get(Method::GET, "/interactions/job-1")]
+#[case::delete_beta(Method::DELETE, "/v1beta/interactions/job-1")]
+#[case::cancel(Method::POST, "/interactions/job-1/cancel")]
+#[tokio::test]
+async fn interaction_route_without_a_key_is_the_auth_401(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"agent":"research","input":"hi"}"#))
+        .unwrap();
+    let response = google_router(&server(BTreeMap::new()))
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+// the interaction routes sit between the genai and agent routers, so a create with the master key reaches the mock beside them
+#[tokio::test]
+async fn interaction_create_with_the_master_key_reaches_the_mock() {
+    let json = [("content-type", "application/json")];
+    let body = r#"{"id":"job-1","status":"completed","steps":[]}"#;
+    let gemini = serve(reply("200 OK", &json, body), Duration::ZERO).unwrap();
+    let state = server(BTreeMap::from([
+        (
+            "GEMINI_API_BASE".to_owned(),
+            format!("http://{}", gemini.address),
+        ),
+        ("GEMINI_API_KEY".to_owned(), "studio-key".to_owned()),
+    ]));
+    assert!(install_router(&state, false));
+    let request = Request::post("/v1beta/interactions")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"agent":"research","input":"hi"}"#))
+        .unwrap();
+    let response = google_router(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let answered = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: InteractionAnswer = serde_json::from_slice(&answered).unwrap();
+    assert_eq!(answer.id, "job-1");
+    let sent = gemini.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1beta/interactions HTTP/1.1");
+}
+
+const COUNTER: &str = "spend:user:interaction-owner";
+
+fn background_server(address: SocketAddr) -> Arc<ServerState> {
+    let base = format!("http://{address}");
+    let lookup = BTreeMap::from([
+        ("GEMINI_API_BASE".to_owned(), base.clone()),
+        ("GEMINI_API_KEY".to_owned(), "studio-key".to_owned()),
+        (
+            "BACKGROUND_INTERACTION_COST_POLL_INITIAL_INTERVAL_SECONDS".to_owned(),
+            "600".to_owned(),
+        ),
+    ]);
+    let yaml = format!("{CONFIG}      api_base: {base}\n");
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let (executor, mut resources) = executor_and_shared(&config, lookup, None);
+    let cache = &resources.spend_counter_cache;
+    resources.budget = Arc::new(services(cache, false));
+    seed_spend(cache, COUNTER, 15.0_f64);
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(resources),
+    ));
+    assert!(install_router(&state, false));
+    state
+}
+
+// Supply the reservation at the trusted pre-call boundary, as key authentication would.
+fn reserve_background(state: &ServerState) {
+    let hooks = RecordingProxyHooks::default();
+    let data = serde_json::json!({
+        "model": "gemini-2.0-flash", "input": "research", "background": true,
+        "custom_llm_provider": "gemini",
+        "litellm_metadata": {"user_api_key_budget_reservation": {
+            "reserved_cost": 5_i32, "input_cost": 1_i32, "finalized": false, "callback_bound": false,
+            "entries": [{"entity_type": "User", "entity_id": "interaction-owner",
+                "counter_key": COUNTER, "reserved_cost": 5_i32, "applied_adjustment": 0_i32}]
+        }}
+    });
+    hooks.set_pre_call(Ok(Some(data.as_object().unwrap().clone())));
+    install_hooks_service(&state.shared.proxy_logging, Arc::new(hooks));
+}
+
+#[tokio::test]
+async fn interaction_background_delete_releases_the_shared_reservation_once() {
+    let json = [("content-type", "application/json")];
+    let pending = r#"{"id":"job-1","status":"in_progress","steps":[]}"#;
+    let gemini = serve_each(vec![
+        reply("200 OK", &json, pending),
+        reply("200 OK", &json, pending),
+        reply("200 OK", &json, r#"{"id":"job-1","deleted":true}"#),
+    ])
+    .unwrap();
+    let state = background_server(gemini.address);
+    let cache = &state.shared.spend_counter_cache;
+    reserve_background(&state);
+    let app = google_router(&state);
+    create_background(&app).await;
+    assert_eq!(counter(cache, COUNTER).await, Some(Decimal::from(15_i32)));
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::new(RecordingProxyHooks::default()),
+    );
+    let delete = Request::delete("/interactions/job-1")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.oneshot(delete).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(counter(cache, COUNTER).await, Some(Decimal::from(10_i32)));
+    let sent = gemini.finish().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0].line, "POST /v1beta/interactions HTTP/1.1");
+    assert_eq!(sent[1].line, "GET /v1beta/interactions/job-1 HTTP/1.1");
+    assert_eq!(sent[2].line, "DELETE /v1beta/interactions/job-1 HTTP/1.1");
+}
+
+async fn create_background(app: &Router) {
+    let create = Request::post("/v1beta/interactions")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"model":"gemini-2.0-flash","input":"research","background":true}"#,
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(create).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["x-litellm-model-name"],
+        "gemini/gemini-2.0-flash"
     );
 }

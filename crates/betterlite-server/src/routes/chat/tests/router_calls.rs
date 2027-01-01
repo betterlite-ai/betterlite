@@ -10,6 +10,7 @@ use axum::Router;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::error::FixtureError;
@@ -38,12 +39,16 @@ use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
 
+mod user_cache;
+
 const CHAT: &str = r#"{"model":"primary","messages":[{"role":"user","content":"hi"}]}"#;
 const STREAMED: &str =
     r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 const FAILED: &str = r#"{"error":{"message":"upstream broke","type":"server_error"}}"#;
 const REFUSED: &str = r#"{"error":{"message":"bad key","type":"invalid_request_error"}}"#;
 const CHUNKS: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"streamed-hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+// an include_usage stream whose usage comes in its own event after the finish chunk
+const USAGE_CHUNKS: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"streamed-hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[],\"usage\":{\"prompt_tokens\":4242,\"completion_tokens\":7,\"total_tokens\":4249}}\n\ndata: [DONE]\n\n";
 const JSON_TYPE: (&str, &str) = ("content-type", "application/json");
 const SSE_TYPE: (&str, &str) = ("content-type", "text/event-stream");
 
@@ -262,6 +267,152 @@ async fn router_answer_counts_the_deployments_tokens() {
         .collect();
     assert_eq!(tokens.first(), Some(&Json::Number(Number::from(7_i64))));
     let _sent = upstream.finish().unwrap();
+}
+
+const CLIENT_SIDE: &str = "general_settings: {allow_client_side_credentials: true}\n";
+const TEXT: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"up","choices":[{"text":"hi","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+const EMBEDDED: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"model":"up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+
+// route_request pops user_config before the router call, so the provider request never carries it
+#[rstest]
+#[case::text_completion(
+    "/v1/completions",
+    "openai/gpt-3.5-turbo-instruct",
+    r#""prompt":"hi""#,
+    TEXT
+)]
+#[case::embedding(
+    "/v1/embeddings",
+    "openai/text-embedding-3-small",
+    r#""input":"hi""#,
+    EMBEDDED
+)]
+#[tokio::test]
+async fn a_user_config_request_reaches_the_users_row(
+    #[case] path: &str,
+    #[case] model: &str,
+    #[case] field: &str,
+    #[case] answer: &str,
+) {
+    let upstream = serve(reply("200 OK", &[JSON_TYPE], answer), Duration::ZERO).unwrap();
+    let source = format!(
+        "{CLIENT_SIDE}model_list:\n{}",
+        deployment("primary", "primary-id", "127.0.0.1:9")
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let body = format!(
+        r#"{{"model":"client-model",{field},"user_config":{{"model_list":[{{"model_name":"client-model","litellm_params":{{"model":"{model}","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}}}"#,
+        upstream.address
+    );
+    let response = app.oneshot(posted(path, &body)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
+    assert!(sent.head.to_lowercase().contains("bearer user-key"));
+    assert!(!sent.body.contains("user_config"), "{}", sent.body);
+}
+
+// a warmed proxy cache never answers a user_config request, whose own router here has no deployment
+#[tokio::test]
+async fn a_user_config_request_skips_the_proxy_rows_cache() {
+    let upstream = serve(reply("200 OK", &[JSON_TYPE], ANSWER), Duration::ZERO).unwrap();
+    let row = deployment("primary", "primary-id", &upstream.address.to_string());
+    let (app, state) = booted(&config(&format!("{CLIENT_SIDE}model_list:\n{row}"))).await;
+    let router = &state.shared.router;
+    let construction = RouterConstruction::default();
+    assert!(
+        router
+            .install_from_config(&state.config, true, construction)
+            .unwrap()
+    );
+    *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
+        cache: memory_cache(),
+        redis: RedisOverrides::default(),
+    });
+    let first = ask(app.clone(), CHAT).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    state.shared.cache_writes.wait_idle().await;
+    // the same request without user_config answers from the warmed cache
+    let hit = ask(app.clone(), CHAT).await;
+    assert_eq!(hit.status, StatusCode::OK, "{}", hit.body);
+    assert!(
+        header(&hit.headers, "x-litellm-cache-key").is_some(),
+        "{}",
+        hit.body
+    );
+    let body = r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"user_config":{"model_list":[]}}"#;
+    let second = ask(app, body).await;
+    assert_eq!(second.status, StatusCode::BAD_REQUEST, "{}", second.body);
+    assert!(header(&second.headers, "x-litellm-cache-key").is_none());
+    let _served = upstream.finish().unwrap();
+}
+
+// a chat on its own router: settings open its user_config, extra ends the body, and the row is user-one on the host
+fn user_chat(address: &str, settings: &str, extra: &str) -> String {
+    format!(
+        r#"{{"model":"client-model","messages":[{{"role":"user","content":"hi"}}]{extra},"user_config":{{{settings}"model_list":[{{"model_name":"client-model","model_info":{{"id":"user-one"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{address}/v1","api_key":"user-key","timeout":5}}}}]}}}}"#
+    )
+}
+
+// the user router's attempt passes {..deployment, "caching": cache_responses, ..request} to the client decorator, so the flag, the request's own caching and the router defaults all decide the repeat
+#[rstest]
+#[case::cached([r#""cache_responses":true,"#; 2], "", (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 1_usize, true)]
+#[case::uncached([r#""cache_responses":false,"#; 2], "", (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 2_usize, false)]
+#[case::request_caching([r#""cache_responses":false,"#; 2], r#","caching":true"#, (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 1_usize, true)]
+#[case::new_temperature(
+    [
+        r#""cache_responses":true,"default_litellm_params":{"temperature":0.1},"#,
+        r#""cache_responses":true,"default_litellm_params":{"temperature":0.9},"#,
+    ],
+    "",
+    (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""),
+    2_usize,
+    false
+)]
+#[case::streamed([r#""cache_responses":true,"#; 2], r#","stream":true"#, (reply("200 OK", &[SSE_TYPE], CHUNKS), "streamed-hi"), 1_usize, true)]
+#[case::streamed_usage([r#""cache_responses":true,"#; 2], r#","stream":true,"stream_options":{"include_usage":true}"#, (reply("200 OK", &[SSE_TYPE], USAGE_CHUNKS), "\"prompt_tokens\":4242"), 1_usize, true)]
+#[tokio::test]
+async fn a_user_config_request_caches_as_its_router_says(
+    #[case] settings: [&str; 2],
+    #[case] extra: &str,
+    #[case] answer: (Vec<u8>, &str),
+    #[case] calls: usize,
+    #[case] keyed: bool,
+) {
+    let (served, text) = answer;
+    let upstream = serve_each(vec![served; calls]).unwrap();
+    let row = deployment("primary", "primary-id", "127.0.0.1:9");
+    let (app, state) = booted(&config(&format!("{CLIENT_SIDE}model_list:\n{row}"))).await;
+    *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
+        cache: memory_cache(),
+        redis: RedisOverrides::default(),
+    });
+    let address = upstream.address.to_string();
+    let [first_settings, second_settings] = settings;
+    let first = ask(app.clone(), &user_chat(&address, first_settings, extra)).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    state.shared.cache_writes.wait_idle().await;
+    let second = ask(app, &user_chat(&address, second_settings, extra)).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    assert!(second.body.contains(text), "{}", second.body);
+    // the router stamps the picked row on a replayed answer as on a fresh one
+    let model_id = header(&second.headers, "x-litellm-model-id");
+    assert_eq!(model_id, Some("user-one"), "{}", second.body);
+    let api_base = header(&second.headers, "x-litellm-model-api-base");
+    assert!(
+        api_base.is_some_and(|base| base.contains(&address)),
+        "{api_base:?}"
+    );
+    let stamped = header(&second.headers, "x-litellm-cache-key").is_some();
+    assert_eq!(stamped, keyed, "{}", second.body);
+    assert_eq!(upstream.finish().unwrap().len(), calls);
 }
 
 // the client decorator answers a stored answer before route_request, keyed on the group's startup row

@@ -1,3 +1,5 @@
+pub(crate) mod user_call;
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::api::anthropic_messages_routes::restamp::override_model;
@@ -21,6 +23,7 @@ use opentelemetry::{Context, context::FutureExt as _};
 
 use super::completion::completion_outcome;
 use super::failure::generic_failure;
+use super::user_config::user_config_router;
 use super::{
     AgentRoute, AttemptScope, Json, JsonMap, JsonValue, LoggingHandle, LoggingState, RequestMap,
     RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, class_failure, converted,
@@ -30,6 +33,7 @@ use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING,
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
+use crate::proxy_router::handle::RouterHandle;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked};
 use crate::routes::embeddings::routed::admit;
@@ -44,8 +48,13 @@ pub(crate) struct Intake {
     pub(crate) id: String,
 }
 
+// the router whose catalog the embedding step resolves the selected deployment id against
+pub(crate) struct RoutedOn(pub(crate) Arc<RouterHandle>);
+
 pub(super) struct Single {
     calls: Arc<RouterSingleCalls>,
+    // the router the call runs on: the proxy's, or a user_config request's own
+    router: Arc<RouterHandle>,
     state: Arc<ServerState>,
     executor: Arc<dyn GenericCallExecutor>,
     route: &'static str,
@@ -114,9 +123,12 @@ pub(crate) async fn invoke(
     };
     let ports = parts(state, route, calls, scope, read_through).map_err(CallFailure::Call)?;
     let steps = MessagesCallSteps::new(route, ports);
+    let mut data = intake_fields(&step.data, route);
+    // data.pop("user_config") runs before the router call, so the provider parameters never carry it
+    data.remove("user_config");
     let context = Context::current_with_value(Intake {
         id: id.to_owned(),
-        data: intake_fields(&step.data, route),
+        data,
         logging: Arc::clone(&step.logging),
     });
     let call = steps.call(
@@ -167,6 +179,7 @@ fn parts(
     let executor = registry.executor(route).map_err(generic_failure)?;
     let direct = Arc::new(Single {
         calls: calls.single,
+        router: Arc::clone(&state.shared.router),
         state: Arc::clone(state),
         executor,
         route,
@@ -186,20 +199,26 @@ fn parts(
         }),
         single: Some(Arc::clone(&direct)),
     });
+    let user_config = user_config_router(state, direct.scope.caller.clone());
     Ok(MessagesCallParts {
         dispatch: direct,
         routing: (state.shared.router.get().is_some() || read_through.is_some()).then_some(routing),
         read_through,
         mock: state.config.sections.mock_testing_params,
         user_model: state.shared.cli.user_model.clone(),
+        user_config,
     })
 }
 
 impl Single {
     pub(super) async fn call(&self, data: JsonMap, specific: bool) -> Outcome {
-        if self.state.shared.router.get().is_none() {
+        if self.router.get().is_none() {
             return self.dispatch(data, None).await;
         }
+        self.routed(data, specific).await
+    }
+
+    async fn routed(&self, data: JsonMap, specific: bool) -> Outcome {
         let mut args: RequestMap = converted(data).map_err(|error| class_failure(&error))?;
         let model = text_of(&args, "model").ok_or(MessagesCallError::MissingModel)?;
         if specific {
@@ -219,14 +238,18 @@ impl Single {
                 AsyncCall::TextCompletion(&prompt)
             }
             EMBEDDING => {
-                admit(&self.state, self.scope.caller.as_deref(), &model, &mut args)?;
+                let caller = self.scope.caller.as_deref();
+                admit(&self.state, &self.router, caller, &model, &mut args)?;
                 AsyncCall::Embedding(args.shift_remove("input").unwrap_or(Json::Null))
             }
             _ => return Err(class_failure(&plain_error("unsupported single call"))),
         };
-        let answer = Box::pin(self.calls.async_call(&model, call, args, &self.scope))
-            .await
-            .map_err(generic_failure)?;
+        let on = Context::current_with_value(RoutedOn(Arc::clone(&self.router)));
+        let attempt = self
+            .calls
+            .async_call(&model, call, args, &self.scope)
+            .with_context(on);
+        let answer = Box::pin(attempt).await.map_err(generic_failure)?;
         let tracker = &self.state.shared.http.tracker;
         let mut outcome = completion_outcome(answer, tracker, &self.state.redactor)?;
         // Only a routed answer can trust the group in the attempt metadata.
@@ -260,7 +283,7 @@ pub(crate) async fn unrouted<'rows>(
     Err(ProxyModelNotFoundError::new(endpoint, missing, true))
 }
 
-pub(crate) struct ModelName<'a>(pub(crate) &'a JsonMap, pub(crate) &'a JsonMap);
+pub(crate) struct ModelName<'call>(pub(crate) &'call JsonMap, pub(crate) &'call JsonMap);
 
 impl ModelName<'_> {
     pub(crate) fn apply(model: Option<Self>, mut body: JsonValue, data: &JsonMap) -> JsonValue {

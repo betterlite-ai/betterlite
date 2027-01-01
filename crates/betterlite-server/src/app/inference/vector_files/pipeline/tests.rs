@@ -13,7 +13,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::error::FixtureError;
@@ -37,7 +36,7 @@ use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_file_mutation_routes::routes as mutation_routes;
 use crate::api::vector_file_mutation_routes::state::VectorFileMutationRoutesState;
 use crate::api::vector_file_routes::processing::{
-    ProcessorSettings, VectorFileCall, VectorFileProcessing, VectorFileReply,
+    VectorFileCall, VectorFileProcessing, VectorFileReply,
 };
 use crate::api::vector_file_routes::routes as read_routes;
 use crate::api::vector_file_routes::state::VectorFileRoutesState;
@@ -869,5 +868,29 @@ async fn a_routed_create_names_the_deployment_model_in_its_headers() {
     assert_eq!(header(&answered, "x-ratelimit-limit-requests"), "10");
     assert_eq!(header(&answered, "x-ratelimit-remaining-requests"), "9");
     deployed.finish().unwrap();
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+}
+
+// the user_config row belongs to team-a, so a team-b key's create finds no deployment on the user router and no host gets the request
+#[rstest]
+#[case::owner(r#"{"team_id":"team-a"}"#, true)]
+#[case::other_team(r#"{"team_id":"team-b"}"#, false)]
+#[tokio::test]
+async fn a_user_config_create_picks_the_rows_of_the_callers_team(
+    #[case] key: &str,
+    #[case] served: bool,
+) {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let user_host = upstream("200 OK", OK);
+    let harness = set_up(deployed.address, direct.address, &Setup::new(key, "", true));
+    let mut data = object(&format!(
+        r#"{{"vector_store_id":"vs_a","file_id":"file_7","model":"vs-user","user_config":{{"model_list":[{{"model_name":"vs-user","model_info":{{"id":"user-one","team_id":"team-a"}},"litellm_params":{{"model":"openai/text-embedding-3-small","api_key":"user-key","api_base":"http://{}"}}}}]}}}}"#,
+        user_host.address
+    ));
+    let answer = processed(&harness, RouteType::VectorStoreFileCreate, &mut data).await;
+    assert_eq!(answer.is_ok(), served);
+    assert_eq!(user_host.finish().is_ok(), served);
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
