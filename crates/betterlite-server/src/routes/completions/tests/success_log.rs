@@ -17,6 +17,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::StreamExt as _;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
@@ -490,15 +491,58 @@ async fn completions_typed_log_prices_the_standard_tier_when_the_request_drops_i
     assert_eq!(logged.response_cost, standard);
 }
 
-// the router spreads the request's kwargs over the deployment's params, so completion() copies the request's aws_region_name
+// the router setdefaults default_litellm_params into the request, so its drop list applies unless the request names its own, an empty one included
+#[rstest]
+#[case::router_default_drops_the_tier(ASKED, Decimal::new(165, 8))]
+#[case::empty_request_list_keeps_it(
+    r#"{"model":"routed","prompt":"hi","additional_drop_params":[]}"#,
+    Decimal::new(275, 8)
+)]
 #[tokio::test]
-async fn completions_typed_log_region_is_the_request_argument_over_the_deployment() {
-    let extra = "      aws_region_name: us-west-2\n    model_info:\n      id: text-deployment\n";
-    let asked =
-        r#"{"model":"routed","prompt":"hi","aws_region_name":"eu-west-3","drop_params":true}"#;
+async fn completions_typed_log_prices_the_tier_the_router_default_drop_list_leaves(
+    #[case] asked: &str,
+    #[case] expected: Decimal,
+) {
+    let extra = format!(
+        "{PRIORITY_DEPLOYMENT}router_settings:\n  default_litellm_params:\n    additional_drop_params: [service_tier]\n"
+    );
+    let model = "openai/gpt-4o-mini";
+    let (_exchange, logged, merged) =
+        logged_call(model, MINI_ANSWER, &extra, asked, Duration::ZERO).await;
+    assert_eq!(decimal(merged.get("response_cost")), expected);
+    assert_eq!(logged.response_cost, expected);
+}
+
+// completion() copies the request's aws_region_name, then the router default's, then the deployment's
+#[rstest]
+#[case::router_default_beats_the_deployment(
+    r#"{"model":"routed","prompt":"hi","drop_params":true}"#,
+    "eu-west-3"
+)]
+#[case::request_beats_both(
+    r#"{"model":"routed","prompt":"hi","aws_region_name":"ap-south-1","drop_params":true}"#,
+    "ap-south-1"
+)]
+#[tokio::test]
+async fn completions_typed_log_region_follows_the_request_then_the_router_default(
+    #[case] asked: &str,
+    #[case] expected: &str,
+) {
+    let extra = "      aws_region_name: us-west-2\n    model_info:\n      id: text-deployment\nrouter_settings:\n  default_litellm_params:\n    aws_region_name: eu-west-3\n";
     let (_exchange, _logged, merged) =
         logged_call(CHAT_MODEL, CHAT_ANSWER, extra, asked, Duration::ZERO).await;
-    let region = Json::Text(String::from("eu-west-3"));
+    let region = Json::Text(expected.to_owned());
+    assert_eq!(merged.get("region_name"), Some(&region));
+}
+
+// with no request region and no router default, completion() copies the deployment's own
+#[tokio::test]
+async fn completions_typed_log_region_falls_back_to_the_deployment() {
+    let extra = "      aws_region_name: us-west-2\n    model_info:\n      id: text-deployment\n";
+    let asked = r#"{"model":"routed","prompt":"hi","drop_params":true}"#;
+    let (_exchange, _logged, merged) =
+        logged_call(CHAT_MODEL, CHAT_ANSWER, extra, asked, Duration::ZERO).await;
+    let region = Json::Text(String::from("us-west-2"));
     assert_eq!(merged.get("region_name"), Some(&region));
 }
 

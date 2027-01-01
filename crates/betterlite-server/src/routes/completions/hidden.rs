@@ -68,9 +68,9 @@ pub(super) fn bridged_hidden(
     let mut hidden = JsonObject::new();
     let provider = Json::Text(Provider::slug(deployment).to_owned());
     hidden.insert(CUSTOM_LLM_PROVIDER.to_owned(), provider);
-    // the router spreads the request's kwargs over the deployment's params, and neither falls back to AWS_REGION_NAME
-    let request = transcode::<_, JsonObject>(data).ok();
-    let asked = request
+    // none of the request, the router defaults or the deployment falls back to AWS_REGION_NAME
+    let kwargs = routed_kwargs(data, server);
+    let asked = kwargs
         .as_ref()
         .and_then(|fields| text(fields, "aws_region_name"));
     let explicit = &server.config.sections.bedrock_settings.embedding_targets;
@@ -127,19 +127,37 @@ pub(super) fn deployment_hidden(
     hidden.insert("api_base".to_owned(), logged);
 }
 
-// the router hands the call its deployment's options under the ones the request names, a null one leaves the option in place, and pre_process_non_default_params drops each additional_drop_params name
-fn pricing_params(deployment: &ChatDeployment, data: &JsonMap) -> Option<JsonObject> {
+// the kwargs the router spreads over the deployment's params: the request's own, then each router default_litellm_params entry it leaves out
+fn routed_kwargs(data: &JsonMap, server: &ServerState) -> Option<JsonObject> {
+    let mut kwargs = transcode::<_, JsonObject>(data).ok()?;
+    kwargs.retain(|_, value| !matches!(value, Json::Null));
+    let defaults = &server
+        .config
+        .sections
+        .routing_timeouts
+        .default_litellm_params;
+    for (name, value) in defaults {
+        // the router merges the metadata default into the request's metadata, never over a deployment option
+        if name != "metadata" && !matches!(value, Json::Null) {
+            kwargs.entry(name.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    Some(kwargs)
+}
+
+// the routed kwargs over the deployment's options, less each additional_drop_params name pre_process_non_default_params drops
+fn pricing_params(
+    deployment: &ChatDeployment,
+    data: &JsonMap,
+    server: &ServerState,
+) -> Option<JsonObject> {
     let mut params = transcode::<_, JsonObject>(&deployment.request_params).ok()?;
-    let asked = transcode::<_, JsonObject>(data).ok()?;
-    let dropped = match asked.get("additional_drop_params") {
-        None | Some(Json::Null) => deployment.drop_policy.additional_drop_params.clone(),
+    let kwargs = routed_kwargs(data, server)?;
+    let dropped = match kwargs.get("additional_drop_params") {
+        None => deployment.drop_policy.additional_drop_params.clone(),
         Some(list) => text_list(list, "additional_drop_params").ok()?,
     };
-    params.extend(
-        asked
-            .into_iter()
-            .filter(|(_, value)| !matches!(value, Json::Null)),
-    );
+    params.extend(kwargs);
     params.retain(|name, _| !dropped.contains(name));
     Some(params)
 }
@@ -168,7 +186,7 @@ pub(super) async fn deployment_cost(
     let slot = rows.iter().position(|row| {
         row.model_id == deployment.model_id && row.model_group == deployment.model_group
     });
-    let (Some(slot), Some(params)) = (slot, pricing_params(deployment, data)) else {
+    let (Some(slot), Some(params)) = (slot, pricing_params(deployment, data, server)) else {
         return;
     };
     let (start, end) = (Moment::DateTime(times.start), Moment::DateTime(times.end));
