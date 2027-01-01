@@ -25,8 +25,7 @@ config: |-
     master_key: oracle-master
 env: {}
 steps:
-  - name: second-search-runs-past-the-ceiling
-    request:
+  - request:
       method: POST
       path: /v1/chat/completions
       headers:
@@ -40,98 +39,97 @@ steps:
         tools:
           - type: web_search_20250305
             name: web_search
-    upstream:
-      - status: 200
-        headers:
-          content-type: application/json
-        body:
-          id: chatcmpl-ws-paris
-          object: chat.completion
-          created: 1741476542
-          model: gpt-4o-mini
-          choices:
-            - index: 0
-              message:
-                role: assistant
-                content: null
-                tool_calls:
-                  - id: call_ws_paris
-                    type: function
-                    function:
-                      name: litellm_web_search
-                      arguments: "{\"query\": \"weather in Paris today\"}"
-              finish_reason: tool_calls
-          usage:
-            prompt_tokens: 40
-            completion_tokens: 12
-            total_tokens: 52
-      - status: 200
-        headers:
-          content-type: application/json
-        body:
-          id: perplexity-paris
-          results:
-            - title: Paris weather
-              url: "https://weather.example.test/paris"
-              snippet: Sunny and 21C in Paris.
-              date: "2025-01-11"
-              last_updated: "2025-01-12"
-      - status: 200
-        headers:
-          content-type: application/json
-        body:
-          id: chatcmpl-ws-rome
-          object: chat.completion
-          created: 1741476543
-          model: gpt-4o-mini
-          choices:
-            - index: 0
-              message:
-                role: assistant
-                content: null
-                tool_calls:
-                  - id: call_ws_rome
-                    type: function
-                    function:
-                      name: litellm_web_search
-                      arguments: "{\"query\": \"weather in Rome today\"}"
-              finish_reason: tool_calls
-          usage:
-            prompt_tokens: 80
-            completion_tokens: 12
-            total_tokens: 92
-      - status: 200
-        headers:
-          content-type: application/json
-        body:
-          id: perplexity-rome
-          results:
-            - title: Rome weather
-              url: "https://weather.example.test/rome"
-              snippet: Cloudy and 18C in Rome.
-              date: "2025-01-11"
-              last_updated: "2025-01-12"
-      - status: 200
-        headers:
-          content-type: application/json
-        body:
-          id: chatcmpl-ws-answer
-          object: chat.completion
-          created: 1741476544
-          model: gpt-4o-mini
-          choices:
-            - index: 0
-              message:
-                role: assistant
-                content: Paris is sunny at 21C and Rome is cloudy at 18C.
-              finish_reason: stop
-          usage:
-            prompt_tokens: 120
-            completion_tokens: 16
-            total_tokens: 136
     compare:
-      body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
+upstream:
+  - status: 200
+    headers:
+      content-type: application/json
+    body:
+      id: chatcmpl-ws-paris
+      object: chat.completion
+      created: 1741476542
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: null
+            tool_calls:
+              - id: call_ws_paris
+                type: function
+                function:
+                  name: litellm_web_search
+                  arguments: "{\"query\": \"weather in Paris today\"}"
+          finish_reason: tool_calls
+      usage:
+        prompt_tokens: 40
+        completion_tokens: 12
+        total_tokens: 52
+  - status: 200
+    headers:
+      content-type: application/json
+    body:
+      id: perplexity-paris
+      results:
+        - title: Paris weather
+          url: "https://weather.example.test/paris"
+          snippet: Sunny and 21C in Paris.
+          date: "2025-01-11"
+          last_updated: "2025-01-12"
+  - status: 200
+    headers:
+      content-type: application/json
+    body:
+      id: chatcmpl-ws-rome
+      object: chat.completion
+      created: 1741476543
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: null
+            tool_calls:
+              - id: call_ws_rome
+                type: function
+                function:
+                  name: litellm_web_search
+                  arguments: "{\"query\": \"weather in Rome today\"}"
+          finish_reason: tool_calls
+      usage:
+        prompt_tokens: 80
+        completion_tokens: 12
+        total_tokens: 92
+  - status: 200
+    headers:
+      content-type: application/json
+    body:
+      id: perplexity-rome
+      results:
+        - title: Rome weather
+          url: "https://weather.example.test/rome"
+          snippet: Cloudy and 18C in Rome.
+          date: "2025-01-11"
+          last_updated: "2025-01-12"
+  - status: 200
+    headers:
+      content-type: application/json
+    body:
+      id: chatcmpl-ws-answer
+      object: chat.completion
+      created: 1741476544
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: Paris is sunny at 21C and Rome is cloudy at 18C.
+          finish_reason: stop
+      usage:
+        prompt_tokens: 120
+        completion_tokens: 16
+        total_tokens: 136

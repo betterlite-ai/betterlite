@@ -14,6 +14,10 @@ use super::Counted;
 use super::pinned_schema;
 use super::replay_genai_seed;
 
+const SEARCH_LOOP: &str = "interception-chat-provider-openai-search-loop.yaml";
+const SEARCH_TWICE: &str = "interception-chat-provider-openai-search-twice.yaml";
+const FORCED_CHOICE: &str = "interception-chat-provider-openai-forced-choice.yaml";
+
 #[tokio::test]
 async fn replays_the_http_case_corpus() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/http_case");
@@ -67,12 +71,25 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         "vault-config-probe.yaml" => assert_vault_seed(result.unwrap()),
         "user-banner-corrupt-row.yaml" => assert_banner_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
+        SEARCH_LOOP => assert_chat_seed(result.unwrap(), 3, false),
+        SEARCH_TWICE => assert_chat_seed(result.unwrap(), 5, false),
+        FORCED_CHOICE => assert_chat_seed(result.unwrap(), 3, true),
         "mcp-auth-parity-session-bearer-forged.yaml" => assert_mcp_auth_seed(result.unwrap()),
         _ if name.starts_with("mcp-gateway-parity-") || name.starts_with("mcp-llm-tools-") => {
             assert!(result.is_ok(), "{name} should decode");
         }
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
+}
+
+fn assert_chat_seed(case: HttpCase, replies: usize, forced: bool) {
+    let steps = case.steps.unwrap();
+    assert_eq!(steps.len(), 1);
+    let request = &steps[0].request;
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/v1/chat/completions");
+    assert_eq!(request.body.get("tool_choice").is_some(), forced);
+    assert_eq!(case.upstream.len(), replies);
 }
 
 fn assert_redis_seed(result: Result<HttpCase, OracleError>) {
