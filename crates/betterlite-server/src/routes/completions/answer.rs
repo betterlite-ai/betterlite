@@ -155,7 +155,7 @@ async fn own_reply(
 ) -> Result<FullReply, serde_json::Error> {
     let mut logged: LogValue = serde_json::from_slice(own.body)?;
     let mut hidden = match own.endpoint {
-        CompletionEndpoint::Chat => bridged_hidden(own.upstream, deployment, server),
+        CompletionEndpoint::Chat => bridged_hidden(own.upstream, deployment, server, &step.data),
         CompletionEndpoint::Text => JsonObject::new(),
     };
     deployment_hidden(&mut hidden, deployment, server);

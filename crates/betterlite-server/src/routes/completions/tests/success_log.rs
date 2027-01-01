@@ -15,6 +15,7 @@ use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::StreamExt as _;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
@@ -179,7 +180,7 @@ const PRICED_DEPLOYMENT: &str = "      input_cost_per_token: 0.001\n      output
 const NULL_USAGE_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":null}"#;
 const REDACTED_DEPLOYMENT: &str = "    model_info:\n      id: text-deployment\nlitellm_settings:\n  turn_off_message_logging: true\n";
 const PER_SECOND_DEPLOYMENT: &str =
-    "      cost_per_second: 1\n    model_info:\n      id: text-deployment\n";
+    "      cost_per_second: 2\n    model_info:\n      id: text-deployment\n";
 const PRIORITY_DEPLOYMENT: &str =
     "      service_tier: priority\n    model_info:\n      id: text-deployment\n";
 // a chat reply that names no tier, so the bill falls back to the one the call asked for
@@ -198,6 +199,8 @@ struct TextLogged {
     merged: Option<Json>,
     original: Option<Json>,
     serialized: String,
+    start_time: Decimal,
+    end_time: Decimal,
 }
 
 #[derive(Default)]
@@ -230,17 +233,20 @@ impl CallbackLogger for TextLogs {
             merged: event.litellm_metadata.get("hidden_params").cloned(),
             original: call.call_details.get("original_response").cloned(),
             serialized: serde_json::to_string(&**payload).unwrap(),
+            start_time: payload.start_time,
+            end_time: payload.end_time,
         };
         self.0.lock().unwrap().push(logged);
         Ok(())
     }
 }
 
-// one logged completion on a deployment of `model` whose upstream answers after `delay`, with the client's exchange and the merged hidden params the log carried
+// one logged completion of `asked` on a deployment of `model` whose upstream answers after `delay`, with the client's exchange and the merged hidden params the log carried
 async fn logged_call(
     model: &str,
     body: &str,
     extra: &str,
+    asked: &str,
     delay: Duration,
 ) -> (Exchanged, TextLogged, JsonObject) {
     let answer = reply("200 OK", &[("content-type", "application/json")], body);
@@ -248,7 +254,7 @@ async fn logged_call(
     let (app, state, _test) = hooked_app(model, upstream.address, extra).await;
     let seen = Arc::new(TextLogs::default());
     record_successes(&state, &seen);
-    let exchange = exchanged(app, posted("/v1/completions", ASKED), upstream).await;
+    let exchange = exchanged(app, posted("/v1/completions", asked), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert!(
         !exchange.body.contains("_hidden_params"),
@@ -275,7 +281,7 @@ fn decimal(value: Option<&Json>) -> Decimal {
 #[tokio::test]
 async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() {
     let (exchange, logged, merged) =
-        logged_call(TEXT_MODEL, ANSWER, DEPLOYMENT, Duration::ZERO).await;
+        logged_call(TEXT_MODEL, ANSWER, DEPLOYMENT, ASKED, Duration::ZERO).await;
     // a payload with message logging on carries the provider's text, so the redacted test below reads the same field
     assert!(
         logged.serialized.contains(" hello"),
@@ -314,8 +320,14 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
 // TextCompletionResponse starts a fresh HiddenParams: the provider's own map names no deployment, cost or hit, and the SDK's dump stays on the logging object
 #[tokio::test]
 async fn completions_typed_log_drops_the_provider_hidden_params_and_keeps_its_original_response() {
-    let (_exchange, logged, merged) =
-        logged_call(TEXT_MODEL, CONFLICTING_ANSWER, DEPLOYMENT, Duration::ZERO).await;
+    let (_exchange, logged, merged) = logged_call(
+        TEXT_MODEL,
+        CONFLICTING_ANSWER,
+        DEPLOYMENT,
+        ASKED,
+        Duration::ZERO,
+    )
+    .await;
     let priced = Decimal::new(85, 7);
     assert_eq!(logged.response_cost, priced);
     assert_eq!(decimal(merged.get("response_cost")), priced);
@@ -337,8 +349,14 @@ async fn completions_typed_log_drops_the_provider_hidden_params_and_keeps_its_or
 // post_call logs the SDK's dump before TextCompletionResponse fills the usage, so the provider's null usage stays null
 #[tokio::test]
 async fn completions_typed_log_keeps_the_sdk_dump_with_its_null_usage() {
-    let (_exchange, logged, merged) =
-        logged_call(TEXT_MODEL, NULL_USAGE_ANSWER, DEPLOYMENT, Duration::ZERO).await;
+    let (_exchange, logged, merged) = logged_call(
+        TEXT_MODEL,
+        NULL_USAGE_ANSWER,
+        DEPLOYMENT,
+        ASKED,
+        Duration::ZERO,
+    )
+    .await;
     let Some(Json::Object(original)) = &logged.original else {
         panic!("the logging object should keep the SDK's dump: {logged:?}");
     };
@@ -351,8 +369,14 @@ async fn completions_typed_log_keeps_the_sdk_dump_with_its_null_usage() {
 // turn_off_message_logging redacts the payload's choices, and no copy of the provider's answer rides beside them
 #[tokio::test]
 async fn completions_typed_log_keeps_the_provider_text_out_of_a_redacted_payload() {
-    let (_exchange, logged, _merged) =
-        logged_call(TEXT_MODEL, ANSWER, REDACTED_DEPLOYMENT, Duration::ZERO).await;
+    let (_exchange, logged, _merged) = logged_call(
+        TEXT_MODEL,
+        ANSWER,
+        REDACTED_DEPLOYMENT,
+        ASKED,
+        Duration::ZERO,
+    )
+    .await;
     assert!(
         !logged.serialized.contains("hello"),
         "{}",
@@ -368,11 +392,19 @@ async fn completions_typed_log_keeps_the_provider_text_out_of_a_redacted_payload
 #[tokio::test]
 async fn completions_typed_log_prices_the_full_reply_with_the_deployment_rates() {
     let (_exchange, logged, merged) =
-        logged_call(TEXT_MODEL, ANSWER, PRICED_DEPLOYMENT, Duration::ZERO).await;
+        logged_call(TEXT_MODEL, ANSWER, PRICED_DEPLOYMENT, ASKED, Duration::ZERO).await;
     let priced = Decimal::new(7, 3);
     assert_eq!(logged.response_cost, priced);
     assert_eq!(decimal(merged.get("response_cost")), priced);
     assert_eq!(decimal(logged.hidden_cost.as_ref()), priced);
+}
+
+// the cost a cost_per_second: 2 deployment bills over the payload's start and end, with the payload's and the merged cost
+fn elapsed_charge(logged: &TextLogged, merged: &JsonObject) -> (Decimal, Decimal) {
+    let hidden = decimal(merged.get("response_cost"));
+    assert_eq!(logged.response_cost, hidden);
+    let elapsed = logged.end_time - logged.start_time;
+    (elapsed * Decimal::from(2_i64), hidden)
 }
 
 // a reply with no response_ms bills the logging object's start to end at the deployment's cost_per_second
@@ -380,24 +412,94 @@ async fn completions_typed_log_prices_the_full_reply_with_the_deployment_rates()
 async fn completions_typed_log_prices_a_per_second_deployment_over_the_call() {
     let delay = Duration::from_millis(300);
     let (_exchange, logged, merged) =
-        logged_call(TEXT_MODEL, ANSWER, PER_SECOND_DEPLOYMENT, delay).await;
-    let hidden = decimal(merged.get("response_cost"));
-    assert_eq!(logged.response_cost, hidden);
-    // the call waited 300ms on the upstream, and a local call ends well inside a minute
-    assert!(hidden >= Decimal::new(3, 1), "{hidden}");
-    assert!(hidden < Decimal::from(60_i64), "{hidden}");
+        logged_call(TEXT_MODEL, ANSWER, PER_SECOND_DEPLOYMENT, ASKED, delay).await;
+    let (expected, hidden) = elapsed_charge(&logged, &merged);
+    // the payload's times are the same start and answer the bill reads, up to their microsecond rounding
+    assert!(
+        (hidden - expected).abs() < Decimal::new(1, 4),
+        "{hidden} {expected}"
+    );
+    assert!(hidden >= Decimal::new(6, 1), "{hidden}");
+}
+
+// TextCompletionResponse bills a response_ms the reply names, at 2 a second over 2.5 seconds
+#[tokio::test]
+async fn completions_typed_log_bills_the_explicit_response_ms() {
+    let answer = ANSWER.replace(r#""usage""#, r#""response_ms":2500,"usage""#);
+    let (_exchange, logged, merged) = logged_call(
+        TEXT_MODEL,
+        &answer,
+        PER_SECOND_DEPLOYMENT,
+        ASKED,
+        Duration::ZERO,
+    )
+    .await;
+    assert_eq!(decimal(merged.get("response_cost")), Decimal::from(5_i64));
+    assert_eq!(logged.response_cost, Decimal::from(5_i64));
+}
+
+// a provider's own _response_ms never reaches TextCompletionResponse's private field, so the call's times bill instead of zero
+#[tokio::test]
+async fn completions_typed_log_ignores_a_provider_response_ms_of_its_own() {
+    let answer = ANSWER.replace(r#""usage""#, r#""_response_ms":0,"usage""#);
+    let delay = Duration::from_millis(300);
+    let (_exchange, logged, merged) =
+        logged_call(TEXT_MODEL, &answer, PER_SECOND_DEPLOYMENT, ASKED, delay).await;
+    let (expected, hidden) = elapsed_charge(&logged, &merged);
+    assert!(
+        (hidden - expected).abs() < Decimal::new(1, 4),
+        "{hidden} {expected}"
+    );
+    assert!(hidden >= Decimal::new(6, 1), "{hidden}");
 }
 
 // the router hands the call the deployment's service_tier, and the bill falls back to it when the request and reply name none
 #[tokio::test]
 async fn completions_typed_log_prices_a_chat_backed_completion_at_the_deployment_tier() {
     let model = "openai/gpt-4o-mini";
-    let (_exchange, logged, merged) =
-        logged_call(model, MINI_ANSWER, PRIORITY_DEPLOYMENT, Duration::ZERO).await;
+    let (_exchange, logged, merged) = logged_call(
+        model,
+        MINI_ANSWER,
+        PRIORITY_DEPLOYMENT,
+        ASKED,
+        Duration::ZERO,
+    )
+    .await;
     // gpt-4o-mini's priority rates, 2.5e-7 a prompt token and 1e-6 a completion token, over 3 and 2 tokens; the standard ones give 1.65e-6
     let priority = Decimal::new(275, 8);
     assert_eq!(decimal(merged.get("response_cost")), priority);
     assert_eq!(logged.response_cost, priority);
+}
+
+// a request's additional_drop_params takes service_tier out of the logged options, so the bill falls back to the standard rates
+#[tokio::test]
+async fn completions_typed_log_prices_the_standard_tier_when_the_request_drops_it() {
+    let model = "openai/gpt-4o-mini";
+    let asked = r#"{"model":"routed","prompt":"hi","additional_drop_params":["service_tier"]}"#;
+    let (_exchange, logged, merged) = logged_call(
+        model,
+        MINI_ANSWER,
+        PRIORITY_DEPLOYMENT,
+        asked,
+        Duration::ZERO,
+    )
+    .await;
+    // gpt-4o-mini's standard 1.5e-7 a prompt token and 6e-7 a completion token over 3 and 2 tokens
+    let standard = Decimal::new(165, 8);
+    assert_eq!(decimal(merged.get("response_cost")), standard);
+    assert_eq!(logged.response_cost, standard);
+}
+
+// the router spreads the request's kwargs over the deployment's params, so completion() copies the request's aws_region_name
+#[tokio::test]
+async fn completions_typed_log_region_is_the_request_argument_over_the_deployment() {
+    let extra = "      aws_region_name: us-west-2\n    model_info:\n      id: text-deployment\n";
+    let asked =
+        r#"{"model":"routed","prompt":"hi","aws_region_name":"eu-west-3","drop_params":true}"#;
+    let (_exchange, _logged, merged) =
+        logged_call(CHAT_MODEL, CHAT_ANSWER, extra, asked, Duration::ZERO).await;
+    let region = Json::Text(String::from("eu-west-3"));
+    assert_eq!(merged.get("region_name"), Some(&region));
 }
 
 // completion() copies the deployment's own aws_region_name, and an AWS_REGION_NAME environment names no region for it
@@ -422,7 +524,7 @@ async fn completions_typed_log_region_is_the_deployment_argument_not_the_environ
         .deployments
         .iter()
         .map(|row| {
-            bridged_hidden(&HeaderMap::new(), row, &state)
+            bridged_hidden(&HeaderMap::new(), row, &state, &JsonMap::new())
                 .get("region_name")
                 .cloned()
         })

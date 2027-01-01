@@ -23,6 +23,8 @@ use betterlite_openai::text_completion_transport::logging::{
     CompletionLogger, PostCallRecord, PreCallRecord, StreamDefaults,
 };
 use betterlite_provider::provider::Provider;
+use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_router::model_group_info::fields::text_list;
 use betterlite_sdk::call_wrapper::ports::CallTimes;
 
 use crate::app::callbacks::alerting::outage::router::RouterOutagePorts;
@@ -61,18 +63,25 @@ pub(super) fn bridged_hidden(
     upstream: &HeaderMap,
     deployment: &ChatDeployment,
     server: &ServerState,
+    data: &JsonMap,
 ) -> JsonObject {
     let mut hidden = JsonObject::new();
     let provider = Json::Text(Provider::slug(deployment).to_owned());
     hidden.insert(CUSTOM_LLM_PROVIDER.to_owned(), provider);
-    // completion() reads the deployment's own aws_region_name, never the AWS_REGION_NAME environment
+    // the router spreads the request's kwargs over the deployment's params, and neither falls back to AWS_REGION_NAME
+    let request = transcode::<_, JsonObject>(data).ok();
+    let asked = request
+        .as_ref()
+        .and_then(|fields| text(fields, "aws_region_name"));
     let explicit = &server.config.sections.bedrock_settings.embedding_targets;
     let rows = &server.executor.deployments;
     // a reservation shares its public row's generated id, so the group tells them apart
     let slot = rows.iter().position(|row| {
         row.model_id == deployment.model_id && row.model_group == deployment.model_group
     });
-    let region = slot.and_then(|index| explicit.get(index)?.0.clone());
+    let region = asked
+        .map(str::to_owned)
+        .or_else(|| slot.and_then(|index| explicit.get(index)?.0.clone()));
     hidden.insert(
         "region_name".to_owned(),
         region.map_or(Json::Null, Json::Text),
@@ -118,16 +127,33 @@ pub(super) fn deployment_hidden(
     hidden.insert("api_base".to_owned(), logged);
 }
 
-// the router hands the call its deployment's options under the ones the request names, and a null one leaves the option in place
+// the router hands the call its deployment's options under the ones the request names, a null one leaves the option in place, and pre_process_non_default_params drops each additional_drop_params name
 fn pricing_params(deployment: &ChatDeployment, data: &JsonMap) -> Option<JsonObject> {
     let mut params = transcode::<_, JsonObject>(&deployment.request_params).ok()?;
     let asked = transcode::<_, JsonObject>(data).ok()?;
+    let dropped = match asked.get("additional_drop_params") {
+        None | Some(Json::Null) => deployment.drop_policy.additional_drop_params.clone(),
+        Some(list) => text_list(list, "additional_drop_params").ok()?,
+    };
     params.extend(
         asked
             .into_iter()
             .filter(|(_, value)| !matches!(value, Json::Null)),
     );
+    params.retain(|name, _| !dropped.contains(name));
     Some(params)
+}
+
+// TextCompletionResponse takes its _response_ms from response_ms alone, so a provider's own _response_ms never bills
+fn pricing_body(body: &Json) -> Json {
+    let mut priced = body.clone();
+    if let Json::Object(fields) = &mut priced {
+        fields.shift_remove("_response_ms");
+        if let Some(explicit @ Json::Number(_)) = fields.get("response_ms").cloned() {
+            fields.insert("_response_ms".to_owned(), explicit);
+        }
+    }
+    priced
 }
 
 // _response_cost_calculator prices with the deployment's own rates over the logging object's start and end, which the router hands the call among its litellm_params
@@ -157,7 +183,7 @@ pub(super) async fn deployment_cost(
         ) else {
             return;
         };
-        let inputs = CostInputs::new(params, body.clone(), view);
+        let inputs = CostInputs::new(params, pricing_body(body), view);
         let empty = JsonObject::new();
         let call = CallType::AtextCompletion;
         let mut bill = cost_request(deployment, hidden, &inputs, &empty, call);
