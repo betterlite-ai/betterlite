@@ -20,22 +20,22 @@ const RESULT: &str = r#"{"id":"job-1","status":"completed"}"#;
 #[rstest]
 #[case::create(
     "acreate_interaction",
-    r#"{"agent":"research","input":"hi","custom_llm_provider":"gemini"}"#,
+    r#"{"agent":"research","input":"hi","custom_llm_provider":"gemini","litellm_call_id":"route-call"}"#,
     "POST /v1beta/interactions"
 )]
 #[case::get(
     "aget_interaction",
-    r#"{"interaction_id":"job-1","custom_llm_provider":"gemini"}"#,
+    r#"{"interaction_id":"job-1","custom_llm_provider":"gemini","litellm_call_id":"route-call"}"#,
     "GET /v1beta/interactions/job-1"
 )]
 #[case::delete(
     "adelete_interaction",
-    r#"{"interaction_id":"job-1","custom_llm_provider":"gemini"}"#,
+    r#"{"interaction_id":"job-1","custom_llm_provider":"gemini","litellm_call_id":"route-call"}"#,
     "DELETE /v1beta/interactions/job-1"
 )]
 #[case::cancel(
     "acancel_interaction",
-    r#"{"interaction_id":"job-1","custom_llm_provider":"gemini"}"#,
+    r#"{"interaction_id":"job-1","custom_llm_provider":"gemini","litellm_call_id":"route-call"}"#,
     "POST /v1beta/interactions/job-1:cancel"
 )]
 #[tokio::test]
@@ -62,7 +62,10 @@ async fn interaction_route_uses_its_call_type(
     };
     assert_eq!(body.get("id").and_then(JsonValue::as_str), Some("job-1"));
     assert!(!body.contains_key("_hidden_params"));
-    assert!(hidden.contains_key("litellm_call_id"), "{hidden:?}");
+    assert_eq!(
+        hidden.get("litellm_call_id").and_then(JsonValue::as_str),
+        Some("route-call")
+    );
     assert_eq!(mock.finish().unwrap().line, format!("{target} HTTP/1.1"));
 }
 

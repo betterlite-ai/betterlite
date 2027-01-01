@@ -59,11 +59,11 @@ struct Executor {
 pub(crate) fn interaction_executors(
     state: &Arc<ServerState>,
 ) -> Result<CallExecutors, RouterCallsError> {
-    let calls = InteractionCalls::new(state).map_err(|error| match error {
+    let built = InteractionCalls::new(state).map_err(|error| match error {
         SetupError::Logging(source) => RouterCallsError::Logging(source),
         SetupError::Tls(source) => RouterCallsError::Agents(source),
     })?;
-    let calls = Arc::new(calls);
+    let calls = Arc::new(built);
     let release = interaction_release(&state.shared);
     let metadata = Arc::new(router_metadata(state)?);
     let runtime = Arc::new(SdkRuntime {

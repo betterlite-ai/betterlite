@@ -17,6 +17,8 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -25,12 +27,17 @@ use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
 use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::state_for;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
 const JSON: [(&str, &str); 1] = [("content-type", "application/json")];
 const RESULT: &str =
@@ -78,15 +85,44 @@ router_settings:
         ("GEMINI_API_KEY".to_owned(), "sk-direct".to_owned()),
         ("GEMINI_API_BASE".to_owned(), format!("http://{direct}")),
     ]);
-    build(&yaml, lookup, routed)
+    build(&yaml, lookup, (!routed).then_some("gemini-2.5-flash"))
 }
 
-fn build(yaml: &str, lookup: BTreeMap<String, String>, routed: bool) -> Harness {
-    let config = ConfigLoader { lookup }.load(yaml).unwrap();
-    let state = state_for(&config);
-    if routed {
-        assert!(install_router(&state, false));
+// a CLI model stands in for the router, as LiteLLM's direct branch needs one
+fn build(yaml: &str, lookup: BTreeMap<String, String>, user_model: Option<&str>) -> Harness {
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
     }
+    .load(yaml)
+    .unwrap();
+    let state = if let Some(model) = user_model {
+        let executor = chat_executor(&config, &lookup, StdRng::seed_from_u64(5)).unwrap();
+        let mut values = shared(
+            Arc::clone(&executor.model_cost),
+            executor.client.clone(),
+            lookup,
+        )
+        .unwrap();
+        values.cli = SharedCli {
+            user_model: Some(model.to_owned()),
+            cli_overrides: CliOverrides {
+                temperature: None,
+                request_timeout: None,
+                max_tokens: None,
+                api_base: None,
+                headers: None,
+            },
+        };
+        Arc::new(ServerState::new(
+            &config,
+            Arc::new(executor),
+            Arc::new(values),
+        ))
+    } else {
+        let state = state_for(&config);
+        assert!(install_router(&state, false));
+        state
+    };
     let hooks = Arc::new(RecordingProxyHooks::default());
     install_hooks_service(
         &state.shared.proxy_logging,
@@ -343,23 +379,25 @@ async fn a_provider_quota_failure_keeps_its_class_and_status() {
     direct.finish().unwrap();
 }
 
-// a model the native client does not serve goes through the /v1/responses provider, with OPENAI_API_BASE on the mock
+// a model group on an openai deployment has no native interactions, so the create goes through the /v1/responses provider to the mock
 fn bridged(responses: SocketAddr) -> Harness {
-    let lookup = BTreeMap::from([
-        ("OPENAI_API_KEY".to_owned(), "sk-bridge".to_owned()),
-        (
-            "OPENAI_API_BASE".to_owned(),
-            format!("http://{responses}/v1"),
-        ),
-    ]);
-    build(
-        "general_settings:\n  master_key: sk-master\n",
-        lookup,
-        false,
-    )
+    let yaml = format!(
+        "general_settings:
+  master_key: sk-master
+model_list:
+  - model_name: oracle-chat
+    litellm_params:
+      model: openai/oracle-model
+      api_key: sk-bridge
+      api_base: http://{responses}/v1
+router_settings:
+  num_retries: 0
+"
+    );
+    build(&yaml, BTreeMap::new(), None)
 }
 
-const BRIDGED: &str = r#"{"model":"oracle-model","input":"hello","custom_llm_provider":"openai"}"#;
+const BRIDGED: &str = r#"{"model":"oracle-chat","input":"hello","custom_llm_provider":"openai"}"#;
 
 #[tokio::test]
 async fn bridge_answers_a_complete_interaction_from_the_responses_call() {
@@ -385,7 +423,7 @@ async fn bridge_streams_interaction_events_from_the_responses_events() {
     let responses = serve(events, Duration::ZERO).unwrap();
     let harness = bridged(responses.address);
     let body =
-        r#"{"model":"oracle-model","input":"hello","custom_llm_provider":"openai","stream":true}"#;
+        r#"{"model":"oracle-chat","input":"hello","custom_llm_provider":"openai","stream":true}"#;
     let response = send(&harness, Method::POST, "/interactions", body).await;
     let status = response.status();
     let mime = response.headers()[CONTENT_TYPE]
@@ -396,6 +434,7 @@ async fn bridge_streams_interaction_events_from_the_responses_events() {
     assert_eq!(status, StatusCode::OK, "{answered}");
     assert!(mime.starts_with("text/event-stream"), "{mime}");
     assert!(answered.contains("bridged delta"), "{answered}");
+    assert!(answered.contains("interaction.completed"), "{answered}");
     assert!(answered.ends_with("data: [DONE]\n\n"), "{answered}");
     let sent = responses.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/responses HTTP/1.1");
