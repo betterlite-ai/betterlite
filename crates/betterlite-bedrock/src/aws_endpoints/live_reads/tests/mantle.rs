@@ -150,6 +150,7 @@ fn mantle_globals_take_all_six_answers() {
         mantle_region: Some("eu-west-1".to_owned()),
         mantle_api_base: Some("https://mantle.example/v1".to_owned()),
         mantle_api_key: Some(SecretString::from("mantle-key")),
+        attempt_keys: None,
     };
     let globals = MantleGlobals::from(&environment);
     assert_eq!(
