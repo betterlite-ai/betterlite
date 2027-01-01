@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -99,13 +99,15 @@ impl ModelResolver for Provider {
     ) -> Result<ResolvedModel, ResolutionError> {
         let names = BTreeSet::new();
         let snapshot = self.server.shared.model_cost.load();
+        // the deployment carries its row's defaults, read live per attempt, so the startup map must not restore one found unset
+        let environment = BTreeMap::<String, String>::new();
         resolve(
             request,
             &ResolutionContext {
                 catalog: &snapshot.catalog,
                 known_model_names: &names,
                 custom_providers: &names,
-                environment: &self.server.shared.environment,
+                environment: &environment,
                 registry: JSONProviderRegistry::load(),
                 policies: ProviderPolicies::default(),
                 globals: GlobalCredentials::from(&self.server.config),

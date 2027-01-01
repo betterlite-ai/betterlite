@@ -29,6 +29,7 @@ use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Ob
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
 
 use super::attempt::Attempts;
 use crate::api::responses_read_routes::error::{denial_response, internal};
@@ -228,6 +229,13 @@ pub(super) fn placed(
     call.api_base = Some(deployment.api_base.clone());
     call.api_key.clone_from(&deployment.api_key);
     call.timeout = Some(deployment.timeout_seconds);
+    // HTTPX builds Basic from the base's userinfo when it sends, over any Authorization the headers carry
+    if let Some(basic) = &deployment.authorization {
+        let headers = call.extra_headers.get_or_insert_default();
+        headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        let value = basic.expose_secret().to_owned();
+        headers.insert(String::from("Authorization"), value);
+    }
     call
 }
 
