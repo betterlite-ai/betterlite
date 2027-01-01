@@ -84,6 +84,7 @@ use crate::virtual_key_auth::internal_job::Authorized;
 
 mod ambient;
 mod refusals;
+mod spend;
 
 const MASTER_AUTHORIZATION: &str = "Bearer sk-lens-master";
 const WORKER_AUTHORIZATION: &str = "Bearer lw-not-a-stored-token";

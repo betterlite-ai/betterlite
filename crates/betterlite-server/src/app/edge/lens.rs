@@ -120,7 +120,6 @@ pub(crate) fn inference(
         prices: Arc::new(RouterPrices { router }),
         costs: Arc::new(ProviderCosts { costs }),
         clock: Arc::new(SystemClock),
-        // the ClickHouse spend logger builds its own marker at startup, so this scope reaches no spend row yet
         lens_analysis: LensAnalysis::default(),
     }
 }

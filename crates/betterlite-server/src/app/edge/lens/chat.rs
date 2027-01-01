@@ -7,13 +7,16 @@ use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, Uri};
 use betterlite_auth::auth_admission::principal::PrincipalRequest;
+use betterlite_logging::clickhouse::clickhouse_logging::context::LensInternal;
+use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
+use betterlite_logging::otel::proxy_runtime::slot::{enter_message_slot, seal_logging_context};
+use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_redis::request_batch::lock;
 use betterlite_server_mcp::lens_billing::completion::{BillingError, ChatAnswer, ChatRunner};
 use betterlite_server_mcp::lens_billing::internal_request::{CHAT_PATH, InternalRequest};
 use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
 use opentelemetry::Context;
-use opentelemetry::context::FutureExt as _;
 use tower::ServiceExt as _;
 
 use super::billing::{ANSWER_LIMIT, Identities, OutboundError, header_map, refusal};
@@ -102,12 +105,15 @@ impl ChatRunner for LoopbackChat {
         call.extensions_mut().insert(Arc::clone(&self.server));
         call.extensions_mut().insert(authorized.token);
         call.extensions_mut().insert(principal);
-        // inherit_message_logging_privacy is a ContextVar, so the chat call's hooks read it from the context
-        let inherited = Context::current_with_value(*lock(&request.privacy.0));
-        let Ok(reply) = Router::clone(&self.chat)
-            .oneshot(call)
-            .with_context(inherited)
-            .await;
+        // The worker may already have sealed its context. Both blocking log handlers restore the slot captured by the chat call.
+        let trace = ProxyTraceSources::new(&self.server.shared.environment).trace_context();
+        let inherited =
+            Context::current_with_value(*lock(&request.privacy.0)).with_value(LensInternal);
+        let Ok(reply) = enter_message_slot(trace, inherited, async {
+            seal_logging_context(Context::current());
+            Router::clone(&self.chat).oneshot(call).await
+        })
+        .await;
         // _handle_llm_api_exception raises the route's ProxyException, so the worker answers with the same error
         if !reply.status().is_success() {
             return Err(refusal(reply).await);
