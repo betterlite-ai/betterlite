@@ -1,10 +1,13 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use tokio::time::sleep;
-
+use futures_util::future::join;
+use futures_util::{FutureExt as _, StreamExt as _};
 use redis::Value;
+use redis::auth::StreamingCredentialsProvider as _;
 use redis::cmd;
+use tokio::time::{advance, sleep};
 
 use super::fake_server::FakeServer;
 use super::fixtures::{
@@ -16,7 +19,7 @@ use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::fields::ConnectionFields;
 use crate::redis_connection_settings::model::settings::CredentialProviderSettings;
 use crate::redis_live_client::LiveClientError;
-use crate::redis_live_client::credentials::RedisCredentialSource;
+use crate::redis_live_client::credentials::{RedisCredentialSource, SourceProvider};
 
 fn provider_fields(server: &FakeServer) -> ConnectionFields {
     let mut fields = direct_fields(&server.host(), server.port());
@@ -76,15 +79,38 @@ async fn a_url_userinfo_is_dropped_when_a_source_is_active() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn subscriptions_share_one_read_until_refresh() {
+    let rotating = Arc::new(TestSource::new(vec![
+        credential(Some("initial"), "first"),
+        credential(Some("renewed"), "second"),
+    ]));
+    let injected: Arc<dyn RedisCredentialSource> = Arc::<TestSource>::clone(&rotating);
+    let provider = SourceProvider::from(injected);
+    let initial = provider.subscribe().next().await.unwrap().unwrap();
+    assert_eq!(initial.username(), "initial");
+
+    let elapsed = Duration::from_secs(1);
+    advance(elapsed).await;
+    let mut updates = provider.subscribe();
+    let replay = updates.next().await.unwrap().unwrap();
+    assert_eq!(rotating.fetches.load(Ordering::Relaxed), 1);
+    assert_eq!(replay.username(), initial.username());
+    assert!(updates.next().now_or_never().is_none());
+
+    advance(rotating.refresh_after().saturating_sub(elapsed)).await;
+    let mut late = provider.subscribe();
+    let (refresh, current) = join(updates.next(), late.next()).await;
+    assert_eq!(refresh.unwrap().unwrap().username(), "renewed");
+    assert_eq!(current.unwrap().unwrap().username(), "renewed");
+    assert_eq!(rotating.fetches.load(Ordering::Relaxed), 2);
+}
+
 #[tokio::test]
 async fn a_new_token_is_sent_after_the_refresh_interval() {
     let server = FakeServer::start().await;
-    let rotating = TestSource::new(vec![
-        credential(None, "tok-1"),
-        credential(None, "tok-1"),
-        credential(None, "tok-2"),
-    ])
-    .refreshing(Duration::from_millis(50));
+    let rotating = TestSource::new(vec![credential(None, "tok-1"), credential(None, "tok-2")])
+        .refreshing(Duration::from_millis(50));
     let credential_source: Arc<dyn RedisCredentialSource> = Arc::new(rotating);
     let client = factory(Some(credential_source))
         .open_async(&RedisClient::Direct(provider_fields(&server)), None)
