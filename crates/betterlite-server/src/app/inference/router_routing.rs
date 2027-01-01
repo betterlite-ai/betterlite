@@ -1,5 +1,6 @@
 pub mod agents;
 pub(crate) mod audio;
+pub mod batch;
 pub mod completion;
 pub mod failure;
 pub(crate) mod realtime;

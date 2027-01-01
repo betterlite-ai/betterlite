@@ -1,3 +1,4 @@
+pub(super) mod aws;
 pub(super) mod catalog;
 pub(super) mod r#override;
 
@@ -27,7 +28,6 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_server_management::model_ptu_pricing::zeroed::write_ptu_pricing;
 use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
-use secrecy::SecretString;
 use serde_json::Number;
 use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
@@ -138,6 +138,8 @@ pub(super) enum TlsOverride {
     Client(#[from] PoolError),
     #[error("TLS client initialization failed: {0}")]
     Task(#[from] JoinError),
+    #[error(transparent)]
+    Aws(#[from] aws::AwsParameterError),
 }
 
 pub(super) async fn attempt_calls(
@@ -159,7 +161,7 @@ pub(super) async fn attempt_calls(
     } else {
         None
     };
-    let (legacy, key) = provider_settings(shared, deployment, request, index);
+    let (legacy, key) = provider_settings(shared, deployment, request, index)?;
     let variant = index.and_then(|row| configured?.deployments.get(&row.to_string()));
     let unique = index.is_some() && variant.is_none() && !root.network_mock;
     let overrides = changed.is_some() || legacy.is_some() || key.is_some();
@@ -225,22 +227,17 @@ fn provider_settings(
     row: &ChatDeployment,
     request: &JsonObject,
     index: Option<usize>,
-) -> (Option<LegacyProviders>, Option<(String, AttemptKeys)>) {
+) -> Result<(Option<LegacyProviders>, Option<(String, AttemptKeys)>), aws::AwsParameterError> {
     let provider = Provider::from_deployment(row, &shared.azure);
     if matches!(provider, Ok(Provider::BedrockChat(_))) {
         let position = index.filter(|_| shared.owns_bedrock);
         let aws = shared.anthropic.bedrock.as_ref();
         let key = position.map_or_else(|| aws?.ids.last(), |slot| aws?.ids.get(slot));
-        let secret = |name| text(request, name).map(SecretString::from);
-        let keys = AttemptKeys {
-            access_key_id: secret("aws_access_key_id"),
-            secret_access_key: secret("aws_secret_access_key"),
-            session_token: secret("aws_session_token"),
-        };
-        return (None, key.cloned().map(|found| (found, keys)));
+        let keys = aws::attempt_keys(request, row)?;
+        return Ok((None, key.cloned().map(|found| (found, keys))));
     }
     let Ok(Provider::Legacy(_)) = provider else {
-        return (None, None);
+        return Ok((None, None));
     };
     let present = |name| text(request, name).is_some_and(|value| !value.is_empty());
     let flags = Configured {
@@ -252,7 +249,7 @@ fn provider_settings(
         settings: Arc::clone(&shared.legacy.settings),
         configured: BTreeMap::from([(row.model_id.clone(), flags)]),
     };
-    (Some(legacy), None)
+    Ok((Some(legacy), None))
 }
 
 fn isolated(
