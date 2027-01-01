@@ -12,7 +12,7 @@ description: >-
 
   B8970 supplies the previously unowned managed OpenAPI invocation and separator warning;
   B8971 supplies the per-message tracing bridge. Their existing callers must already use
-  them when this final task runs. Add native boot tests in mcp::gateway_parity, with tests.rs
+  them when this final task runs. Add native boot tests in app::mcp::gateway_parity (crates/betterlite-server/src/app/mcp/gateway_parity.rs, declared in app/mcp.rs), with tests.rs
   and tests/ beside the module, and HTTP oracle cases in http/mcp-gateway-parity. The server
   module contains only the test-module declaration. Boot B8610's real application with its
   production MCP area, shared registry and transport; do not assemble a router of fake MCP
@@ -108,14 +108,18 @@ description: >-
   text block for a completed error result, with the repository's wording reason. Generated
   upstream JSON-RPC ids may be ignored individually after the mock proves correlation,
   not by ignoring the whole request. Add HTTP-case corpus seeds and replay the existing
-  decoder; no new production decoder or fuzz target is introduced. There is no new
+  decoder; corpus.rs replay_seed gets one arm that expects the mcp-gateway-parity-* and mcp-llm-tools-* seeds to decode; no new production decoder or fuzz target is introduced. There is no new
   executable code here: B9943 owns the mock transformer and the previously owned logic
   remains with its parts, so the integration references are not another 750-line
   implementation claim.
 scope:
   paths:
     - crates/betterlite-server-mcp/src/mcp/gateway_parity.rs
-    - crates/betterlite-server-mcp/src/mcp/gateway_parity/**
+    - crates/betterlite-server-mcp/src/mcp.rs
+    - crates/betterlite-server/src/app/mcp.rs
+    - crates/betterlite-server/src/app/mcp/gateway_parity.rs
+    - crates/betterlite-server/src/app/mcp/gateway_parity/**
+    - tools/oracle/src/http/postgres/tests/corpus.rs
     - tools/oracle/cases/http/mcp-gateway-parity/**
     - tools/oracle/fuzz/corpus/http_case/mcp-gateway-parity-*
   lint_tables: false
@@ -158,7 +162,7 @@ checks:
   commands:
     - id: composition-tests
       why: Registry sharing, authorization-before-egress, tracing handoff or SSE shutdown is not exercised through the actual application.
-      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::gateway_parity::/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::gateway_parity::/)'
     - id: case-files
       why: There are no newly added MCP integration cases or the shared OpenAPI fixture is absent.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/mcp-gateway-parity)" && test -f tools/oracle/cases/http/mcp-gateway-parity/fixtures/openapi.json
