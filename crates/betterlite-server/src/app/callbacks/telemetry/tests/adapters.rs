@@ -29,16 +29,18 @@ use betterlite_logging::otel::proxy_runtime::slot::{
 use betterlite_logging::otel::service::post_call::FAILED_REQUEST_SPAN_NAME;
 use betterlite_logging::otel::v2_callback::registry::V2Registry;
 use betterlite_models::model_registration::JsonObject;
-use futures_util::FutureExt as _;
+use futures_util::{FutureExt as _, stream};
 use opentelemetry::context::FutureExt as _;
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::{Context, KeyValue, trace::Tracer as _};
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::future::pending;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_body::Settings;
@@ -390,11 +392,50 @@ async fn legacy_filter_validation() {
     assert!(error.to_string().contains("bad_attribute"));
 }
 
+fn delayed_body(
+    state: &ServerState,
+    queued: oneshot::Receiver<()>,
+    send: oneshot::Sender<JoinHandle<()>>,
+) -> Body {
+    let adapter = state.virtual_key_auth.telemetry.as_ref().unwrap();
+    let transport = state.callback_loggers.management.as_ref().unwrap();
+    let lifecycle = Arc::clone(&transport.lifecycle);
+    let start = Utc::now();
+    let carrier = adapter.start_request_span(start, &BTreeMap::new());
+    let active = RequestState::current().unwrap();
+    let root = active.legacy.get().unwrap().clone();
+    let slot = logging_state().request_slot;
+    let tracker = state.shared.http.tracker.clone();
+    let success = async move {
+        assert!(root.lock().is_recording());
+        let metadata = serde_json::json!({
+            "litellm_params": {"metadata": {"litellm_parent_otel_span": carrier}},
+            "standard_logging_object": {"metadata": {"user_api_key_team_id": "ops"}}
+        });
+        let call = LifecycleCall {
+            kwargs: &serde_json::from_value(metadata).unwrap(),
+            response: None,
+            start_time: SpanTime::DateTime(start),
+            end_time: SpanTime::DateTime(Utc::now()),
+            flags: LoggingFlags::default(),
+            exception: None,
+        };
+        lifecycle.handle(&call, LifecycleEvent::Success).unwrap();
+        assert!(!root.lock().is_recording());
+    };
+    Body::from_stream(stream::once(async move {
+        let handle = tracker.spawn(async move {
+            queued.await.unwrap();
+            enter_request_slot(slot, success).await;
+        });
+        send.send(handle).unwrap();
+        Ok::<_, Infallible>("data: [DONE]\n\n")
+    }))
+}
+
 #[tokio::test]
 async fn delayed_stream_success() {
     use axum::body::to_bytes;
-    use futures_util::stream;
-    use std::convert::Infallible;
     let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -402,47 +443,16 @@ async fn delayed_stream_success() {
     .load("litellm_settings:\n  callbacks: [otel]")
     .unwrap();
     let state = state_in(&config, environment);
-    let adapter = state.virtual_key_auth.telemetry.as_ref().unwrap();
     let request = Request::post("/v1/chat/completions")
         .extension(Arc::clone(&state))
         .body(Body::empty())
         .unwrap();
-    let lifecycle = Arc::clone(
-        &state
-            .callback_loggers
-            .management
-            .as_ref()
-            .unwrap()
-            .lifecycle,
-    );
     let (release, queued) = oneshot::channel();
     let (send, job) = oneshot::channel();
     let response = mount(request, |_| async {
-        let start = Utc::now();
-        let carrier = adapter.start_request_span(start, &BTreeMap::new());
-        let root = RequestState::current().unwrap().legacy.get().unwrap().clone();
-        let logging = logging_state();
-        let tracker = state.shared.http.tracker.clone();
-        let body = Body::from_stream(stream::once(async move {
-            let tracked = tracker.spawn(async move {
-                queued.await.unwrap();
-                enter_request_slot(logging.request_slot, async {
-                    assert!(root.lock().is_recording());
-                    let metadata = serde_json::json!({"litellm_params":{"metadata":{"litellm_parent_otel_span":carrier}},
-                        "standard_logging_object":{"metadata":{"user_api_key_team_id":"ops"}}});
-                    lifecycle.handle(&LifecycleCall{
-                        kwargs:&serde_json::from_value(metadata).unwrap(),
-                        response:None,start_time:SpanTime::DateTime(start),end_time:SpanTime::DateTime(Utc::now()),
-                        flags:LoggingFlags::default(),exception:None,
-                    },LifecycleEvent::Success).unwrap();
-                    assert!(!root.lock().is_recording());
-                }).await;
-            });
-            send.send(tracked).unwrap();
-            Ok::<_,Infallible>("data: [DONE]\n\n")
-        }));
-        body.into_response()
-    }).await;
+        delayed_body(&state, queued, send).into_response()
+    })
+    .await;
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(bytes, "data: [DONE]\n\n");
     release.send(()).unwrap();

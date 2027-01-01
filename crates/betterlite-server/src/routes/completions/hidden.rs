@@ -78,7 +78,9 @@ pub(super) fn text_hidden(
     };
     if redact {
         *original = redact_response(mem::replace(original, Json::Null));
-    } else if !hidden.contains_key("cache_hit") {
+        return Ok(hidden);
+    }
+    if !hidden.contains_key("cache_hit") {
         let dump = Json::Text(serde_json::to_string(original)?);
         hidden.insert("original_response".to_owned(), dump);
     }

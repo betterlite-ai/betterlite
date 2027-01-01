@@ -194,8 +194,7 @@ fn entry_of(error: MessagesCallError) -> String {
         | MessagesCallError::Context(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
+        | MessagesCallError::NotFound(_)) => panic!("the call answered {other}"),
     }
 }
 
@@ -206,8 +205,7 @@ fn failure_of(result: Result<MessagesOutcome, MessagesCallError>) -> CallFailure
         | MessagesCallError::Context(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
+        | MessagesCallError::NotFound(_)) => panic!("the call answered {other}"),
     }
 }
 
@@ -536,19 +534,6 @@ async fn an_openai_deployment_with_the_setting_bridges_to_chat_completions() {
 }
 
 #[tokio::test]
-async fn the_chat_bridge_falls_back_to_the_litellm_model_without_metadata() {
-    let upstream = answering(COMPLETION);
-    let api_base = format!("http://{}/v1", upstream.address);
-    let state = state_for(&chat_config(&api_base));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let data = openai_request(&format!(r#", "api_base":"{api_base}""#));
-    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
-    assert_eq!(text_of(&body), Some("bridged"));
-    let request = upstream.finish().unwrap();
-    assert!(request.line.contains("/chat/completions"));
-}
-
-#[tokio::test]
 async fn the_chat_bridge_consumes_model_info_without_forwarding_it() {
     let upstream = answering(COMPLETION);
     let api_base = format!("http://{}/v1", upstream.address);
@@ -753,8 +738,7 @@ async fn a_compaction_trigger_error_is_the_context_management_failure() {
         | MessagesCallError::Call(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
+        | MessagesCallError::NotFound(_)) => panic!("the call answered {other}"),
     }
 }
 

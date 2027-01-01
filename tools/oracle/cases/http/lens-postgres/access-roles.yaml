@@ -31,7 +31,7 @@ steps:
       ignore: []
   - request: {method: GET, path: /lens, headers: {authorization: Bearer sk-lens-internal, content-type: application/json}, body: null}
     compare: &refused
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:

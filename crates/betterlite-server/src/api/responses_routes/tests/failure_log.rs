@@ -22,6 +22,7 @@ use super::{JSON_TYPE, RESPONSE, install, router_config};
 use crate::api::responses_routes::blocked::FailureReporter;
 use crate::api::responses_routes::handler::{CreateCaller, CreateState, create, execute};
 use crate::app::inference::failure_logging::tests::CALL_ID;
+use crate::app::inference::gateway_compaction::GatewayCompaction;
 use crate::first_byte_sse::ProducedResponse;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
@@ -255,6 +256,7 @@ async fn responses_failure_log_background_create_logs_once_and_runs_no_failure_h
         counter: None,
         headers: HeaderMap::new(),
         polled,
+        compaction: GatewayCompaction::default(),
     };
     let ProducedResponse::Plain(response) = execute(&state, prepared, caller).await else {
         panic!("expected a rejection")

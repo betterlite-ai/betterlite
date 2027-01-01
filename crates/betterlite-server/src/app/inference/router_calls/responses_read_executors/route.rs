@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
@@ -11,19 +13,45 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::app::inference::router_routing::{calls_routing, routed, table_call_type};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::state::ServerState;
 
+// A direct SDK call can supply only the admin decision. HTTP calls also carry the key used for deployment grants.
+pub(crate) struct RouteCaller {
+    admin: bool,
+    key: Option<Arc<UserAPIKeyAuth>>,
+}
+
+impl From<bool> for RouteCaller {
+    fn from(admin: bool) -> Self {
+        Self { admin, key: None }
+    }
+}
+
+impl From<&UserAPIKeyAuth> for RouteCaller {
+    fn from(key: &UserAPIKeyAuth) -> Self {
+        Self {
+            admin: auth_is_proxy_admin(key),
+            key: Some(Arc::new(key.clone())),
+        }
+    }
+}
+
 // route_request for a route the router's call type table owns: llm_router's method when a router is installed, else the SDK function its executor runs
-pub(crate) async fn route_request(
+pub(crate) async fn route_request<Auth>(
     state: &Arc<ServerState>,
     route_type: &'static str,
     data: JsonMap,
-    is_proxy_admin: bool,
+    auth: Auth,
     logging: Option<&Arc<Mutex<LoggingState>>>,
-) -> Result<MessagesOutcome, MessagesCallError> {
+) -> Result<MessagesOutcome, MessagesCallError>
+where
+    RouteCaller: From<Auth>,
+{
+    let caller = RouteCaller::from(auth);
     let calls =
         router_calls(state).map_err(|error| class_failure(&plain_error(&error.to_string())))?;
     let call_type = table_call_type(route_type).unwrap_or(route_type);
@@ -50,9 +78,10 @@ pub(crate) async fn route_request(
             read_through: state.model_read_through.read_through.clone(),
             mock: state.config.sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
+            user_config: user_config_router(state, caller.key),
         },
     );
-    steps.call(data, is_proxy_admin, logging).await
+    steps.call(data, caller.admin, logging).await
 }
 
 // getattr(litellm, route_type)(**data): the direct branch runs the executor the router would have called

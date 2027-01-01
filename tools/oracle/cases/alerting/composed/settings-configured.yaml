@@ -1,0 +1,26 @@
+# GET /alerting/settings over an empty database reads the live alert runtime: slack_alerting is on, the two configured
+# alerting_args come back as field_value with source config, every other arg keeps its default, and nothing is stored_in_db.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16633-L16754
+name: alerting-composed-settings-configured
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+    alerting_args:
+      budget_alert_ttl: 37
+      minor_outage_alert_threshold: 2
+  model_list: []
+env: {}
+upstream: []
+database: {seed: {}}
+request:
+  method: GET
+  path: /alerting/settings
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

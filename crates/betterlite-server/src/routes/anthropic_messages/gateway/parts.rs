@@ -25,6 +25,7 @@ use super::{
     GatewayMessagesDispatch, GatewayParts, GatewaySetupError, call_settings, context,
     gateway_selector, host,
 };
+use crate::app::inference::router_calls::ChatTarget;
 use crate::messages_call::outcome::MessagesDispatch;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
@@ -173,6 +174,7 @@ pub(super) fn gateway_parts(
         chat: rows
             .calls
             .map(|calls| GatewayChatCompletion {
+                target: Arc::new(ChatTarget::new(state, rows.config, &calls)),
                 calls,
                 context: None,
             })

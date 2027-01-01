@@ -1,0 +1,23 @@
+# B1301 service accounts self-sign in Rust. Both identity-pool clients exchange the mock subject.
+kind: http_scenario
+name: interactions-vertex-create
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: vertex-group
+      model_info: {id: vertex-one}
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: global
+        vertex_credentials: '{"type":"external_account","audience":"//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/oracle/providers/mock","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","token_url":"{{upstream}}/token","credential_source":{"url":"{{upstream}}/subject","format":{"type":"json","subject_token_field_name":"subject"}}}'
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: vertex-create
+    request: {"method": "POST", "path": "/v1beta/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-vertex-create"}, "body": {"model": "vertex-group", "input": "hello"}}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"subject": "fixture-subject"}}, {"status": 200, "headers": {"content-type": "application/json"}, "body": {"access_token": "oracle-token", "token_type": "Bearer", "expires_in": 3600, "issued_token_type": "urn:ietf:params:oauth:token-type:access_token"}}, {"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "oracle-job", "status": "completed", "agent": "research", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "hello from the interaction"}]}]}}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["authorization", "content-type"], "ignore": [], "body": "whole"}

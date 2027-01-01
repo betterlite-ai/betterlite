@@ -4,6 +4,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::image_generation_call::error::provider_failure;
+use betterlite_core::api::responses_stream_primitives::decode::JsonShape as _;
 use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_ocr::ocr_input::OcrDocumentInput;

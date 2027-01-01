@@ -1,120 +1,155 @@
 use super::{Deployment, OperationError, OperationRequest, failed};
-use crate::compatible_providers::credentials::{Link, first_set};
+use crate::compatible_providers::credentials::{Chains, Link, first_set, read_chains};
 use crate::provider::credentials::{Passed, Purpose, Resolved};
 use crate::provider::subscription::provider_error;
-use betterlite_config::sections::{Section as _, mistral_credentials, xai_identity};
+use betterlite_config::sections::xai_identity;
 use betterlite_openai::chat_choices::endpoint::complete_url;
+use betterlite_openai::mistral_options::DEFAULT_API_BASE as MISTRAL_BASE;
 use betterlite_openai::xai_chat;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::ExposeSecret as _;
-use std::collections::BTreeMap;
 use url::Url;
 
 const CODESTRAL_BASE: &str = "https://codestral.mistral.ai/v1";
 
+// the provider prefixes this adapter serves, each with its own chains and public base
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Arm {
+    Xai,
+    Codestral,
+    Mistral,
+}
+
+impl Arm {
+    pub(super) fn of(slug: &str) -> Option<Self> {
+        match slug {
+            "xai" => Some(Self::Xai),
+            "codestral" => Some(Self::Codestral),
+            "mistral" => Some(Self::Mistral),
+            _ => None,
+        }
+    }
+
+    // the public base and the variable that overrides it
+    const fn base(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Xai => (xai_chat::DEFAULT_API_BASE, "XAI_API_BASE"),
+            Self::Codestral => (CODESTRAL_BASE, "CODESTRAL_API_BASE"),
+            Self::Mistral => (MISTRAL_BASE, "MISTRAL_API_BASE"),
+        }
+    }
+}
+
 pub(super) async fn resolve_live(
     deployment: &Deployment,
-    slug: &str,
+    arm: Arm,
+    purpose: Purpose,
     secrets: &LiveSecrets,
 ) -> Result<Resolved, OperationError> {
     let passed = Passed::from(deployment);
-    let (base, default_base, configured, key) = if slug == "xai" {
-        let loaded = deployment
-            .subscription
-            .as_ref()
-            .and_then(|runtime| runtime.xai_account.identity.xai_key.as_ref());
-        (
-            Link::Variable("XAI_API_BASE"),
-            xai_chat::DEFAULT_API_BASE,
-            loaded,
-            Link::Variable("XAI_API_KEY"),
-        )
-    } else {
-        (
-            Link::Secret("CODESTRAL_API_BASE"),
-            CODESTRAL_BASE,
-            None,
-            Link::Variable("CODESTRAL_API_KEY"),
-        )
-    };
-    let api_base = if passed.api_base.is_none() {
-        let chain = [base, Link::Text(Some(default_base))];
-        first_set(&chain, secrets)
-            .await?
-            .map(|text| text.expose_secret().to_owned())
-    } else {
-        None
-    };
-    let api_key = if passed.api_key.is_none() {
-        first_set(&[Link::Key(configured), key], secrets).await?
-    } else {
-        None
-    };
-    Ok(Resolved { api_key, api_base })
+    let mut chains = live_chains(deployment, arm, purpose);
+    if passed.api_key.is_some() {
+        chains.key.clear();
+    }
+    if passed.api_base.is_some() {
+        chains.base.clear();
+    }
+    // _complete_mistral reads its key before its base, while the xai and codestral arms read the base first
+    match arm {
+        Arm::Mistral => read_chains(&chains, secrets).await,
+        Arm::Xai | Arm::Codestral => {
+            let base = first_set(&chains.base, secrets).await?;
+            let api_key = first_set(&chains.key, secrets).await?;
+            let api_base = base.map(|text| text.expose_secret().to_owned());
+            Ok(Resolved { api_key, api_base })
+        }
+    }
+}
+
+// the links each arm reads once the deployment's own key or base is unset
+fn live_chains(deployment: &Deployment, arm: Arm, purpose: Purpose) -> Chains<'_> {
+    let (public, variable) = arm.base();
+    match arm {
+        Arm::Xai => {
+            let subscription = deployment.subscription.as_ref();
+            let loaded =
+                subscription.and_then(|runtime| runtime.xai_account.identity.xai_key.as_ref());
+            Chains {
+                key: vec![Link::Key(loaded), Link::Variable("XAI_API_KEY")],
+                base: vec![Link::Variable(variable), Link::Text(Some(public))],
+            }
+        }
+        Arm::Codestral => Chains {
+            key: vec![Link::Variable("CODESTRAL_API_KEY")],
+            base: vec![Link::Secret(variable), Link::Text(Some(public))],
+        },
+        Arm::Mistral => mistral_chains(deployment, purpose),
+    }
+}
+
+// _complete_mistral reads litellm.api_key and litellm.api_base before its variables
+fn mistral_chains(deployment: &Deployment, purpose: Purpose) -> Chains<'_> {
+    let litellm = deployment
+        .self_hosted
+        .as_deref()
+        .map(|runtime| &runtime.settings);
+    let litellm_key = Link::Key(litellm.and_then(|settings| settings.api_key.as_ref()));
+    if purpose == Purpose::Embedding {
+        // the embedding arm reads no MISTRAL_API_BASE, so resolve gives an empty base the public one
+        return Chains {
+            key: vec![litellm_key, Link::Variable("MISTRAL_API_KEY")],
+            base: Vec::new(),
+        };
+    }
+    let litellm_base = Link::Text(litellm.and_then(|settings| settings.api_base.as_deref()));
+    Chains {
+        key: vec![litellm_key, Link::Secret("MISTRAL_API_KEY")],
+        base: vec![
+            litellm_base,
+            Link::Secret("MISTRAL_API_BASE"),
+            Link::Text(Some(MISTRAL_BASE)),
+        ],
+    }
 }
 
 pub(super) async fn fill_live(
     request: &OperationRequest,
     deployment: &mut Deployment,
 ) -> Result<(), OperationError> {
-    let Some((slug @ ("xai" | "codestral"), _)) = deployment.model.split_once('/') else {
+    let served = deployment
+        .model
+        .split_once('/')
+        .and_then(|(slug, _)| Arm::of(slug));
+    let regional = deployment.regional.as_deref();
+    let (Some(arm), Some(purpose), Some(runtime)) = (served, Purpose::of(request), regional) else {
         return Ok(());
     };
-    let (Some(_), Some(runtime)) = (Purpose::of(request), deployment.regional.as_deref()) else {
-        return Ok(());
-    };
-    let resolved = resolve_live(deployment, slug, &runtime.secrets).await?;
+    let resolved = resolve_live(deployment, arm, purpose, &runtime.secrets).await?;
     if let Some(base) = &resolved.api_base {
-        deployment.endpoint = live_endpoint(base, slug)?;
+        let (_, variable) = arm.base();
+        let url = Url::parse(&complete_url(Some(base)));
+        deployment.endpoint =
+            url.map_err(|_error| provider_error(500, &format!("{variable} is not a valid URL")))?;
     }
     resolved.apply(deployment);
     Ok(())
 }
 
-fn live_endpoint(base: &str, slug: &str) -> Result<Url, OperationError> {
-    Url::parse(&complete_url(Some(base))).map_err(|_error| {
-        let name = slug.to_ascii_uppercase();
-        provider_error(500, &format!("{name}_API_BASE is not a valid URL"))
-    })
-}
-
-pub(super) fn resolve<'call>(
-    target: &'call Deployment,
-    slug: &str,
-) -> Result<Cow<'call, Deployment>, OperationError> {
+// a caller that never ran the credential stage keeps its key, and an empty base takes the public one
+pub(super) fn resolve(
+    target: &Deployment,
+    arm: Arm,
+) -> Result<Cow<'_, Deployment>, OperationError> {
     let mut resolved = Cow::Borrowed(target);
-    match slug {
-        "xai" | "codestral" if !target.api_base.is_empty() => return Ok(resolved),
-        "xai" => xai_chat::DEFAULT_API_BASE.clone_into(&mut resolved.to_mut().api_base),
-        "codestral" => CODESTRAL_BASE.clone_into(&mut resolved.to_mut().api_base),
-        _ => apply_mistral(resolved.to_mut())?,
+    if !target.api_base.is_empty() {
+        return Ok(resolved);
     }
-    if target.api_base.is_empty() {
-        let base = resolved.api_base.trim_end_matches('/');
-        let url = Url::parse(&format!("{base}/chat/completions"));
-        resolved.to_mut().endpoint = url.map_err(|error| failed(error.to_string()))?;
-    }
+    let (base, _) = arm.base();
+    let url = Url::parse(&format!("{base}/chat/completions"));
+    let owned = resolved.to_mut();
+    base.clone_into(&mut owned.api_base);
+    owned.endpoint = url.map_err(|error| failed(error.to_string()))?;
     Ok(resolved)
-}
-
-fn apply_mistral(target: &mut Deployment) -> Result<(), OperationError> {
-    let runtime = target.self_hosted.as_deref();
-    let empty = BTreeMap::new();
-    let environment = runtime.map_or(&empty, |state| &state.environment);
-    let settings = mistral_credentials::Raw::default()
-        .convert(environment)
-        .map_err(|error| failed(error.to_string()))?;
-    let (base, key) = settings.resolve(
-        runtime.and_then(|state| state.settings.api_base.as_deref()),
-        runtime.and_then(|state| state.settings.api_key.as_ref()),
-    );
-    if target.api_base.is_empty() {
-        base.clone_into(&mut target.api_base);
-    }
-    if target.api_key.is_none() {
-        target.api_key = key.cloned();
-    }
-    Ok(())
 }
 
 use super::contract::{XaiMistralAuth, XaiMistralHttp, XaiMistralPrepared};

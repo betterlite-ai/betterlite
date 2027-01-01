@@ -18,15 +18,15 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
+use betterlite_db::postgres_store::deadline::{
+    StoreDeadlineError, deadline_budget, within_deadline,
+};
 use betterlite_models::decisions::Json;
 use rust_decimal::Decimal;
 use serde_json::Number;
 use thiserror::Error;
 
 use crate::startup_checks::spend::GlobalSpendFetch;
-use crate::startup_checks::stores::deadline::{
-    StoreDeadlineError, deadline_budget, within_deadline,
-};
 
 pub struct DatabaseGlobalSpend {
     pub(crate) fetcher: Arc<GlobalSpendFetcher>,

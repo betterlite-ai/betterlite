@@ -42,11 +42,14 @@ impl UserExistence for NoFallback {
     }
 }
 
-pub(crate) async fn tracked_lookup<Read: Future + Send>(
+pub(crate) async fn tracked_lookup<Read>(
     context: &ReadContext,
     name: &str,
     read: Read,
-) -> Result<Read::Output, DbLookupDeadlineExceeded> {
+) -> Result<Read::Output, DbLookupDeadlineExceeded>
+where
+    Read: Future + Send,
+{
     let deadline_seconds = context.default_deadline_seconds;
     let budget = Duration::try_from_secs_f64(deadline_seconds).unwrap_or(Duration::MAX);
     // Poll the outer timer first so a nested read expiring on the same tick cannot mask it.

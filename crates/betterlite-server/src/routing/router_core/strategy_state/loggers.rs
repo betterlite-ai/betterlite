@@ -127,7 +127,9 @@ impl SelectorLoggers {
         // Only a logger that joined a list owns its removal or a pre-call reservation.
         if joined {
             self.order.push(kind);
-        } else if kind == RoutingStrategy::UsageBasedRoutingV2 {
+            return;
+        }
+        if kind == RoutingStrategy::UsageBasedRoutingV2 {
             self.usage_v2 = None;
         }
     }
