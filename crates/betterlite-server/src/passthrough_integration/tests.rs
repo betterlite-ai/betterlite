@@ -41,6 +41,7 @@ use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
+use crate::server::steps::stop_logging;
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
@@ -210,21 +211,20 @@ impl App {
     }
 
     async fn drain(&mut self) {
-        self.state.shared.shutdown.start_shutdown();
+        let shared = &self.state.shared;
+        shared.shutdown.start_shutdown();
         self.tasks.close();
         self.tasks.wait().await;
-        self.state
-            .shared
-            .http
-            .drain(Duration::from_secs(5))
-            .await
-            .unwrap();
-        if self.state.shared.pass_through_logging.get().is_some() {
+        let keys = &self.state.auth_key_lookup.tasks;
+        keys.close();
+        keys.wait().await;
+        shared.http.drain(Duration::from_secs(5)).await.unwrap();
+        if shared.pass_through_logging.get().is_some() {
             let runtime = self.runtime();
             assert!(runtime.workers_stopped.get().is_some());
             assert!(runtime.tasks.is_empty());
         }
-        Slot::wiring(&self.state).unwrap().pipeline.stop().await;
+        stop_logging(&self.state).await.unwrap();
         self.upstream.finish().await;
     }
 
