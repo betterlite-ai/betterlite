@@ -1,0 +1,6 @@
+task: B10480
+deviations:
+  - what: On the Responses reads by id, every post_call_success_hook callback sees the provider's response id, and the route encrypts the id after the hook returns.
+    why: LiteLLM encrypts inside post_call_success_hook through the ResponsesIDSecurity callback, so a callback registered after it sees the encrypted id. betterlite encrypts in the route, after the whole hook, so the guardrails keep seeing the provider's id as they do in LiteLLM and the answer still goes out encrypted.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3494-L3592
+kept_bugs: []
