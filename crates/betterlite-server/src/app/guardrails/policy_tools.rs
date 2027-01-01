@@ -38,6 +38,7 @@ use crate::api::proxy_endpoint_support::{
 };
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::suggest_model::ChatSuggestModel;
 use crate::state::ServerState;
 
 const ROW_LIMIT: &str = "MAX_POLICY_ESTIMATE_IMPACT_ROWS";
@@ -140,8 +141,8 @@ pub fn mount(
     // the catalog URL is a constant, so this only fails if that constant stops parsing
     let catalog = production_routes(
         state.shared.http.clone(),
-        state.shared.environment.clone(),
-        &state.shared.model_cost,
+        &state.shared.environment,
+        ChatSuggestModel::for_server(state),
     )
     .inspect_err(|error| tracing::error!(%error, "the policy template catalog is not mounted"))
     .unwrap_or_default();

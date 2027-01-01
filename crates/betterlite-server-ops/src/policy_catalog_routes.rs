@@ -5,7 +5,6 @@ mod tests;
 use self::catalog::{
     CATALOG_DEADLINE, POLICY_TEMPLATES_GITHUB_URL, PolicyCatalogFetcher, PolicyCatalogSettings,
 };
-use self::sdk::SdkSuggestModel;
 use axum::{
     Extension, Json, Router,
     body::Bytes,
@@ -20,7 +19,6 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::source::CatalogStore;
 use betterlite_policy::policy_suggester::{
     DEFAULT_MODEL, NO_MATCH_EXPLANATION, SUGGEST_TEMPERATURE, SuggesterError, build_system_prompt,
     build_user_prompt, filter_tool_arguments, suggest_tool,
@@ -98,19 +96,17 @@ struct Catalog<Model> {
     model: Model,
 }
 
-pub fn production_routes(
+pub fn production_routes<Model>(
     http: ProxiedClient,
-    environment: BTreeMap<String, String>,
-    model_cost: &Arc<CatalogStore>,
-) -> Result<Router, ParseError> {
+    environment: &BTreeMap<String, String>,
+    model: Model,
+) -> Result<Router, ParseError>
+where
+    Model: PolicySuggestModel,
+{
     let settings = PolicyCatalogSettings::from_env(|name| environment.get(name).cloned());
-    let fetcher =
-        PolicyCatalogFetcher::new(http.clone(), POLICY_TEMPLATES_GITHUB_URL, CATALOG_DEADLINE)?;
-    Ok(routes(
-        settings,
-        fetcher,
-        SdkSuggestModel::new(http, environment, model_cost),
-    ))
+    let fetcher = PolicyCatalogFetcher::new(http, POLICY_TEMPLATES_GITHUB_URL, CATALOG_DEADLINE)?;
+    Ok(routes(settings, fetcher, model))
 }
 
 pub fn routes<Model>(

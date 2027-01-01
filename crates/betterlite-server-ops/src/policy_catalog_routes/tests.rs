@@ -616,14 +616,15 @@ async fn production_settings_and_model() {
         String::from("LITELLM_LOCAL_POLICY_TEMPLATES"),
         String::from(" YeS "),
     )]);
-    let app =
-        production_routes(http.clone(), settings, &Arc::new(CatalogStore::bundled())).unwrap();
+    let store = Arc::new(CatalogStore::bundled());
+    let model = SdkSuggestModel::new(http.clone(), settings.clone(), &store);
+    let app = production_routes(http.clone(), &settings, model).unwrap();
     let local = serde_json::to_vec(&local_templates().unwrap()).unwrap();
     let failure = "Failed to fetch policy templates from GitHub";
     assert_eq!(catalog(app.clone()).await, local);
     assert!(!fs::read_to_string(file.path()).unwrap().contains(failure));
-    let remote =
-        production_routes(http, BTreeMap::new(), &Arc::new(CatalogStore::bundled())).unwrap();
+    let offline = SdkSuggestModel::new(http.clone(), BTreeMap::new(), &store);
+    let remote = production_routes(http, &BTreeMap::new(), offline).unwrap();
     assert_eq!(catalog(remote).await, local);
     assert!(fs::read_to_string(file.path()).unwrap().contains(failure));
     let request = Request::post("/policy/templates/suggest")

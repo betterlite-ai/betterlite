@@ -99,12 +99,15 @@ impl CompletionExecutor {
 
     #[must_use]
     pub fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
-        let sets = self.sets(&self.model_cost.load());
-        if matches!(route_for(deployment, &sets), CompletionRoute::Text { .. }) {
+        if matches!(self.route(deployment), CompletionRoute::Text { .. }) {
             CompletionEndpoint::Text
         } else {
             CompletionEndpoint::Chat
         }
+    }
+
+    fn route(&self, deployment: &ChatDeployment) -> CompletionRoute {
+        route_for(deployment, &self.sets(&self.model_cost.load()))
     }
 
     #[must_use]
@@ -168,8 +171,7 @@ impl CompletionExecutor {
     ) -> Result<CompletionCallAnswer, CompletionFailure> {
         let facts = Arc::new(Mutex::new(None));
         let transport = self.transport(&mut call, &facts);
-        let sets = self.sets(&self.model_cost.load());
-        let provider = route_for(call.deployment, &sets).text_provider();
+        let provider = self.route(call.deployment).text_provider();
         let streamed = call.streamed;
         let outcome = drive(&transport, call, provider).await?;
         let captured = facts

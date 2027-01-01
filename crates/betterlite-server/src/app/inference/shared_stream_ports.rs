@@ -78,7 +78,7 @@ impl MessagesStreams for ProxyMessagesStreams {
         client_model: Option<&str>,
     ) -> BoxStream<'static, Result<Emitted, StreamAbort>> {
         let reservation = call.request.as_ref().and_then(stamped_reservation);
-        let log = call
+        let native = call
             .request
             .as_mut()
             .and_then(|parts| parts.extensions.remove::<NativeLog>());
@@ -87,7 +87,7 @@ impl MessagesStreams for ProxyMessagesStreams {
             .as_ref()
             .and_then(|parts| parts.extensions.get::<Arc<Counter>>());
         let cost = cost_injection(&self.state, counter, self.ptu_cost_attribution);
-        let armed = match log {
+        let armed = match native {
             Some(log) => {
                 log.arm(&self.state, counter, &call.key, &call.request_data)
                     .await

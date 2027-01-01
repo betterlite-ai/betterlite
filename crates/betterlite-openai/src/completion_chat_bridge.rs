@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
+use betterlite_models::params::classification::CHAT_STANDARD_PARAMETER_NAMES;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
 use crate::chat::deployment::{ChatDeployment, Provider};
 use crate::chat::{ChatMessage, ChatRequest, MessageContent, Role};
 use crate::text_completion_execution::failure::CompletionFailure;
+use crate::text_completion_execution::request::LISTS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
@@ -241,17 +243,18 @@ fn prompt_messages(request: &CompletionRequest) -> Result<Vec<ChatMessage>, Comp
         .collect())
 }
 
-// text_completion() hands these five to the chat call, whose OpenAI config supports and forwards all of them, plus the extra_body the guided params ride in
+// text_completion() hands these to the chat call, whose OpenAI config forwards all of them, plus the extra_body the guided params ride in
 fn passthrough_params(
     request: &CompletionRequest,
 ) -> Result<IndexMap<String, Value>, CompletionFailure> {
-    let params = request.optional_params().map_err(|source| {
+    let mut params = request.optional_params().map_err(|source| {
         failure(
             500,
             Some(INTERNAL_ERROR),
             &format!("the text request could not be read as its fields: {source}"),
         )
     })?;
+    overrides::merge_body(request, &mut params);
     let mut passthrough = IndexMap::new();
     for name in [
         "functions",
@@ -261,8 +264,18 @@ fn passthrough_params(
         "top_logprobs",
         "extra_body",
     ] {
-        if let Some(value) = params.get(name).filter(|value| !value.is_null()) {
-            passthrough.insert(String::from(name), value.clone());
+        if let Some(value) = params.remove(name).filter(|value| !value.is_null()) {
+            passthrough.insert(name.to_owned(), value);
+        }
+    }
+    // The proxy adds identity and spend to metadata, and LiteLLM leaves retention out of the chat call.
+    let extras = ["best_of", "echo", "base_model"];
+    for (name, value) in &request.passthrough {
+        let key = name.as_str();
+        let supported = CHAT_STANDARD_PARAMETER_NAMES.contains(&key)
+            && !matches!(key, "metadata" | "prompt_cache_retention");
+        if !value.is_null() && (supported || extras.contains(&key) || LISTS.contains(&key)) {
+            passthrough.insert(name.clone(), value.clone());
         }
     }
     Ok(passthrough)
@@ -278,4 +291,7 @@ pub(super) fn failure(status: u16, error_type: Option<&str>, message: &str) -> C
 }
 
 pub mod answer;
+pub mod openai;
+pub mod overrides;
+pub mod reasoning;
 mod tests;

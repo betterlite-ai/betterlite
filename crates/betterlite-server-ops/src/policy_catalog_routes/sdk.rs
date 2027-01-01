@@ -213,7 +213,7 @@ impl SdkSuggestModel {
     }
 }
 
-fn arguments(request: &SuggestModelRequest) -> Result<RequestMap, serde_json::Error> {
+pub fn arguments(request: &SuggestModelRequest) -> Result<RequestMap, serde_json::Error> {
     let temperature = request.temperature.to_string().parse::<Number>()?;
     let message = |role: &str, content: &str| {
         Json::Object(RequestMap::from([
@@ -245,7 +245,7 @@ fn arguments(request: &SuggestModelRequest) -> Result<RequestMap, serde_json::Er
     ]))
 }
 
-fn first_tool(answer: CallOutcome) -> Result<SuggestModelReply, CompletionError> {
+pub fn first_tool(answer: CallOutcome) -> Result<SuggestModelReply, CompletionError> {
     let CallOutcome::Response(body) = answer else {
         return Err(CompletionError::NoChoice);
     };
