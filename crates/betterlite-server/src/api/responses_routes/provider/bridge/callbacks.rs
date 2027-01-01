@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -12,8 +13,11 @@ use betterlite_core::api::responses_stream_hooks::{
         SuccessDeploymentHook,
     },
 };
+use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::error::class_message;
 use betterlite_logging::logging_failure::FailureReport;
+// ast-grep-ignore: no-long-names - use the shared failure logger's usage and cost projection
+use betterlite_logging::logging_failure::partial_usage::record_partial_usage_for_failure as record_partial;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::{LoggingState, correlation::CorrelationContext};
 use betterlite_logging::logging_success::dispatch::dispatch_success_handlers;
@@ -30,6 +34,7 @@ use betterlite_sdk::call_setup::{RequestMap, hooks::success_deployment_hook};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use rust_decimal::Decimal;
 use tokio::runtime::Handle;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::super::Provider;
 use super::ResponsesBridge;
@@ -40,11 +45,19 @@ use crate::proxy_logging::failure_ports::dispatch::run_failure;
 pub(super) struct Callbacks {
     pub(super) logging: Arc<StreamLoggingObject>,
     pub(super) success: Arc<OwnedSuccessHandler>,
-    pub(super) failure: Arc<FailureExit>,
+    failure: Arc<FailureExit>,
+    pub(super) failed: AtomicBool,
+    sdk: Arc<SdkHooks>,
+    // Every spawned hook holds this registration even if the client drops the driver mid-drain.
+    _registration: TaskTrackerToken,
 }
 
 impl Callbacks {
-    pub(super) fn new(bridge: &ResponsesBridge, logging: LoggingState) -> Self {
+    pub(super) fn new(
+        bridge: &ResponsesBridge,
+        provider: &Provider,
+        logging: LoggingState,
+    ) -> Self {
         let state = StreamLoggingState {
             logging,
             correlation: CorrelationContext::default(),
@@ -59,6 +72,9 @@ impl Callbacks {
             }),
             success: Arc::clone(&bridge.callbacks),
             failure: Arc::clone(&bridge.failure),
+            failed: AtomicBool::new(false),
+            sdk: Arc::clone(&provider.sdk),
+            _registration: bridge.state.shared.http.tracker.token(),
         }
     }
 
@@ -72,7 +88,7 @@ impl Callbacks {
             success: Some(Arc::<Self>::clone(self)),
             failure: Some(Arc::<Self>::clone(self)),
             metadata: None,
-            success_hook: Some(Arc::<SdkHooks>::clone(&provider.sdk)),
+            success_hook: Some(Arc::<Self>::clone(self)),
             chunk_hooks: Vec::new(),
             clock: Arc::clone(&self.success.clock),
             redactor: &provider.server.executor.redactor,
@@ -97,14 +113,14 @@ impl Callbacks {
 }
 
 #[async_trait]
-impl SuccessDeploymentHook for SdkHooks {
+impl SuccessDeploymentHook for Callbacks {
     async fn success_deployment_hook(
         &self,
         request: &RequestMap,
         response: &Json,
         call_type: &str,
     ) -> Result<Json, PortFailure> {
-        success_deployment_hook(&self.deployment, request, response, call_type)
+        success_deployment_hook(&self.sdk.deployment, request, response, call_type)
             .await
             .map_err(|error| PortFailure {
                 message: error.to_string(),
@@ -193,9 +209,6 @@ impl ResponsesCostCalculator for Callbacks {
     type Error = ResponseRewriteError;
 
     async fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
-        let Some(cost) = &self.success.cost else {
-            return Ok(None);
-        };
         let response = match target {
             CostTarget::Model(model) => SuccessResult::Typed(transcode(*model)?),
             CostTarget::Object(fields) => SuccessResult::Other(Json::Object((*fields).clone())),
@@ -203,7 +216,22 @@ impl ResponsesCostCalculator for Callbacks {
         let Some(mut held) = self.take() else {
             return Ok(None);
         };
-        let priced = cost.response_cost(&mut held.logging, &response).await;
+        let priced = match &self.success.cost {
+            Some(cost) => cost.response_cost(&mut held.logging, &response).await,
+            None => None,
+        };
+        // The driver prices the failed terminal before spawning handlers that read this slot.
+        if self.failed.load(Ordering::Relaxed)
+            && let Json::Object(fields) = response.response()
+            && let Some(Json::Object(usage)) = fields.get("usage")
+            && let Ok(projected) = logging_usage(usage)
+        {
+            record_partial(
+                &mut held.logging,
+                &projected,
+                priced.unwrap_or(Decimal::ZERO),
+            );
+        }
         self.restore(held);
         Ok(priced)
     }

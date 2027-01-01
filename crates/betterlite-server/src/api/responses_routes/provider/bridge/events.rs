@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
@@ -15,6 +16,7 @@ use betterlite_core::api::responses_input_messages::{
 use betterlite_core::api::responses_stream_driver::errors::DriverError;
 use betterlite_core::api::responses_stream_driver::live::{Event, LiveStream, StreamEngine};
 use betterlite_core::api::responses_stream_driver::source::PayloadSource;
+use betterlite_core::api::responses_stream_events::terminal::Terminal;
 use betterlite_core::api::responses_stream_events::{
     BaseStreamStateInput, LoggingSnapshot, ResponsesApiBase, ResponsesEventTransform, StreamTimes,
 };
@@ -30,6 +32,7 @@ use betterlite_openai::volcengine_responses::{
 };
 use betterlite_openai::xai_responses::restate_event_usage;
 use betterlite_tokenizer::count::error::CountError;
+use chrono::{DateTime, FixedOffset};
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 use num_traits::ToPrimitive as _;
@@ -62,11 +65,14 @@ pub(super) fn live_events(
 ) -> Result<Events, BridgedError> {
     let duration = loads_stream_duration_settings(&bridge.state.shared.environment)?;
     let details = logging.model_call_details.clone();
-    let callbacks = Arc::new(Callbacks::new(bridge, logging));
+    let callbacks = Arc::new(Callbacks::new(bridge, &provider, logging));
+    let now = callbacks.success.clock.now();
+    let timing = (now, duration.max_streaming_duration_seconds);
     let limits = bridge.limits;
     let stream = async_stream::stream! {
         let hooks = callbacks.hooks(&provider);
-        let transform = Transform(&live.setup.custom_llm_provider);
+        let name = &live.setup.custom_llm_provider;
+        let transform = Transform { provider: name, callbacks: &callbacks };
         let engine = StreamEngine {
             transform: Some(&transform),
             tokenization: live.setup.request_data.as_ref().map(|_| &provider),
@@ -76,15 +82,12 @@ pub(super) fn live_events(
             details,
             limits: &limits,
         };
-        let mut driver = start(
-            engine,
-            &provider,
-            &live.setup,
-            live.source,
-            duration.max_streaming_duration_seconds,
-        );
+        let mut driver = start(engine, &provider, &live.setup, live.source, timing);
         while let Some(item) = driver.next_event().await.transpose() {
             let failed = item.is_err();
+            if let Ok(event) = &item && Terminal::of(event).is_some() {
+                driver.drain_pending_logging().await;
+            }
             yield item;
             if failed {
                 break;
@@ -94,7 +97,10 @@ pub(super) fn live_events(
     Ok(Events(stream.boxed()))
 }
 
-struct Transform<'call>(&'call str);
+struct Transform<'call> {
+    provider: &'call str,
+    callbacks: &'call Callbacks,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::api::responses_routes) enum EventError {
@@ -124,21 +130,23 @@ impl ResponsesEventTransform for Transform<'_> {
         let Json::Object(fields) = chunk else {
             return Err(EventError::Shape);
         };
-        let mut decoded = if self.0 == "volcengine" {
+        let mut decoded = if self.provider == "volcengine" {
             volcengine_event(fields)?
         } else {
             transform_streaming_response(fields)
         };
-        if self.0 == "xai" {
+        if self.provider == "xai" {
             restate_event_usage(&mut decoded);
         }
-        match decoded {
-            DecodedStreamResponse::Known { record, .. } => Ok(Event::Known(record)),
-            DecodedStreamResponse::Generic(record) => Ok(Event::Generic(record)),
-            DecodedStreamResponse::Lax { fields: lax, .. } => {
-                transcode(&lax).map_err(EventError::Rewrite)
-            }
+        let event = match decoded {
+            DecodedStreamResponse::Known { record, .. } => Event::Known(record),
+            DecodedStreamResponse::Generic(record) => Event::Generic(record),
+            DecodedStreamResponse::Lax { fields: lax, .. } => transcode(&lax)?,
+        };
+        if matches!(Terminal::of(&event), Some(Terminal::Failed)) {
+            self.callbacks.failed.store(true, Ordering::Relaxed);
         }
+        Ok(event)
     }
 }
 
@@ -157,9 +165,14 @@ fn start<'stream>(
     provider: &Provider,
     setup: &StreamSetup,
     source: Box<dyn PayloadSource>,
-    duration: Option<f64>,
+    (now, duration): (DateTime<FixedOffset>, Option<f64>),
 ) -> LiveStream<'stream, Transform<'stream>, Provider, Callbacks> {
-    let now = engine.hooks.clock.now();
+    let empty = IndexMap::new();
+    let headers = provider
+        .stream_headers
+        .captured
+        .get()
+        .map_or(&empty, |captured| &captured.headers);
     let input = BaseStreamStateInput {
         model: &setup.model,
         custom_llm_provider: Some(&setup.custom_llm_provider),
@@ -167,7 +180,7 @@ fn start<'stream>(
         request_data: setup.request_data.as_ref(),
         call_type: setup.call_type.as_deref(),
         logging: LoggingSnapshot::read(engine.logging),
-        headers: &IndexMap::new(),
+        headers,
         api_base: provider,
         times: StreamTimes {
             now,

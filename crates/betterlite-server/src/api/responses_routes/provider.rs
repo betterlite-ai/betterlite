@@ -37,7 +37,6 @@ use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_models::decisions::HiddenParams;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -76,7 +75,7 @@ pub(super) struct Provider {
     pub(super) caller: Option<Caller>,
     // Nested model rounds share the attempt's rejection because DispatchError drops its class and headers.
     pub(super) rejection: Arc<OnceCell<(ErrorClass, ResponseHeaders)>>,
-    pub(super) stream_headers: Arc<OnceCell<HiddenParams>>,
+    pub(super) stream_headers: Arc<transport::StreamHeaders>,
     pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
@@ -209,10 +208,10 @@ impl Provider {
             log,
         )
         .await?;
-        Ok(match discovery {
+        Ok(transport::bounded(match discovery {
             Some(app) => app.interleave(answer),
             None => answer,
-        })
+        }))
     }
 
     async fn interception(
