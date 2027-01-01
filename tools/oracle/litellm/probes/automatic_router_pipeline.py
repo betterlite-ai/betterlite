@@ -19,7 +19,7 @@ from typing_extensions import override
 from probes.llm_classifier import Reply, ScriptedProvider
 from probes.protocol import Clock, Operation, Strict
 
-# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false, reportUnusedFunction=false
 
 
 class Turn(Strict):
@@ -111,7 +111,7 @@ class DelayedSync(ModuleType):
         self, *, prisma_client: logging.Logger, proxy_logging_obj: logging.Logger
     ) -> ReconcileOutcome:
         del prisma_client, proxy_logging_obj
-        await self.release.wait()
+        _ = await self.release.wait()
         return ReconcileOutcome(still_desired=None, live_after=frozenset())
 
 
