@@ -6,25 +6,29 @@ use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
+use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
+use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use indexmap::IndexSet;
 use std::collections::BTreeMap;
 
 // The chat request as the provider sees it: fields, merged headers, prompts and the plan the route dispatch reads.
-#[rustfmt::skip]
-pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream: bool, provider: BedrockChat, ) -> Result<Call, OperationError> {
+pub(super) fn plan_request(
+    chat: &ChatOperation,
+    deployment: &Deployment,
+) -> Result<BedrockPlanRequest, OperationError> {
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _global) = parameter_policy(&fields, deployment)?;
-    let mut optional: ParamMap = convert(fields)?;
+    let optional: ParamMap = convert(fields)?;
     let plan = BedrockPlanRequest {
         model: deployment.model.clone(),
         api_base: Some(deployment.api_base.clone()).filter(|value| !value.is_empty()),
-        request_params: optional.clone(),
-        additional_drop_params: policy.additional_drop_params,
         model_id: optional.get("model_id").map(convert).transpose()?.flatten(),
+        request_params: optional,
+        additional_drop_params: policy.additional_drop_params,
         aws_region_name: None,
         aws_bedrock_runtime_endpoint: None,
         settings: BedrockAwsSettings::default(),
@@ -32,6 +36,14 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         converse_models: IndexSet::new(),
         request_metadata_owned: false,
     };
+    Ok(plan)
+}
+
+#[rustfmt::skip]
+pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream: bool, provider: BedrockChat, ) -> Result<Call, OperationError> {
+    let mut plan = plan_request(chat, deployment)?;
+    plan.api_base = plan.api_base.or_else(|| deployment.aws_environment.as_ref()?.attempt_keys.as_ref()?.mantle_base.clone());
+    let mut optional = plan.request_params.clone();
     let headers = merged_headers(&mut optional, &plan.model)?;
     let prompts = optional
         .shift_remove("custom_prompt_dict")
@@ -79,7 +91,7 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockC
 #[rustfmt::skip]
 pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, index: usize, deployment: &Deployment, input: &mut Call, ) -> Result<(), OperationError> {
     input.plan.request_metadata_owned = runtime.policy.is_some();
-    let aws = runtime.settings.deployments.get(index).ok_or_else(unavailable)?;
+    let aws = attempt_settings(runtime, index, deployment).ok_or_else(unavailable)?;
     let values = call_values(runtime, aws, deployment);
     input.plan.settings = BedrockAwsSettings {
         aws_region_name: values.region_name.map(str::to_owned),
@@ -137,4 +149,56 @@ pub(super) fn resolve( input: Call, runtime: &BedrockRuntime, catalog: &CatalogC
         }
     }
     Ok(completion)
+}
+
+pub(super) fn attempt_settings<'call>(
+    runtime: &'call BedrockRuntime,
+    index: usize,
+    deployment: &'call Deployment,
+) -> Option<&'call AwsSettings> {
+    let staged = deployment.aws_environment.as_ref();
+    let keys = staged.and_then(|read| read.attempt_keys.as_ref());
+    let resolved = keys.and_then(|attempt| attempt.resolved.as_ref());
+    resolved.or_else(|| runtime.settings.deployments.get(index))
+}
+
+pub(super) fn merged_settings(
+    runtime: &BedrockRuntime,
+    index: usize,
+    keys: Option<&AttemptKeys>,
+) -> Option<AwsSettings> {
+    let mut settings = runtime.settings.deployments.get(index)?.clone();
+    let targets = runtime.settings.embedding_targets.get(index);
+    settings.region_name = targets.and_then(|(region, _)| region.clone());
+    if let Some(attempt) = keys.cloned() {
+        settings.access_key_id = attempt.access_key_id.or(settings.access_key_id);
+        settings.secret_access_key = attempt.secret_access_key.or(settings.secret_access_key);
+        settings.session_token = attempt.session_token.or(settings.session_token);
+        settings.region_name = attempt.region_name.or(settings.region_name);
+        settings.session_name = attempt.session_name.or(settings.session_name);
+        settings.profile_name = attempt.profile_name.or(settings.profile_name);
+        settings.role_name = attempt.role_name.or(settings.role_name);
+        settings.web_identity_token = attempt.web_identity_token.or(settings.web_identity_token);
+        settings.external_id = attempt.external_id.or(settings.external_id);
+        settings.session_tags = attempt.session_tags.or(settings.session_tags);
+        settings.sts_endpoint = attempt.sts_endpoint.or(settings.sts_endpoint);
+    }
+    Some(settings)
+}
+
+pub(super) fn drop_field(settings: &mut AwsSettings, name: &str) {
+    match name {
+        "aws_access_key_id" => settings.access_key_id = None,
+        "aws_secret_access_key" => settings.secret_access_key = None,
+        "aws_session_token" => settings.session_token = None,
+        "aws_region_name" => settings.region_name = None,
+        "aws_session_name" => settings.session_name = None,
+        "aws_profile_name" => settings.profile_name = None,
+        "aws_role_name" => settings.role_name = None,
+        "aws_web_identity_token" => settings.web_identity_token = None,
+        "aws_sts_endpoint" => settings.sts_endpoint = None,
+        "aws_external_id" => settings.external_id = None,
+        "aws_session_tags" => settings.session_tags = None,
+        _ => {}
+    }
 }

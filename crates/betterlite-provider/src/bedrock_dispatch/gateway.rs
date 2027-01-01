@@ -210,10 +210,10 @@ impl Adapter for BedrockChat {
     // a Runtime, Mantle or Nova chat reads its get_secret names here, so the sync prepare and execute both see the per-call values
     async fn credentials<'call>(
         &'call self,
-        _request: &'call OperationRequest,
+        request: &'call OperationRequest,
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
-        credentials::stage(*self, deployment).await
+        credentials::stage(*self, request, deployment).await
     }
 
 #[rustfmt::skip]
