@@ -818,7 +818,8 @@ async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
     let mut team = teams.find_team("research").await.unwrap().unwrap();
     let grant = members.approve(&caller, &team, None).await.unwrap();
     grant.authorize_team(&team).await.unwrap();
-    let other = teams.find_team("foreign").await.unwrap().unwrap();
+    let mut other = team.clone();
+    "foreign".clone_into(&mut other.fields.base.team_id);
     grant.authorize_team(&other).await.unwrap_err();
     team.fields.base.blocked = true;
     grant.authorize_team(&team).await.unwrap_err();
@@ -849,15 +850,21 @@ async fn member_policy_cannot_reuse_another_callers_key() {
         actor: context.principal.source_key.0.unwrap(),
         body: Bytes::from_static(MEMBER_CREATE.as_bytes()),
     };
-    let mut caller = TeamCaller::try_from(&input.actor).unwrap();
+    let caller = TeamCaller::try_from(&input.actor).unwrap();
     let missing = Members::bind(&state, &teams.stores, &cipher, &caller, None);
     let absent = missing.approve(&caller, &team, None).await;
     assert!(
         matches!(absent, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
     );
-    caller.user_id = Some("bob".to_owned());
-    let members = Members::bind(&state, &teams.stores, &cipher, &caller, Some(&input));
-    let outcome = members.approve(&caller, &team, None).await;
+    let mut other = caller.clone();
+    other.user_id = Some("bob".to_owned());
+    let bound = Members::bind(&state, &teams.stores, &cipher, &caller, Some(&input));
+    let swapped = bound.approve(&other, &team, None).await;
+    assert!(
+        matches!(swapped, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
+    );
+    let members = Members::bind(&state, &teams.stores, &cipher, &other, Some(&input));
+    let outcome = members.approve(&other, &team, None).await;
     assert!(
         matches!(outcome, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
     );
@@ -969,7 +976,7 @@ async fn member_create_reserves_only_live_config_and_current_database_names() {
         let mut snapshot = router.catalog.write().unwrap();
         let models = &mut Arc::make_mut(&mut snapshot).models;
         let mut configured = models.first().unwrap().clone();
-        configured.model_name = "advisor".to_owned();
+        "advisor".clone_into(&mut configured.model_name);
         models.push(configured);
     })
     .await;

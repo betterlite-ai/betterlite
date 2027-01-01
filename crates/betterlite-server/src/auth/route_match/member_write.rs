@@ -12,6 +12,7 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_base::team_access::roster::member_has_permission;
 use betterlite_server_management::member_router_writes::dependencies::{
     DependencyObjectRows, MemberCatalog, MemberRouterServices,
 };
@@ -38,6 +39,7 @@ pub(crate) struct Submission {
 pub(crate) struct Members<'db> {
     server: &'db Arc<ServerState>,
     pub(super) store: &'db PostgresStore,
+    caller: &'db TeamCaller,
     submission: Option<&'db Submission>,
     cipher: &'db DbCipher,
     pub(super) publisher: RedisConfigChangePublisher<'db>,
@@ -57,7 +59,6 @@ struct Fields {
 
 pub(super) struct Decision {
     grant: MemberAutoRouterWrite,
-    actor_id: Option<String>,
     fields: Fields,
 }
 
@@ -72,13 +73,14 @@ impl<'db> Members<'db> {
         server: &'db Arc<ServerState>,
         stores: &'db RoutedStores,
         cipher: &'db DbCipher,
-        caller: &TeamCaller,
+        caller: &'db TeamCaller,
         input: Option<&'db Submission>,
     ) -> Self {
         let submission = input.filter(|source| {
             TeamCaller::try_from(&source.actor).is_ok_and(|actor| actor == *caller)
         });
         Self {
+            caller,
             submission,
             server,
             store: stores.writer.as_ref(),
@@ -136,7 +138,10 @@ impl<'db> Members<'db> {
         team: &LiteLLMTeamTable,
         existing: Option<Original>,
     ) -> Result<Decision, MemberRouterError> {
-        let submission = self.submission.ok_or(MemberRouterError::TeamDenied)?;
+        let submission = self
+            .submission
+            .filter(|_| self.caller == caller)
+            .ok_or(MemberRouterError::TeamDenied)?;
         let fields = Fields {
             submitted: serde_json::from_slice(&submission.body).map_err(MemberRouterError::Row)?,
             existing,
@@ -148,11 +153,7 @@ impl<'db> Members<'db> {
         let grant = self
             .verify(&submission.actor, team, &fields, &Rows(&session))
             .await?;
-        Ok(Decision {
-            grant,
-            actor_id: caller.user_id.clone(),
-            fields,
-        })
+        Ok(Decision { grant, fields })
     }
 
     pub(super) fn runtime(
@@ -233,7 +234,7 @@ impl SlotGrant for Approved<'_> {
             policy: self,
             catalog: None,
             team_id: &grant.team_id,
-            actor_id: self.decision.actor_id.as_deref(),
+            actor_id: self.inputs.caller.user_id.as_deref(),
             model_id: existing.map(|row| row.model_id.as_str()),
             updated_at: grant.updated_at.as_ref(),
             public_name: &grant.public_name,
@@ -246,19 +247,10 @@ impl MemberPolicy for Approved<'_> {
     async fn authorize_team(&self, team: &LiteLLMTeamTable) -> Result<(), SlotError> {
         // The key and role were validated by B378. Recheck all mutable team gates before conflicts.
         let current = &team.fields.base;
-        let member = current
-            .members_with_roles
-            .iter()
-            .any(|entry| entry.base.user_id == self.decision.actor_id);
         let manage = KeyManagementRoute::AutoRouterManage.value();
-        let permitted = current
-            .team_member_permissions
-            .as_ref()
-            .is_some_and(|permissions| permissions.iter().any(|item| item == manage));
         if current.team_id != self.decision.grant.team_id
             || current.blocked
-            || !member
-            || !permitted
+            || !member_has_permission(self.inputs.caller, current, manage)
         {
             return Err(self.inputs.slot_error(MemberRouterError::TeamDenied));
         }
