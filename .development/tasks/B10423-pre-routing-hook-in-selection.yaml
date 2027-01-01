@@ -97,6 +97,8 @@ scope:
   - crates/betterlite-sdk/src/router_completion/tests/**
   - crates/betterlite-sdk/src/router_generic/attempt.rs
   - crates/betterlite-sdk/src/router_generic/blocking.rs
+  - crates/betterlite-sdk/src/router_generic/ports.rs
+  - crates/betterlite-sdk/src/router_generic/calls.rs
   - crates/betterlite-sdk/src/router_generic/tests/**
   - crates/betterlite-sdk/src/router_single_calls/attempts.rs
   - crates/betterlite-sdk/src/router_single_calls/blocking.rs
