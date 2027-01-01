@@ -1,14 +1,12 @@
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
-use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::{ChatRequest, execution::ChatError, execution::ChatExecutor};
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use http::HeaderMap;
-use std::sync::PoisonError;
-use std::time::Duration;
+use std::{sync::PoisonError, time::Duration};
 
 use super::{CallAttempt, CallError, Runtimes, answer_chat, chat_mocks_resolve, provider_chat};
 use crate::routes::completions::streaming::attempt_environment;
@@ -37,7 +35,6 @@ impl Runtimes<'_> {
         inputs
     }
 
-    #[must_use]
     pub(crate) fn attempt_inputs(
         self,
         deployment: &ChatDeployment,
@@ -63,7 +60,6 @@ pub(crate) async fn answer_attempt(
     if chat_mocks_resolve(executor, deployment, request)? {
         return answer_chat(executor, request, deployment, control, runtimes).await;
     }
-    // a test's recorder sees the merged request provider_chat sends, as a stream's handoff does
     if let Some(handed) = &attempt.handoff {
         let mut recorded = handed.lock().unwrap_or_else(PoisonError::into_inner);
         recorded.push(merged_request(deployment, request));

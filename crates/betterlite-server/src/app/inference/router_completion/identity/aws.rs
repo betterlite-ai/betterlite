@@ -1,14 +1,10 @@
 use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_config::sections::bedrock_settings::SessionTagValue;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_router::model_group_info::error::GroupInfoError;
-use betterlite_router::model_group_info::fields::text_list;
+use betterlite_router::model_group_info::{error::GroupInfoError, fields::text_list};
 use secrecy::SecretString;
 use thiserror::Error;
-
-const DROP_LIST: &str = "additional_drop_params";
 
 // each message names the field and never its value, since the field can hold a secret
 #[derive(Debug, Error)]
@@ -54,9 +50,9 @@ pub(super) fn attempt_keys(
     request: &JsonObject,
     row: &ChatDeployment,
 ) -> Result<AttemptKeys, AwsParameterError> {
-    let dropped = match request.get(DROP_LIST) {
+    let dropped = match request.get("additional_drop_params") {
         None | Some(Json::Null) => row.drop_policy.additional_drop_params.clone(),
-        Some(list) => text_list(list, DROP_LIST)
+        Some(list) => text_list(list, "additional_drop_params")
             .map_err(|error| AwsParameterError::DropList(Box::new(error)))?,
     };
     let merged = Merged { request, dropped };

@@ -3,23 +3,20 @@ use super::runtime::{BedrockRuntime, call_values};
 use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
-use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
+use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
+use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
-use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
-use betterlite_bedrock::model_routes::without_bedrock_route_prefix;
-use betterlite_bedrock::model_routes::{BedrockRoute, ModelRouteSelector, ParamMap, ParamValue};
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
-use betterlite_context::bedrock_model::split_bedrock_region_path;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use indexmap::IndexSet;
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 // The chat request as the provider sees it: fields, merged headers, prompts and the plan the route dispatch reads.
-fn plan_request(
+pub(super) fn plan_request(
     chat: &ChatOperation,
     deployment: &Deployment,
 ) -> Result<BedrockPlanRequest, OperationError> {
@@ -94,7 +91,7 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockC
 pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, index: usize, deployment: &Deployment, input: &mut Call, ) -> Result<(), OperationError> {
     input.plan.request_metadata_owned = runtime.policy.is_some();
     let aws = attempt_settings(runtime, index, deployment).ok_or_else(unavailable)?;
-    let values = call_values(runtime, &aws, deployment);
+    let values = call_values(runtime, aws, deployment);
     input.plan.settings = BedrockAwsSettings {
         aws_region_name: values.region_name.map(str::to_owned),
         aws_region: values.region.map(str::to_owned),
@@ -153,70 +150,27 @@ pub(super) fn resolve( input: Call, runtime: &BedrockRuntime, catalog: &CatalogC
     Ok(completion)
 }
 
-pub(super) struct RegionFacts {
-    pub(super) route: BedrockRoute,
-    pub(super) path_region: Option<String>,
-    pub(super) model_id: Option<String>,
-    pub(super) dropped: Vec<String>,
-}
-
-pub(super) fn region_facts(
-    request: &OperationRequest,
-    deployment: &Deployment,
-) -> Option<RegionFacts> {
-    let (shared, runtime, _) = deployment.bedrock().ok()?;
-    let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = request.kind() else {
-        return None;
-    };
-    let mut plan = plan_request(chat, deployment).ok()?;
-    selection::catalog_entries(&shared.map.entries, &mut plan).ok()?;
-    let owned = runtime.policy.is_some();
-    let selector = ModelRouteSelector::new(&plan.price_map, &plan.converse_models, owned).ok()?;
-    let drops = plan.additional_drop_params.as_slice();
-    let mut route = selector
-        .route_for_request(&plan.model, &plan.request_params, Some(drops))
-        .ok()?;
-    // get_llm_provider re-routes a converse_like model on its stripped name alone, as resolve does
-    if route == BedrockRoute::ConverseLike {
-        plan.model = plan.model.replace("converse_like/", "");
-        route = selector.route(&plan.model, Some(&ParamMap::new())).ok()?;
-    }
-    let kept = !drops.iter().any(|name| name == "model_id");
-    let converse = route == BedrockRoute::Converse;
-    let model_id = plan.model_id.filter(|_| kept && converse);
-    let path_region = if route == BedrockRoute::ChatCompletions {
-        split_bedrock_region_path(&plan.model).0
-    } else {
-        let normalized = without_bedrock_route_prefix(&plan.model);
-        let (region, _) =
-            split_region_prefix(normalized.strip_prefix("bedrock/").unwrap_or(&normalized));
-        region
-            .filter(|_| converse && model_id.is_none())
-            .map(str::to_owned)
-    };
-    Some(RegionFacts {
-        route,
-        path_region,
-        model_id,
-        dropped: plan.additional_drop_params,
-    })
-}
-
 pub(super) fn attempt_settings<'call>(
     runtime: &'call BedrockRuntime,
     index: usize,
     deployment: &'call Deployment,
-) -> Option<Cow<'call, AwsSettings>> {
+) -> Option<&'call AwsSettings> {
     let staged = deployment.aws_environment.as_ref();
     let keys = staged.and_then(|read| read.attempt_keys.as_ref());
-    if let Some(resolved) = keys.and_then(|attempt| attempt.resolved.as_ref()) {
-        return Some(Cow::Borrowed(resolved));
-    }
+    let resolved = keys.and_then(|attempt| attempt.resolved.as_ref());
+    resolved.or_else(|| runtime.settings.deployments.get(index))
+}
+
+pub(super) fn merged_settings(
+    runtime: &BedrockRuntime,
+    index: usize,
+    keys: Option<&AttemptKeys>,
+) -> Option<AwsSettings> {
     let mut settings = runtime.settings.deployments.get(index)?.clone();
     let targets = runtime.settings.embedding_targets.get(index);
     settings.region_name = targets.and_then(|(region, _)| region.clone());
     let Some(attempt) = keys.cloned() else {
-        return Some(Cow::Owned(settings));
+        return Some(settings);
     };
     settings.access_key_id = attempt.access_key_id.or(settings.access_key_id);
     settings.secret_access_key = attempt.secret_access_key.or(settings.secret_access_key);
@@ -229,10 +183,7 @@ pub(super) fn attempt_settings<'call>(
     settings.external_id = attempt.external_id.or(settings.external_id);
     settings.session_tags = attempt.session_tags.or(settings.session_tags);
     settings.sts_endpoint = attempt.sts_endpoint.or(settings.sts_endpoint);
-    for name in &attempt.dropped {
-        drop_field(&mut settings, name);
-    }
-    Some(Cow::Owned(settings))
+    Some(settings)
 }
 
 pub(super) fn drop_field(settings: &mut AwsSettings, name: &str) {

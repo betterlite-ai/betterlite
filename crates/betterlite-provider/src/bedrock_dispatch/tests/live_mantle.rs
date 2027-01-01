@@ -259,8 +259,7 @@ async fn mantle_route_dropped_endpoint_reads_the_base() {
     );
 }
 
-// the row's endpoint stands in for an unset api_base, so it keeps the /v1 that BEDROCK_MANTLE_API_BASE would lose
-// converse_like/ is stripped before the route is chosen, so the stripped Mantle model takes the endpoint the same way
+// the row's endpoint stands in for an unset api_base on the Mantle route, converse_like/ stripped or not, and keeps its /v1
 #[rstest]
 #[case::mantle("mantle/anthropic.claude-mythos-preview")]
 #[case::converse_like("converse_like/mantle/anthropic.claude-mythos-preview")]
