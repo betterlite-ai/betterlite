@@ -701,13 +701,18 @@ async fn queue_strips_proxy_owned_keys_before_the_router() {
     .await;
     assert!(response.contains(r#""content":"qualified""#));
     assert!(!response.contains("caller mock"));
-    for key in [
-        "priority",
-        "mock_response",
-        "router_settings_override",
-        "proxy_server_request",
-        "metadata",
-    ] {
-        assert!(!fields.contains_key(key), "{key} reached the provider");
-    }
+    let leaked: Vec<&String> = fields
+        .keys()
+        .filter(|key| {
+            matches!(
+                key.as_str(),
+                "priority"
+                    | "mock_response"
+                    | "router_settings_override"
+                    | "proxy_server_request"
+                    | "metadata"
+            )
+        })
+        .collect();
+    assert!(leaked.is_empty(), "{leaked:?} reached the provider");
 }

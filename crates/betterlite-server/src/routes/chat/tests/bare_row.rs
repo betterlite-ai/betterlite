@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
@@ -32,14 +33,20 @@ async fn bare_router_serves_the_first_startup_row() {
     .unwrap();
     let state = state_for(&config);
     let app = chat_routes_with_call_id(state.chat_calls().unwrap(), false).unwrap();
-    for _ in 0_u8..3_u8 {
-        let request = Request::post("/v1/chat/completions")
-            .header("content-type", "application/json")
-            .body(Body::from(BODY))
-            .unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
+    let statuses = [
+        chat_status(&app).await,
+        chat_status(&app).await,
+        chat_status(&app).await,
+    ];
+    assert_eq!(statuses, [StatusCode::OK; 3]);
     assert_eq!(first.finish().unwrap().len(), 3);
     assert!(matches!(second.finish(), Err(FixtureError::NoRequest)));
+}
+
+async fn chat_status(app: &Router) -> StatusCode {
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(BODY))
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap().status()
 }
