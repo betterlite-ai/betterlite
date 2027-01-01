@@ -153,7 +153,10 @@ fn input_hooks_count_only_a_listed_least_busy_selector(
     let registry = Arc::new(RwLock::new(CallbackRegistry::new(8)));
     let loggers = SelectorLoggers {
         least_busy: Some(Arc::clone(&logger)),
-        ..SelectorLoggers::default()
+        latency: None,
+        usage: None,
+        usage_v2: None,
+        cost: None,
     };
     if listed {
         loggers.register(&mut registry.write().unwrap());

@@ -6,4 +6,7 @@ deviations:
   - what: LeastBusyLoggingHandler's pre-call and synchronous success and failure hooks add to this worker's count at once and hand the shared (Redis) add to the server's task tracker, where LiteLLM's increment_cache writes both tiers before the hook returns.
     why: betterlite-logging's log_pre_api_call is synchronous and the shared store is async; the task sets this split, and a failed shared write still only warns as LiteLLM's does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/least_busy.py#L122
+  - what: The Python package's Router still refuses every routing_strategy but simple-shuffle with a ValueError that reads "Invalid routing_strategy: '<name>'. Valid options: simple-shuffle, the one strategy the Python router serves", where LiteLLM's Router accepts every strategy; the proxy now boots with all of them.
+    why: The Python router builds no selector services, so a stateful strategy there would pick by shuffle while claiming the strategy; the refusal moved from the deleted shared accept rule into the Python settings parser.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1446
 kept_bugs: []

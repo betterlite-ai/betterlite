@@ -28,8 +28,8 @@ fn kinds(strategies: &[RoutingStrategy]) -> BTreeSet<RoutingStrategy> {
     strategies.iter().copied().collect()
 }
 
-#[test]
-fn switch_loggers_to_latency_registers_its_selector_and_back_removes_it() {
+#[tokio::test]
+async fn switch_loggers_to_latency_registers_its_selector_and_back_removes_it() {
     let loggers = loggers();
     let mut registry = CallbackRegistry::new(8);
     let shuffle = kinds(&[RoutingStrategy::SimpleShuffle]);
@@ -41,8 +41,8 @@ fn switch_loggers_to_latency_registers_its_selector_and_back_removes_it() {
     assert!(names(&registry, CallbackList::Callbacks).is_empty());
 }
 
-#[test]
-fn switch_loggers_from_least_busy_leaves_the_input_list_too() {
+#[tokio::test]
+async fn switch_loggers_from_least_busy_leaves_the_input_list_too() {
     let loggers = loggers();
     let mut registry = CallbackRegistry::new(8);
     loggers.register(&mut registry);
@@ -63,8 +63,8 @@ fn switch_loggers_from_least_busy_leaves_the_input_list_too() {
     assert_eq!(names(&registry, CallbackList::Input), [LEAST_BUSY_NAME]);
 }
 
-#[test]
-fn switch_loggers_skip_a_selector_whose_service_was_never_built() {
+#[tokio::test]
+async fn switch_loggers_skip_a_selector_whose_service_was_never_built() {
     let loggers = loggers();
     let mut registry = CallbackRegistry::new(8);
     let shuffle = kinds(&[RoutingStrategy::SimpleShuffle]);
