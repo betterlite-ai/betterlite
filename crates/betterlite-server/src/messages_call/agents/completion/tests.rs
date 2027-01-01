@@ -11,6 +11,7 @@ use betterlite_azure::oidc_exchange::transport as exchange;
 use betterlite_foundry::credentials::AZURE_AI_AGENTS_SCOPE;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::io;
 use std::sync::Arc;
 
@@ -36,20 +37,56 @@ fn discover(tenant: &str) -> HttpReply {
         r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token"}}"#
     ))
 }
+
+enum Grant {
+    ClientSecret,
+    Password,
+}
+
+impl Grant {
+    fn answer(&self, url: &str, fields: &[(String, String)], request: &dyn Debug) -> HttpReply {
+        let (tenant, secret) = match self {
+            Self::ClientSecret => ("tenant", "agent-client-secret"),
+            Self::Password => ("organizations", "agent-password"),
+        };
+        assert!(url.contains(&format!("/{tenant}/")));
+        if url.contains("openid-configuration") {
+            return discover(tenant);
+        }
+        assert!(!format!("{request:?}").contains(secret));
+        let form = fields
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        match self {
+            Self::ClientSecret => {
+                assert_eq!(form["grant_type"], "client_credentials");
+                assert_eq!(form["client_id"], "client");
+                assert_eq!(form["client_secret"], secret);
+                assert_eq!(form["scope"], AZURE_AI_AGENTS_SCOPE);
+                reply(r#"{"access_token":"issued","expires_in":3600,"token_type":"Bearer"}"#)
+            }
+            Self::Password => {
+                assert_eq!(form["grant_type"], "password");
+                assert_eq!(form["client_id"], "agent");
+                assert_eq!(form["username"], "user@example.com");
+                assert_eq!(form["password"], secret);
+                assert!(
+                    form["scope"]
+                        .split_whitespace()
+                        .any(|scope| scope == "custom/.default")
+                );
+                reply(
+                    r#"{"access_token":"issued","expires_in":3600,"id_token_claims":{"aud":"agent","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","tid":"tenant","preferred_username":"user@example.com"},"client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}"#,
+                )
+            }
+        }
+    }
+}
+
 impl Transport for Controlled {
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
-        assert!(request.url.contains("/tenant/"));
-        if request.url.contains("openid-configuration") {
-            return Ok(discover("tenant"));
-        }
-        let form = BTreeMap::from_iter(request.form.clone());
-        assert_eq!(form["client_id"], "client");
-        assert_eq!(form["client_secret"], "agent-client-secret");
-        assert_eq!(form["scope"], AZURE_AI_AGENTS_SCOPE);
-        assert!(!format!("{request:?}").contains("agent-client-secret"));
-        Ok(reply(
-            r#"{"access_token":"issued","expires_in":3600,"token_type":"Bearer"}"#,
-        ))
+        Ok(Grant::ClientSecret.answer(&request.url, &request.form, request))
     }
 }
 impl PasswordTransport for Controlled {
@@ -57,23 +94,7 @@ impl PasswordTransport for Controlled {
         if request.url.contains("/common/userrealm/") {
             return Ok(reply("{}"));
         }
-        assert!(request.url.contains("/organizations/"));
-        if request.url.contains("openid-configuration") {
-            return Ok(discover("organizations"));
-        }
-        let form = BTreeMap::from_iter(request.form.clone());
-        assert_eq!(form["client_id"], "agent");
-        assert_eq!(form["username"], "user@example.com");
-        assert_eq!(form["password"], "agent-password");
-        assert!(
-            form["scope"]
-                .split_whitespace()
-                .any(|scope| scope == "custom/.default")
-        );
-        assert!(!format!("{request:?}").contains("agent-password"));
-        Ok(reply(
-            r#"{"access_token":"issued","expires_in":3600,"id_token_claims":{"aud":"agent","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","tid":"tenant","preferred_username":"user@example.com"},"client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}"#,
-        ))
+        Ok(Grant::Password.answer(&request.url, &request.form, request))
     }
 }
 

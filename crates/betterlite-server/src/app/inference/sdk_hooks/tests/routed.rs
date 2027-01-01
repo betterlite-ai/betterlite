@@ -287,29 +287,39 @@ async fn stream_routed_messages(#[case] follow: bool) {
     events.close().await;
 }
 
-struct Partial;
+enum EntryScript {
+    Partial,
+    Window,
+}
 
 #[async_trait]
-impl PreRequestHook for Partial {
+impl PreRequestHook for EntryScript {
     fn callback_name(&self) -> &'static str {
-        "partial"
+        match self {
+            Self::Partial => "partial",
+            Self::Window => "window",
+        }
     }
 
     async fn pre_request(
         &self,
-        _model: &str,
+        model: &str,
         _messages: &[Json],
         kwargs: &mut RequestMap,
     ) -> Result<Option<RequestMap>, MessagesExecuteError> {
-        assert_eq!(
-            kwargs["litellm_params"],
-            json(r#"{"custom_llm_provider":"anthropic"}"#)
-        );
-        assert!(!kwargs.contains_key("max_tokens"));
-        Ok(Some(RequestMap::from([(
-            "stream".to_owned(),
-            Json::Bool(false),
-        )])))
+        match self {
+            Self::Window if model.contains("haiku") => Err(window_error(model)),
+            Self::Window => Ok(None),
+            Self::Partial => {
+                assert_eq!(
+                    kwargs["litellm_params"],
+                    json(r#"{"custom_llm_provider":"anthropic"}"#)
+                );
+                assert!(!kwargs.contains_key("max_tokens"));
+                let stream = ("stream".to_owned(), Json::Bool(false));
+                Ok(Some(RequestMap::from([stream])))
+            }
+        }
     }
 }
 
@@ -318,7 +328,7 @@ async fn messages_partial_entry() {
     let state = state_for(&empty_config());
     let partial = SdkCallbackEntry {
         name: "partial".to_owned(),
-        pre_request: Some(Arc::new(Partial)),
+        pre_request: Some(Arc::new(EntryScript::Partial)),
         deployment: None,
         search: None,
         agentic: None,
@@ -355,8 +365,6 @@ async fn messages_search_only_entry() {
     assert!(called.sent.lock().unwrap().is_empty());
 }
 
-struct Window;
-
 fn window_error(model: &str) -> MessagesExecuteError {
     let details = ResponseDetails::for_provider(
         "window exceeded".to_owned(),
@@ -367,26 +375,10 @@ fn window_error(model: &str) -> MessagesExecuteError {
     MessagesExecuteError::Classified(Box::new(class))
 }
 
-#[async_trait]
-impl PreRequestHook for Window {
-    fn callback_name(&self) -> &str {
-        "window"
-    }
-    async fn pre_request(
-        &self,
-        model: &str,
-        _messages: &[Json],
-        _kwargs: &mut RequestMap,
-    ) -> Result<Option<RequestMap>, MessagesExecuteError> {
-        if model.contains("haiku") {
-            return Err(window_error(model));
-        }
-        Ok(None)
-    }
-}
+struct WindowSearch;
 
 #[async_trait]
-impl SearchShortCircuit for Window {
+impl SearchShortCircuit for WindowSearch {
     fn callback_name(&self) -> &str {
         "window"
     }
@@ -402,9 +394,9 @@ impl SearchShortCircuit for Window {
 fn install_window(state: &ServerState, search: bool) {
     let entry = SdkCallbackEntry {
         name: "window".to_owned(),
-        pre_request: (!search).then_some(Arc::new(Window)),
+        pre_request: (!search).then_some(Arc::new(EntryScript::Window)),
         deployment: None,
-        search: search.then_some(Arc::new(Window)),
+        search: search.then_some(Arc::new(WindowSearch)),
         agentic: None,
     };
     state.sdk_callbacks.replace("window", Some(entry)).unwrap();
