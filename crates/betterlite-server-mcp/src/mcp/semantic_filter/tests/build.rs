@@ -359,14 +359,15 @@ fn debug_lists_the_configured_filter_fields() {
     assert!(shown.contains("prefix_separator: \"-\""));
 }
 
-#[test]
-fn settings_returns_the_configured_values() {
+#[tokio::test]
+async fn status_reports_the_configured_settings() {
     let mut configured = settings();
     configured.top_k = 3;
     configured.similarity_threshold = 0.7_f64;
     configured.enabled = false;
+    configured.embedding_model = String::from("other-embedding");
     let filter = filter_with(FixedEmbedder::new(&[]), configured.clone());
-    assert_eq!(filter.settings, configured);
+    assert_eq!(filter.status().await.settings, configured);
 }
 
 #[tokio::test]

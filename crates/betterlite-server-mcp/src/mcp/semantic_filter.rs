@@ -53,8 +53,10 @@ pub struct FilterEncoders {
     pub aembedding: Arc<dyn RouterEmbedders>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+// a read-only copy of what the filter holds: the settings it runs with and its router state
+#[derive(Clone, Debug, PartialEq)]
 pub struct FilterStatus {
+    pub settings: SemanticFilterSettings,
     pub router_built: bool,
     pub context_window_error: Option<String>,
 }
@@ -99,6 +101,7 @@ impl SemanticMCPToolFilter {
     pub async fn status(&self) -> FilterStatus {
         let state = self.state.lock().await;
         FilterStatus {
+            settings: self.settings.clone(),
             router_built: state.tool_router.is_some(),
             context_window_error: state.context_window_error.clone(),
         }

@@ -107,7 +107,7 @@ async fn init(configured: &Configured) -> StateReport {
         configured.similarity_threshold,
         &configured.vectors,
     );
-    state_report(&filter, configured).await
+    state_report(&filter).await
 }
 
 async fn build(configured: &Configured) -> Result<StateReport, Box<HelperError>> {
@@ -122,7 +122,7 @@ async fn build(configured: &Configured) -> Result<StateReport, Box<HelperError>>
         .build_router_from_mcp_registry(&EmptyCatalog)
         .await
         .or_value_error()?;
-    Ok(state_report(&filter, configured).await)
+    Ok(state_report(&filter).await)
 }
 
 async fn run_filter(case: &FilterInput) -> Result<FilterReport, Box<HelperError>> {
@@ -169,13 +169,14 @@ fn filter_with(
     SemanticMCPToolFilter::new(settings, encoders)
 }
 
-async fn state_report(filter: &SemanticMCPToolFilter, configured: &Configured) -> StateReport {
+async fn state_report(filter: &SemanticMCPToolFilter) -> StateReport {
     let status = filter.status().await;
+    let settings = status.settings;
     StateReport {
-        enabled: configured.enabled,
-        embedding_model: configured.embedding_model.clone(),
-        top_k: configured.top_k,
-        similarity_threshold: configured.similarity_threshold,
+        enabled: settings.enabled,
+        embedding_model: settings.embedding_model,
+        top_k: settings.top_k,
+        similarity_threshold: settings.similarity_threshold,
         has_tool_router: status.router_built,
         context_window_error: status.context_window_error,
     }
