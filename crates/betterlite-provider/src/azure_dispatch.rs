@@ -24,10 +24,9 @@ use serde::Deserialize;
 pub mod call;
 pub mod call_environment;
 pub mod compose;
-mod embedding;
+pub(crate) mod embedding;
 pub mod error;
 pub mod fixtures;
-pub use embedding::prepare_with_deployment;
 // operation.rs names the dispatch outcome, and the fixture module holds the type
 pub(crate) use fixtures::types::AzureResult;
 mod reply;
@@ -36,6 +35,8 @@ mod tests;
 mod wire;
 // The call kwargs LiteLLM reads before the provider body; none of them is sent to Azure
 const DISCARDED_KEYS: &str = "api_type drop_params allowed_openai_params additional_drop_params stream_timeout num_retries organization mock_delay mock_timeout";
+// default_headers is one of main.py's embedding default_params, so neither the body nor the Azure call carries it
+const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata default_headers";
 const OPTION_KEYS: &str = "api_base api_version api_key headers extra_headers max_retries extra_body azure_ad_token timeout";
 #[derive(Deserialize)]
 struct CallOptions {

@@ -6,12 +6,10 @@ use crate::prepared::deployment::Deployment;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_prompts::arguments::json::{Json, Object};
 
-use super::{Azure, call, call_request, credentials, prepared};
+use super::{Azure, EMBEDDING_KEYS, call, call_request, credentials, prepared};
 
-// default_headers is one of main.py's embedding default_params, so neither the body nor the Azure call carries it
-const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata default_headers";
 // the live prepare of an embedding whose azure_ad_token and header maps travel beside the request, so no Debug type holds them
-pub async fn prepare_with_deployment(
+pub(crate) async fn prepare_with_deployment(
     azure: &Azure,
     request: &OperationRequest,
     deployment: &Deployment,

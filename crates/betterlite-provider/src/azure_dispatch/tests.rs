@@ -18,7 +18,7 @@ use secrecy::SecretString;
 use serde_json::Number;
 
 use super::call::AdapterComposition;
-use super::{Azure, prepare_with_deployment};
+use super::{Azure, embedding::prepare_with_deployment};
 use crate::openai_dispatch::headers::merged_request;
 use crate::operation::embedding::checked_request;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest};

@@ -6,7 +6,9 @@ use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::azure_dispatch::{call_environment::PrepareWithSecrets as _, prepare_with_deployment};
+use crate::azure_dispatch::{
+    call_environment::PrepareWithSecrets as _, embedding::prepare_with_deployment,
+};
 use crate::operation::embedding::EXCLUDED;
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
