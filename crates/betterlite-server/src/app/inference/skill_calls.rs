@@ -51,8 +51,8 @@ macro_rules! invoke {
         };
         let answer = service.$method($request).await.map_err(|failure| {
             let mut error = SkillCallError::from_class(failure.class);
-            if !failure.response_headers.is_empty() {
-                error.headers = failure.response_headers;
+            if !failure.response_headers.0.is_empty() {
+                error.headers = failure.response_headers.0;
             }
             error
         })?;

@@ -90,11 +90,26 @@ fn routed_connection(data: &Object, connection: &mut OcrConnectionInputs) {
     }
 }
 
+#[rustfmt::skip]
 pub(crate) fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> {
-    let OcrError::Provider { headers, .. } = error else {
-        return None;
-    };
-    Some(headers)
+    match error {
+        OcrError::Provider { headers, .. } => Some(headers),
+        OcrError::EmptyFile | OcrError::FileRead { .. } | OcrError::DocumentTask(_)
+        | OcrError::InvalidMimeType(_) | OcrError::CohereImageOnly | OcrError::RequestFormat
+        | OcrError::RequestField { .. } | OcrError::MissingField(_) | OcrError::MissingDocumentUrl
+        | OcrError::InvalidDataUri | OcrError::ReductoSource | OcrError::InlineDocumentTooLarge
+        | OcrError::BlockedDocumentUrl | OcrError::DownloadDisabled | OcrError::DownloadTooLarge
+        | OcrError::TooManyRedirects | OcrError::Pages(_) | OcrError::Features | OcrError::DotModel
+        | OcrError::TooLarge { .. } | OcrError::ResponseField { .. } | OcrError::EmptyContent
+        | OcrError::MissingRedirectLocation | OcrError::InvalidRedirect
+        | OcrError::OperationStatus(_) | OcrError::NumericRange(_) | OcrError::PollLocation
+        | OcrError::PollOrigin | OcrError::PollTimeout | OcrError::Unsupported(_)
+        | OcrError::InvalidProvider(_) | OcrError::InvalidModel { .. } | OcrError::InvalidRequest(_)
+        | OcrError::InvalidResponse(_) | OcrError::MissingAzureAiCredentials
+        | OcrError::MissingDocIntelCredentials | OcrError::MissingReductoApiKey
+        | OcrError::Secret(_) | OcrError::Auth(_) | OcrError::Transport(_) | OcrError::Params(_)
+        | OcrError::Headers(_) | OcrError::Http(_) => None,
+    }
 }
 
 fn routed_slot(server: &ServerState, data: &Object) -> Option<usize> {
