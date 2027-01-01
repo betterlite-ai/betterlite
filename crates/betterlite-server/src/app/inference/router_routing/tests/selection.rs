@@ -219,3 +219,24 @@ async fn served_filters_on_the_key_override_tags(#[case] _run: &str) {
     assert_eq!(text(&picked.row.model_info, "id").as_deref(), Some("tag-b"));
     assert!(!picked.request.contains_key("router_settings_override"));
 }
+
+// the request's own api_key takes route_request's earlier branch, so the key's router settings never reach the kwargs
+#[tokio::test]
+async fn served_keeps_the_override_out_when_the_request_brings_a_key() {
+    let state = state_from(TAGGED, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let calls = router_calls(&state).unwrap();
+    let data: Object = serde_json::from_str(
+        r#"{"model":"tagged","api_key":"sk-request","metadata":{"tags":["b"]},"router_settings_override":{"enable_tag_filtering":true}}"#,
+    )
+    .unwrap();
+    let dial = DialCall {
+        route_type: "_aresponses_websocket",
+        model: "tagged",
+        data: &data,
+        caller: None,
+    };
+    let picked = Box::pin(served(&state, &calls, dial)).await.unwrap();
+    assert!(!picked.request.contains_key("enable_tag_filtering"));
+    assert!(picked.request.contains_key("router_settings_override"));
+}

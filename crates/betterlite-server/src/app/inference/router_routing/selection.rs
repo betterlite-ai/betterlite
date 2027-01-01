@@ -110,32 +110,15 @@ pub(crate) async fn served(
     let mock_allowed = state.config.sections.mock_testing_params.allowed;
     let stepped = shared_steps(call.route_type, call.data, mock_allowed)
         .map_err(|error| refused(MessagesCallError::Steps(error)))?;
-    Box::pin(route_plan(
-        state,
-        calls,
-        call.route_type,
-        &stepped,
-        call.caller,
-    ))
-    .await
-    .map_err(refused)?;
+    let plan = route_plan(state, calls, call.route_type, &stepped, call.caller);
+    Box::pin(plan).await.map_err(refused)?;
     let kwargs = overridden(state, &call, stepped);
     let mut request: RequestMap =
         converted(&kwargs).map_err(|class| SelectionError::Convert(Box::new(class)))?;
     let mut messages = request.get("messages").cloned().unwrap_or(Json::Null);
-    let picked = calls
-        .completion
-        .parts
-        .routing
-        .select_editing(&Selection(
-            call.model,
-            &messages,
-            None,
-            &request,
-            call.caller,
-            None,
-        ))
-        .await;
+    let selection = Selection(call.model, &messages, None, &request, call.caller, None);
+    let routing = &calls.completion.parts.routing;
+    let picked = routing.select_editing(&selection).await;
     let mut row = picked.map_err(Box::new)?.apply(&mut request, &mut messages);
     calls
         .completion
@@ -150,12 +133,12 @@ pub(crate) async fn served(
     })
 }
 
-// route_request's override branch, which comes after the api_key, api_base and user_config branches, merges the key's router settings into the kwargs
+// route_request's override branch, which comes after the api_key, api_base and user_config branches, merges the key's router settings into the kwargs; merge_overrides itself skips a request without them
 fn overridden(state: &ServerState, call: &DialCall<'_>, mut stepped: Object) -> Object {
     let proxy_admin = call.caller.is_some_and(auth_is_proxy_admin);
     let user_model = state.shared.cli.user_model.as_deref();
     let input = route_input(call.route_type, &stepped, proxy_admin, user_model);
-    if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
+    if !input.has_api_key_or_base.0 && !input.has_user_config.0 {
         merge_overrides(&mut stepped);
     }
     stepped
