@@ -643,8 +643,9 @@ fn a_text_completion_deployment_takes_the_text_endpoint_around_the_mock_timeout(
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let deployment = chat.deployments.first().unwrap();
     assert!(chat.mock.mock_timeouts.contains(&deployment.model_id));
+    let sets = chat.model_cost.model_sets(&chat.model_cost.load());
     assert_eq!(
-        chat_endpoint(deployment),
+        chat_endpoint(deployment, &sets.openai_text_completion),
         ChatEndpoint::Text { convert: true }
     );
 }

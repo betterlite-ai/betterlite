@@ -1,0 +1,128 @@
+# The dashboard's per-user environment setup: getMCPUserEnvVars reads the declared variables, storeMCPUserEnvVars
+# posts {values} for both user-scoped names, a reload and the cross-server readiness map read the set flags, another
+# member still sees its own unset flags, clearMCPUserEnvVars sends DELETE with no body, and a member without a grant
+# for the hidden server gets the 403. Both servers are saved through POST /v1/mcp/server, and every answer names the
+# variables and is_set, never a value.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L7707-L7829
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2822-L2939
+name: ui-mcp-credentials-environment-set-clear-status
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-env-master
+env: {ORACLE_CASE_GROUP: ui-mcp-credentials-environment-set-clear-status}
+database:
+  seed:
+    users: [{user_id: env-member-a}, {user_id: env-member-b}]
+    keys:
+      - {token: sk-env-member-a, user_id: env-member-a, role: internal_user}
+      - {token: sk-env-member-b, user_id: env-member-b, role: internal_user}
+upstream: []
+steps:
+  # setup: the admin saves the ledger server with two user variables and one global one, reachable by every key
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin {authorization: Bearer sk-env-master, content-type: application/json}
+      body:
+        server_id: oracle-ledger-env
+        server_name: ledger_env
+        alias: ledger
+        url: https://mcp.example.test/ledger-env/mcp
+        transport: http
+        auth_type: none
+        allow_all_keys: true
+        env_vars:
+          - {name: LEDGER_TOKEN, scope: user, description: Your personal ledger token}
+          - {name: LEDGER_ACCOUNT, scope: user, description: Your ledger account number}
+          - {name: LEDGER_REGION, scope: global, value: eu-west}
+        static_headers:
+          x-ledger-token: "${LEDGER_TOKEN}"
+          x-ledger-account: "${LEDGER_ACCOUNT}"
+          x-ledger-region: "${LEDGER_REGION}"
+    compare: &setup
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: setup step that seats the server and the server create cases compare its answer}
+  # setup: a server with a user variable that no member key is granted
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_id: oracle-hidden-env
+        server_name: hidden_env
+        url: https://mcp.example.test/hidden-env/mcp
+        transport: http
+        auth_type: none
+        env_vars:
+          - {name: HIDDEN_TOKEN, scope: user, description: A token for a server this member cannot reach}
+        static_headers:
+          x-hidden-token: "${HIDDEN_TOKEN}"
+    compare: *setup
+  # before setup both user variables are unset, so missing_count is 2 and setup_url is present
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-ledger-env/user-env-vars
+      headers: {authorization: Bearer sk-env-member-a}
+      body: null
+    compare: &plain
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-ledger-env/user-env-vars
+      headers: {authorization: Bearer sk-env-member-a, content-type: application/json}
+      body: {values: {LEDGER_TOKEN: member-a-ledger-token, LEDGER_ACCOUNT: member-a-account-7}}
+    compare: *plain
+  # the reload reads both flags from the stored row
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-ledger-env/user-env-vars
+      headers: {authorization: Bearer sk-env-member-a}
+      body: null
+    compare: *plain
+  # listMCPUserEnvVarStatus: only the reachable server with user variables is listed, now with nothing missing
+  - request:
+      method: GET
+      path: /v1/mcp/user-env-vars/status
+      headers: {authorization: Bearer sk-env-member-a}
+      body: null
+    compare: *plain
+  # member a's values are keyed by member a, so member b still has both unset
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-ledger-env/user-env-vars
+      headers: {authorization: Bearer sk-env-member-b}
+      body: null
+    compare: *plain
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/oracle-ledger-env/user-env-vars
+      headers: {authorization: Bearer sk-env-member-a}
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/mcp/user-env-vars/status
+      headers: {authorization: Bearer sk-env-member-a}
+      body: null
+    compare: *plain
+  # no grant for the hidden server is the 403 from the server authorization, never a 404
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-hidden-env/user-env-vars
+      headers: {authorization: Bearer sk-env-member-a}
+      body: null
+    compare: *plain
+  # the same authorization refuses the write before anything is stored
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-hidden-env/user-env-vars
+      headers: {authorization: Bearer sk-env-member-a, content-type: application/json}
+      body: {values: {HIDDEN_TOKEN: member-a-hidden-token}}
+    compare: *plain

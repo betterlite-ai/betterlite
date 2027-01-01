@@ -10,10 +10,12 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::super::generic::openrouter::OpenRouterGeneration;
+use super::super::{RecordingClient, generate};
 use super::{
     BTreeMap, IndexMap, Json, OPENAI_ANSWER, OPENAI_REPLY, answering, assert_field, body, calls,
     generated, loaded, parsed, reads, recorded, sized,
 };
+use super::{ImageCalls, ImageGenerationResult};
 use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::router_completion::tests::install_router;
 
@@ -46,21 +48,32 @@ fn openrouter_generation_config_answers_its_params() {
 // a chat completion carrying one inline image and one link, with the image tokens and the cost OpenRouter reports
 const OPENROUTER_REPLY: &str = r#"{"model":"google/gemini-2.5-flash-image","choices":[{"message":{"role":"assistant","content":"","images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}},{"type":"image_url","image_url":{"url":"https://example.test/shore.png"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":1290,"total_tokens":1302,"completion_tokens_details":{"image_tokens":1290},"cost":0.0774}}"#;
 
+async fn openrouter_answer(
+    route: &ImageCalls,
+    options: &ImageParams,
+) -> (ImageGenerationResult, Json) {
+    let client = RecordingClient::from(route);
+    let deployment = route.executor.deployments.first().unwrap();
+    let result = generate(route, deployment, "a lighthouse", options, &client)
+        .await
+        .unwrap();
+    let record = client.record.lock().unwrap();
+    let metadata = serde_json::to_value(&record.image).unwrap();
+    (result, serde_json::from_value(metadata).unwrap())
+}
+
 // OpenRouterImageGenerationConfig posts one chat message to the base's /chat/completions, size and quality folded into image_config, and keeps the reported cost for the route
 #[tokio::test]
 async fn route_openrouter_generation_posts_the_chat_body() {
     let serving = answering(OPENROUTER_REPLY);
     let base = format!("http://{}/api/v1", serving.address);
-    let config = loaded(
-        "openrouter/google/gemini-2.5-flash-image",
-        Some(&base),
-        Some("sk-OpenRouter"),
-    );
+    let model = "openrouter/google/gemini-2.5-flash-image";
+    let config = loaded(model, Some(&base), Some("sk-OpenRouter"));
     let (mut route, reader) = recorded(&config, &[("OPENROUTER_API_KEY", "sk-Env")]);
     Arc::get_mut(&mut route.executor).expect("one owner").clock = || 1_700_000_000_u64;
     let mut optional = sized("1792x1024");
     optional.insert(String::from("quality"), Json::Text(String::from("high")));
-    let answer = generated(&route, &optional).await.expect("the generation");
+    let (answer, metadata) = openrouter_answer(&route, &optional).await;
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
     assert_bearer(&sent.head, "sk-OpenRouter");
@@ -83,8 +96,8 @@ async fn route_openrouter_generation_posts_the_chat_body() {
         r#"{"input_tokens":12,"input_tokens_details":{"image_tokens":0,"text_tokens":12},"output_tokens":1290,"total_tokens":1302}"#,
     );
     assert_field(
-        &answer.body,
-        &["_hidden_params"],
+        &metadata,
+        &[],
         r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":0.0774},"model":"google/gemini-2.5-flash-image","optional_params":{"n":1,"image_config":{"aspect_ratio":"16:9","image_size":"4K"}}}"#,
     );
     assert!(reads(&reader).is_empty());
@@ -224,7 +237,7 @@ async fn route_openrouter_generation_without_usage_keeps_only_the_model() {
     );
     let (route, _reader) = recorded(&config, &[]);
     let optional = IndexMap::from([(String::from("quality"), Json::Text(String::from("ultra")))]);
-    let answer = generated(&route, &optional).await.expect("the generation");
+    let (answer, metadata) = openrouter_answer(&route, &optional).await;
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /api/v1/chat/completions HTTP/1.1");
     assert_eq!(
@@ -235,8 +248,8 @@ async fn route_openrouter_generation_without_usage_keeps_only_the_model() {
     );
     assert_field(&answer.body, &["data"], "[]");
     assert_field(
-        &answer.body,
-        &["_hidden_params"],
+        &metadata,
+        &[],
         r#"{"model":"google/gemini-2.5-flash-image"}"#,
     );
 }
