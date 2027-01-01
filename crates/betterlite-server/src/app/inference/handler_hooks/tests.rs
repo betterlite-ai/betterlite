@@ -9,19 +9,23 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::operation::moderation::ModerationFailure;
 use betterlite_core::routes::CallType;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
-use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
 use tokio_util::task::TaskTracker;
 
 use super::HandlerHooks;
 use super::moderation::ModerationHooks;
 use crate::api::image_routes::hooks::ImageHooks;
 use crate::api::rerank_routes::{RerankHooks as _, failure::RerankFailure, success::object_of};
+use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::adapters::limiter::error::rate_limited_error;
-use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
+use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::{RecordingProxyHooks, TestProxyLogging, proxy_logging};
 use crate::routes::chat::call_hooks::CallFailure;
 
 pub(crate) fn limiter_refusal(headers: &str) -> ProxyHookError {
@@ -250,8 +254,73 @@ async fn rerank_forwards_a_proxy_failure_with_the_trusted_call_id() {
     );
 }
 
-fn image_json(text: &str) -> Json {
+fn image_json(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
+}
+
+// the recording hooks, with a post-call hook that writes into the request's metadata bucket and, from the deployment id it was handed, a hidden response header
+pub(crate) struct WritingHooks {
+    pub(crate) inner: Arc<RecordingProxyHooks>,
+    pub(crate) metadata: JsonMap,
+}
+
+impl ProxyHooks for WritingHooks {
+    fn pre_call_hook<'call>(
+        &'call self,
+        call: PreCall<'call>,
+    ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
+        self.inner.pre_call_hook(call)
+    }
+
+    fn during_call_hook<'call>(
+        &'call self,
+        call: DuringCall<'call>,
+    ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
+        self.inner.during_call_hook(call)
+    }
+
+    fn post_call_success_hook<'call>(
+        &'call self,
+        mut call: SuccessCall<'call>,
+    ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
+        let bucket = if call.data.contains_key("litellm_metadata") {
+            "litellm_metadata"
+        } else {
+            "metadata"
+        };
+        let entry = call.data.entry(bucket.to_owned());
+        let written = entry.or_insert_with(|| JsonValue::Object(JsonMap::new()));
+        if let JsonValue::Object(fields) = written {
+            fields.extend(self.metadata.clone());
+        }
+        if let Some(JsonValue::Object(hidden)) = call.response.get_mut("_hidden_params") {
+            let id = hidden.get("model_id").cloned().unwrap_or(JsonValue::Null);
+            let headers = JsonMap::from_iter([(String::from("x-hooked-model-id"), id)]);
+            hidden.insert(
+                String::from("additional_headers"),
+                JsonValue::Object(headers),
+            );
+        }
+        self.inner.post_call_success_hook(call)
+    }
+
+    fn post_call_failure_hook<'call>(
+        &'call self,
+        input: FailureHookInput<'call>,
+    ) -> BoxFuture<'call, Option<HttpException>> {
+        self.inner.post_call_failure_hook(input)
+    }
+
+    fn post_call_response_headers_hook<'call>(
+        &'call self,
+        call: HeadersCall<'call>,
+    ) -> BoxFuture<'call, BTreeMap<String, String>> {
+        self.inner.post_call_response_headers_hook(call)
+    }
+
+    fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {
+        self.inner.set_prompt_templates(templates);
+    }
 }
 
 #[tokio::test]
@@ -262,12 +331,45 @@ async fn image_post_call_hook_answers_the_hooks_body() {
     let adapter = hooks(&test, &TaskTracker::new());
     let port: &dyn ImageHooks = &adapter;
     let key = default_management_auth(None).unwrap();
-    let data = object(r#"{"model": "dall-e-2"}"#);
+    let mut data = object(r#"{"model": "dall-e-2"}"#);
+    let mut hidden = object(r#"{"model_id": "dep-1"}"#);
     let sent = image_json(r#"{"created": 1, "data": []}"#);
-    let answered = port.post_call_hook(&data, &key, sent, None).await;
+    let answered = port
+        .post_call_hook(&mut data, &key, sent, &mut hidden, None)
+        .await;
     assert_eq!(answered, Ok(image_json(r#"{"created": 2, "data": []}"#)));
     assert_eq!(test.hooks.calls().successes, 1);
     assert_eq!(data, object(r#"{"model": "dall-e-2"}"#));
+    // the replacement carried no hidden params, so the route keeps its own
+    assert_eq!(hidden, object(r#"{"model_id": "dep-1"}"#));
+}
+
+#[tokio::test]
+async fn image_post_call_hook_hands_the_hidden_params_and_keeps_the_data_edits() {
+    let test = proxy_logging().unwrap();
+    let writing = WritingHooks {
+        inner: Arc::clone(&test.hooks),
+        metadata: object(r#"{"applied_guardrails": ["image-guard"]}"#),
+    };
+    install_hooks_service(&test.logging, Arc::new(writing));
+    let adapter = hooks(&test, &TaskTracker::new());
+    let port: &dyn ImageHooks = &adapter;
+    let key = default_management_auth(None).unwrap();
+    let mut data = object(r#"{"model": "dall-e-2"}"#);
+    let mut hidden = object(r#"{"model_id": "dep-1", "additional_headers": {"x-old": "1"}}"#);
+    let sent = image_json(r#"{"created": 1, "data": []}"#);
+    let answered = port
+        .post_call_hook(&mut data, &key, sent, &mut hidden, None)
+        .await;
+    // the body leaves without the hidden params the hook was handed
+    assert_eq!(answered, Ok(image_json(r#"{"created": 1, "data": []}"#)));
+    let rewritten =
+        r#"{"model_id": "dep-1", "additional_headers": {"x-hooked-model-id": "dep-1"}}"#;
+    assert_eq!(hidden, object(rewritten));
+    assert_eq!(
+        data["metadata"],
+        image_json(r#"{"applied_guardrails": ["image-guard"]}"#)
+    );
 }
 
 #[tokio::test]
@@ -282,7 +384,10 @@ async fn image_post_call_refusal_is_the_answer() {
     let port: &dyn ImageHooks = &adapter;
     let key = default_management_auth(None).unwrap();
     let sent = image_json(r#"{"data": []}"#);
-    let answered = port.post_call_hook(&JsonMap::new(), &key, sent, None).await;
+    let (mut data, mut hidden) = (JsonMap::new(), JsonMap::new());
+    let answered = port
+        .post_call_hook(&mut data, &key, sent, &mut hidden, None)
+        .await;
     assert_eq!(answered, Err(refusal));
 }
 

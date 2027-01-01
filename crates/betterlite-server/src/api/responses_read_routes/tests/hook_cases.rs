@@ -1,16 +1,20 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::http::{Method, StatusCode};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_read_routes::polling::PollingRouteStore;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use rstest::rstest;
 
@@ -18,24 +22,30 @@ use super::harness::{
     Answer, FakeProcessor, FakeReply, MODEL_BODY, MemoryCache, managed_response_id, master_config,
     memory_store, no_cache_store, provider_request, read_state, record_for, router_for, send,
 };
-use crate::api::responses_read_routes::processor::ResponsesProcessor;
+use crate::api::llm_api_exception::LlmApiFailure;
+use crate::api::responses_read_routes::processor::{
+    ProviderOperation, ProviderOutcome, ResponsesProcessor,
+};
 use crate::api::responses_read_routes::state::ResponsesReadState;
-use crate::app::inference::handler_hooks::HandlerHooks;
+use crate::app::inference::handler_hooks::tests::WritingHooks;
 use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::failure_hook::ports::RequestStatus;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::proxy_logging::state::callbacks::install_hooks_service;
-use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::proxy_logging::state::callbacks::{
+    install_hooks_service, install_request_status_writer,
+};
+use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter, TestProxyLogging};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, json};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
-const HOOKED_GET: &str = r#"{"id":"resp_hooked","model":"gpt-4o-mini","object":"response","created_at":1,"status":"completed","output":[]}"#;
+// the hook's replacement names no model, which the route still answers as the client's alias
+const HOOKED_GET: &str = r#"{"id":"resp_hooked","model":null,"object":"response","created_at":1,"status":"completed","output":[]}"#;
 
-// the read routes over a fake provider, with a recording ProxyLogging in place of the server's hook steps
+// the read routes over a fake provider, with the recording hooks on the server's own ProxyLogging
 struct Rig {
     server: Arc<ServerState>,
     router: Router,
@@ -44,26 +54,104 @@ struct Rig {
 }
 
 fn rig(reply: FakeReply, polling: Arc<dyn PollingRouteStore>) -> Rig {
-    let server = state_for(&master_config());
     let fake = FakeProcessor::new(reply);
     let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
-    let (mut state, _recorder) = read_state(&server, ModelDefaults::default(), processor, polling);
-    let test = proxy_logging().unwrap();
-    state.hooks = Arc::new(HandlerHooks {
-        logging: Arc::clone(&test.logging),
-        tasks: server.shared.http.tracker.clone(),
-    });
+    rig_over(processor, fake, polling)
+}
+
+fn rig_over(
+    processor: Arc<dyn ResponsesProcessor>,
+    fake: Arc<FakeProcessor>,
+    polling: Arc<dyn PollingRouteStore>,
+) -> Rig {
+    let server = state_for(&master_config());
+    let logging = Arc::clone(&server.shared.proxy_logging);
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    install_hooks_service(&logging, Arc::<RecordingProxyHooks>::clone(&hooks));
+    let statuses = Arc::new(RecordingStatusWriter::default());
+    install_request_status_writer(&logging, Arc::<RecordingStatusWriter>::clone(&statuses));
+    let (state, _recorder) = read_state(&server, ModelDefaults::default(), processor, polling);
     Rig {
         router: router_for(state),
         server,
-        test,
+        test: TestProxyLogging {
+            logging,
+            hooks,
+            statuses,
+        },
         fake,
     }
+}
+
+// a routed call's leftovers on the fake's answer, or an immediate routing failure
+struct Routed {
+    inner: Arc<FakeProcessor>,
+    failure: Option<LlmApiFailure>,
+    hidden: JsonMap,
+}
+
+#[async_trait]
+impl ResponsesProcessor for Routed {
+    async fn invoke(
+        &self,
+        operation: ProviderOperation,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+        logging: &Arc<Mutex<LoggingState>>,
+    ) -> Result<ProviderOutcome, LlmApiFailure> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        let name = Json::Text(String::from("openai/gpt-4o-mini"));
+        let deployment = IndexMap::from([(String::from("deployment"), name)]);
+        let metadata = (String::from("litellm_metadata"), Json::Object(deployment));
+        logging.lock().unwrap().litellm_params.extend([metadata]);
+        let mut outcome = self.inner.invoke(operation, data, auth, logging).await?;
+        outcome.hidden.clone_from(&self.hidden);
+        Ok(outcome)
+    }
+}
+
+fn routed_rig(reply: FakeReply, failure: Option<LlmApiFailure>) -> Rig {
+    let fake = FakeProcessor::new(reply);
+    let routed = Routed {
+        inner: Arc::clone(&fake),
+        failure,
+        hidden: serde_json::from_str(r#"{"model_id": "dep-read"}"#).unwrap(),
+    };
+    rig_over(Arc::new(routed), fake, no_cache_store())
+}
+
+fn not_found() -> LlmApiFailure {
+    LlmApiFailure::from((404_u16, JsonValue::String(String::from("no such response"))))
+}
+
+fn install_writing(rig: &Rig, metadata: &str) {
+    let writing = WritingHooks {
+        inner: Arc::clone(&rig.test.hooks),
+        metadata: serde_json::from_str(metadata).unwrap(),
+    };
+    install_hooks_service(&rig.test.logging, Arc::new(writing));
+}
+
+fn install_slow_during(rig: &Rig) {
+    rig.test.hooks.set_during(Err(refusal()));
+    let slow = ScriptedHooks {
+        inner: Arc::clone(&rig.test.hooks),
+        during_delay: Duration::from_millis(300),
+        guardrail_entry: None,
+    };
+    install_hooks_service(&rig.test.logging, Arc::new(slow));
 }
 
 async fn read(rig: &Rig, method: Method, path: &str) -> Answer {
     let request = provider_request(method, path, MODEL_BODY, &master_caller(), "read-call");
     send(&rig.router, request).await
+}
+
+async fn get(rig: &Rig) -> Answer {
+    let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
+    read(rig, Method::GET, &format!("/v1/responses/{managed}")).await
 }
 
 fn refusal() -> ProxyHookError {
@@ -81,10 +169,10 @@ async fn read_hooks_get_answers_the_hooked_body_with_the_route_encryption() {
         .set_success(Ok(serde_json::from_str(HOOKED_GET).unwrap()));
     let header = (String::from("x-read-hook"), String::from("set"));
     rig.test.hooks.set_headers(BTreeMap::from([header]));
-    let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
-    let answer = read(&rig, Method::GET, &format!("/v1/responses/{managed}")).await;
+    let answer = get(&rig).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.header("x-read-hook").as_deref(), Some("set"));
+    assert_eq!(answer.json()["model"], "mock-model");
     let returned = answer.json()["id"].as_str().unwrap().to_owned();
     // the hook's id went out encrypted, so the route encrypted the hooked body and not the provider's
     assert_ne!(returned, "resp_hooked");
@@ -135,6 +223,7 @@ async fn read_hooks_input_items_run_the_during_hook_as_alist_input_items() {
     let answer = read(&rig, Method::GET, path).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.json()["object"], "list");
+    assert!(answer.json().get("_hidden_params").is_none());
     let calls = rig.test.hooks.calls();
     assert_eq!(
         calls.during,
@@ -153,8 +242,136 @@ async fn read_hooks_input_items_during_failure_answers_its_error() {
     assert!(body.contains("the read hook refused"), "{body}");
     drain_tasks(&rig.server).await;
     let calls = rig.test.hooks.calls();
-    assert_eq!((calls.successes, calls.headers), (0, 0));
+    // the error handler runs the headers hook over no response
+    assert_eq!((calls.successes, calls.headers, calls.failures), (0, 1, 1));
     assert!(rig.test.statuses.statuses().is_empty());
+}
+
+#[rstest]
+#[case::during_call(true)]
+#[case::post_call(false)]
+#[tokio::test]
+async fn read_hooks_refusals_answer_the_failure_hooks_replacement_once(#[case] during: bool) {
+    let rig = rig(FakeReply::Get, no_cache_store());
+    if during {
+        rig.test.hooks.set_during(Err(refusal()));
+    } else {
+        rig.test.hooks.set_success(Err(refusal()));
+    }
+    rig.test.hooks.set_failure(Some(HttpException {
+        status: 422,
+        detail: String::from("replaced by the failure hook"),
+    }));
+    let header = (String::from("x-read-failure"), String::from("set"));
+    rig.test.hooks.set_headers(BTreeMap::from([header]));
+    let answer = get(&rig).await;
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let body = answer.json().to_string();
+    assert!(body.contains("replaced by the failure hook"), "{body}");
+    assert_eq!(answer.header("x-read-failure").as_deref(), Some("set"));
+    drain_tasks(&rig.server).await;
+    assert_eq!(rig.test.hooks.calls().failures, 1);
+    // the failure hook got the read's own logging object, with the request's timing on it
+    let handed = rig.test.hooks.failure_logging();
+    assert_eq!(handed.len(), 1);
+    assert!(handed[0].details().start_time.is_some());
+}
+
+#[rstest]
+#[case::hook_refuses_first(false, StatusCode::FORBIDDEN)]
+#[case::provider_fails_first(true, StatusCode::NOT_FOUND)]
+#[tokio::test]
+async fn read_hooks_a_failed_call_beside_a_refusal_runs_the_failure_hook_once(
+    #[case] slow_hook: bool,
+    #[case] status: StatusCode,
+) {
+    let rig = routed_rig(FakeReply::Get, Some(not_found()));
+    if slow_hook {
+        install_slow_during(&rig);
+    } else {
+        rig.test.hooks.set_during(Err(refusal()));
+    }
+    let answer = get(&rig).await;
+    assert_eq!(answer.status, status);
+    drain_tasks(&rig.server).await;
+    assert_eq!(rig.test.hooks.calls().failures, 1);
+}
+
+#[tokio::test]
+async fn read_hooks_provider_answer_logs_before_a_late_during_refusal() {
+    let rig = rig(FakeReply::Get, no_cache_store());
+    install_slow_during(&rig);
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&rig.server, &seen);
+    let answer = get(&rig).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    drain_tasks(&rig.server).await;
+    // wrapper_async logged the provider's answer before the gather raised the refusal
+    assert_eq!(seen.logged().len(), 1);
+}
+
+#[tokio::test]
+async fn read_hooks_delete_logs_no_standard_payload() {
+    let rig = rig(FakeReply::Delete, no_cache_store());
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&rig.server, &seen);
+    let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
+    let answer = read(&rig, Method::DELETE, &format!("/v1/responses/{managed}")).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.json()["deleted"], true);
+    drain_tasks(&rig.server).await;
+    assert!(seen.logged().iter().all(|entry| entry.response.is_none()));
+}
+
+#[tokio::test]
+async fn read_hooks_get_headers_read_the_hooks_hidden_header_and_the_logged_deployment() {
+    let rig = routed_rig(FakeReply::Get, None);
+    install_writing(&rig, "{}");
+    let answer = get(&rig).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    // the hook was handed the deployment id and wrote a header back into the hidden params
+    assert_eq!(
+        answer.header("x-hooked-model-id").as_deref(),
+        Some("dep-read")
+    );
+    assert_eq!(
+        answer.header("x-litellm-model-name").as_deref(),
+        Some("openai/gpt-4o-mini")
+    );
+    assert!(answer.json().get("_hidden_params").is_none());
+}
+
+#[tokio::test]
+async fn read_hooks_get_bills_and_attaches_the_recorded_guardrail() {
+    let rig = rig(FakeReply::Get, no_cache_store());
+    let recorded = r#"{"include_guardrail_response": true, "standard_logging_guardrail_information": [
+        {"guardrail_name": "read-guard", "guardrail_cost": 0.25, "match": "secret"}]}"#;
+    install_writing(&rig, recorded);
+    let answer = get(&rig).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.header("x-litellm-response-cost").as_deref(),
+        Some("0.25")
+    );
+    assert_eq!(
+        answer.header("x-litellm-key-spend").as_deref(),
+        Some("0.25")
+    );
+    let body = answer.json();
+    assert_eq!(
+        body["guardrail_information"][0]["guardrail_name"],
+        "read-guard"
+    );
+    assert!(!body.to_string().contains("secret"), "{body}");
+}
+
+#[tokio::test]
+async fn read_hooks_get_attaches_an_empty_guardrail_record_when_asked() {
+    let rig = rig(FakeReply::Get, no_cache_store());
+    install_writing(&rig, r#"{"include_guardrail_response": true}"#);
+    let answer = get(&rig).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.json()["guardrail_information"], json!([]));
 }
 
 #[rstest]
@@ -182,8 +399,7 @@ async fn read_hooks_success_log_waits_for_the_post_call_hook_when_a_guardrail_de
     }
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&rig.server, &seen);
-    let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
-    let answer = read(&rig, Method::GET, &format!("/v1/responses/{managed}")).await;
+    let answer = get(&rig).await;
     assert_eq!(answer.status, status);
     drain_tasks(&rig.server).await;
     let entries = seen.logged();

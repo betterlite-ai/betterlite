@@ -1,9 +1,11 @@
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::{Serving, serve};
 
 use super::*;
+use crate::app::inference::handler_hooks::tests::WritingHooks;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::failure_hook::ports::RequestStatus;
@@ -161,11 +163,91 @@ async fn proxy_hooks_edit_during_failure_answers_although_the_upstream_answered(
 async fn proxy_hooks_edit_post_call_failure_runs_the_failure_hook_once() {
     let (app, state, test, upstream) = gateway("200 OK", ANSWER).await;
     test.hooks.set_success(Err(refusal()));
+    test.hooks.set_headers(BTreeMap::from([(
+        String::from("x-image-failure"),
+        String::from("set"),
+    )]));
     let exchange = exchanged(app, edit_posted(), upstream).await;
     assert_refused(&exchange);
+    // _handle_llm_api_exception runs the headers hook over no response, and its headers reach the error
+    assert_eq!(
+        header_of(&exchange.headers, "x-image-failure").as_deref(),
+        Some("set")
+    );
     drain_tasks(&state).await;
     let calls = test.hooks.calls();
-    assert_eq!((calls.failures, calls.successes, calls.headers), (1, 1, 0));
+    assert_eq!((calls.failures, calls.successes, calls.headers), (1, 1, 1));
+}
+
+#[tokio::test]
+async fn proxy_hooks_generation_post_call_proxy_exception_answers_a_null_param() {
+    let (app, _state, test, upstream) = gateway("200 OK", ANSWER).await;
+    let exception = ProxyException::new(ProxyExceptionInit {
+        message: String::from("the image is blocked"),
+        error_type: String::from("auth_error"),
+        param: Some(String::from("None")),
+        code: ExceptionCode::Status(403),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    });
+    test.hooks
+        .set_success(Err(ProxyHookError::Proxy(Box::new(exception))));
+    let exchange = exchanged(app, posted("/v1/images/generations", GENERATION), upstream).await;
+    assert_eq!(exchange.status.as_u16(), 403, "{}", exchange.body);
+    let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(body["error"]["type"], "auth_error");
+    assert_eq!(body["error"]["param"], JsonValue::Null);
+    assert_eq!(body["error"]["code"], "403");
+    assert_eq!(body["error"]["message"], "the image is blocked");
+}
+
+// a post-call hook that records its guardrail and writes a hidden header from the deployment id it was handed
+fn install_writing(test: &TestProxyLogging, metadata: &str) {
+    let writing = WritingHooks {
+        inner: Arc::clone(&test.hooks),
+        metadata: serde_json::from_str(metadata).unwrap(),
+    };
+    install_hooks_service(&test.logging, Arc::new(writing));
+}
+
+#[tokio::test]
+async fn proxy_hooks_generation_keeps_the_post_call_hooks_data_for_its_headers() {
+    let (app, _state, test, upstream) = gateway("200 OK", ANSWER).await;
+    install_writing(&test, r#"{"applied_guardrails": ["image-guard"]}"#);
+    let exchange = exchanged(app, posted("/v1/images/generations", GENERATION), upstream).await;
+    assert_eq!(exchange.status.as_u16(), 200, "{}", exchange.body);
+    let applied = header_of(&exchange.headers, "x-litellm-applied-guardrails");
+    assert_eq!(applied.as_deref(), Some("image-guard"));
+    // the generation handler spreads no additional_headers into its custom headers
+    assert_eq!(header_of(&exchange.headers, "x-hooked-model-id"), None);
+    assert!(
+        !exchange.body.contains("_hidden_params"),
+        "{}",
+        exchange.body
+    );
+}
+
+#[tokio::test]
+async fn proxy_hooks_edit_answers_the_hooks_hidden_header_and_guardrail_information() {
+    let (app, _state, test, upstream) = gateway("200 OK", ANSWER).await;
+    let recorded = r#"{"applied_guardrails": ["image-guard"], "include_guardrail_response": true,
+        "standard_logging_guardrail_information": [{"guardrail_name": "image-guard", "match": "secret"}]}"#;
+    install_writing(&test, recorded);
+    let exchange = exchanged(app, edit_posted(), upstream).await;
+    assert_eq!(exchange.status.as_u16(), 200, "{}", exchange.body);
+    let applied = header_of(&exchange.headers, "x-litellm-applied-guardrails");
+    assert_eq!(applied.as_deref(), Some("image-guard"));
+    let hooked = header_of(&exchange.headers, "x-hooked-model-id");
+    assert!(hooked.is_some());
+    assert_eq!(hooked, header_of(&exchange.headers, "x-litellm-model-id"));
+    let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(
+        body["guardrail_information"][0]["guardrail_name"],
+        "image-guard"
+    );
+    assert!(body.get("_hidden_params").is_none());
+    assert!(!exchange.body.contains("secret"), "{}", exchange.body);
 }
 
 #[tokio::test]
