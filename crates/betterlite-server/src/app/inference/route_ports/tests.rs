@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod rerank_target;
+mod search_context;
 mod vector_read_calls;
 
 use std::collections::BTreeMap;
@@ -41,8 +42,6 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
-
-mod search_context;
 
 use self::search_context::SearchContext;
 use super::vector_store::vector_store_router;
