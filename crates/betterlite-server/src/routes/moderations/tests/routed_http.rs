@@ -156,11 +156,11 @@ async fn router_moderation_outside_the_model_list_carries_the_router_metadata() 
     )
     .expect("the router calls");
     let table = Arc::get_mut(&mut calls.call_types).expect("the only table handle");
-    let recorder: Arc<dyn GenericCallExecutor> = Arc::new(RecordedModeration {
+    let executor: Arc<dyn GenericCallExecutor> = Arc::new(RecordedModeration {
         seen: Arc::clone(&seen),
     });
     table.executors =
-        GenericExecutors::new(vec![("moderation".to_owned(), recorder)]).expect("one executor");
+        GenericExecutors::new(vec![("moderation".to_owned(), executor)]).expect("one executor");
     state.shared.router_calls.get_or_init(|| calls);
     let reply = exchange(
         routes(&state),
