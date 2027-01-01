@@ -1,4 +1,5 @@
 use std::{
+    io,
     str::Utf8Error,
     sync::{Arc, Mutex},
 };
@@ -56,6 +57,8 @@ pub enum AwsKmsError {
     Utf8(#[from] Utf8Error),
     #[error("AWS KMS secret key pattern is invalid: {0}")]
     KeyPattern(#[from] regex::Error),
+    #[error("AWS KMS client call failed")]
+    Client(#[source] io::Error),
 }
 
 pub struct KmsClient {

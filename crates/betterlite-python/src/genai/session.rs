@@ -4,6 +4,7 @@ use super::error::{SessionError, payload_error};
 use super::logging::{SilentSink, logging_state};
 use super::stream::StreamKind;
 use crate::completion::ports::SystemIds;
+use crate::user_secret_manager::session_lookup;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::loader::startup::process_environment;
@@ -19,7 +20,6 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::ports::IdSource;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
 use betterlite_vertex::genai::session::call::GenaiCall;
 use betterlite_vertex::genai::session::clients::NativeClients;
@@ -63,7 +63,7 @@ impl GenaiCore {
         );
         let default =
             ProxiedClient::outbound(&policy).map_err(|source| SessionError::Client { source })?;
-        let secrets = Arc::new(SecretLookup::environment_only());
+        let secrets = Arc::new(session_lookup());
         let chain = AwsCredentialChain::from_environment(environment.clone(), &default, secrets)
             .map_err(|source| SessionError::AwsCredentials { source })?;
         let clients = NativeClients::new(default, user_agent(&environment));

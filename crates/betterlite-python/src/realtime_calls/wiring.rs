@@ -40,7 +40,6 @@ use betterlite_provider::api::realtime_provider_configs::{
 };
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::{
     GoogleAuth, HttpPolicy, SystemClock as VertexClock,
@@ -48,7 +47,6 @@ use betterlite_vertex::credential_sources::sdk::{
 use betterlite_vertex::genai::session::provider::LookupParts;
 use pyo3::Python;
 use pyo3_async_runtimes::tokio::get_runtime;
-use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -58,6 +56,7 @@ use super::session::SessionTransport;
 use crate::cost::settings::SettingsWire;
 use crate::python_callbacks::registered::RegisteredCallbacks;
 use crate::python_callbacks::registry::{SessionCallbacks, build_registry};
+use crate::user_secret_manager::session_secrets;
 
 // Every section one session reads, from the single document its settings wire builds, and the lookup its provider names go through
 pub(crate) struct SessionSections {
@@ -97,11 +96,8 @@ impl SessionSections {
         }
         .load(document)
         .map_err(SessionError::Config)?;
-        // environment-only, which is what the SDK reads its provider names through with no secret manager
-        let secrets = LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(environment.clone())),
-        };
+        // the provider names read through the secret manager the user set
+        let secrets = session_secrets(environment);
         Ok(Self {
             http,
             connection,
