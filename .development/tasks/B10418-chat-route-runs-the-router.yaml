@@ -109,6 +109,9 @@ description: >-
   message text, generated ids and times, each with a why.
 scope:
   paths:
+  - "crates/betterlite-server/src/messages_call/plan.rs"
+  - "crates/betterlite-server/src/messages_call/tests.rs"
+  - "crates/betterlite-server/src/messages_call/tests/agents.rs"
   - "crates/betterlite-server/src/app/inference/google_sdk_call.rs"
   - crates/betterlite-server/src/routes/chat.rs
   - crates/betterlite-server/src/routes/chat/**
