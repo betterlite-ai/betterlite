@@ -56,7 +56,7 @@ use self::ports::{CallPorts, call_ports};
 use self::realtime_executors::realtime_executors;
 use self::responses_executors::responses_executors;
 use self::responses_read_executors::responses_read_executors;
-use self::text_executors::{COMPLETION, text_executors};
+use self::text_executors::text_executors;
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
@@ -98,7 +98,6 @@ pub struct RouterCalls {
     pub(crate) call_types: Arc<RouterCallTypes>,
     pub(crate) realtime_failure: Arc<FailureExit>,
     pub(crate) single: Arc<RouterSingleCalls>,
-    pub(crate) text: Option<Arc<dyn GenericCallExecutor>>,
     // The cache has a single-text executor and shares the live router's clients and limits.
     pub(crate) semantic: Arc<dyn RoutedEmbeddings>,
     pub(crate) embedding: Arc<dyn GenericCallExecutor>,
@@ -154,6 +153,7 @@ fn assemble(
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
     let mut ports = call_ports(state, seam, &assembled.completion)?;
+    install_fallbacks(&mut ports);
     let containers = container_sdk(state);
     let mut unwrapped = container_executors(&containers);
     unwrapped.extend(video_executors(video_client(state)?.entries()));
@@ -165,9 +165,6 @@ fn assemble(
     let attempts = attempt_logging(state, seam)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
-    install_fallbacks(&mut ports);
-    let found = listed.iter().find(|(name, _)| name == COMPLETION);
-    let text = found.map(|(_, entry)| Arc::clone(entry));
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
@@ -188,7 +185,6 @@ fn assemble(
         call_types: table,
         realtime_failure: Arc::clone(&attempts.exit),
         single,
-        text,
         semantic,
         embedding,
     })

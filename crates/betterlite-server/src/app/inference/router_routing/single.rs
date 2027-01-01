@@ -138,12 +138,12 @@ fn parts(
     scope: AttemptScope,
     read_through: Option<Arc<dyn ModelReadThrough>>,
 ) -> Result<MessagesCallParts, MessagesCallError> {
+    let registry = &calls.call_types.executors;
+    let executor = registry.executor(route).map_err(generic_failure)?;
     let direct = Arc::new(Single {
         calls: calls.single,
         state: Arc::clone(state),
-        executor: calls
-            .text
-            .ok_or_else(|| class_failure(&plain_error("missing text executor")))?,
+        executor,
         route,
         scope,
     });
