@@ -9,6 +9,7 @@ use betterlite_core::api::request_intake::input::{
 };
 use betterlite_core::api::request_setup::input::{ClientAddress, RequestSetupInput};
 use betterlite_models::decisions::Json;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 
 use crate::api::realtime_routes::{
@@ -143,6 +144,7 @@ impl RealtimeCallsDispatch for Routing {
         );
         data.insert(String::from("sdp_body"), Json::Text(sdp));
         realtime::send(&self.state, CALLS, &data, None)
+            .boxed()
             .await
             .map_err(|error| RealtimeFailure {
                 status: error.code.parse().ok(),

@@ -1,0 +1,1 @@
+{"error":{"message":"bad temperature","type":"invalid_request_error","param":"temperature","code":"invalid_value"}}
