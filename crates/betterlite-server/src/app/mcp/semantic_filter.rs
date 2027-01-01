@@ -23,6 +23,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::{
 };
 use serde::Deserialize as _;
 
+use self::error::StartError;
 use super::llm_tools::McpLlmTools;
 use super::state::McpState;
 use super::upstream::McpUpstream;
@@ -32,6 +33,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
+pub mod error;
 mod tests;
 
 const NO_ROUTER: &str = "llm_router is None";
@@ -46,14 +48,10 @@ pub(crate) struct GatewayFilterRuntime {
 }
 
 impl GatewayFilterRuntime {
-    fn build(state: &Arc<ServerState>) -> Result<Self, String> {
-        let calls = router_calls(state).map_err(|error| error.to_string())?;
+    fn build(state: &Arc<ServerState>) -> Result<Self, StartError> {
+        let calls = router_calls(state)?;
         let area = McpState::shared(state);
-        let upstream = area
-            .upstream
-            .as_ref()
-            .map(Arc::clone)
-            .map_err(|error| error.to_string())?;
+        let upstream = area.upstream.as_ref().map(Arc::clone).map_err(Arc::clone)?;
         Ok(Self {
             router: Arc::clone(&state.shared.router),
             single: calls.single,
@@ -198,9 +196,9 @@ pub(crate) async fn start(state: &Arc<ServerState>) {
     let slot = &state.shared.semantic_filter;
     match GatewayFilterRuntime::build(state) {
         Ok(runtime) => slot.runtime.install(Arc::new(runtime), slot).await,
-        Err(reason) => {
-            tracing::error!("The MCP semantic tool filter runtime could not start: {reason}");
-            slot.runtime.fail(reason, slot);
+        Err(error) => {
+            tracing::error!("The MCP semantic tool filter runtime could not start: {error}");
+            slot.runtime.fail(error.to_string(), slot);
         }
     }
 }

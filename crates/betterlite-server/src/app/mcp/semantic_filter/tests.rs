@@ -287,11 +287,17 @@ async fn expand_answers_the_reference_servers_tools() {
         tool_names(&tools),
         names(&["alpha-forecast", "alpha-history", "alpha-rain"])
     );
-    for tool in &tools {
-        assert_eq!(tool["type"], "function");
-        let fields = tool.as_object().unwrap();
-        assert!(fields.values().all(|field| !field.is_null()), "{tool}");
-    }
+    assert!(
+        tools.iter().all(|tool| tool["type"] == "function"),
+        "{tools:?}"
+    );
+    let null_free = tools.iter().all(|tool| {
+        tool.as_object()
+            .unwrap()
+            .values()
+            .all(|field| !field.is_null())
+    });
+    assert!(null_free, "{tools:?}");
 }
 
 #[tokio::test]

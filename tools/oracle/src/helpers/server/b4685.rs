@@ -170,7 +170,7 @@ fn filter_with(
 }
 
 async fn state_report(filter: &SemanticMCPToolFilter) -> StateReport {
-    let settings = filter.settings();
+    let settings = filter.settings.clone();
     let status = filter.status().await;
     StateReport {
         enabled: settings.enabled,

@@ -46,7 +46,7 @@ impl SemanticFilterSettings {
     }
 }
 
-// LiteLLMRouterEncoder's two router calls: SemanticRouter's blocking __call__ runs Router.embedding, aadd runs Router.aembedding
+// LiteLLMRouterEncoder's two router calls: SemanticRouter's blocking __call__ runs Router.embedding, its async add runs Router.aembedding
 #[derive(Clone)]
 pub struct FilterEncoders {
     pub embedding: Arc<dyn RouterEmbedders>,
@@ -66,11 +66,7 @@ struct FilterState {
 }
 
 pub struct SemanticMCPToolFilter {
-    enabled: bool,
-    embedding_model: String,
-    top_k: usize,
-    similarity_threshold: f64,
-    prefix_separator: String,
+    pub settings: SemanticFilterSettings,
     encoders: FilterEncoders,
     state: Mutex<FilterState>,
     index_sync_lock: Mutex<()>,
@@ -79,11 +75,7 @@ pub struct SemanticMCPToolFilter {
 impl fmt::Debug for SemanticMCPToolFilter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SemanticMCPToolFilter")
-            .field("enabled", &self.enabled)
-            .field("embedding_model", &self.embedding_model)
-            .field("top_k", &self.top_k)
-            .field("similarity_threshold", &self.similarity_threshold)
-            .field("prefix_separator", &self.prefix_separator)
+            .field("settings", &self.settings)
             .finish_non_exhaustive()
     }
 }
@@ -92,11 +84,7 @@ impl SemanticMCPToolFilter {
     #[must_use]
     pub fn new(settings: SemanticFilterSettings, encoders: FilterEncoders) -> Self {
         Self {
-            enabled: settings.enabled,
-            embedding_model: settings.embedding_model,
-            top_k: settings.top_k,
-            similarity_threshold: settings.similarity_threshold,
-            prefix_separator: settings.prefix_separator,
+            settings,
             encoders,
             state: Mutex::new(FilterState {
                 tool_router: None,
@@ -104,17 +92,6 @@ impl SemanticMCPToolFilter {
                 context_window_error: None,
             }),
             index_sync_lock: Mutex::new(()),
-        }
-    }
-
-    #[must_use]
-    pub fn settings(&self) -> SemanticFilterSettings {
-        SemanticFilterSettings {
-            embedding_model: self.embedding_model.clone(),
-            top_k: self.top_k,
-            similarity_threshold: self.similarity_threshold,
-            prefix_separator: self.prefix_separator.clone(),
-            enabled: self.enabled,
         }
     }
 
@@ -176,7 +153,7 @@ impl SemanticMCPToolFilter {
     where
         T: SemanticTool + Clone + Send + Sync,
     {
-        if !self.enabled {
+        if !self.settings.enabled {
             return Ok(available_tools.to_vec());
         }
         if available_tools.is_empty() {
@@ -188,7 +165,7 @@ impl SemanticMCPToolFilter {
         };
         if let Some(original_error) = stored_error {
             return Err(ToolFilterContextWindowError::new(
-                &self.embedding_model,
+                &self.settings.embedding_model,
                 FilterStage::Build,
                 original_error,
             ));
@@ -196,7 +173,13 @@ impl SemanticMCPToolFilter {
         if query.trim().is_empty() {
             return Ok(available_tools.to_vec());
         }
-        runtime::apply(self, query, available_tools, top_k.unwrap_or(self.top_k)).await
+        runtime::apply(
+            self,
+            query,
+            available_tools,
+            top_k.unwrap_or(self.settings.top_k),
+        )
+        .await
     }
 
     // LiteLLM's extract_user_query: messages in reverse, the last user message, its string content or the text blocks of its list content joined with spaces; a user message with no string or list content is skipped.
@@ -241,7 +224,7 @@ where
     if is_context_window_error(error) {
         tracing::error!(error = %error, "Semantic tool filter embedding exceeded its context window");
         return Err(ToolFilterContextWindowError::new(
-            &filter.embedding_model,
+            &filter.settings.embedding_model,
             FilterStage::Request,
             error.to_string(),
         ));

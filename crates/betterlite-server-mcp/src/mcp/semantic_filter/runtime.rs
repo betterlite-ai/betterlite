@@ -59,9 +59,9 @@ where
         return Ok(());
     }
     let has_router = filter.state.lock().await.tool_router.is_some();
-    if !has_router && filter.top_k < 1 {
+    if !has_router && filter.settings.top_k < 1 {
         return Err(SemanticFilterError::TopK {
-            top_k: filter.top_k,
+            top_k: filter.settings.top_k,
         });
     }
     index_missing(filter, &missing).await
@@ -80,7 +80,7 @@ where
         names.push(name.clone());
         descriptions.push(tool.description());
     }
-    // an empty SemanticRouter learns its index width through the blocking encoder before aadd embeds through the async one
+    // an empty SemanticRouter learns its index width through the blocking encoder before its async add embeds through the async one
     if filter.state.lock().await.tool_router.is_none() {
         probe_width(filter).await?;
     }
@@ -89,14 +89,14 @@ where
     let mut state = filter.state.lock().await;
     let refreshed = match state.tool_router.as_mut() {
         Some(router) => {
-            router.add(&names, vectors, filter.similarity_threshold)?;
+            router.add(&names, vectors, filter.settings.similarity_threshold)?;
             None
         }
         None => Some(ToolRouter::new(
             &names,
             vectors,
-            filter.top_k,
-            filter.similarity_threshold,
+            filter.settings.top_k,
+            filter.settings.similarity_threshold,
         )?),
     };
     if let Some(router) = refreshed {
@@ -127,7 +127,7 @@ pub(super) async fn install_tools(
         probe_width(filter).await?;
         let embedding = filter.encoders.embedding.as_ref();
         let vectors = embed_texts(filter, embedding, &descriptions).await?;
-        ToolRouter::new(&names, vectors, TOP_K, filter.similarity_threshold)
+        ToolRouter::new(&names, vectors, TOP_K, filter.settings.similarity_threshold)
     }
     .await;
     match built {
@@ -173,7 +173,7 @@ async fn embed_texts(
     encoder: &dyn RouterEmbedders,
     texts: &[String],
 ) -> Result<Vec<Vec<f64>>, SemanticFilterError> {
-    let embedder = encoder.embedder(&filter.embedding_model);
+    let embedder = encoder.embedder(&filter.settings.embedding_model);
     let vectors = embedder.embed(texts).await?;
     if vectors.len() != texts.len() {
         return Err(SemanticFilterError::VectorCount {
@@ -234,7 +234,7 @@ where
         Ok(names) => names,
         Err(error) => return filter_failed(filter, available, &error),
     };
-    let filtered = tools_by_names(&matched, available, &filter.prefix_separator);
+    let filtered = tools_by_names(&matched, available, &filter.settings.prefix_separator);
     if filtered.is_empty() {
         return Ok(available.to_vec());
     }

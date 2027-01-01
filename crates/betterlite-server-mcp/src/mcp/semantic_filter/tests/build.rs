@@ -286,7 +286,7 @@ fn settings_returns_the_configured_values() {
     configured.similarity_threshold = 0.7_f64;
     configured.enabled = false;
     let filter = filter_with(FixedEmbedder::new(&[]), configured.clone());
-    assert_eq!(filter.settings(), configured);
+    assert_eq!(filter.settings, configured);
 }
 
 #[tokio::test]
