@@ -1,0 +1,45 @@
+# A databricks_oauth block mints an app token from the workspace's OIDC endpoint with the client's Basic credentials,
+# the os.environ/ secret read through get_secret_str, and the forward carries it as the agent's bearer.
+# The mock hashes both authorization values, so equal hashes mean equal credentials.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/databricks_oauth.py#L215-L230
+name: a2a-invoke-databricks-bearer
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        name: oracle-agent
+        url: "{{upstream}}"
+      litellm_params:
+        databricks_oauth:
+          client_id: oracle-client
+          client_secret: os.environ/ORACLE_DATABRICKS_SECRET
+          workspace_url: "{{upstream}}"
+env:
+  ORACLE_DATABRICKS_SECRET: oracle-dbx-secret
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: oracle-get
+    method: tasks/get
+    params: {id: task-1}
+upstream:
+  # POST /oidc/v1/token
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: oracle-dbx-token, expires_in: 3600}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: oracle-get
+      result: {id: task-1, contextId: ctx-1, kind: task, status: {state: completed}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []
