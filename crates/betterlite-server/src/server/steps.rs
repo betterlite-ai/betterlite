@@ -7,11 +7,14 @@ use betterlite_core::api::request_setup_options::CallbackVarsDecryption;
 use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_logging::otel::logger_runtime::types::V2Logger;
 use betterlite_logging::registry::live::set_live_loggers;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
 use betterlite_server_ops::cache_settings_read::route::stored_cipher;
+use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::SpanProcessor as _;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
@@ -126,14 +129,13 @@ pub(crate) async fn stop_logging(state: &Arc<ServerState>) -> Result<(), ServerE
         return Ok(());
     };
     let mut drains = JoinSet::new();
-    if let Some(provider) = runtime
+    // Publication only clones a provider from one of the registered or constructed loggers.
+    let _published = runtime
         .published
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    {
-        drains.spawn_blocking(move || provider.shutdown());
-    }
+        .take();
+    drain_providers(runtime, &mut drains);
     // Admission also owns a cache of destination processors used to check deliverability.
     if let Some(filter) = runtime
         .fan_out
@@ -150,6 +152,38 @@ pub(crate) async fn stop_logging(state: &Arc<ServerState>) -> Result<(), ServerE
         }
     }
     Ok(())
+}
+
+fn drain_providers(runtime: &LoggerRuntime, drains: &mut JoinSet<OTelSdkResult>) {
+    // Each factory construction owns one set of providers. Catalog aliases and the
+    // generic fallback reference those same loggers.
+    let mut loggers = runtime
+        .loggers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(registered) = runtime.registered.registered_v2_logger() {
+        let entry = V2Logger::from_callback(&registered);
+        if !loggers
+            .iter()
+            .any(|logger| Arc::ptr_eq(&logger.callback, &entry.callback))
+        {
+            loggers.push(Arc::new(entry));
+        }
+    }
+    let sdk = runtime.sdk_provider.clone();
+    drains.spawn_blocking(move || sdk.shutdown());
+    for logger in loggers {
+        let tracer = logger.provider.clone();
+        drains.spawn_blocking(move || tracer.shutdown());
+        let (metrics, logs) = logger.recorder_providers.clone();
+        if let Some(meter) = metrics {
+            drains.spawn_blocking(move || meter.shutdown());
+        }
+        if let Some(events) = logs {
+            drains.spawn_blocking(move || events.shutdown());
+        }
+    }
 }
 
 // the PROXY_HOOKS objects LiteLLM builds at import, over the server's own caches, router and agents

@@ -11,6 +11,7 @@ use axum::routing::post;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
+use betterlite_logging::otel::logger_runtime::types::V2Logger;
 use betterlite_logging::otel::plumbing::context::context_slots::RequestTraceContext;
 use betterlite_logging::otel::proxy_runtime::slot::{enter_message_slot, request_slot_scope};
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
@@ -18,8 +19,10 @@ use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as 
 use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use futures_util::FutureExt as _;
 use opentelemetry::Context;
+use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::trace::v1::Span;
+use opentelemetry_sdk::error::OTelSdkError;
 use prost::Message as _;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -77,6 +80,7 @@ async fn record(
     let exported = ExportTraceServiceRequest::decode(bytes).unwrap();
     let destination = headers
         .get("arize-space-id")
+        .or_else(|| headers.get("space_id"))
         .map_or("operator", |value| value.to_str().unwrap());
     if destination != "operator" {
         assert_eq!(headers["api_key"], "test-key");
@@ -94,6 +98,82 @@ async fn record(
         .or_default()
         .extend(batch);
     StatusCode::OK
+}
+
+async fn serve_collector(tasks: &mut JoinSet<()>) -> (Arc<Collector>, BTreeMap<String, String>) {
+    let collector = Arc::new(Collector::default());
+    let routes = Router::new()
+        .route("/v1/traces", post(record))
+        .route("/v1/logs", post(|| async { StatusCode::OK }))
+        .route("/v1/metrics", post(|| async { StatusCode::OK }))
+        .with_state(Arc::clone(&collector));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tasks.spawn(async move {
+        axum::serve(listener, routes).await.unwrap();
+    });
+    let lookup = BTreeMap::from([
+        ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
+        ("OTEL_EXPORTER".to_owned(), "otlp_http".to_owned()),
+        ("OTEL_ENDPOINT".to_owned(), endpoint.clone()),
+        ("ARIZE_HTTP_ENDPOINT".to_owned(), endpoint),
+    ]);
+    (collector, lookup)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_delivers_both_configured_providers_and_stops_recorders() {
+    let mut tasks = JoinSet::new();
+    let (collector, mut lookup) = serve_collector(&mut tasks).await;
+    for (name, value) in [
+        ("ARIZE_SPACE_ID", "arize"),
+        ("ARIZE_API_KEY", "test-key"),
+        ("LITELLM_OTEL_INTEGRATION_ENABLE_METRICS", "true"),
+        ("LITELLM_OTEL_INTEGRATION_ENABLE_EVENTS", "true"),
+    ] {
+        lookup.insert(name.to_owned(), value.to_owned());
+    }
+    let settings = "litellm_settings:\n  callbacks: [otel, arize]\n";
+    let booted = boot("", lookup, settings).await;
+    let slot = &booted.state.callback_loggers;
+    let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
+    let fallback = runtime.sdk_provider.tracer("test");
+    let loggers = runtime.loggers.lock().unwrap().clone();
+    assert_eq!(loggers.len(), 2);
+    for logger in &loggers {
+        let tracer = logger.provider.tracer("test");
+        tracer
+            .start(logger.callback.callback_name().to_owned())
+            .end();
+    }
+    booted.stop(&mut tasks).await;
+    assert!(!fallback.start("closed").is_recording());
+    assert_providers_stopped(loggers).await;
+    let batches = collector.spans.lock().unwrap();
+    assert!(batches["operator"].iter().any(|span| span.name == "otel"));
+    assert!(batches["arize"].iter().any(|span| span.name == "arize"));
+}
+
+async fn assert_providers_stopped(loggers: Vec<Arc<V2Logger>>) {
+    let mut checks = JoinSet::new();
+    for logger in loggers {
+        let tracer = logger.provider.tracer("test");
+        assert!(!tracer.start("closed").is_recording());
+        checks.spawn_blocking(move || {
+            let (metrics, logs) = &logger.recorder_providers;
+            assert!(matches!(
+                metrics.as_ref().unwrap().shutdown(),
+                Err(OTelSdkError::AlreadyShutdown)
+            ));
+            assert!(matches!(
+                logs.as_ref().unwrap().shutdown(),
+                Err(OTelSdkError::AlreadyShutdown)
+            ));
+        });
+    }
+    while let Some(checked) = checks.join_next().await {
+        checked.unwrap();
+    }
 }
 
 // The same key owns the session while its configured logging destinations change between messages.
@@ -147,25 +227,11 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) async fn start() -> Self {
-        let collector = Arc::new(Collector::default());
-        let routes = Router::new()
-            .route("/v1/traces", post(record))
-            .with_state(Arc::clone(&collector));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let mut tasks = JoinSet::new();
-        tasks.spawn(async move {
-            axum::serve(listener, routes).await.unwrap();
-        });
+        let (collector, lookup) = serve_collector(&mut tasks).await;
         let upstream = Arc::new(Upstream::default());
         let address = serve_upstream(&upstream, &mut tasks).await;
         let servers = alpha(address, r#","allowed_params":{"echo":["text"]}"#);
-        let lookup = BTreeMap::from([
-            ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
-            ("OTEL_EXPORTER".to_owned(), "otlp_http".to_owned()),
-            ("OTEL_ENDPOINT".to_owned(), endpoint.clone()),
-            ("ARIZE_HTTP_ENDPOINT".to_owned(), endpoint),
-        ]);
         let booted = boot(&servers, lookup, SETTINGS).await;
         booted.warmed().await;
         configure_key(&booted, None).await;
