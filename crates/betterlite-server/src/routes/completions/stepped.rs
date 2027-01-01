@@ -270,6 +270,8 @@ async fn openai_operation(
     paths: &[String],
 ) -> Result<OperationRequest, OperationError> {
     let request = &mut chat.request;
+    // prepare rebuilds the request through serde, and the text headers never serialize
+    let text = request.text_headers.take();
     let live = calls.execution.model_cost.load();
     let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
     let flags = Capabilities::live(&live, &calls.catalog_keys);
@@ -284,6 +286,7 @@ async fn openai_operation(
     })
     .await
     .map_err(|source| OperationError::Parameters { source })?;
+    request.text_headers = text;
     if call.request.stream.is_none() {
         let marker = TEXT_COMPLETION_STREAM_ABSENT.to_owned();
         request.passthrough.insert(marker, JsonValue::Bool(true));
