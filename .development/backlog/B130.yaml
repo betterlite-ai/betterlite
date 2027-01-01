@@ -1,14 +1,14 @@
 id: B130
 milestone: M8 platform
 title: Model health checks and health routes
-status: done
+status: todo
 depends_on: [B8540, B9580]
 file: tasks/B130-health-route-parity.yaml
 covers:
   - "litellm/proxy/health_endpoints/**"
 parent: null
 split_from: null
-resolution: merged
+resolution: null
 superseded_by: null
 blocked_reason: null
-pr: 5109
+pr: null
