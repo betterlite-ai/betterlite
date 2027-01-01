@@ -139,23 +139,7 @@ impl ExecutorParts {
             start,
         } = answer;
         if let Json::Object(fields) = &mut body {
-            let mut hidden = JsonObject::new();
-            // response_metadata reads model_id from the router's model_info only, so a call no deployment served has none
-            if let Some(Json::Object(info)) = request.args.get("model_info")
-                && let Some(id) = info.get("id")
-            {
-                hidden.insert(String::from("model_id"), id.clone());
-            }
-            if !additional_headers.is_empty() {
-                hidden.insert(
-                    String::from("additional_headers"),
-                    Json::Object(additional_headers),
-                );
-            }
-            hidden.insert(
-                String::from("api_base"),
-                Json::Text(deployment.api_base.clone()),
-            );
+            let hidden = hidden_params(request, deployment, additional_headers);
             fields.insert(String::from(HIDDEN_PARAMS), Json::Object(hidden));
         }
         let update = MetadataUpdate {
@@ -172,6 +156,31 @@ impl ExecutorParts {
         update_answer(&self.metadata, &mut body, update).await;
         GenericOutcome::Json(body)
     }
+}
+
+fn hidden_params(
+    request: &GenericRequest,
+    deployment: &ChatDeployment,
+    additional_headers: AdditionalHeaders,
+) -> JsonObject {
+    let mut hidden = JsonObject::new();
+    // response_metadata reads model_id from the router's model_info only, so a call no deployment served has none
+    if let Some(Json::Object(info)) = request.args.get("model_info")
+        && let Some(id) = info.get("id")
+    {
+        hidden.insert(String::from("model_id"), id.clone());
+    }
+    if !additional_headers.is_empty() {
+        hidden.insert(
+            String::from("additional_headers"),
+            Json::Object(additional_headers),
+        );
+    }
+    hidden.insert(
+        String::from("api_base"),
+        Json::Text(deployment.api_base.clone()),
+    );
+    hidden
 }
 
 struct ReadExecutor {

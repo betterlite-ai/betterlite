@@ -133,7 +133,7 @@ impl MessagesPipeline {
                 return Box::pin(fail(self, request, failure)).await;
             }
         };
-        self.dispatch(request_parts, caller, output, call).await
+        Box::pin(self.dispatch(request_parts, caller, output, call)).await
     }
 
     async fn dispatch(
