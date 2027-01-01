@@ -46,7 +46,10 @@ struct DetachedHook {
 
 #[async_trait]
 impl PostCallFailureHook for DetachedHook {
-    async fn post_call_failure(&self, error: &ReportedFailure) -> Result<(), HookFailure> {
+    async fn post_call_failure(
+        &self,
+        original_exception: &ReportedFailure,
+    ) -> Result<(), HookFailure> {
         let hook = self
             .state
             .lock()
@@ -56,8 +59,8 @@ impl PostCallFailureHook for DetachedHook {
             .take();
         if let Some(armed) = hook {
             let facts = failure_facts(
-                &error.kind,
-                error.message.clone(),
+                &original_exception.kind,
+                original_exception.message.clone(),
                 self.failure_status.get().copied(),
             );
             armed.fire(Arc::clone(&self.state), &facts).await;
@@ -193,7 +196,12 @@ struct Prepared {
 
 // The scheduler recovers usage on a blocking worker before it queues the callback future.
 impl AnthropicPartialUsage for NativeDispatch {
-    fn record_partial_usage(&self, object: &StreamLoggingObject, body: &Json, chunks: &[Vec<u8>]) {
+    fn record_partial_usage(
+        &self,
+        logging_obj: &StreamLoggingObject,
+        request_body: &Json,
+        all_chunks: &[Vec<u8>],
+    ) {
         let seams = &self.seams;
         let placeholder = match logging_state(&seams.redactor, seams.runtime.clock.now()) {
             Ok(placeholder) => placeholder,
@@ -203,17 +211,20 @@ impl AnthropicPartialUsage for NativeDispatch {
             }
         };
         let mut held = seams.state.lock().unwrap_or_else(PoisonError::into_inner);
-        *object.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(StreamLoggingState {
+        *logging_obj
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(StreamLoggingState {
             logging: mem::replace(&mut *held, placeholder),
             correlation: CorrelationContext::default(),
         });
-        seams
-            .runtime
-            .streaming
-            .partial_usage
-            .record_partial_usage(object, body, chunks);
-        let prepared = self.prepare(object);
-        let restored = object
+        seams.runtime.streaming.partial_usage.record_partial_usage(
+            logging_obj,
+            request_body,
+            all_chunks,
+        );
+        let prepared = self.prepare(logging_obj);
+        let restored = logging_obj
             .slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
