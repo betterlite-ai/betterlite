@@ -1,9 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, Extension, State};
@@ -13,6 +14,8 @@ use betterlite_auth::auth_identity::errors::AuthError;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::identity_store::error::IdentityStoreError;
 use betterlite_auth::reservation_cost::ModelInfoSource as _;
+use betterlite_auth::reservation_settlement::error::SettlementError;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
@@ -24,16 +27,17 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
+use betterlite_server_base::middleware::budget_release::ReservationReleaser;
 use betterlite_server_mcp::lens_access::state::{
     Clock as RoutesClock, IdSource as _, ModelNames as _,
 };
 use betterlite_server_mcp::lens_billing::completion::{
-    BillingError, ChatRunner as _, InternalAuthorizer as _,
+    BillingError, ChatRunner as _, InternalAuthorizer as _, ReservationRelease as _,
 };
 use betterlite_server_mcp::lens_billing::internal_request::{
     CHAT_PATH, ClientIp as _, Incoming, InternalRequest, build_request,
 };
-use betterlite_server_mcp::lens_billing::key_validation::KeyResolver as _;
+use betterlite_server_mcp::lens_billing::key_validation::{KeyResolver as _, LensKey};
 use betterlite_server_mcp::lens_inference::charge::{CostCalculator as _, CostError, CustomRates};
 use betterlite_server_mcp::lens_inference::ports::{Clock as InferenceClock, ModelCatalog as _};
 use betterlite_server_mcp::lens_inference::quote::{Deployment, DeploymentParams};
@@ -48,14 +52,15 @@ use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::billing::{Identities, JobAuthorizer, TrustedClientIp, header_map};
+use super::billing::{BudgetRelease, Identities, JobAuthorizer, TrustedClientIp, header_map};
 use super::chat::{COST_HEADER, LoopbackChat, outbound};
 use super::database::{PoolDatabase, checkout_error};
-use super::keys::{StoreKeys, store_error};
+use super::keys::{StoreKeys, lens_key, store_error};
 use super::ports::{RandomIds, RouterModels, RouterPrices, SystemClock, deployment};
 use crate::proxy_router::tests::{
     TEAM_PUBLIC, install_team_deployments, load_config, router_from_config,
 };
+use crate::routes::chat::chat_routes_with_call_id;
 use crate::routes::tests::{empty_config, router, state_for};
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::Authorized;
@@ -67,6 +72,7 @@ const TEAM_ID: &str = "team-a";
 const HASHED: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const NO_DATABASE: &str = r#"{"detail":"Lens needs a connected Postgres database"}"#;
 const COMPLETION: &str = r#"{"id":"chatcmpl-lens","object":"chat.completion","created":1,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}"#;
+const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3)), 4000);
 const ANALYSIS: AnalysisBody<'static> = AnalysisBody::new(
     "gpt-4o",
     "summarize the run",
@@ -106,13 +112,9 @@ async fn answer(
     (status, String::from_utf8(body.to_vec()).unwrap())
 }
 
-fn peer() -> SocketAddr {
-    SocketAddr::from(([10_u8, 1, 2, 3], 4000_u16))
-}
-
 fn analysis_request() -> InternalRequest {
     let incoming = Incoming {
-        client: Some(peer()),
+        client: Some(PEER),
         ..Incoming::default()
     };
     let client_ip = TrustedClientIp {
@@ -127,10 +129,6 @@ fn identity(alias: &str) -> Authorized {
         token: UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
         principal: None,
     }
-}
-
-fn completion() -> ChatResponse {
-    serde_json::from_str(COMPLETION).unwrap()
 }
 
 #[rstest]
@@ -247,10 +245,11 @@ fn lens_router_prices_read_the_installed_cost_map() {
     let prices = RouterPrices {
         router: Arc::clone(&state.shared.router),
     };
+    let response: ChatResponse = serde_json::from_str(COMPLETION).unwrap();
     assert_eq!(format!("{prices:?}"), "RouterPrices { has_router: false }");
     assert_eq!(prices.get_model_info("gpt-4o").unwrap(), None);
     assert!(matches!(
-        prices.completion_cost(&completion(), None),
+        prices.completion_cost(&response, None),
         Err(CostError::Unavailable)
     ));
     assert!(
@@ -264,8 +263,8 @@ fn lens_router_prices_read_the_installed_cost_map() {
     let published = prices.get_model_info("gpt-4o").unwrap();
     assert!(published.is_some());
     assert_eq!(published, installed.model_info("gpt-4o", None));
-    assert!(prices.completion_cost(&completion(), None).unwrap() > Decimal::ZERO);
-    let mut unmapped = completion();
+    assert!(prices.completion_cost(&response, None).unwrap() > Decimal::ZERO);
+    let mut unmapped = response;
     unmapped.model = "not-a-mapped-model".to_owned();
     assert!(matches!(
         prices.completion_cost(&unmapped, None),
@@ -284,9 +283,10 @@ fn lens_router_prices_charge_custom_rates_per_token() {
         input_cost_per_token: Decimal::new(5, 1),
         output_cost_per_token: Decimal::new(25, 2),
     };
+    let response: ChatResponse = serde_json::from_str(COMPLETION).unwrap();
     // 10 prompt tokens at 0.5 and 20 completion tokens at 0.25
     assert_eq!(
-        prices.completion_cost(&completion(), Some(&rates)).unwrap(),
+        prices.completion_cost(&response, Some(&rates)).unwrap(),
         Decimal::new(10, 0)
     );
 }
@@ -374,7 +374,7 @@ async fn lens_outbound_call_carries_the_request_headers_body_and_peer() {
     assert_eq!(call.uri().path(), CHAT_PATH);
     assert_eq!(call.headers(), &headers);
     let connected = call.extensions().get::<ConnectInfo<SocketAddr>>();
-    assert_eq!(connected.map(|info| info.0), Some(peer()));
+    assert_eq!(connected.map(|info| info.0), Some(PEER));
     let body = to_bytes(call.into_body(), usize::MAX).await.unwrap();
     assert_eq!(body.to_vec(), request.body);
     request.client = Some(("not-an-address".to_owned(), 1_u16));
@@ -422,14 +422,18 @@ async fn lens_loopback_chat_runs_the_parked_identity_through_the_chat_route() {
         identities: Arc::clone(&identities),
     };
     let request = analysis_request();
-    let unparked = runner.run(&request, &ANALYSIS).await.unwrap_err();
-    assert!(matches!(unparked, BillingError::Http { status: 401, .. }));
+    let unparked = runner.run(&request, &ANALYSIS).await.err();
+    assert!(matches!(
+        unparked,
+        Some(BillingError::Http { status: 401, .. })
+    ));
     identities.park(&request, identity("analysis-key"));
     let answered = runner.run(&request, &ANALYSIS).await.unwrap();
-    assert_eq!(answered.response, completion());
+    let expected: ChatResponse = serde_json::from_str(COMPLETION).unwrap();
+    assert_eq!(answered.response, expected);
     assert_eq!(answered.billed_cost.as_deref(), Some("0.000225"));
     let call = seen.lock().unwrap();
-    assert_eq!(call.peer, Some(peer()));
+    assert_eq!(call.peer, Some(PEER));
     assert!(call.key.contains("analysis-key"));
     assert_eq!(call.body, request.body);
     assert!(call.served);
@@ -461,15 +465,91 @@ async fn lens_loopback_chat_maps_a_refused_call(
     };
     let request = analysis_request();
     identities.park(&request, identity("analysis-key"));
-    let refused = runner.run(&request, &ANALYSIS).await.unwrap_err();
+    let refused = runner.run(&request, &ANALYSIS).await.err();
     assert!(
         matches!(
             &refused,
-            BillingError::Http { status: mapped, detail }
+            Some(BillingError::Http { status: mapped, detail })
                 if *mapped == expected_status && detail.contains(expected_detail)
         ),
         "{refused:?}"
     );
+}
+
+// the chat router production builds answers an unconfigured model itself, so the runner reaches the real route
+#[tokio::test]
+async fn lens_loopback_chat_reaches_the_production_chat_route() {
+    let server = state_for(&empty_config());
+    let calls = server.chat_calls().unwrap();
+    let identities = Arc::new(Identities::default());
+    let runner = LoopbackChat {
+        chat: chat_routes_with_call_id(calls, false).unwrap(),
+        server,
+        identities: Arc::clone(&identities),
+    };
+    let request = analysis_request();
+    identities.park(&request, identity("analysis-key"));
+    let refused = runner.run(&request, &ANALYSIS).await.err();
+    assert!(
+        matches!(
+            &refused,
+            Some(BillingError::Http { status, .. }) if (400..500).contains(status) && *status != 401
+        ),
+        "{refused:?}"
+    );
+}
+
+#[derive(Default)]
+struct RecordedReleases(Mutex<Vec<ReservationHandle>>);
+
+#[async_trait]
+impl ReservationReleaser for RecordedReleases {
+    type Reservation = ReservationHandle;
+    type Error = SettlementError;
+
+    async fn release(&self, reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        self.0.lock().unwrap().push(reservation.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn lens_budget_release_hands_the_reservation_to_the_proxy_releaser() {
+    let recorded = Arc::new(RecordedReleases::default());
+    let release = BudgetRelease {
+        releaser: Arc::<RecordedReleases>::clone(&recorded),
+    };
+    let reservation = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
+    release.release(&reservation).await;
+    let released = recorded.0.lock().unwrap();
+    assert_eq!(released.len(), 1);
+    assert!(
+        released
+            .first()
+            .is_some_and(|handle| Arc::ptr_eq(&handle.0, &reservation.0))
+    );
+}
+
+#[rstest]
+#[case::active("{}", false, false, None)]
+#[case::blocked(r#"{"blocked": true}"#, true, false, None)]
+#[case::unblocked(r#"{"blocked": false}"#, false, false, None)]
+#[case::session(r#"{"is_session_token": true}"#, false, true, None)]
+#[case::team(r#"{"team_id": "team-a"}"#, false, false, Some("team-a"))]
+fn lens_key_reads_the_flags_validate_key_checks(
+    #[case] fields: &str,
+    #[case] blocked: bool,
+    #[case] is_session_token: bool,
+    #[case] team_id: Option<&str>,
+) {
+    let dict: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(dict)).unwrap();
+    let expected = LensKey {
+        blocked,
+        is_session_token,
+        team_id: team_id.map(str::to_owned),
+    };
+    assert_eq!(lens_key(&key).unwrap(), expected);
 }
 
 #[tokio::test]
@@ -501,7 +581,7 @@ fn lens_client_ip_resolves_against_the_trusted_network_settings() {
         settings: Arc::new(TrustedNetworkSettings::default()),
     };
     let incoming = Incoming {
-        client: Some(peer()),
+        client: Some(PEER),
         x_forwarded_for: Some("203.0.113.9".to_owned()),
         ..Incoming::default()
     };

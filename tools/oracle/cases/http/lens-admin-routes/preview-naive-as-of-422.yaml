@@ -9,4 +9,4 @@ request:
   path: /lens/preview/sample
   headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
   body: {as_of: "2026-01-01T00:00:00", settings: {name: Preview review, model: lens-review, context: Replies answer the question that was asked.}}
-compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: betterlite reports the validation type, loc and msg without pydantic's input and ctx}]}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "betterlite reports the validation type, loc and msg without pydantic's input and ctx"}]}

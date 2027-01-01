@@ -5,6 +5,7 @@ use betterlite_auth::auth_identity::errors::AuthError;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::identity_store::IdentityStore;
 use betterlite_auth::identity_store::error::IdentityStoreError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_server_mcp::lens_billing::key_validation::{KeyResolver, LensKey};
 use serde::Deserialize;
 
@@ -64,16 +65,21 @@ impl KeyResolver for StoreKeys {
             .map_err(|error| store_error(hashed_token, &error))?;
         let key = IdentityStore::key_from_principal(&principal)
             .map_err(|error| store_error(hashed_token, &error))?;
-        let flags: KeyFlags = serde_json::to_value(&key)
-            .and_then(serde_json::from_value)
-            .map_err(|error| {
-                tracing::error!(%error, "the resolved Lens analysis key has unreadable fields");
-                AuthError::PrincipalMissingSourceKey
-            })?;
-        Ok(LensKey {
-            blocked: flags.blocked == Some(true),
-            is_session_token: flags.is_session_token,
-            team_id: flags.team_id,
-        })
+        lens_key(&key)
     }
+}
+
+// key.blocked, key.is_session_token and key.team_id as validate_key reads them
+pub(crate) fn lens_key(key: &UserAPIKeyAuth) -> Result<LensKey, AuthError> {
+    let flags: KeyFlags = serde_json::to_string(key)
+        .and_then(|text| serde_json::from_str(&text))
+        .map_err(|error| {
+            tracing::error!(%error, "the resolved Lens analysis key has unreadable fields");
+            AuthError::PrincipalMissingSourceKey
+        })?;
+    Ok(LensKey {
+        blocked: flags.blocked == Some(true),
+        is_session_token: flags.is_session_token,
+        team_id: flags.team_id,
+    })
 }

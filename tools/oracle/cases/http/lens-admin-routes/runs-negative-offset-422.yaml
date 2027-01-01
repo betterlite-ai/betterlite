@@ -9,4 +9,4 @@ request:
   path: "/lens/lens-oracle/runs?offset=-1"
   headers: {authorization: Bearer sk-lens-admin-master}
   body: null
-compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: betterlite reports the validation type, loc and msg without pydantic's input and ctx}]}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "betterlite reports the validation type, loc and msg without pydantic's input and ctx"}]}

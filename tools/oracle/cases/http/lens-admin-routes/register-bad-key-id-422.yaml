@@ -9,4 +9,4 @@ request:
   path: /lens/workers/register
   headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
   body: {analysis_key_id: not-a-key-hash, name: Oracle worker}
-compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: betterlite reports the validation type, loc and msg without pydantic's input and ctx}]}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "betterlite reports the validation type, loc and msg without pydantic's input and ctx"}]}
