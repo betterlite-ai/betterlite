@@ -1,11 +1,13 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use async_trait::async_trait;
+use axum::http::{HeaderMap, StatusCode};
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
@@ -13,6 +15,9 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
 use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_core::operation::embedding::{
+    EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
+};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -31,6 +36,7 @@ use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredent
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use tokio_util::task::TaskTracker;
@@ -39,7 +45,9 @@ use super::counter::RuntimeTextCounter;
 use super::executor::VertexCredentialExecutor;
 use super::vertex_credential_cache;
 use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
+use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::provider_call::embedding::tests::{AZURE_ANSWER, post_to};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
@@ -198,6 +206,69 @@ fn a_vertex_deployment_builds_the_call() {
     assert!(calls.is_some());
 }
 
+const TWO_PROJECTS: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/text-embedding-004\n      vertex_project: project-a\n      vertex_location: europe-west4\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/text-embedding-004\n      vertex_project: project-b\n      vertex_location: us-central1\n";
+const TWO_IDS: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/text-embedding-004\n      vertex_project: project-a\n    model_info:\n      id: first\n  - model_name: embed\n    litellm_params:\n      model: vertex_ai/text-embedding-004\n      vertex_project: project-b\n    model_info:\n      id: second\n";
+
+fn pinned_projects(yaml: &str) -> Vec<(String, Option<String>, Option<String>)> {
+    let config = load_config(yaml);
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    chat.deployments
+        .iter()
+        .map(|deployment| {
+            (
+                deployment.model_id.clone(),
+                deployment.vertex_project.clone(),
+                deployment.vertex_location.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn two_vertex_rows_without_ids_each_keep_their_own_pins() {
+    let rows = pinned_projects(TWO_PROJECTS);
+    let [
+        (first_id, first_project, first_location),
+        (second_id, second_project, second_location),
+    ] = rows.as_slice()
+    else {
+        panic!("both deployments start");
+    };
+    // LiteLLM's generate_model_id hashes each row's litellm_params, so the pins never meet under one id
+    assert_ne!(first_id, second_id);
+    assert_eq!(first_project.as_deref(), Some("project-a"));
+    assert_eq!(first_location.as_deref(), Some("europe-west4"));
+    assert_eq!(second_project.as_deref(), Some("project-b"));
+    assert_eq!(second_location.as_deref(), Some("us-central1"));
+}
+
+#[test]
+fn two_vertex_rows_without_ids_fill_two_pin_entries() {
+    let config = load_config(TWO_PROJECTS);
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let embedding = &config.sections.vertex_embedding_dispatch;
+    let pinned = super::pinned_deployments(&chat.deployments, embedding).unwrap();
+    assert_eq!(pinned.len(), 2);
+    let ids: BTreeSet<&String> = chat
+        .deployments
+        .iter()
+        .map(|deployment| &deployment.model_id)
+        .collect();
+    assert_eq!(pinned.keys().collect::<BTreeSet<_>>(), ids);
+}
+
+#[test]
+fn an_explicit_id_still_selects_its_original_pins() {
+    let rows = pinned_projects(TWO_IDS);
+    assert_eq!(
+        rows,
+        [
+            ("first".to_owned(), Some("project-a".to_owned()), None),
+            ("second".to_owned(), Some("project-b".to_owned()), None),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn vertex_credential_cache_uses_the_server_executor() {
     let config = load_config(VERTEX);
@@ -323,4 +394,49 @@ async fn the_text_counter_counts_with_the_bundled_vocabulary() {
             .unwrap(),
         2
     );
+}
+
+struct InspectVertex;
+
+#[async_trait]
+impl EmbeddingCall for InspectVertex {
+    async fn embed(
+        &self,
+        call: EmbeddingCallInput<'_>,
+    ) -> Result<EmbeddingResult, EmbeddingFailure> {
+        assert_eq!(call.request.user, None);
+        assert_eq!(
+            call.request.passthrough["extra_headers"]["x-trace"],
+            "extra"
+        );
+        assert_eq!(call.request.dimensions, None);
+        assert!(!call.request.passthrough.contains_key("drop_params"));
+        Ok(EmbeddingResult {
+            response: serde_json::from_str(AZURE_ANSWER).unwrap(),
+            upstream_headers: HeaderMap::new(),
+            upstream_time: Duration::ZERO,
+        })
+    }
+}
+
+#[rstest]
+#[case::reject(false, StatusCode::BAD_REQUEST)]
+#[case::drop(true, StatusCode::OK)]
+#[tokio::test]
+async fn installed_vertex_receives_the_checked_parameters(
+    #[case] drop_user: bool,
+    #[case] expected: StatusCode,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        "model_list:\n- model_name: emb\n  litellm_params: {model: vertex_ai/gemini-embedding-2, headers: {x-trace: base}}\n",
+    )
+    .unwrap();
+    let body = format!(
+        r#"{{"model":"emb","input":"hello","user":"u","dimensions":8,"extra_headers":{{"x-trace":"extra"}},"drop_params":{drop_user},"additional_drop_params":["dimensions"]}}"#
+    );
+    let response = post_to(state_for(&config), Some(Arc::new(InspectVertex)), &body).await;
+    assert_eq!(response.status(), expected);
 }

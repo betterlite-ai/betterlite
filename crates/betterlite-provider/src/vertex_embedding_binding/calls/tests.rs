@@ -20,7 +20,7 @@ use betterlite_core::operation::embedding::{
     EmbeddingResult,
 };
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_core::vertex_embedding_dispatch::pin;
+use betterlite_core::vertex_embedding_dispatch::{Defaults, pin};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -48,7 +48,7 @@ use tokio_util::task::TaskTracker;
 use url::Url;
 use uuid::Uuid;
 
-use super::VertexEmbeddingCalls;
+use super::{VertexEmbeddingCalls, prepare};
 
 const TOKEN: &str = "ya29.vertex-test-token";
 const MODEL_ID: &str = "deployment-1";
@@ -322,7 +322,7 @@ async fn a_vertex_deployment_runs_through_the_dispatch_pipeline() {
 }
 
 #[test]
-fn the_installed_call_names_no_deployment_labels_or_caller_headers() {
+fn the_installed_call_defaults_to_no_deployment_labels_or_caller_headers() {
     let wire = Wire::answering(200, TEXT_ANSWER);
     let caller = calls(&wire, PINNED);
     let parsed = EmbeddingRequest::parse(TEXT_REQUEST.as_bytes()).expect("an embeddings request");
@@ -332,11 +332,35 @@ fn the_installed_call_names_no_deployment_labels_or_caller_headers() {
             request: &parsed,
         })
         .expect("a call input");
-    // the core seam carries neither, so LiteLLM's deployment labels and caller headers stop here
     assert!(input.litellm_params.is_none());
     assert!(input.extra_headers.is_empty());
     assert_eq!(input.timeout, Some(Duration::from_secs(30)));
     assert!(input.pinned.is_some());
+}
+
+#[rstest]
+#[case::first_deployment(MODEL_ID, "projects/pinned-project/locations/europe-west4")]
+#[case::second_deployment("deployment-2", "projects/other-project/locations/us-central1")]
+#[tokio::test]
+async fn each_deployment_id_posts_with_its_own_pins(#[case] model_id: &str, #[case] path: &str) {
+    let wire = Wire::answering(200, TEXT_ANSWER);
+    let mut caller = calls(&wire, PINNED);
+    let other = r#"{"vertex_project": "other-project", "vertex_location": "us-central1", "api_base": "https://other.example"}"#;
+    caller.pinned.insert(
+        "deployment-2".to_owned(),
+        pin(&params(other)).expect("pins"),
+    );
+    let mut chosen = deployment("vertex_ai/text-embedding-005");
+    model_id.clone_into(&mut chosen.model_id);
+    let parsed = EmbeddingRequest::parse(TEXT_REQUEST.as_bytes()).expect("an embeddings request");
+    caller
+        .embed(EmbeddingCallInput {
+            deployment: chosen,
+            request: &parsed,
+        })
+        .await
+        .expect("an embedding");
+    assert!(wire.only_request().url.contains(path));
 }
 
 #[rstest]
@@ -393,10 +417,13 @@ async fn embed_content_usage_comes_from_the_reply() {
     let result = embed(
         &calls(&wire, PINNED),
         "vertex_ai/gemini-embedding-2",
-        TEXT_REQUEST,
+        r#"{"input":"hello","headers":{"x-trace":"base"},"extra_headers":{"x-trace":"extra"}}"#,
     )
     .await
     .expect("an embedding");
+    let sent = wire.only_request();
+    assert_eq!(sent.headers["x-trace"], "extra");
+    assert!(!body_text(&sent).contains("headers"));
     assert_eq!(result.response.usage.prompt_tokens, 3);
     assert_eq!(result.response.usage.total_tokens, 4);
     assert_eq!(result.response.usage.completion_tokens, 0);
@@ -542,4 +569,35 @@ async fn a_wrong_typed_routing_option_is_an_internal_failure() {
         panic!("a numeric project is not a routing option");
     };
     assert_eq!(message, "the vertex_project option must be a string");
+}
+
+#[tokio::test]
+async fn vertex_header_values_reach_the_wire_but_neither_debug_view() {
+    let wire = Wire::answering(200, EMBED_CONTENT_ANSWER);
+    let caller = calls(&wire, PINNED);
+    let model = "vertex_ai/gemini-embedding-2";
+    let body = r#"{"input":"hello","headers":{"x-api-key":"private-key"},"extra_headers":{"x-trace":"private-trace"}}"#;
+    let parsed = EmbeddingRequest::parse(body.as_bytes()).unwrap();
+    let input = caller
+        .input(&EmbeddingCallInput {
+            deployment: deployment(model),
+            request: &parsed,
+        })
+        .unwrap();
+    let before = format!("{input:?}");
+    let defaults = Defaults {
+        vertex: &caller.vertex,
+        embedding: &caller.embedding,
+    };
+    let prepared = prepare(input, defaults, &caller.catalog).unwrap();
+    let after = format!("{prepared:?}");
+    assert!(before.contains("x-api-key"));
+    assert!(after.contains("x-trace"));
+    assert!(!before.contains("private-"));
+    assert!(!after.contains("private-"));
+    embed(&caller, model, body).await.unwrap();
+    let sent = wire.only_request();
+    assert_eq!(sent.headers["x-api-key"], "private-key");
+    assert_eq!(sent.headers["x-trace"], "private-trace");
+    assert!(!body_text(&sent).contains("private-"));
 }
