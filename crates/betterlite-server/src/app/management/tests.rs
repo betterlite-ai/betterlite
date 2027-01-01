@@ -22,6 +22,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_response::CompletionResponse;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -512,6 +513,46 @@ async fn queued_user_follows_deployment_policy(
     assert_eq!(fields.get("user").and_then(JsonValue::as_str), expected);
     assert!(!fields.contains_key("allowed_openai_params"));
     assert!(!fields.contains_key("additional_drop_params"));
+}
+
+// the row leaves the router while its call is pending, and the reply keeps the shape read from the catalog the call began with
+#[tokio::test]
+async fn queued_reply_survives_a_row_removed_mid_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let yaml = format!(
+        "{MASTER}\nmodel_list:\n  - model_name: test\n    litellm_params: {{model: 'openai/gpt-4o-mini', api_key: sk-test, api_base: 'http://{address}/v1'}}"
+    );
+    let state = state_for(&config_with(&yaml, &[]));
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&state.config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    let handle = Arc::clone(&state.shared.router);
+    let provider = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let live = handle.get().unwrap();
+            *live.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
+            async move { ([(CONTENT_TYPE, "application/json")], CHAT_REPLY) }
+        }),
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, provider).await.unwrap();
+    });
+    let response = router(Arc::clone(&state), Router::new(), Router::new())
+        .oneshot(request(Method::POST, QUEUE, CHAT, true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(text(response).await.contains("qualified"));
+    let live = state.shared.router.get().unwrap();
+    assert!(live.catalog_snapshot().models.is_empty());
+    tasks.shutdown().await;
 }
 
 async fn capture_queued_request(
