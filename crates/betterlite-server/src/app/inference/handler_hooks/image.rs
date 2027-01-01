@@ -4,9 +4,7 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 
 use super::HandlerHooks;
 use crate::api::image_routes::hooks::ImageHooks;
@@ -19,39 +17,28 @@ impl ImageHooks for HandlerHooks {
         self.succeeded(call_id);
     }
 
-    // the hooks may rewrite the data, but the image handlers keep their own copy for the headers
+    // the hooks' edits to the data stay for the headers and the failure answer
     async fn post_call_hook(
         &self,
-        data: &JsonMap,
+        data: &mut JsonMap,
         key: &UserAPIKeyAuth,
-        body: Json,
+        body: JsonValue,
+        hidden: &mut JsonMap,
         logging: Option<&Logging>,
-    ) -> Result<Json, ProxyHookError> {
-        let mut held = data.clone();
-        let sent = convert::<Json, JsonValue>(&body)?;
-        let answered = self
-            .post_success(&mut held, key, sent, logging.map(Arc::as_ref))
-            .await?;
-        convert(&answered)
+    ) -> Result<JsonValue, ProxyHookError> {
+        let state = logging.map(Arc::as_ref);
+        self.post_success(data, key, body, hidden, state).await
     }
 
     async fn headers_hook(
         &self,
         data: &JsonMap,
         key: &UserAPIKeyAuth,
-        response: &Json,
+        response: &JsonValue,
         request_headers: &HeaderMap,
     ) -> HeaderMap {
-        match convert::<Json, JsonValue>(response) {
-            Ok(answered) => {
-                self.response_headers(data, key, &answered, request_headers)
-                    .await
-            }
-            Err(error) => {
-                tracing::warn!(%error, "the image answer has no JSON form, so the headers hook is skipped");
-                HeaderMap::new()
-            }
-        }
+        self.response_headers(data, key, response, request_headers)
+            .await
     }
 
     async fn failure(&self, data: &JsonMap, key: &UserAPIKeyAuth, error: &ProxyHookError) {

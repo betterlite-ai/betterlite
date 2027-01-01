@@ -156,7 +156,8 @@ pub(super) fn proxy_failure(exception: &ProxyException) -> ImageRouteFailure {
     ImageRouteFailure {
         status,
         error_type: Some(error_type.to_owned()),
-        param: exception.param.clone(),
+        // openai_error_param: a param that str(None) wrote is null
+        param: exception.param.clone().filter(|param| param != "None"),
         code: Some(status.to_string()),
         message: exception.message.clone(),
     }

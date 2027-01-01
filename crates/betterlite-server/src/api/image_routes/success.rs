@@ -34,11 +34,9 @@ use super::failure::{edit_failed, hook_failed};
 use super::provider::{EDIT, GENERATE, ImageProvider, RAW_PROMPT};
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
-use crate::api::response_tail::{header_cost, header_input, header_view};
+use crate::api::response_tail::{finish_body, header_cost, header_input, header_view};
 use crate::api::vector_file_routes::failure::detail_response;
-use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::router_routing::images::steps;
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
@@ -93,13 +91,13 @@ pub(super) async fn execute(
     let during = (route_type == EDIT).then_some(&*server.shared.proxy_logging);
     let outcome = called(during, &incoming.auth, &mut data, call).await;
     drop(guard);
-    let answer = Answer {
+    let mut answer = Answer {
         incoming,
         data,
         logging,
     };
     match outcome {
-        Ok(Message { body, hidden }) => complete(state, &answer, body, hidden).await,
+        Ok(Message { body, hidden }) => complete(state, &mut answer, body, hidden).await,
         Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
         Err(CallFailure::Call(error)) => {
             let failure = RouteCallError { route_type, error };
@@ -150,20 +148,18 @@ pub(super) async fn dispatch_image(
 
 async fn complete(
     state: &ImageState,
-    answer: &Answer<'_>,
+    answer: &mut Answer<'_>,
     body: JsonMap,
-    hidden: JsonMap,
+    mut hidden: JsonMap,
 ) -> Response {
     let hooks = state.hooks.as_ref();
     let incoming = answer.incoming;
     let key = &incoming.auth;
     hooks.success_status(&incoming.call_id);
-    let reply = match converted(body) {
-        Ok(content) => content,
-        Err(error) => return detail_response(500, &class_failure(&error).to_string()),
-    };
-    let success = hooks.post_call_hook(&answer.data, key, reply, answer.logging.as_ref());
-    let final_body = match success.await {
+    let reply = JsonValue::Object(body);
+    let logging = answer.logging.as_ref();
+    let success = hooks.post_call_hook(&mut answer.data, key, reply, &mut hidden, logging);
+    let mut final_body = match success.await {
         Ok(processed) => processed,
         Err(error) => return Box::pin(hook_failed(state, answer, error)).await,
     };
@@ -171,6 +167,12 @@ async fn complete(
         Ok(values) => values,
         Err(error) => return detail_response(500, &error.to_string()),
     };
+    // only the edit's base_process_llm_request attaches the requested guardrail information
+    if answer.logging.is_some()
+        && let JsonValue::Object(fields) = &mut final_body
+    {
+        finish_body(fields, &answer.data);
+    }
     let request_headers = &incoming.parts.headers;
     let added = hooks.headers_hook(&answer.data, key, &final_body, request_headers);
     response_headers.extend(added.await);

@@ -29,6 +29,9 @@ use crate::proxy_logging::state::route_hooks::{
 use crate::routes::chat::call_hooks::{header_texts, overlay};
 use crate::state::ServerState;
 
+const HIDDEN_PARAMS: &str = "_hidden_params";
+const ADDITIONAL_HEADERS: &str = "additional_headers";
+
 // the ProxyLogging steps a LiteLLM handler calls itself when it never runs base_process_llm_request
 pub(crate) struct HandlerHooks {
     pub(crate) logging: Arc<ProxyLogging>,
@@ -69,20 +72,33 @@ impl HandlerHooks {
         }));
     }
 
-    // post_call_success_hook's answer is the body the route sends; a deferred log needs the metadata the hooks wrote
+    // post_call_success_hook over the answer with the route's own _hidden_params; the headers the hooks left there come back, and the body leaves without them
     pub(crate) async fn post_success(
         &self,
         data: &mut JsonMap,
         key: &UserAPIKeyAuth,
-        body: JsonValue,
+        mut body: JsonValue,
+        hidden: &mut JsonMap,
         logging: Option<&Mutex<LoggingState>>,
     ) -> Result<JsonValue, ProxyHookError> {
+        if let JsonValue::Object(fields) = &mut body {
+            fields.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden.clone()));
+        }
         let before = metadata_snapshot(data);
-        let answered = post_call_success_hook(&self.logging, data, key, body).await;
+        let hooked = post_call_success_hook(&self.logging, data, key, body).await;
         if let Some(state) = logging {
             write_back_edits(state, &before, data);
         }
-        answered
+        let mut answered = hooked?;
+        let kept = answered
+            .as_object_mut()
+            .and_then(|map| map.remove(HIDDEN_PARAMS));
+        if let Some(JsonValue::Object(mut returned)) = kept
+            && let Some(headers) = returned.remove(ADDITIONAL_HEADERS)
+        {
+            hidden.insert(ADDITIONAL_HEADERS.to_owned(), headers);
+        }
+        Ok(answered)
     }
 
     // the hook reads dict(request.headers) and answers the headers the route lays over its own

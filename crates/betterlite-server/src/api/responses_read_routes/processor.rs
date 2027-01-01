@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::response::Response;
@@ -27,7 +27,12 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
-use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
+use crate::api::llm_api_exception::{
+    FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
+};
+use crate::api::responses_read_routes::error::internal;
+use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::app::inference::failure_logging::route_exit;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
@@ -129,7 +134,7 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
         data: JsonMap,
         auth: &UserAPIKeyAuth,
         logging: &Arc<Mutex<LoggingState>>,
-    ) -> Result<ProviderOutcome, Box<Response>>;
+    ) -> Result<ProviderOutcome, LlmApiFailure>;
 }
 
 pub(crate) struct ProxiedSource {
@@ -179,13 +184,22 @@ impl ServerProcessor {
     }
 }
 
-// _handle_llm_api_exception over self.data, the call id and no logging object
+// _handle_llm_api_exception over self.data, the call id and the read's own logging object
 pub(crate) async fn read_failed(
-    state: &ServerState,
+    read: &ResponsesReadState,
     failure: LlmApiFailure,
     data: JsonMap,
     auth: &UserAPIKeyAuth,
+    logging: &Arc<Mutex<LoggingState>>,
 ) -> Response {
+    let state = &read.server;
+    let exit = match route_exit(&read.failures, state).await {
+        Ok(exit) => exit,
+        Err(setup) => return internal(&setup.to_string()),
+    };
+    let held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    let model_id = logged_model_id(&held);
+    drop(held);
     let call_id = data
         .get("litellm_call_id")
         .and_then(JsonValue::as_str)
@@ -194,12 +208,12 @@ pub(crate) async fn read_failed(
         key: auth,
         data,
         call_id: call_id.as_deref(),
-        model_id: None,
+        model_id: model_id.as_deref(),
         version: Some(env!("CARGO_PKG_VERSION")),
         redactor: &state.redactor,
         notices: &state.proxy_diagnostics.notices,
         timing: state.config.sections.detailed_timing,
-        logging: None,
+        logging: Some(exit.logging(logging)),
     };
     let sections = &state.config.sections;
     handle_llm_api_exception(failure, call, &state.shared.proxy_logging)

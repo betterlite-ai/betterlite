@@ -311,20 +311,21 @@ impl ImageHooks for RecordingHooks {
 
     async fn post_call_hook(
         &self,
-        _data: &JsonMap,
+        _data: &mut JsonMap,
         _key: &UserAPIKeyAuth,
-        body: Json,
+        body: JsonValue,
+        _hidden: &mut JsonMap,
         logging: Option<&Logging>,
-    ) -> Result<Json, ProxyHookError> {
+    ) -> Result<JsonValue, ProxyHookError> {
         *lock(&self.logging) = logging.map(Arc::clone);
         lock(&self.events).push(String::from("post_success"));
         let behavior = lock(&self.behavior).clone();
         match behavior {
             HookBehavior::Keep => Ok(body),
             HookBehavior::Mutate => {
-                if let Json::Object(mut fields) = body {
-                    fields.insert(String::from("mutated"), Json::Bool(true));
-                    return Ok(Json::Object(fields));
+                if let JsonValue::Object(mut fields) = body {
+                    fields.insert(String::from("mutated"), JsonValue::Bool(true));
+                    return Ok(JsonValue::Object(fields));
                 }
                 Ok(body)
             }
@@ -338,7 +339,7 @@ impl ImageHooks for RecordingHooks {
         &self,
         _data: &JsonMap,
         _key: &UserAPIKeyAuth,
-        _response: &Json,
+        _response: &JsonValue,
         _request_headers: &HeaderMap,
     ) -> HeaderMap {
         lock(&self.events).push(String::from("response_headers"));

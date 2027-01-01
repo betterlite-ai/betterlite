@@ -10,6 +10,7 @@ use betterlite_core::api::responses_read_routes::polling::PollingRouteStore;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::policy::{IdSecurity, ResponsesIdPolicy};
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
+use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::handler_hooks::HandlerHooks;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::pre_call::step_port::PreCall;
@@ -28,6 +29,7 @@ pub(crate) struct ResponsesReadState {
     // base_process_llm_request's ProxyLogging steps, and the server its success and failure exits read
     pub(crate) hooks: Arc<HandlerHooks>,
     pub(crate) server: Arc<ServerState>,
+    pub(crate) failures: FailureSlot,
 }
 
 impl ResponsesReadState {
@@ -62,6 +64,7 @@ impl ResponsesReadState {
             detailed_timing: config.sections.detailed_timing,
             hooks: HandlerHooks::from_server(state),
             server: Arc::clone(state),
+            failures: FailureSlot::default(),
         }
     }
 }

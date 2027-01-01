@@ -25,10 +25,11 @@ pub(super) fn override_response_model(
     hidden: &JsonMap,
     client_model: Option<&str>,
 ) {
-    let Some(provider_model) = answer.model.as_ref() else {
-        return;
-    };
-    let model_value = JsonValue::String(provider_model.clone());
+    // ResponsesAPIResponse.model is nullable, and a null model still takes the client's alias
+    let model_value = answer
+        .model
+        .clone()
+        .map_or(JsonValue::Null, JsonValue::String);
     let mut body = JsonMap::from_iter([("model".to_owned(), model_value)]);
     restamp::override_model(&mut body, hidden, request_data, client_model);
     if let Some(JsonValue::String(model)) = body.get("model") {

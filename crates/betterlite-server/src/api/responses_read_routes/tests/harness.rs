@@ -9,7 +9,6 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
@@ -37,6 +36,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::responses_read_routes::handler;
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome, ResponsesProcessor, ServerProcessor,
@@ -255,7 +255,7 @@ impl ResponsesProcessor for FakeProcessor {
         data: JsonMap,
         _auth: &UserAPIKeyAuth,
         _logging: &Arc<Mutex<LoggingState>>,
-    ) -> Result<ProviderOutcome, Box<Response>> {
+    ) -> Result<ProviderOutcome, LlmApiFailure> {
         self.calls
             .lock()
             .expect("the processor log")

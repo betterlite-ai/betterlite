@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -10,7 +10,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset};
 
 use super::{BodyResponse, ProviderCompletion, authorize, body_response};
 use crate::api::llm_api_exception::LlmApiFailure;
@@ -61,6 +61,7 @@ pub(super) async fn finish_provider(
         client_model: completion.client_model,
         auth: read.auth,
         request_headers: completion.request_headers,
+        logging: &read.logging,
     }))
     .await
 }
@@ -73,7 +74,7 @@ struct ReadCall<'call> {
     logging: Arc<Mutex<LoggingState>>,
 }
 
-// the deferral flag, the call beside the during-call hook, the spawned status, then the post-call hook the success log waits on when deferred
+// the deferral flag, the call beside the during-call hook, the spawned status, then the post-call hook a deferred success log waits on
 async fn served(
     read: &mut ReadCall<'_>,
     operation: ProviderOperation,
@@ -81,35 +82,64 @@ async fn served(
 ) -> Result<ProviderOutcome, Box<Response>> {
     let state = read.state;
     let auth = read.auth;
+    // common_processing_pre_call_logic always sets data["model"], so a read the body names no model for routes with None
+    read.data
+        .entry(String::from("model"))
+        .or_insert(JsonValue::Null);
     let exit = SuccessExit::for_server(&state.server)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     // a read never streams
     exit.defer_for_guardrails(&read.logging, false).await;
-    let invoked = state
-        .processor
-        .invoke(operation, read.data.clone(), auth, &read.logging);
+    let sent = read.data.clone();
+    let invoked = answered(&exit, state, operation, sent, auth, &read.logging);
     let call_type = hook_call_type(operation);
     let logs = &state.hooks.logging;
     let called = during_call(logs, auth, call_type, &mut read.data, invoked).await;
-    let mut outcome = match called {
-        Ok(outcome) => outcome,
-        Err(CallFailure::Call(response)) => return Err(response),
-        Err(CallFailure::Hook(error)) => {
-            let failure = LlmApiFailure::from(error);
+    let (mut outcome, deferred) = match called {
+        Ok(answer) => answer,
+        Err(failed) => {
+            // the gather settled on one error, so the failure hook runs once for it
+            let failure = match failed {
+                CallFailure::Call(failure) => failure,
+                CallFailure::Hook(error) => LlmApiFailure::from(error),
+            };
             let data = read.data.clone();
-            return Err(Box::new(
-                read_failed(&state.server, failure, data, auth).await,
-            ));
+            let response = read_failed(state, failure, data, auth, &read.logging).await;
+            return Err(Box::new(response));
         }
     };
     state.hooks.succeeded(call_id);
-    let reply = full_reply(&outcome).map_err(|error| Box::new(internal(&error.to_string())))?;
-    let post_call = post_call(state, &mut read.data, auth, &read.logging, &outcome.body);
-    let hooked = exit
-        .log_around_hook(&read.logging, reply, post_call)
-        .await?;
-    outcome.body = hooked;
+    let hooked = post_call(read, &outcome.body, &mut outcome.hidden).await;
+    if let (Ok(_), Some(reply)) = (&hooked, deferred) {
+        exit.log_full_reply(&read.logging, reply);
+    }
+    outcome.body = hooked?;
     Ok(outcome)
+}
+
+// the routed call; wrapper_async logs its reply the moment it answers, unless a post_call guardrail deferred the log to after the hook
+async fn answered(
+    exit: &SuccessExit,
+    state: &ResponsesReadState,
+    operation: ProviderOperation,
+    data: JsonMap,
+    auth: &UserAPIKeyAuth,
+    logging: &Arc<Mutex<LoggingState>>,
+) -> Result<(ProviderOutcome, Option<FullReply>), LlmApiFailure> {
+    let outcome = state
+        .processor
+        .invoke(operation, data, auth, logging)
+        .await?;
+    let reply = full_reply(&outcome, exit.handler.clock.now())
+        .map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))?;
+    let locked = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    let deferred = locked.deferred.defer_async_logging;
+    drop(locked);
+    if deferred {
+        return Ok((outcome, Some(reply)));
+    }
+    exit.log_full_reply(logging, reply);
+    Ok((outcome, None))
 }
 
 // CallType has alist_input_items alone; LiteLLM hands the other reads' route types to the hook as they are
@@ -124,20 +154,22 @@ fn hook_call_type(operation: ProviderOperation) -> HookCallType {
 
 // post_call_success_hook's answer is the body the route then overrides and encrypts; a hook error answers through the route step
 async fn post_call(
-    state: &ResponsesReadState,
-    data: &mut JsonMap,
-    auth: &UserAPIKeyAuth,
-    logging: &Arc<Mutex<LoggingState>>,
+    read: &mut ReadCall<'_>,
     body: &ProviderBody,
+    hidden: &mut JsonMap,
 ) -> Result<ProviderBody, Box<Response>> {
+    let state = read.state;
     let sent = provider_json(body).map_err(|error| Box::new(internal(&error.to_string())))?;
-    let hooks = &state.hooks;
-    let hooked = hooks.post_success(data, auth, sent, Some(Arc::as_ref(logging)));
+    let logging = Some(Arc::as_ref(&read.logging));
+    let hooked = state
+        .hooks
+        .post_success(&mut read.data, read.auth, sent, hidden, logging);
     let answered = match hooked.await {
         Ok(answered) => answered,
         Err(error) => {
             let failure = LlmApiFailure::from(error);
-            let response = read_failed(&state.server, failure, data.clone(), auth).await;
+            let data = read.data.clone();
+            let response = read_failed(state, failure, data, read.auth, &read.logging).await;
             return Err(Box::new(response));
         }
     };
@@ -158,21 +190,25 @@ pub(super) fn provider_json(body: &ProviderBody) -> Result<JsonValue, ResponseRe
 }
 
 // the call's own answer with its _hidden_params, logged before the post-call hook or the route rewrites it
-fn full_reply(outcome: &ProviderOutcome) -> Result<FullReply, ResponseRewriteError> {
+fn full_reply(
+    outcome: &ProviderOutcome,
+    answered_at: DateTime<FixedOffset>,
+) -> Result<FullReply, ResponseRewriteError> {
     let mut logged: Json = match &outcome.body {
         ProviderBody::Response(response) => transcode(response)?,
-        ProviderBody::Delete(result) => transcode(result)?,
+        // LiteLLM's logging recognizes no DeleteResponseResult, so it builds no standard payload for one
+        ProviderBody::Delete(_) => Json::Null,
         ProviderBody::InputItems(items) => items.clone(),
     };
     if let Json::Object(fields) = &mut logged {
         fields.insert(String::from("_hidden_params"), transcode(&outcome.hidden)?);
     }
     let result = match &outcome.body {
-        ProviderBody::InputItems(_) => SuccessResult::Other(logged),
-        ProviderBody::Response(_) | ProviderBody::Delete(_) => SuccessResult::Typed(logged),
+        ProviderBody::Response(_) => SuccessResult::Typed(logged),
+        ProviderBody::Delete(_) | ProviderBody::InputItems(_) => SuccessResult::Other(logged),
     };
     Ok(FullReply {
         result,
-        answered_at: Utc::now().fixed_offset(),
+        answered_at,
     })
 }
