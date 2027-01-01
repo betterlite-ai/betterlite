@@ -585,9 +585,14 @@ async fn retry_header_retries_on_the_router() {
     let events = [("content-type", "text/event-stream")];
     let answered = reply("200 OK", &events, "data: [DONE]\n\n");
     let upstream = serve_each(vec![failed, answered]).unwrap();
+    // the router's own retries stay off, so only the header's one retry reaches the second reply
     let source = SOURCE
         .replace("127.0.0.1:9", &upstream.address.to_string())
-        .replace(", mock_response: hi", "");
+        .replace(", mock_response: hi", "")
+        .replace(
+            "model_list:",
+            "router_settings: {num_retries: 0}\nmodel_list:",
+        );
     let request = Request::post(PREVIEW)
         .header("authorization", "Bearer oracle-master")
         .header("content-type", "application/json")
@@ -683,10 +688,50 @@ async fn provider_receives_context() {
 
 #[tokio::test]
 async fn provider_omits_call_controls() {
-    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
+    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\nmax_retries: null\nmock_delay: null\nmock_timeout: null\ncontext_window_fallback_dict: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
     let body = provider_body(data).await;
     let fields = serde_json::from_str::<PromptParams>(&body).unwrap();
     assert!(fields.contains_key("max_tokens"));
-    assert!(!fields.contains_key("caching"));
+    let controls = [
+        "caching",
+        "max_retries",
+        "mock_delay",
+        "mock_timeout",
+        "context_window_fallback_dict",
+    ];
+    assert!(controls.iter().all(|key| !fields.contains_key(*key)));
     assert!(!body.contains("private"));
+}
+
+// route_request sends a comma model with fastest_response to the router's batch call, not to the unknown-model answer
+#[tokio::test]
+async fn preview_batches_a_comma_model_on_the_router() {
+    let stream = concat!(
+        r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"good"},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let answer = reply("200 OK", &[("content-type", "text/event-stream")], stream);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let source = SOURCE
+        .replace("127.0.0.1:9", &upstream.address.to_string())
+        .replace(", mock_response: hi", "");
+    let data = r#"{"dotprompt_content":"---\nmodel: nope,demo\nfastest_response: true\n---\nUser: hello"}"#;
+    let request = Request::post(PREVIEW)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(data))
+        .unwrap();
+    let response = application(&source).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["x-litellm-fastest_response_batch_completion"],
+        "True"
+    );
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    assert!(
+        str::from_utf8(&bytes)
+            .unwrap()
+            .contains(r#""content":"good""#)
+    );
+    upstream.finish().unwrap();
 }
