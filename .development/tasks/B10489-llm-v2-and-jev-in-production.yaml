@@ -97,6 +97,9 @@ description: >-
   requests, as the routing cases do.
 scope:
   paths:
+  - "crates/betterlite-secret-managers/src/secret_lookup.rs"
+  - "crates/betterlite-secret-managers/src/secret_lookup/manager.rs"
+  - "crates/betterlite-secret-managers/src/secret_read_dispatch.rs"
   - "docs/deviations/B10489.yaml"
   - "crates/betterlite-secret-managers/src/secret_lookup/live.rs"
   - "crates/betterlite-secret-managers/src/secret_lookup/live/**"
