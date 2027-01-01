@@ -8,6 +8,7 @@ use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger, PostCallEvent, PreCallEvent};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::Attribute;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
 use betterlite_router::least_busy::LeastBusy;
@@ -22,7 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout};
 use tokio_util::task::TaskTracker;
 
-use super::{LEAST_BUSY_NAME, model_group};
+use super::{LEAST_BUSY_NAME, ROUTER_SELECTOR, model_group};
 use crate::state::ServerState;
 
 pub(super) const MAX_PENDING: usize = 64;
@@ -248,7 +249,8 @@ impl InputHooks {
             .list_identities(CallbackList::Input)
             .iter()
             .any(|identity| {
-                identity.class_name == LEAST_BUSY_NAME && identity.attributes.is_empty()
+                identity.class_name == LEAST_BUSY_NAME
+                    && identity.attributes.get(ROUTER_SELECTOR) == Some(&Attribute::Flag(true))
             });
         if listed {
             logger.pre_call(request, None);

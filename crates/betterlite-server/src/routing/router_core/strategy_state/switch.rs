@@ -4,21 +4,19 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::router_core::services::SelectorChanges;
 use betterlite_router::strategy_dispatch::args::{SelectorArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::selector::{Selector, SelectorId, SelectorState};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_v2_accounting::UsageV2Accounting;
-use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use super::loggers::cost::CostLogger;
 use super::loggers::latency::LatencyLogger;
 use super::loggers::least_busy::LeastBusyLogger;
 use super::loggers::usage::{UsageLogger, UsageV2Logger};
-use super::loggers::{SelectorLoggers, lists};
+use super::loggers::{SelectorLoggers, registration};
 use super::{StrategyState, UsageV2PreCall, cost_router};
 use crate::routing::io_token_limits::Runtime;
 use crate::routing::router_core::rpm::windows::CacheWindows;
@@ -232,15 +230,11 @@ impl LiveSelectors {
 }
 
 fn retire(registry: &mut CallbackRegistry, kind: RoutingStrategy) {
-    let Some((name, joined)) = lists(kind) else {
+    let Some((identity, joined)) = registration(kind) else {
         return;
-    };
-    let identity = CallbackIdentity {
-        class_name: name.to_owned(),
-        attributes: IndexMap::new(),
     };
     for list in joined {
         let removed = registry.remove_from_list(&identity, *list);
-        tracing::debug!(removed, callback = name, "retired router selector callback");
+        tracing::debug!(removed, callback = %identity.class_name, "retired router selector callback");
     }
 }

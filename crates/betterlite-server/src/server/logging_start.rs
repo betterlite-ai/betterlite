@@ -109,7 +109,7 @@ pub(crate) fn start_pipeline(
 }
 
 // LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's callbacks, then the proxy hooks
-pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
+pub fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
     let mut registry = state
         .shared
         .callbacks

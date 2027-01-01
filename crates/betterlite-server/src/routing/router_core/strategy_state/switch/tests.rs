@@ -26,8 +26,9 @@ use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_routing::window::window_keys;
 use betterlite_router::usage_v2_accounting::keys::window_keys as v2_window_keys;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::Selection;
+use betterlite_sdk::router_completion::types::{Deployment, Selection};
 use futures_util::future::{Either, select};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -341,17 +342,9 @@ async fn switch_loggers_usage_rebuild_applies_the_new_window_ttl() {
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
-#[rstest]
-#[case::full("external", 1)]
-#[case::duplicate(USAGE_V2_NAME, 2)]
-#[tokio::test]
-async fn switch_loggers_skipped_v2_never_reserves_rpm(
-    #[case] existing: &str,
-    #[case] capacity: usize,
-) {
-    let (state, completion) = server(&strategy_config("simple-shuffle", "")).await;
+fn install_plain(state: &ServerState, name: &str, capacity: usize) -> CallbackIdentity {
     let identity = CallbackIdentity {
-        class_name: existing.to_owned(),
+        class_name: name.to_owned(),
         attributes: IndexMap::new(),
     };
     let mut registry = CallbackRegistry::new(capacity);
@@ -359,27 +352,58 @@ async fn switch_loggers_skipped_v2_never_reserves_rpm(
     let added = registry.register(identity.clone(), CallbackSink::Tracing, list);
     assert_eq!(added, Registration::Registered);
     *state.shared.callbacks.write().unwrap() = registry;
-    publish(&state, "usage-based-routing-v2", JsonValue::Null);
-    let routing = &completion.parts.routing;
-    let request = chat_request();
-    let selection = Selection("chat", &request["messages"], None, &request, None, None);
-    let mut deployment = routing.select(&selection).await.unwrap();
+    identity
+}
+
+async fn limited_deployment(completion: &RouterCompletion, request: &RequestMap) -> Deployment {
+    let selection = Selection("chat", &request["messages"], None, request, None, None);
+    let mut deployment = completion.parts.routing.select(&selection).await.unwrap();
     deployment
         .litellm_params
         .insert("rpm".to_owned(), Json::Number(Number::from(1_i64)));
+    deployment
+}
+
+#[rstest]
+#[case::full("external", 1, None)]
+#[case::duplicate_name(USAGE_V2_NAME, 2, Some(1))]
+#[tokio::test]
+async fn switch_loggers_v2_respects_capacity_with_a_plain_callback(
+    #[case] existing: &str,
+    #[case] capacity: usize,
+    #[case] expected_rpm: Option<i64>,
+) {
+    let (state, completion) = server(&strategy_config("simple-shuffle", "")).await;
+    let identity = install_plain(&state, existing, capacity);
+    publish(&state, "usage-based-routing-v2", JsonValue::Null);
+    let routing = &completion.parts.routing;
+    let request = chat_request();
+    let deployment = limited_deployment(&completion, &request).await;
     let services = strategies(&state);
     let counters = &services.usage_v2_service().unwrap().counters;
-    let key = v2_window_keys("dep-a", "openai/gpt-4o", (services.clock)()).rpm;
+    let callbacks = &state.shared.callbacks;
+    let before = (services.clock)();
     routing.check(&deployment, &request).await.unwrap();
-    routing.check_sync(&deployment, &request).await.unwrap();
-    assert_eq!(counters.read(&key), None);
-    assert!(services.active_v2().is_none());
+    if expected_rpm.is_some() {
+        assert_eq!(listed(&state).0, [USAGE_V2_NAME, USAGE_V2_NAME]);
+        let loggers = callbacks.read().unwrap().loggers(CallbackPhase::Success);
+        assert_eq!(loggers.len(), 1);
+        assert_eq!(loggers[0].callback_name(), USAGE_V2_NAME);
+    } else {
+        routing.check_sync(&deployment, &request).await.unwrap();
+        assert!(services.active_v2().is_none());
+    }
+    let rpm = [before, (services.clock)()]
+        .into_iter()
+        .find_map(|time| counters.read(&v2_window_keys("dep-a", "openai/gpt-4o", time).rpm));
+    assert_eq!(rpm, expected_rpm);
     publish(&state, "simple-shuffle", JsonValue::Null);
     pick(&completion).await;
-    assert_eq!(
-        state.shared.callbacks.read().unwrap().list_identities(list),
-        [identity]
-    );
+    {
+        let retired = callbacks.read().unwrap();
+        assert_eq!(retired.list_identities(CallbackList::Callbacks), [identity]);
+        assert!(retired.loggers(CallbackPhase::Success).is_empty());
+    }
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
@@ -392,13 +416,9 @@ async fn switch_loggers_v2_reserves_rpm_only_while_registered(#[case] initial: &
     let reader = routing_adapter(&state);
     let routing = &completion.parts.routing;
     let request = chat_request();
-    let selection = Selection("chat", &request["messages"], None, &request, None, None);
     let args = serde_json::from_str(r#"{"ttl":31}"#).unwrap();
     publish(&state, "usage-based-routing-v2", args);
-    let mut deployment = routing.select(&selection).await.unwrap();
-    deployment
-        .litellm_params
-        .insert("rpm".to_owned(), Json::Number(Number::from(1_i64)));
+    let deployment = limited_deployment(&completion, &request).await;
     let active = strategies(&state).active_v2().unwrap();
     let service = reader.config.services.usage_v2().unwrap();
     assert!(Arc::ptr_eq(&active.accounting.counters, &service.counters));

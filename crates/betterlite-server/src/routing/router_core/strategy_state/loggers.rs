@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::LoggerEvent;
-use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
@@ -35,6 +35,9 @@ pub const LATENCY_NAME: &str = "LowestLatencyLoggingHandler";
 pub const USAGE_NAME: &str = "LowestTPMLoggingHandler";
 pub const USAGE_V2_NAME: &str = "LowestTPMLoggingHandler_v2";
 pub const COST_NAME: &str = "LowestCostLoggingHandler";
+
+// Plain database callback names have no attributes, even when they match a selector class.
+const ROUTER_SELECTOR: &str = "router_selector";
 
 // _register_router_selector: least-busy joins litellm.input_callback for log_pre_api_call, and every selector litellm.callbacks
 const INPUT_AND_CALLBACKS: &[CallbackList] = &[CallbackList::Input, CallbackList::Callbacks];
@@ -113,18 +116,13 @@ impl SelectorLoggers {
         let Some(logger) = self.logger(kind) else {
             return;
         };
-        let Some((name, lists)) = lists(kind) else {
+        let Some((identity, lists)) = registration(kind) else {
             return;
         };
         let mut joined = false;
         for list in lists {
-            let identity = CallbackIdentity {
-                class_name: name.to_owned(),
-                attributes: IndexMap::new(),
-            };
             let sink = CallbackSink::Logger(Arc::clone(&logger));
-            let registration = registry.register(identity, sink, *list);
-            joined |= registration == Registration::Registered;
+            joined |= registry.register(identity.clone(), sink, *list) == Registration::Registered;
         }
         // Only a logger that joined a list owns its removal or a pre-call reservation.
         if joined {
@@ -149,19 +147,24 @@ impl SelectorLoggers {
     }
 }
 
-// the class name a kind's selector registers under and the lists it joins; simple-shuffle, lar1 and provider budgets build no selector
-#[must_use]
-pub const fn lists(kind: RoutingStrategy) -> Option<(&'static str, &'static [CallbackList])> {
-    match kind {
-        RoutingStrategy::LeastBusy => Some((LEAST_BUSY_NAME, INPUT_AND_CALLBACKS)),
-        RoutingStrategy::LatencyBasedRouting => Some((LATENCY_NAME, CALLBACKS)),
-        RoutingStrategy::UsageBasedRouting => Some((USAGE_NAME, CALLBACKS)),
-        RoutingStrategy::UsageBasedRoutingV2 => Some((USAGE_V2_NAME, CALLBACKS)),
-        RoutingStrategy::CostBasedRouting => Some((COST_NAME, CALLBACKS)),
+pub(super) fn registration(
+    kind: RoutingStrategy,
+) -> Option<(CallbackIdentity, &'static [CallbackList])> {
+    let (name, lists) = match kind {
+        RoutingStrategy::LeastBusy => (LEAST_BUSY_NAME, INPUT_AND_CALLBACKS),
+        RoutingStrategy::LatencyBasedRouting => (LATENCY_NAME, CALLBACKS),
+        RoutingStrategy::UsageBasedRouting => (USAGE_NAME, CALLBACKS),
+        RoutingStrategy::UsageBasedRoutingV2 => (USAGE_V2_NAME, CALLBACKS),
+        RoutingStrategy::CostBasedRouting => (COST_NAME, CALLBACKS),
         RoutingStrategy::SimpleShuffle
         | RoutingStrategy::Lar1
-        | RoutingStrategy::ProviderBudgetRouting => None,
-    }
+        | RoutingStrategy::ProviderBudgetRouting => return None,
+    };
+    let identity = CallbackIdentity {
+        class_name: name.to_owned(),
+        attributes: IndexMap::from([(ROUTER_SELECTOR.to_owned(), Attribute::Flag(true))]),
+    };
+    Some((identity, lists))
 }
 
 // kwargs["litellm_params"]["metadata"]["model_group"], which the router's target stamps on every routed call
