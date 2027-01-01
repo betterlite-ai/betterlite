@@ -1,5 +1,13 @@
 pub(crate) mod tests;
-
+use super::provider::{Provider, RelayError};
+use crate::app::inference::completion_target::targets::DeploymentPick;
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::realtime_executors::credential_order::load_credentials;
+use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
+use crate::app::inference::router_calls::websocket_executors::{
+    WebsocketAttempt, WebsocketHandoffs, provider_error, take_state,
+};
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::realtime_events::scope::EventScope;
@@ -20,16 +28,6 @@ use secrecy::ExposeSecret as _;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Mutex;
 
-use super::provider::{Provider, RelayError};
-use crate::app::inference::completion_target::targets::DeploymentPick;
-use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::realtime_executors::credential_order::load_credentials;
-use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
-use crate::app::inference::router_calls::websocket_executors::{
-    WebsocketAttempt, WebsocketHandoffs, provider_error, take_state,
-};
-use crate::state::ServerState;
-
 pub(crate) struct RealtimeAttempt {
     pub(super) server: Arc<ServerState>,
     pub(super) provider: Arc<Provider>,
@@ -40,7 +38,6 @@ pub(crate) struct RealtimeAttempt {
     pub(super) bedrock_scope: Arc<Mutex<EventScope>>,
     pub(super) gone: OnceLock<ErrorClass>,
 }
-
 #[async_trait]
 impl WebsocketAttempt for RealtimeAttempt {
     const NAME: &'static str = "_arealtime";

@@ -1,6 +1,6 @@
 use super::attempt::RealtimeAttempt;
 use super::settings::settings;
-use aws_credential_types::provider::error::CredentialsError;
+use aws_credential_types::provider::error::CredentialsError::CredentialsNotLoaded;
 use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -46,7 +46,6 @@ use betterlite_provider::api::realtime_websocket_session::{
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
-
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
@@ -212,8 +211,11 @@ pub(crate) fn logging(
     cost: Option<Arc<dyn SuccessCost>>,
 ) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>), SuccessInputsError> {
     let ports = failure_runtime(server)?;
-    let environment = &server.shared.environment;
-    let print = environment.get(PRINT_PAYLOAD_ENV).map(String::as_str);
+    let print = server
+        .shared
+        .environment
+        .get(PRINT_PAYLOAD_ENV)
+        .map(String::as_str);
     let lifecycle = LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: ports.registry,
         payload: ports.payloads,
@@ -287,8 +289,7 @@ impl RealtimeCredentials for Chain<'_> {
             Err(
                 CredentialError::MissingCredentials
                 | CredentialError::Source(
-                    SourceError::MissingProvider
-                    | SourceError::Provider(CredentialsError::CredentialsNotLoaded(_)),
+                    SourceError::MissingProvider | SourceError::Provider(CredentialsNotLoaded(_)),
                 ),
             ) => Ok(None),
             Err(error) => Err(error),

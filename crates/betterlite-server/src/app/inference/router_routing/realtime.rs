@@ -125,37 +125,6 @@ fn steps(
     Ok(MessagesCallSteps::new(route_type, parts))
 }
 
-pub(crate) struct Route {
-    pub(crate) calls: RouterCalls,
-    pub(crate) route_type: &'static str,
-}
-
-impl Route {
-    pub(crate) async fn call(
-        self,
-        state: &Arc<ServerState>,
-        data: &JsonMap,
-        key: &UserAPIKeyAuth,
-        logging: &Arc<Mutex<LoggingState>>,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let model = data.get("model").and_then(JsonValue::as_str);
-        let reader = state.model_read_through.read_through.as_deref();
-        let server = Arc::clone(state);
-        let request = data.clone();
-        let auth = key.clone();
-        let shared_log = Arc::clone(logging);
-        let admin = auth_is_proxy_admin(key);
-        // Read-through can install the first router, so rebuild the steps on the retry.
-        let retry = move || {
-            let body = request.clone();
-            let attempt_log = Arc::clone(&shared_log);
-            let steps = steps(&self.calls, self.route_type, &server, &auth);
-            async move { steps?.call(body, admin, Some(&attempt_log)).await }
-        };
-        route_with_read_through(model, reader, retry).boxed().await
-    }
-}
-
 pub(crate) async fn send(
     state: &Arc<ServerState>,
     route_type: &'static str,
@@ -183,6 +152,30 @@ pub(crate) async fn send(
     };
     let caught = RouteCallError { route_type, error };
     Err(failed(state, auth, data, caught, &logging).await)
+}
+
+pub(crate) async fn route(
+    (calls, route_type): (RouterCalls, &'static str),
+    state: &Arc<ServerState>,
+    data: &JsonMap,
+    auth: &UserAPIKeyAuth,
+    logging: &Arc<Mutex<LoggingState>>,
+) -> Result<MessagesOutcome, MessagesCallError> {
+    let model = data.get("model").and_then(JsonValue::as_str);
+    let reader = state.model_read_through.read_through.as_deref();
+    let server = Arc::clone(state);
+    let request = data.clone();
+    let proxy_admin = auth_is_proxy_admin(auth);
+    let shared_log = Arc::clone(logging);
+    let key = auth.clone();
+    // Read-through can install the first router, so rebuild the steps on the retry.
+    let retry = move || {
+        let body = request.clone();
+        let attempt_log = Arc::clone(&shared_log);
+        let steps = steps(&calls, route_type, &server, &key);
+        async move { steps?.call(body, proxy_admin, Some(&attempt_log)).await }
+    };
+    route_with_read_through(model, reader, retry).boxed().await
 }
 
 async fn failed(
@@ -233,9 +226,7 @@ async fn attempt(
     let calls = request_calls(state)
         .await
         .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
-    let outcome = Route { calls, route_type }
-        .call(state, data, auth, logging)
-        .await?;
+    let outcome = route((calls, route_type), state, data, auth, logging).await?;
     let MessagesOutcome::Message { body, .. } = outcome else {
         return Err(class_failure(&plain_error(
             "a realtime HTTP request returned a stream",

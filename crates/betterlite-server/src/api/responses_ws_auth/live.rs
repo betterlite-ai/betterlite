@@ -161,18 +161,11 @@ impl Services for Live {
             router: self.managed.clone(),
             returned: Arc::clone(&returned),
         };
-        let walk = websocket(
-            &self.state,
-            &call.key,
-            call.data.clone(),
-            Arc::clone(&call.state),
-            attempt,
-        );
+        let log = Arc::clone(&call.state);
+        let walk = websocket(&self.state, &call.key, call.data.clone(), log, attempt);
         Box::pin(walk).await?;
-        Ok(returned
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take())
+        let mut failure = returned.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(failure.take())
     }
 
     async fn failed(&self, call: &mut Call, failure: &Failure) {

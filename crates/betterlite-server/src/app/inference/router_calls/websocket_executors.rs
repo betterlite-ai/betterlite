@@ -1,4 +1,13 @@
+use super::{CallExecutors, realtime_executors::realtime_executors, upload_handoff::UploadHandoff};
+use crate::api::realtime_secret_routes::call::logging_state;
+use crate::api::realtime_websocket_route::attempt::RealtimeAttempt;
 use crate::api::responses_routes::attempt::policy::Walks;
+use crate::api::responses_ws_auth::attempt::ResponsesAttempt;
+use crate::app::inference::attempt_logging::AttemptLogging;
+use crate::app::inference::completion_target::targets::DeploymentPick;
+use crate::app::inference::router_routing::realtime::{request_calls, route};
+use crate::messages_call::MessagesCallError;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -14,6 +23,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_types::ports::Answer;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RetryFailure, RouterError,
@@ -21,22 +31,11 @@ use betterlite_sdk::router_completion::types::{
 use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, GenericFallbacks};
 use std::sync::{Arc, Mutex};
 
-use super::{CallExecutors, realtime_executors::realtime_executors, upload_handoff::UploadHandoff};
-use crate::api::realtime_secret_routes::call::logging_state;
-use crate::api::realtime_websocket_route::attempt::RealtimeAttempt;
-use crate::api::responses_ws_auth::attempt::ResponsesAttempt;
-use crate::app::inference::attempt_logging::AttemptLogging;
-use crate::app::inference::completion_target::targets::DeploymentPick;
-use crate::app::inference::router_routing::realtime::{Route, request_calls};
-use crate::messages_call::MessagesCallError;
-use crate::state::ServerState;
-
 #[derive(Default)]
 pub(crate) struct WebsocketHandoffs {
     pub(crate) realtime: UploadHandoff<RealtimeAttempt>,
     pub(crate) responses: UploadHandoff<ResponsesAttempt>,
 }
-
 #[async_trait]
 pub(crate) trait WebsocketAttempt: Send + Sync + Sized + 'static {
     const NAME: &'static str;
@@ -48,13 +47,13 @@ pub(crate) trait WebsocketAttempt: Send + Sync + Sized + 'static {
         handle: &LoggingHandle,
     ) -> Result<(), ErrorClass>;
 }
-
-struct Executor<T> {
+#[derive(Clone)]
+struct Sessions {
     entries: Arc<WebsocketHandoffs>,
     attempts: Arc<AttemptLogging>,
     picker: Arc<dyn DeploymentPick>,
-    handoff: fn(&WebsocketHandoffs) -> &UploadHandoff<T>,
 }
+struct Executor<T>(Sessions, fn(&WebsocketHandoffs) -> &UploadHandoff<T>);
 
 pub(super) fn session_calls(
     state: &Arc<ServerState>,
@@ -63,49 +62,38 @@ pub(super) fn session_calls(
 ) -> (CallExecutors, Arc<WebsocketHandoffs>) {
     let entries = Arc::new(WebsocketHandoffs::default());
     let mut listed = realtime_executors(state, attempts);
-    listed.push((
-        RealtimeAttempt::NAME.to_owned(),
-        Arc::new(Executor {
-            entries: Arc::clone(&entries),
-            attempts: Arc::clone(attempts),
-            picker: Arc::clone(&picker),
-            handoff: RealtimeAttempt::handoff,
-        }),
-    ));
-    listed.push((
-        ResponsesAttempt::NAME.to_owned(),
-        Arc::new(Executor {
-            entries: Arc::clone(&entries),
-            attempts: Arc::clone(attempts),
-            picker,
-            handoff: ResponsesAttempt::handoff,
-        }),
-    ));
+    let sessions = Sessions {
+        entries: Arc::clone(&entries),
+        attempts: Arc::clone(attempts),
+        picker,
+    };
+    let realtime = Executor(sessions.clone(), RealtimeAttempt::handoff);
+    let responses = Executor(sessions, ResponsesAttempt::handoff);
+    listed.push((RealtimeAttempt::NAME.to_owned(), Arc::new(realtime)));
+    listed.push((ResponsesAttempt::NAME.to_owned(), Arc::new(responses)));
     (listed, entries)
 }
-
 #[async_trait]
 impl<T: WebsocketAttempt> GenericCallExecutor for Executor<T> {
-    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+    async fn call(&self, request: GenericRequest) -> Answer {
         let key = text(&request.args, "websocket").unwrap_or_default();
-        let session = (self.handoff)(&self.entries).get(key)?;
+        let session = (self.1)(&self.0.entries).get(key)?;
         let handle = request
             .logging
             .ok_or_else(|| plain_error("missing websocket logging state"))?;
-        let started = self
-            .attempts
+        let attempts = &self.0.attempts;
+        let started = attempts
             .stamp(&handle, &request.args, Some(T::NAME))
             .map_err(|error| error.class)?;
         let retries = match request.args.get("num_retries") {
-            Some(Json::Number(n)) => n.as_u64().and_then(|count| u32::try_from(count).ok()),
+            Some(Json::Number(number)) => number.as_u64().and_then(|num| u32::try_from(num).ok()),
             Some(Json::Text(raw)) => raw.trim().parse::<u32>().ok(),
             None | Some(Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_)) => None,
         };
-        let outcome = session
-            .run(request.args, self.picker.as_ref(), &handle)
-            .await;
+        let picker = self.0.picker.as_ref();
+        let outcome = session.run(request.args, picker, &handle).await;
         if let Err(mut class) = outcome {
-            self.attempts.failed(&handle, &class, None, started).await;
+            attempts.failed(&handle, &class, None, started).await;
             if let ErrorClass::Unclassified(context) = &mut class {
                 context.num_retries = retries;
             } else if let ErrorClass::Api(details) = &mut class {
@@ -139,13 +127,9 @@ pub(crate) async fn websocket<T: WebsocketAttempt>(
         .litellm_call_id
         .clone();
     let entries = Arc::clone(&calls.websockets);
-    let route = Route {
-        calls,
-        route_type: T::NAME,
-    };
     let guard = T::handoff(&entries).insert(&id, attempt);
     data.insert("websocket".to_owned(), JsonValue::String(guard.key.clone()));
-    let outcome = route.call(state, &data, key, &logging).await;
+    let outcome = route((calls, T::NAME), state, &data, key, &logging).await;
     drop(guard);
     outcome.map(|_| ()).map_err(|error| Failure {
         status: Status::Integer(i64::from(error.status())),
@@ -182,29 +166,16 @@ pub(crate) fn take_state(
 
 // Keep the deployment retry count when a websocket attempt fails without an HTTP status.
 pub(super) struct SessionWalks(pub(super) Arc<GenericFallbacksAdapter>);
-
 struct SessionCall(Arc<dyn GenericAttempt>);
 
 #[async_trait]
 impl GenericFallbacks for SessionWalks {
-    fn update(
-        &self,
-        model: &str,
-        request: &mut RequestMap,
-        metadata_key: &str,
-    ) -> Result<(), RouterError> {
-        self.0.update(model, request, metadata_key)
+    fn update(&self, model: &str, args: &mut RequestMap, key: &str) -> Result<(), RouterError> {
+        self.0.update(model, args, key)
     }
-
-    async fn run(
-        &self,
-        run: Box<FallbackRun>,
-        attempt: Arc<dyn GenericAttempt>,
-    ) -> Result<GenericOutcome, GenericError> {
-        if !matches!(
-            text(&run.request, "original_generic_function"),
-            Some(RealtimeAttempt::NAME | ResponsesAttempt::NAME)
-        ) {
+    async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn GenericAttempt>) -> Answer {
+        let name = text(&run.request, "original_generic_function");
+        if !matches!(name, Some(RealtimeAttempt::NAME | ResponsesAttempt::NAME)) {
             return Walks(Arc::clone(&self.0)).run(run, attempt).await;
         }
         let engine = FallbacksAdapter {
@@ -233,13 +204,11 @@ fn retry_failure(failure: AttemptFailure) -> RetryFailure {
     }
     retry
 }
-
 #[async_trait]
 impl AsyncAttempt for SessionCall {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        self.call_for_retry(request)
-            .await
-            .map_err(RouterError::from)
+        let outcome = self.call_for_retry(request).await;
+        outcome.map_err(RouterError::from)
     }
 
     async fn call_for_retry(&self, mut request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
