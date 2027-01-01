@@ -185,13 +185,18 @@ async fn live_mistral_embedding_reads_a_boolean_key_as_unset() {
     let map = BTreeMap::from([("MISTRAL_API_KEY".to_owned(), "true".to_owned())]);
     let runtime = unmanaged(map);
     let call = entry(MISTRAL, None, &runtime);
-    let resolved = target::resolve_live(&call, "mistral", Purpose::Embedding, &runtime.secrets)
-        .await
-        .unwrap();
+    let resolved = target::resolve_live(
+        &call,
+        target::Arm::Mistral,
+        Purpose::Embedding,
+        &runtime.secrets,
+    )
+    .await
+    .unwrap();
     assert!(resolved.api_key.is_none());
     assert!(resolved.api_base.is_none());
     let unset = environment_secrets(BTreeMap::new());
-    let chat_arm = target::resolve_live(&call, "mistral", Purpose::Chat, &unset)
+    let chat_arm = target::resolve_live(&call, target::Arm::Mistral, Purpose::Chat, &unset)
         .await
         .unwrap();
     assert_eq!(

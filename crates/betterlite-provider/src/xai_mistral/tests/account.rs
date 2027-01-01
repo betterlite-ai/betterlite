@@ -79,10 +79,10 @@ async fn chat_keys_skip_the_generic_key(#[case] yaml: &str, #[case] expected: Op
     deployment.api_key = None;
     let subscription = SubscriptionRuntime::new(&config, &client, Arc::default());
     deployment.subscription = Some(Arc::new(subscription));
-    let prepared = target::resolve(&deployment, "xai").unwrap();
+    let prepared = target::resolve(&deployment, target::Arm::Xai).unwrap();
     assert!(prepared.api_key.is_none());
     let secrets = environment_secrets(BTreeMap::new());
-    let resolved = target::resolve_live(&deployment, "xai", Purpose::Chat, &secrets)
+    let resolved = target::resolve_live(&deployment, target::Arm::Xai, Purpose::Chat, &secrets)
         .await
         .unwrap();
     let key = resolved.api_key.as_ref().map(SecretString::expose_secret);

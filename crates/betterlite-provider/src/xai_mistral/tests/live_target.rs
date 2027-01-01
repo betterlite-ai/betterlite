@@ -333,7 +333,7 @@ async fn live_xai_uses_account_key_only() {
         "XAI_API_KEY".to_owned(),
         "live".to_owned(),
     )]));
-    let resolved = target::resolve_live(&deployment, "xai", Purpose::Chat, &secrets)
+    let resolved = target::resolve_live(&deployment, target::Arm::Xai, Purpose::Chat, &secrets)
         .await
         .unwrap();
     assert_eq!(resolved.api_key.unwrap().expose_secret(), "configured");

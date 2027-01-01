@@ -257,9 +257,10 @@ fn web_search_switches_only_non_null_xai_calls(
 #[case::mistral("mistral", "https://api.mistral.ai/v1")]
 #[case::xai("xai", "https://api.x.ai/v1")]
 fn deployment_overrides_and_defaults_are_independent(#[case] slug: &str, #[case] base: &str) {
+    let arm = target::Arm::of(slug).unwrap();
     let mut deployment = listed(&format!("{slug}/a"));
     deployment.api_base.clear();
-    let fallback = target::resolve(&deployment, slug).unwrap();
+    let fallback = target::resolve(&deployment, arm).unwrap();
     assert_eq!(fallback.api_base, base);
     assert_eq!(
         fallback.endpoint.as_str(),
@@ -268,7 +269,7 @@ fn deployment_overrides_and_defaults_are_independent(#[case] slug: &str, #[case]
     assert_eq!(fallback.api_key.as_ref().unwrap().expose_secret(), "secret");
     let mut custom = listed(&format!("{slug}/a"));
     custom.api_key = None;
-    let explicit = target::resolve(&custom, slug).unwrap();
+    let explicit = target::resolve(&custom, arm).unwrap();
     assert_eq!(explicit.api_base, "https://example.com/v1");
     assert!(explicit.api_key.is_none());
 }
