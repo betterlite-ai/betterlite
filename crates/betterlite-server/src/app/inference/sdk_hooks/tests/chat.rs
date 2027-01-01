@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -28,7 +28,7 @@ use betterlite_sdk::router_completion::types::AsyncAnswer;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -89,16 +89,7 @@ async fn fixture(status: Status, duplicate: bool) -> Fixture {
     tasks.spawn(async move {
         axum::serve(listener, provider).await.unwrap();
     });
-    let prefix = if duplicate {
-        format!(
-            "      max_agentic_loops: 3\n    model_info: {{id: shared}}\n  - model_name: limited\n    model_info: {{id: shared}}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{address}/v1\n"
-        )
-    } else {
-        String::new()
-    };
-    let extra = format!(
-        "{prefix}      max_agentic_loops: 1\n  - model_name: messages\n    litellm_params:\n      model: anthropic/claude-sonnet-4-20250514\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\n"
-    );
+    let extra = fixture_settings(address, duplicate);
     let (app, state, tracking) = hooked_app("openai/gpt-4o-mini", address, &extra).await;
     Fixture {
         app,
@@ -108,6 +99,19 @@ async fn fixture(status: Status, duplicate: bool) -> Fixture {
         tracking,
         _tasks: tasks,
     }
+}
+
+fn fixture_settings(address: SocketAddr, duplicate: bool) -> String {
+    let prefix = if duplicate {
+        format!(
+            "      max_agentic_loops: 3\n    model_info: {{id: shared}}\n  - model_name: limited\n    model_info: {{id: shared}}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{address}/v1\n"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{prefix}      max_agentic_loops: 1\n  - model_name: messages\n    litellm_params:\n      model: anthropic/claude-sonnet-4-20250514\n      api_key: sk-test\n      api_base: http://{address}\nrouter_settings:\n  num_retries: 0\nlitellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\n"
+    )
 }
 
 impl Fixture {
@@ -194,9 +198,9 @@ async fn empty_chat_preserves_the_tool() {
 }
 
 pub(super) struct Probe {
-    system: OnceLock<String>,
+    system: OnceCell<String>,
     pub(super) gates: AtomicUsize,
-    logging: OnceLock<Arc<Mutex<LoggingState>>>,
+    logging: OnceCell<Arc<Mutex<LoggingState>>>,
     depths: Mutex<Vec<Option<Json>>>,
     successes: AtomicUsize,
     remove: Option<Slot>,
@@ -331,7 +335,7 @@ impl AgenticCallback for Probe {
         let messages = matches!(self.mode, Mode::Messages);
         if messages && let Some(system) = call.kwargs.get("system") {
             assert!(!call.kwargs.contains_key("cache_control_injection_points"));
-            self.system.get_or_init(|| system.get().to_owned());
+            drop(self.system.set(system.get().to_owned()));
         }
         let provider = if messages { "anthropic" } else { "openai" };
         assert_eq!(call.custom_llm_provider, provider);
@@ -379,9 +383,9 @@ impl AgenticCallback for Probe {
 
 pub(super) fn probe(state: &ServerState, mode: Mode) -> Arc<Probe> {
     let callback = Arc::new(Probe {
-        system: OnceLock::new(),
+        system: OnceCell::new(),
         gates: AtomicUsize::new(0),
-        logging: OnceLock::new(),
+        logging: OnceCell::new(),
         depths: Mutex::default(),
         successes: AtomicUsize::new(0),
         remove: matches!(mode, Mode::Follow | Mode::Messages | Mode::Skills)
