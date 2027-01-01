@@ -3,6 +3,7 @@ use super::{
     RequestMap, SdkHooks, converted,
 };
 use crate::app::inference::completion_target::targets::Attempt;
+use crate::app::inference::provider_chat_step::run_provider_hooks;
 use crate::app::inference::router_completion::chat_target::sdk;
 use async_trait::async_trait;
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
@@ -103,7 +104,7 @@ impl GatewayContinuation {
         let kwargs: JsonMap = converted(request)?;
         let log = self.logging.as_ref().map(agentic_log);
         let messages: Vec<_> = converted(request.get("messages"))?;
-        let call = ChatLoopCall {
+        let mut call = ChatLoopCall {
             response: &response,
             model: text(request, "model").unwrap_or(&self.deployment.litellm_model),
             messages: &messages,
@@ -113,16 +114,39 @@ impl GatewayContinuation {
             custom_llm_provider: Provider::slug(&self.deployment),
             stream: matches!(request.get("stream"), Some(Json::Bool(true))),
         };
+        // OpenAIChatCompletion runs its provider hooks inside acompletion, so main.py's loop sees their answer
+        let provider = &self.deployment.provider;
+        let provided = run_provider_hooks(&call, provider, &self.hooks.agentic, self).await;
+        let replaced;
+        let kept = match provided.map_err(|error| plain_error(&error.to_string()))? {
+            None => outcome,
+            Some(ChatLoopResult::Response(raw)) => {
+                replaced = raw;
+                call.response = &replaced;
+                Ok(CallOutcome::Response(converted(&replaced)?))
+            }
+            Some(ChatLoopResult::Stream(items)) => {
+                return Ok(chunks(converted(items.collect::<Vec<_>>().await)?, false));
+            }
+        };
+        self.main_loop(&call, kept, fake).await
+    }
+    async fn main_loop(
+        &self,
+        call: &ChatLoopCall<'_>,
+        kept: ChatAnswer,
+        fake: &GatewayFakeStream,
+    ) -> ChatAnswer {
         let ports = LoopPorts {
             continuation: self,
             fake_stream: fake,
         };
-        let running = maybe_run_chat_agentic_loop(&call, &self.hooks.agentic, &ports);
+        let running = maybe_run_chat_agentic_loop(call, &self.hooks.agentic, &ports);
         let result = running
             .await
             .map_err(|error| plain_error(&error.to_string()))?;
         match result {
-            None => outcome,
+            None => kept,
             Some(ChatLoopResult::Response(raw)) => Ok(CallOutcome::Response(converted(raw)?)),
             Some(ChatLoopResult::Stream(items)) => {
                 Ok(chunks(converted(items.collect::<Vec<_>>().await)?, false))
