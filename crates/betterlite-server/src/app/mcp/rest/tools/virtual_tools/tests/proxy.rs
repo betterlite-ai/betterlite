@@ -292,7 +292,7 @@ fn assert_nothing_leaked(probe: &Probe) {
         .iter()
         .map(|seen| seen.kwargs.clone())
         .collect();
-    let text = everything + &hooks;
+    let text = format!("{everything}{hooks}");
     assert!(!text.contains("seeded-secret"), "{text}");
     assert!(!text.contains("secret_fields"), "{text}");
 }
