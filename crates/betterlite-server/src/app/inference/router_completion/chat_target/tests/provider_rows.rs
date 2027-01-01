@@ -8,7 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 
 use super::provenance::named_request;
-use super::{answering, attempt, live_state, target};
+use super::{answering, attempt, target};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::router_completion;
@@ -83,7 +83,7 @@ model_list:
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.replace("BASE", &base)))
         .collect();
-    let state = live_state(&source, &variables);
+    let state = state_from(&source, &variables);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = named_request(requested);
@@ -159,7 +159,7 @@ model_list:
         ("AI21_API_KEY".to_owned(), "ai21-key".to_owned()),
         ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
     ]);
-    let state = live_state(&source, &env);
+    let state = state_from(&source, &env);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);

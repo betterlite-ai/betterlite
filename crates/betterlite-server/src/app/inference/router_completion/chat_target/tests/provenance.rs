@@ -30,7 +30,7 @@ use serde_json::Number;
 
 use self::team::resolve_for_team;
 use super::identities::assert_provider_reply;
-use super::{answering, attempt, live_state, target};
+use super::{answering, attempt, target};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
@@ -80,7 +80,7 @@ fn router_uses_loaded_numbers_and_only_fills_omitted_limits() {
         ("SECONDS".to_owned(), "1.25".to_owned()),
         ("LIMIT".to_owned(), "7".to_owned()),
     ]);
-    let state = live_state(source, &variables);
+    let state = state_from(source, &variables);
     assert!(install_router(&state, false));
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let params = &catalog.models[0].litellm_params;
@@ -446,7 +446,7 @@ async fn reservation_leaves_the_ordinary_rows_fingerprint(#[case] index: usize) 
     model_info: {{id: '{shared}', {RESERVATION}}}
     litellm_params: {{model: bedrock/chat_completions/test, aws_region_name: us-east-1}}"
     );
-    let state = live_state(&source, &ptu_environment(true));
+    let state = state_from(&source, &ptu_environment(true));
     install_reserved(&state, true).await;
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(catalog.models.len(), 2);
@@ -498,7 +498,7 @@ async fn reserved_runtime(attributed: bool) -> JsonObject {
     model_info: {{id: '{shared}', {RESERVATION}}}
     litellm_params: {{model: bedrock/chat_completions/test, ssl_verify: false, cost_per_second: 0.25, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
 router_settings: {{num_retries: 0}}", upstream.address);
-    let state = live_state(&source, &ptu_environment(attributed));
+    let state = state_from(&source, &ptu_environment(attributed));
     install_reserved(&state, attributed).await;
     let proxy = state.shared.router.get().unwrap();
     let catalog = proxy.catalog_snapshot();
@@ -705,7 +705,7 @@ router_settings: {num_retries: 0}";
         "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
         format!("http://{}", upstream.address),
     )]);
-    let state = live_state(source, &environment);
+    let state = state_from(source, &environment);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();

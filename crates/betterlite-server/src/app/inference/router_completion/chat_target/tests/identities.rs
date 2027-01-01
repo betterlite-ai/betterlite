@@ -219,7 +219,6 @@ model_list:
         Some(generate_model_id("aws", &expected))
     );
     let state = loaded_state(&config, &exported);
-    *state.shared.live_secrets.environment.try_lock().unwrap() = exported;
     let bedrock = state
         .anthropic_runtime
         .runtime
@@ -305,7 +304,6 @@ model_list:
     .unwrap();
     let exported = BTreeMap::from([("LIMIT".to_owned(), export.to_owned())]);
     let state = loaded_state(&config, &exported);
-    *state.shared.live_secrets.environment.try_lock().unwrap() = exported;
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
     let ids = &runtime.bedrock.as_ref().unwrap().ids;
     let deployments = &state.executor.deployments;
@@ -358,7 +356,6 @@ model_list:
         ("SECOND".to_owned(), "5".to_owned()),
     ]);
     let state = loaded_state(&config, &exported);
-    *state.shared.live_secrets.environment.try_lock().unwrap() = exported;
     let (catalog, first, second) = bedrock_timeout_catalog(&config);
     super::check_aws_rows(&config, &catalog, &first, &second);
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();

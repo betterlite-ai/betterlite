@@ -24,7 +24,7 @@ use serde_json::Number;
 use super::identities::assert_provider_reply;
 use super::{
     AsyncAnswer, DeploymentSpec, LoggedTarget, RouterCompletion, answering, assert_bearer, attempt,
-    installed, live_state, target,
+    installed, target,
 };
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
@@ -400,7 +400,7 @@ router_settings: {{num_retries: 0, timeout: 8}}", startup.address
             format!("http://{}/v1", live.address),
         ),
     ]);
-    let state = live_state(&source, &environment);
+    let state = state_from(&source, &environment);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let handle = state.shared.router.get().unwrap();
@@ -506,7 +506,7 @@ async fn selected_mock_reports_configured_token_counts() {
   - model_name: other
     model_info: {id: shared}
     litellm_params: {model: openai/gpt-4o}";
-    let state = live_state(source, &environment);
+    let state = state_from(source, &environment);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let request = chat_request();
@@ -774,7 +774,7 @@ fn numeric_bedrock_state() -> (Arc<ServerState>, String) {
     rpm: 20
     tpm: 700
     litellm_params: {model: bedrock/chat_completions/test, timeout: os.environ/WAIT, rpm: 17, itpm: os.environ/WAIT, weight: os.environ/WAIT, aws_region_name: us-east-1}";
-    let state = live_state(
+    let state = state_from(
         source,
         &BTreeMap::from([("WAIT".to_owned(), "30".to_owned())]),
     );

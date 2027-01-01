@@ -10,7 +10,7 @@ use serde_json::Number;
 use tokio::fs::write;
 
 use super::identities::assert_provider_reply;
-use super::{answering, attempt, live_state, target};
+use super::{answering, attempt, target};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
@@ -222,7 +222,7 @@ async fn keyless_xai_override_uses_the_configured_login(
             tokens.path().display().to_string(),
         ),
     ]);
-    let state = live_state(&source, &environment);
+    let state = state_from(&source, &environment);
     assert!(!state.executor.deployments[0].use_xai_oauth);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
