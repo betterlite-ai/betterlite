@@ -1,0 +1,12 @@
+# A worker token is not a virtual key, so the key check never sees it, and worker_auth answers 503 without a database.
+name: lens-worker-routes-claim-without-database-503
+config: |
+  general_settings: {master_key: sk-lens-worker-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: "/lens/worker/claim?protocol_version=2"
+  headers: {authorization: Bearer lens-oracle-worker-token}
+  body: null
+compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}

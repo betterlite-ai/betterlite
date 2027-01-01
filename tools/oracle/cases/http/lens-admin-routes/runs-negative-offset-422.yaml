@@ -1,0 +1,12 @@
+# The offset query has ge=0, and FastAPI rejects it before the handler reads the repository.
+name: lens-admin-routes-runs-negative-offset-422
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/lens/lens-oracle/runs?offset=-1"
+  headers: {authorization: Bearer sk-lens-admin-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: betterlite reports the validation type, loc and msg without pydantic's input and ctx}]}

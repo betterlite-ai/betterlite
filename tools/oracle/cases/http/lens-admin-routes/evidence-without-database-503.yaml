@@ -1,0 +1,12 @@
+# Evidence content reads the lens before it parses the execution id, so it answers 503 without a database.
+name: lens-admin-routes-evidence-without-database-503
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /lens/lens-oracle/executions/not-an-execution
+  headers: {authorization: Bearer sk-lens-admin-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

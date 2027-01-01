@@ -1,0 +1,12 @@
+# The master key passes user_api_key_auth, and listing reads the repository, which answers 503 without a database.
+name: lens-admin-routes-list-without-database-503
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /lens
+  headers: {authorization: Bearer sk-lens-admin-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,12 @@
+# The sample authenticates the worker before it needs the tracing store, so the missing database answers first.
+name: lens-worker-routes-sample-without-database-503
+config: |
+  general_settings: {master_key: sk-lens-worker-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /lens/worker/lens-oracle/job-oracle/sample
+  headers: {authorization: Bearer lens-oracle-worker-token}
+  body: null
+compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}
