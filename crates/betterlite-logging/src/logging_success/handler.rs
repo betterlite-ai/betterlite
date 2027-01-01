@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::sync::{Arc, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings;
@@ -7,8 +8,8 @@ use futures_util::FutureExt as _;
 use super::assembled::{ASYNC_STREAM_RESPONSE_KEY, COMPLETE_STREAMING_RESPONSE};
 use super::callback_failure::handle_callback_failure;
 use super::delivery::{
-    DeliveryPlan, PROXY_CALLBACK_MARKER, callback_logger, deliver_async, deliver_sync,
-    may_run_callback, shared_success_call,
+    DeliveryPlan, PROXY_CALLBACK_MARKER, callback_logger, callback_payload, deliver_async,
+    deliver_sync, may_run_callback, shared_success_call,
 };
 use super::logging_hooks::{run_async_logging_hooks, run_sync_logging_hooks};
 use super::payload_state::{STANDARD_LOGGING_OBJECT, standard_logging_object};
@@ -97,21 +98,26 @@ async fn run_async_success(
 ) {
     if let Some(mut plan) = begin_async(handler, logging, call).await {
         run_async_logging_hooks(handler, logging, &mut plan).await;
+        let built = OnceCell::new();
         let mut shared_call: Option<Arc<SuccessCall>> = None;
         for logger in plan.callbacks.iter().filter_map(callback_logger) {
             if !may_run_callback(logging, logger.as_ref()) {
                 continue;
             }
-            let details = if plan.stream_event {
-                None
-            } else {
-                logger
-                    .reads_call_details()
-                    .then(|| shared_success_call(&mut shared_call, logging, &plan))
+            let details = (!plan.stream_event && logger.reads_call_details())
+                .then(|| shared_success_call(&mut shared_call, logging, &plan));
+            let stored = built.get_or_init(|| event_payload(handler, logging, &plan));
+            let selected = stored
+                .as_ref()
+                .and_then(|source| logger_payload(handler, logger.as_ref(), source));
+            let Some(payload) =
+                callback_payload(logging, &plan.prepared, logger.as_ref(), selected)
+            else {
+                continue;
             };
-            if let Some(event) = callback_event(handler, logging, &plan, logger, SuccessMode::Async)
-                && let Err(failure) =
-                    deliver_async(logger.as_ref(), event, plan.stream_event, details).await
+            let event = callback_event(logging, &plan, payload);
+            if let Err(failure) =
+                deliver_async(logger.as_ref(), event, plan.stream_event, details).await
             {
                 handle_callback_failure(handler, logger.callback_name(), &failure);
             }
@@ -135,6 +141,7 @@ pub(super) const fn logging_event(mode: SuccessMode) -> LoggingEvent {
 }
 
 fn run_sync_callbacks(handler: &SuccessHandler<'_>, state: &LoggingState, plan: &DeliveryPlan) {
+    let built = OnceCell::new();
     let is_sync_request = is_sync_litellm_request(&state.litellm_params);
     for logger in plan.callbacks.iter().filter_map(callback_logger) {
         if !may_run_callback(state, logger.as_ref())
@@ -143,33 +150,28 @@ fn run_sync_callbacks(handler: &SuccessHandler<'_>, state: &LoggingState, plan: 
         {
             continue;
         }
-        if let Some(event) = callback_event(handler, state, plan, logger, SuccessMode::Sync)
-            && let Err(error) = deliver_sync(logger.as_ref(), &event, plan.stream_event)
-        {
+        let Some(payload) = built.get_or_init(|| event_payload(handler, state, plan)) else {
+            return;
+        };
+        let event = callback_event(state, plan, payload.clone());
+        if let Err(error) = deliver_sync(logger.as_ref(), &event, plan.stream_event) {
             handle_callback_failure(handler, logger.callback_name(), &error);
         }
     }
 }
 
 fn callback_event(
-    handler: &SuccessHandler<'_>,
     state: &LoggingState,
     plan: &DeliveryPlan,
-    logger: &Arc<dyn CallbackLogger>,
-    mode: SuccessMode,
-) -> Option<Arc<LoggerEvent>> {
-    let stored = event_payload(handler, state, plan)?;
-    let payload = match mode {
-        SuccessMode::Sync => stored,
-        SuccessMode::Async => logger_payload(handler, logger.as_ref(), &stored)?,
-    };
-    Some(Arc::new(LoggerEvent {
+    payload: StandardLoggingPayload,
+) -> Arc<LoggerEvent> {
+    Arc::new(LoggerEvent {
         payload: Arc::new(payload),
         dynamic_params: Arc::new(Json::Object(state.callback_dynamic_params.clone())),
         litellm_metadata: Arc::new(metadata_from_litellm_params(&state.litellm_params)),
         stream: state.stream == Some(true),
         guardrail_snapshot: plan.prepared.guardrail_snapshot.clone(),
-    }))
+    })
 }
 
 // the logger's own redaction of the payload; LiteLLM's limiters read the call id from kwargs, where the excluded fields never reach
@@ -264,21 +266,18 @@ fn event_payload(
 ) -> Option<StandardLoggingPayload> {
     match standard_logging_object(state) {
         Ok(Some(payload)) => Some(payload),
-        Ok(None) => plan
-            .built
-            .get_or_init(|| {
-                let mut built = handler.payload_builder.build(
-                    state,
-                    plan.prepared.result.response(),
-                    plan.prepared.start_time,
-                    plan.prepared.end_time,
-                )?;
-                if plan.redaction.stored_payload_is_redacted() {
-                    redact_payload(&mut built);
-                }
-                Some(built)
-            })
-            .clone(),
+        Ok(None) => {
+            let mut built = handler.payload_builder.build(
+                state,
+                plan.prepared.result.response(),
+                plan.prepared.start_time,
+                plan.prepared.end_time,
+            )?;
+            if plan.redaction.stored_payload_is_redacted() {
+                redact_payload(&mut built);
+            }
+            Some(built)
+        }
         Err(error) => {
             tracing::warn!(%error, "the standard logging payload could not be read");
             None

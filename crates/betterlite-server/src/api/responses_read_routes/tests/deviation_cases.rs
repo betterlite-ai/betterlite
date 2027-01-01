@@ -10,9 +10,11 @@ use super::harness::{
     master_config, memory_store, no_cache_store, permission_error_is, polling_router,
     provider_request, read_state, record_for, router_for, send, text_at,
 };
+use super::hook_cases::production_hooks;
 use crate::api::responses_read_routes::processor::ResponsesProcessor;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::{caller_through_key_stage, master_caller};
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -145,4 +147,17 @@ pub(super) async fn compatibility_deviations() {
     missing_polling_record_is_404(&server, &caller_b).await;
     owner_and_admin_reach_polling(&server, &caller_a).await;
     admin_reaches_managed_provider_id(&server, &managed, &master_caller()).await;
+}
+
+#[tokio::test]
+async fn read_hooks_denied_foreign_id_releases_the_admitted_call() {
+    let server = state_for(&master_config());
+    production_hooks(&server, Vec::new()).await;
+    let (owner, stranger) = owner_callers();
+    let managed = managed_id(&server, &owner.principal);
+    let limiter = server.shared.proxy_logging.limiter.get().unwrap();
+    let _claimed = limiter.stashes.claim(Some("dev-call"));
+    foreign_provider_id_denied(&server, &managed, &stranger).await;
+    drain_tasks(&server).await;
+    assert!(limiter.stashes.is_empty());
 }

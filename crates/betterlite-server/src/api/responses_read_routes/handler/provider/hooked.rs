@@ -77,6 +77,7 @@ fn read_call<'call>(
     output: PreCallOutput,
     call_id: &str,
 ) -> Result<ReadCall<'call>, Box<Response>> {
+    let settle = settle_guard(state, call_id, completion.auth);
     let authorized = authorize(state, completion.context, output.data, completion.operation);
     let mut data = authorized.map_err(|error| {
         Box::new(denial_response(
@@ -96,7 +97,7 @@ fn read_call<'call>(
         data,
         pending: pending_log(exit, Arc::clone(&logging)),
         logging,
-        settle: settle_guard(state, call_id, completion.auth),
+        settle,
     })
 }
 
@@ -115,7 +116,7 @@ async fn served(
     arm(read).await;
     let sent = read.data.clone();
     let call = state.processor.invoke(operation, sent, auth, &read.logging);
-    let invoked = answered(call, &read.pending);
+    let invoked = answered(call, &mut read.pending);
     let call_type = hook_call_type(operation);
     let logs = &state.hooks.logging;
     let called = during_call(logs, auth, call_type, &mut read.data, invoked).await;
@@ -152,22 +153,20 @@ async fn arm(read: &mut ReadCall<'_>) {
 }
 
 // the routed call; wrapper_async keeps the provider's answer for the success log, stamped when it answered
-async fn answered<Call>(call: Call, pending: &Pending) -> Result<ProviderOutcome, LlmApiFailure>
+async fn answered<Call>(call: Call, pending: &mut Pending) -> Result<ProviderOutcome, LlmApiFailure>
 where
     Call: Future<Output = Result<ProviderOutcome, LlmApiFailure>>,
 {
     let outcome = call.await?;
     let reply = full_reply(&outcome, pending.exit.handler.clock.now())
         .map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))?;
-    drop(pending.reply.set(reply));
+    pending.reply = Some(reply);
     Ok(outcome)
 }
 
 // the failure answer first, with no wait on the success callbacks; an answer the provider gave then logs over the call details the failure handler found, unless a post_call guardrail deferred it
 async fn refused(read: &mut ReadCall<'_>, failure: LlmApiFailure) -> Box<Response> {
-    let held = read.logging.lock().unwrap_or_else(PoisonError::into_inner);
-    read.pending.details = Some(held.model_call_details.clone());
-    drop(held);
+    read.pending.isolate(&read.state.server.redactor);
     let data = read.data.clone();
     let response = read_failed(read.state, failure, data, read.auth, &read.logging).await;
     // the failure hook settled the parallel limiter's side of the request

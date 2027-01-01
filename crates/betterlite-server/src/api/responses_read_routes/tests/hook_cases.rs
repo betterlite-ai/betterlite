@@ -19,6 +19,7 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
+use betterlite_logging::callback_logger::hook_call::LoggingHookCall;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -29,7 +30,10 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::{BoxFuture, Either, select};
 use indexmap::IndexMap;
 use rstest::rstest;
+use scopeguard::guard;
 use tokio::sync::Notify;
+use tokio::task::yield_now;
+use tokio::time::timeout;
 
 use super::harness::{
     Answer, FakeProcessor, FakeReply, MODEL_BODY, MemoryCache, config, managed_response_id,
@@ -343,6 +347,7 @@ async fn read_hooks_provider_answer_is_logged_despite_a_late_during_refusal() {
 #[derive(Default)]
 struct SlowLogger {
     delivered: AtomicUsize,
+    release: Notify,
 }
 
 #[async_trait]
@@ -352,7 +357,9 @@ impl CallbackLogger for SlowLogger {
     }
 
     async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        timeout(Duration::from_secs(10), self.release.notified())
+            .await
+            .unwrap();
         self.delivered.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
@@ -381,8 +388,8 @@ async fn read_hooks_get_answers_while_a_slow_success_logger_runs(
             Some("openai/gpt-4o-mini")
         );
     }
-    // the logger still sleeps, so the answer never waited on the logging state it holds
     assert_eq!(slow.delivered.load(Ordering::Acquire), 0);
+    slow.release.notify_one();
     drain_tasks(&rig.server).await;
     assert_eq!(slow.delivered.load(Ordering::Acquire), 1);
 }
@@ -428,15 +435,21 @@ async fn read_hooks_delete_hands_callbacks_its_result_without_a_standard_payload
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.json()["deleted"], true);
     drain_tasks(&rig.server).await;
-    let calls = seen.calls.lock().unwrap().clone();
-    let [Some(call)] = calls.as_slice() else {
-        panic!("the logger ran {} times", calls.len());
-    };
+    assert_eq!(seen.calls.lock().unwrap().len(), 1);
+    let _call = logged_delete(&seen);
+}
+
+fn logged_delete(logger: &CallDetailsLogger) -> Arc<SuccessCall> {
+    let calls = logger.calls.lock().unwrap();
+    let mut successes = calls.iter().flatten();
+    let call = successes.next().unwrap();
+    assert!(successes.next().is_none());
     let Json::Object(result) = &call.response else {
         panic!("the delete result is an object: {:?}", call.response);
     };
     assert_eq!(result.get("deleted"), Some(&Json::Bool(true)));
     assert!(!call.call_details.contains_key("standard_logging_object"));
+    Arc::clone(call)
 }
 
 // parallel_limiter::install, then the limiter's loggers fill_registry appends; answers the proxy hook init_callbacks registers first
@@ -458,7 +471,7 @@ fn install_v3_limiter(server: &ServerState) -> Arc<dyn ProxyCallback> {
 }
 
 // application()'s order: the limiter, its proxy hook and the extra callbacks as init_callbacks lists them, the alert bindings, the translations, then the hooks service
-async fn production_hooks(server: &Arc<ServerState>, extra: Vec<CallbackEntry>) {
+pub(super) async fn production_hooks(server: &Arc<ServerState>, extra: Vec<CallbackEntry>) {
     let limiter_hook = CallbackEntry::Built(install_v3_limiter(server));
     let logging = &server.shared.proxy_logging;
     let mut callbacks = logging.callbacks.write().unwrap();
@@ -477,21 +490,21 @@ async fn delete_on(server: &Arc<ServerState>) -> Answer {
     let caller = master_caller();
     let managed = managed_response_id(server, &caller.principal, "resp_ok");
     let path = format!("/v1/responses/{managed}");
-    let request = provider_request(Method::DELETE, &path, MODEL_BODY, &caller, "read-call");
+    // The standalone pre-call step leaves the URL absent, which skips the production proxy-only failure handlers.
+    let body = format!(r#"{{"model":"mock-model","proxy_server_request":{{"url":"{path}"}}}}"#);
+    let request = provider_request(Method::DELETE, &path, &body, &caller, "read-call");
     send(&router_for(state), request).await
 }
 
-#[tokio::test]
-async fn read_hooks_a_refused_delete_still_logs_its_result_and_frees_the_limiter() {
-    let server = state_for(&master_config());
-    let refusing: Arc<dyn ProxyCallback> = Arc::new(RefusingCallback);
-    production_hooks(&server, vec![CallbackEntry::Built(refusing)]).await;
-    let logger = Arc::new(CallDetailsLogger::default());
+fn register_logger<Recorder: CallbackLogger + 'static>(
+    server: &ServerState,
+    logger: &Arc<Recorder>,
+) {
     let identity = CallbackIdentity {
-        class_name: String::from("call_details_logger"),
+        class_name: logger.callback_name().to_owned(),
         attributes: IndexMap::new(),
     };
-    let sink: Arc<dyn CallbackLogger> = Arc::<CallDetailsLogger>::clone(&logger);
+    let sink: Arc<dyn CallbackLogger> = Arc::<Recorder>::clone(logger);
     let mut registry = server.shared.callbacks.write().unwrap();
     let registration = registry.register(
         identity,
@@ -500,21 +513,83 @@ async fn read_hooks_a_refused_delete_still_logs_its_result_and_frees_the_limiter
     );
     drop(registry);
     assert_eq!(registration, Registration::Registered);
+}
+
+#[derive(Default)]
+struct PausedFailure {
+    entered: Notify,
+    release: Notify,
+    success: Notify,
+}
+
+#[async_trait]
+impl CallbackLogger for PausedFailure {
+    fn callback_name(&self) -> &'static str {
+        "paused_failure"
+    }
+
+    async fn async_log_failure_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(())
+    }
+
+    async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.success.notify_one();
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_hooks_cancellation_frees_the_stash_while_failure_logging_holds_the_state() {
+    let server = state_for(&master_config());
+    let logger = Arc::new(PausedFailure::default());
+    register_logger(&server, &logger);
+    let refusing: Arc<dyn ProxyCallback> = Arc::new(RefusingCallback);
+    production_hooks(&server, vec![CallbackEntry::Built(refusing)]).await;
+    let logging = &server.shared.proxy_logging;
+    let limiter = logging.limiter.get().unwrap();
+    let _claimed = limiter.stashes.claim(Some("read-call"));
+    let _dynamic = logging.dynamic_stashes.claim(Some("read-call"));
+    let owned = Arc::clone(&server);
+    let request = server
+        .shared
+        .http
+        .tracker
+        .spawn(async move { delete_on(&owned).await });
+    let release = guard(&logger.release, Notify::notify_one);
+    let limit = Duration::from_secs(10);
+    timeout(limit, logger.entered.notified()).await.unwrap();
+    assert!(!limiter.stashes.is_empty());
+    request.abort();
+    timeout(limit, async {
+        assert!(matches!(request.await, Err(error) if error.is_cancelled()));
+        logger.success.notified().await;
+        while !logging.dynamic_stashes.is_empty() || !limiter.stashes.is_empty() {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(release);
+    drain_tasks(&server).await;
+}
+
+#[tokio::test]
+async fn read_hooks_a_refused_delete_still_logs_its_result_and_frees_the_limiter() {
+    let server = state_for(&master_config());
+    let refusing: Arc<dyn ProxyCallback> = Arc::new(RefusingCallback);
+    production_hooks(&server, vec![CallbackEntry::Built(refusing)]).await;
+    let logger = Arc::new(CallDetailsLogger::default());
+    register_logger(&server, &logger);
     let limiter = server.shared.proxy_logging.limiter.get().unwrap();
     let _claimed = limiter.stashes.claim(Some("read-call"));
     let answer = delete_on(&server).await;
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
     drain_tasks(&server).await;
     // the failure answer went out first, and the provider's delete result still reached the success loggers
-    let calls = logger.calls.lock().unwrap().clone();
-    let successes: Vec<&Arc<SuccessCall>> = calls.iter().flatten().collect();
-    let [call] = successes.as_slice() else {
-        panic!("the success log ran {} times", successes.len());
-    };
-    let Json::Object(result) = &call.response else {
-        panic!("the delete result is an object: {:?}", call.response);
-    };
-    assert_eq!(result.get("deleted"), Some(&Json::Bool(true)));
+    let call = logged_delete(&logger);
+    assert!(!call.call_details.contains_key(NO_UPSTREAM_LLM_CALL_KEY));
     assert!(limiter.stashes.is_empty());
 }
 
@@ -863,4 +938,61 @@ async fn read_hooks_polling_id_runs_no_hook() {
     assert_eq!((calls.successes, calls.headers, calls.failures), (0, 0, 0));
     assert!(rig.test.statuses.statuses().is_empty());
     assert!(rig.fake.calls().is_empty());
+}
+
+struct ChangedCallId {
+    replacement: Json,
+    events: AtomicUsize,
+}
+
+#[async_trait]
+impl CallbackLogger for ChangedCallId {
+    fn callback_name(&self) -> &'static str {
+        "changed_call_id"
+    }
+
+    async fn async_logging_hook<'logger, 'call>(
+        &'logger self,
+        call: LoggingHookCall<'call>,
+    ) -> Result<(), LoggerError> {
+        call.kwargs
+            .insert(String::from("litellm_call_id"), self.replacement.clone());
+        Ok(())
+    }
+
+    async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.events.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+#[rstest]
+#[case::failed_build(Json::Bool(false), 0)]
+#[case::rewritten_id(Json::Text(String::from("other-call")), 1)]
+#[tokio::test]
+async fn read_hooks_delete_settles_the_original_call_after_a_logging_hook(
+    #[case] changed: Json,
+    #[case] events: usize,
+) {
+    let server = state_for(&config(CALL_ID_EXCLUDED));
+    production_hooks(&server, Vec::new()).await;
+    let logger = Arc::new(ChangedCallId {
+        replacement: changed,
+        events: AtomicUsize::default(),
+    });
+    let details = Arc::new(CallDetailsLogger::default());
+    register_logger(&server, &logger);
+    register_logger(&server, &details);
+    let limiter = server.shared.proxy_logging.limiter.get().unwrap();
+    let _claimed = limiter.stashes.claim(Some("read-call"));
+    let answer = delete_on(&server).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    drain_tasks(&server).await;
+    assert!(limiter.stashes.is_empty());
+    assert_eq!(logger.events.load(Ordering::Acquire), events);
+    let call = logged_delete(&details);
+    assert_eq!(
+        call.call_details.get("litellm_call_id"),
+        Some(&logger.replacement)
+    );
 }
