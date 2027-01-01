@@ -7,6 +7,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
 use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
+use betterlite_auth::central_auth_checks::input::{EndUserFetch, UserFetch};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -15,6 +16,7 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
 use indexmap::IndexMap;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 use tracing::Level;
@@ -123,6 +125,7 @@ async fn readiness_details_use_litellm_log_levels(
 }
 
 enum Lookup {
+    Identity(Identity),
     Team,
     ProxyBudget,
     PermissionReader,
@@ -131,6 +134,7 @@ enum Lookup {
 
 async fn stall_lookup(ports: &CentralPorts, lookup: Lookup) {
     match lookup {
+        Lookup::Identity(identity) => stall_identity(ports, identity).await,
         Lookup::Team => {
             let result = ports.fetches.team("stalled-team").await;
             assert!(matches!(result, Err(TeamSlotFailure::Lookup(_))));
@@ -155,7 +159,57 @@ async fn stall_lookup(ports: &CentralPorts, lookup: Lookup) {
     }
 }
 
+enum Identity {
+    User,
+    EndUser,
+    Project,
+}
+
+async fn stall_identity(ports: &CentralPorts, lookup: Identity) {
+    match lookup {
+        Identity::User => {
+            let request = UserFetch {
+                user_id: "stalled-user",
+                upsert: false,
+            };
+            let result = ports.fetches.user(request).await;
+            assert!(matches!(result, Err(SlotFailure::Swallowed(_))));
+        }
+        Identity::EndUser => {
+            let request = EndUserFetch {
+                end_user_id: "stalled-end-user",
+                token_end_user_max_budget: Some(Decimal::ONE),
+                key_end_user_budget_id: None,
+            };
+            // The end-user lookup catches the read error and treats the row as absent.
+            assert!(ports.fetches.end_user(request).await.unwrap().is_none());
+        }
+        Identity::Project => {
+            let result = ports.fetches.project("stalled-project").await;
+            assert!(matches!(
+                result,
+                Err(SlotFailure::Swallowed(_) | SlotFailure::Http(_))
+            ));
+        }
+    }
+}
+
 #[rstest]
+#[case::user(
+    Lookup::Identity(Identity::User),
+    false,
+    StatusCode::SERVICE_UNAVAILABLE
+)]
+#[case::end_user(
+    Lookup::Identity(Identity::EndUser),
+    false,
+    StatusCode::SERVICE_UNAVAILABLE
+)]
+#[case::project(
+    Lookup::Identity(Identity::Project),
+    false,
+    StatusCode::SERVICE_UNAVAILABLE
+)]
 #[case::team(Lookup::Team, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::team_allowed(Lookup::Team, true, StatusCode::OK)]
 #[case::proxy_budget(Lookup::ProxyBudget, false, StatusCode::SERVICE_UNAVAILABLE)]
@@ -168,7 +222,7 @@ async fn readiness_reports_central_lookup_deadlines_after_a_successful_ping(
     #[case] allowed: bool,
     #[case] expected: StatusCode,
 ) {
-    let fixture = CatalogDatabase::open(1).await;
+    let fixture = CatalogDatabase::open(3).await;
     let settings = ConfigLoader {
         lookup: BTreeMap::from([("PROXY_DB_LOOKUP_DEADLINE_SECONDS".to_owned(), "0.1".to_owned())]),
     }
@@ -185,9 +239,15 @@ async fn readiness_reports_central_lookup_deadlines_after_a_successful_ping(
             &state.shared.http.tracker,
         )
         .unwrap();
-    // Only the serving lookup waits for the pool. Readiness can check out its own session.
     let held = fixture.pool.session().await.unwrap();
+    held.batch_execute(
+        r#"BEGIN; LOCK TABLE "LiteLLM_UserTable", "LiteLLM_EndUserTable", "LiteLLM_ProjectTable",
+        "LiteLLM_TeamTable", "LiteLLM_ObjectPermissionTable" IN ACCESS EXCLUSIVE MODE"#,
+    )
+    .await
+    .unwrap();
     stall_lookup(&ports, lookup).await;
+    held.batch_execute("ROLLBACK").await.unwrap();
     drop(held);
     let request = Request::get("/health/readiness")
         .body(Body::empty())

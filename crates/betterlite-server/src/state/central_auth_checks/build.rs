@@ -10,12 +10,14 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
 use betterlite_auth::auth_model_budgets::global_spend::GlobalSpendFetcher;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
+use betterlite_auth::auth_org_lookup::store::DatabaseOrgStore;
 use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
 use betterlite_auth::auth_team_lookup::ports::{GatewayTeamCache, TeamCache};
 use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
 use betterlite_auth::central_auth_checks::fetch::CentralFetches;
 use betterlite_auth::end_user_registry::EndUserRegistry;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
@@ -81,20 +83,45 @@ pub(super) fn build(
     let cache = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.cache))
         .or_else(|| production_cache(&settings.cache))?;
-    let parts = BuildParts {
+    let mut parts = BuildParts {
         state,
         slot,
         store,
         tasks,
         team_lookup: team_lookup(state, store, &cache, settings, tasks)?,
-        org: org_lookup(state, store, &cache, settings.deadline_seconds, tasks),
+        org: org_lookup(state, None, &cache, settings.deadline_seconds, tasks),
         rows: store.map(|stores| production_end_users(stores, settings.deadline_seconds, tasks)),
-        users: user_lookup(store, &cache, settings, tasks)?,
+        users: user_lookup(None, &cache, settings, tasks)?,
         deadline_seconds: settings.deadline_seconds,
         max_end_user_budget_id: state.end_user_identity.max_end_user_budget_id.clone(),
         cache,
     };
+    if let Some(stores) = store {
+        attach_identity_stores(&mut parts, stores)?;
+    }
     Some(central_ports(&parts))
+}
+
+// Bind the serving tracker before the lookup handles are shared with any request.
+fn attach_identity_stores(parts: &mut BuildParts<'_>, stores: &RoutedStores) -> Option<()> {
+    Arc::get_mut(&mut parts.org)?.store = Some(Arc::new(DatabaseOrgStore {
+        reader: stores.reader.as_ref().clone(),
+        writer: stores.writer.as_ref().clone(),
+        availability: Arc::clone(&stores.availability),
+        default_deadline_seconds: parts.deadline_seconds,
+        tracker: Arc::clone(&parts.state.lookup_stalls),
+        tasks: parts.tasks.clone(),
+    }));
+    Arc::get_mut(&mut parts.users)?.store = Some(Arc::new(DatabaseUserStore {
+        reader: stores.reader.as_ref().clone(),
+        writer: stores.writer.as_ref().clone(),
+        availability: Arc::clone(&stores.availability),
+        default_deadline_seconds: parts.deadline_seconds,
+        tracker: Arc::clone(&parts.state.lookup_stalls),
+        tasks: parts.tasks.clone(),
+    }));
+    Arc::get_mut(parts.rows.as_mut()?)?.tracker = Arc::clone(&parts.state.lookup_stalls);
+    Some(())
 }
 
 fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
