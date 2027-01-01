@@ -164,7 +164,8 @@ impl Accumulator {
             return Ok(false);
         };
         if let Some(reason) = first.finish_reason.take() {
-            self.finish_reason = Some(reason);
+            // The projection already puts the MCP terminal's reason back on its frame, so it isn't pending.
+            self.finish_reason = projected.identity.finish_reason.is_none().then_some(reason);
         }
         let opened = self.progress.sent_first_chunk;
         let closed = self.progress.sent_last_chunk;

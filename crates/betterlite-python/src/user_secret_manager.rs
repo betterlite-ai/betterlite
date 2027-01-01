@@ -1,185 +1,71 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
+use betterlite_pyhost::call_error::PythonError;
+use betterlite_pyhost::json_values::JsonValue;
 use betterlite_secret_managers::custom_interface::CustomParams;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
-use pyo3::prelude::*;
-use pyo3::types::IntoPyDict as _;
-use secrecy::SecretString;
+use pyo3::types::{PyAnyMethods as _, PyStringMethods as _, PyTypeMethods as _};
+use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde::de::IntoDeserializer as _;
-use serde::de::value::{Error as ValueError, StrDeserializer};
+use serde::de::value::{Error as NameError, StrDeserializer};
+use tokio::sync::Mutex as AsyncMutex;
 
-// The module's manager attributes as plain values, so a test builds a manager without the installed package.
+use self::clients::PythonClient;
+use self::custom::PythonCustomManager;
+use self::error::UserManagerError;
+
+mod clients;
+mod custom;
+mod error;
+mod tests;
+
+const PACKAGE: &str = "betterlite";
+const CUSTOM_MODULE: &str = "betterlite.integrations.custom_secret_manager";
+const CLIENT: &str = "secret_manager_client";
+const SYSTEM: &str = "_key_management_system";
+const SETTINGS: &str = "_key_management_settings";
+const KMS_RESOURCE: &str = "_google_kms_resource_name";
+const AZURE_SECRET_CLIENT: &str = "azure.keyvault.secrets._client.SecretClient";
+const GOOGLE_KMS_CLIENT: &str = "KeyManagementServiceClient";
+
+// the module attributes get_secret reads, with the settings as their model_dump_json
 pub(crate) struct ManagerInputs {
     pub(crate) client: Option<Py<PyAny>>,
     pub(crate) system: Option<KeyManagementSystem>,
-    // _key_management_settings.model_dump_json(), or None when the attribute is None
     pub(crate) settings: Option<String>,
 }
 
-// The KeyManagementSettings fields get_secret reads; the dump's other fields stay with the manager.
 #[derive(Deserialize)]
 struct SettingsDump {
-    #[serde(default)]
-    hosted_keys: Option<Vec<HostedKey>>,
+    hosted_keys: Option<Vec<JsonValue>>,
     #[serde(default)]
     access_mode: SecretAccessMode,
-    #[serde(default)]
     primary_secret_name: Option<String>,
 }
 
-// hosted_keys is list[JsonValue], and only a str item can ever equal a secret name.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum HostedKey {
-    Name(String),
-    Other(IgnoredAny),
-}
+type DumpParts = (
+    Option<SecretManagerSettings>,
+    SecretAccessMode,
+    Option<Vec<String>>,
+);
 
-// A user object that reads a secret through sync_read_secret(secret_name=...), as Vault and CyberArk clients do.
-struct PythonReader {
-    object: Py<PyAny>,
-}
-
-impl PythonReader {
-    fn read(&self, py: Python<'_>, secret_name: &str) -> PyResult<Option<String>> {
-        let kwargs = [("secret_name", secret_name)].into_py_dict(py)?;
-        let answer = self
-            .object
-            .bind(py)
-            .call_method("sync_read_secret", (), Some(&kwargs))?;
-        answer.extract::<Option<String>>()
-    }
-}
-
-impl SyncSecretReader for PythonReader {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        match Python::attach(|py| self.read(py, secret_name)) {
-            Ok(answer) => answer.map(SecretString::from),
-            Err(error) => {
-                // LiteLLM's handler turns a failed read into its ValueError, so the read goes to the environment
-                tracing::error!(
-                    "the secret manager's sync_read_secret failed for {secret_name}: {error}"
-                );
-                None
-            }
-        }
-    }
-}
-
-// get_secret_from_manager's branch for the configured system; a system with no Python client here reads nothing.
-fn manager_client(object: Py<PyAny>, system: Option<KeyManagementSystem>) -> SecretManagerClient {
-    let reader = Arc::new(PythonReader { object });
-    match system {
-        Some(KeyManagementSystem::HashicorpVault) => SecretManagerClient::Vault(reader),
-        Some(KeyManagementSystem::Cyberark) => SecretManagerClient::CyberArk(reader),
-        Some(
-            KeyManagementSystem::AwsKms
-            | KeyManagementSystem::AwsSecretManager
-            | KeyManagementSystem::GoogleSecretManager
-            | KeyManagementSystem::GoogleKms
-            | KeyManagementSystem::AzureKeyVault
-            | KeyManagementSystem::Local
-            | KeyManagementSystem::Custom,
-        )
-        | None => SecretManagerClient::Uninitialized,
-    }
-}
-
-pub(crate) fn manager_state(inputs: ManagerInputs) -> Option<ManagerState> {
-    let object = inputs.client?;
-    let parsed = inputs
-        .settings
-        .as_deref()
-        .map(serde_json::from_str::<SettingsDump>)
-        .transpose();
-    let dump = match parsed {
-        Ok(dump) => dump,
-        Err(error) => {
-            tracing::error!("_key_management_settings is not a KeyManagementSettings: {error}");
-            return None;
-        }
-    };
-    let access_mode = dump
-        .as_ref()
-        .map_or(SecretAccessMode::ReadOnly, |fields| fields.access_mode);
-    let hosted_keys = dump
-        .as_ref()
-        .and_then(|fields| fields.hosted_keys.as_ref())
-        .map(|keys| {
-            keys.iter()
-                .filter_map(|key| match key {
-                    HostedKey::Name(name) => Some(name.clone()),
-                    HostedKey::Other(IgnoredAny) => None,
-                })
-                .collect()
-        });
-    Some(ManagerState {
-        client: manager_client(object, inputs.system),
-        settings: dump.map(|fields| SecretManagerSettings {
-            primary_secret_name: fields.primary_secret_name,
-            optional_params: CustomParams::new(),
-        }),
-        system: inputs.system,
-        access_mode,
-        hosted_keys,
-        writer: None,
-    })
-}
-
-// The attributes a user sets on the betterlite module, read when a session is built, as LiteLLM reads its module.
-fn module_inputs(py: Python<'_>) -> PyResult<Option<ManagerInputs>> {
-    let module = py.import("betterlite")?;
-    let client = module.getattr("secret_manager_client")?;
-    if client.is_none() {
-        return Ok(None);
-    }
-    let member = module.getattr("_key_management_system")?;
-    let system = if member.is_none() {
-        None
-    } else {
-        let value = member.getattr("value")?.extract::<String>()?;
-        let named: StrDeserializer<'_, ValueError> = value.as_str().into_deserializer();
-        match KeyManagementSystem::deserialize(named) {
-            Ok(parsed) => Some(parsed),
-            Err(error) => {
-                tracing::error!("_key_management_system is not a KeyManagementSystem: {error}");
-                return Ok(None);
-            }
-        }
-    };
-    let dumped = module.getattr("_key_management_settings")?;
-    let settings = if dumped.is_none() {
-        None
-    } else {
-        Some(
-            dumped
-                .call_method0("model_dump_json")?
-                .extract::<String>()?,
-        )
-    };
-    Ok(Some(ManagerInputs {
-        client: Some(client.unbind()),
-        system,
-        settings,
-    }))
-}
-
+// read per session, so a client the user sets or changes reaches the next call as LiteLLM's module read does
 pub(crate) fn session_lookup() -> SecretLookup {
-    let lookup = SecretLookup::environment_only();
-    let state = Python::attach(|py| match module_inputs(py) {
-        Ok(inputs) => inputs.and_then(manager_state),
-        Err(error) => {
-            tracing::error!("the betterlite secret manager attributes could not be read: {error}");
-            None
-        }
+    let state = Python::attach(read_state).unwrap_or_else(|error| {
+        tracing::error!(
+            error = %error,
+            "no secret manager reads this call's get_secret names, so they read the environment"
+        );
+        None
     });
+    let lookup = SecretLookup::environment_only();
     if let Some(manager) = state {
         *lookup
             .manager
@@ -187,4 +73,190 @@ pub(crate) fn session_lookup() -> SecretLookup {
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
     }
     lookup
+}
+
+pub(crate) fn session_secrets(environment: &BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(session_lookup()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    }
+}
+
+fn read_state(py: Python<'_>) -> Result<Option<ManagerState>, UserManagerError> {
+    let unreadable = |attribute: &'static str, error: PyErr| UserManagerError::Attribute {
+        attribute,
+        source: PythonError::from_pyerr(py, &error),
+    };
+    let package = py
+        .import(PACKAGE)
+        .map_err(|error| unreadable(PACKAGE, error))?;
+    let client = package
+        .getattr(CLIENT)
+        .map_err(|error| unreadable(CLIENT, error))?;
+    if client.is_none() {
+        return Ok(None);
+    }
+    let value = package
+        .getattr(SYSTEM)
+        .and_then(|system| enum_value(&system))
+        .map_err(|error| unreadable(SYSTEM, error))?;
+    let settings = package
+        .getattr(SETTINGS)
+        .and_then(|settings| settings_json(&settings))
+        .map_err(|error| unreadable(SETTINGS, error))?;
+    let inputs = ManagerInputs {
+        client: Some(client.unbind()),
+        system: value.as_deref().map(parse_system).transpose()?,
+        settings,
+    };
+    manager_state(inputs).map(Some)
+}
+
+fn enum_value(system: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if system.is_none() {
+        return Ok(None);
+    }
+    system.getattr("value")?.extract::<String>().map(Some)
+}
+
+fn settings_json(settings: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if settings.is_none() {
+        return Ok(None);
+    }
+    settings
+        .call_method0("model_dump_json")?
+        .extract::<String>()
+        .map(Some)
+}
+
+pub(crate) fn manager_state(inputs: ManagerInputs) -> Result<ManagerState, UserManagerError> {
+    let (settings, access_mode, hosted_keys) = match inputs.settings.as_deref() {
+        Some(dump) => read_dump(dump)?,
+        None => (None, SecretAccessMode::ReadOnly, None),
+    };
+    let client = match inputs.client {
+        Some(object) => Python::attach(|py| pick_client(py, &object, inputs.system))?,
+        None => SecretManagerClient::Uninitialized,
+    };
+    Ok(ManagerState {
+        client,
+        settings,
+        system: inputs.system,
+        access_mode,
+        hosted_keys,
+        writer: None,
+    })
+}
+
+fn parse_system(value: &str) -> Result<KeyManagementSystem, UserManagerError> {
+    let name: StrDeserializer<'_, NameError> = value.into_deserializer();
+    KeyManagementSystem::deserialize(name).map_err(|source| UserManagerError::System {
+        value: value.to_owned(),
+        source,
+    })
+}
+
+fn read_dump(dump: &str) -> Result<DumpParts, UserManagerError> {
+    let fields: SettingsDump =
+        serde_json::from_str(dump).map_err(|source| UserManagerError::Settings { source })?;
+    // LiteLLM hands the custom manager the whole model_dump
+    let optional_params: CustomParams =
+        serde_json::from_str(dump).map_err(|source| UserManagerError::Settings { source })?;
+    // a name is a str, so an item of another type never matches one
+    let hosted_keys = fields.hosted_keys.map(|keys| {
+        keys.iter()
+            .filter_map(|key| key.as_str().map(str::to_owned))
+            .collect()
+    });
+    let settings = SecretManagerSettings {
+        primary_secret_name: fields.primary_secret_name,
+        optional_params,
+    };
+    Ok((Some(settings), fields.access_mode, hosted_keys))
+}
+
+// get_secret_from_manager's branch order: the Azure and Google KMS clients match by class before the system
+fn pick_client(
+    py: Python<'_>,
+    object: &Py<PyAny>,
+    system: Option<KeyManagementSystem>,
+) -> Result<SecretManagerClient, UserManagerError> {
+    let unreadable = |error: PyErr| UserManagerError::Client {
+        source: PythonError::from_pyerr(py, &error),
+    };
+    let class = object.bind(py).get_type();
+    let type_name = class.name().map_err(unreadable)?;
+    let class_name = type_name.to_str().map_err(unreadable)?;
+    let module = class.module().map_err(unreadable)?;
+    let qualified = format!("{}.{class_name}", module.to_str().map_err(unreadable)?);
+    let branch = if qualified == AZURE_SECRET_CLIENT {
+        Some(KeyManagementSystem::AzureKeyVault)
+    } else if class_name == GOOGLE_KMS_CLIENT && system != Some(KeyManagementSystem::AzureKeyVault)
+    {
+        Some(KeyManagementSystem::GoogleKms)
+    } else {
+        system
+    };
+    let reader = |resource| {
+        Arc::new(PythonClient {
+            object: object.clone_ref(py),
+            kms_resource_name: resource,
+        })
+    };
+    Ok(match branch {
+        Some(KeyManagementSystem::AzureKeyVault) => {
+            SecretManagerClient::AzureKeyVault(reader(None))
+        }
+        // only this branch reads _google_kms_resource_name, as LiteLLM's does
+        Some(KeyManagementSystem::GoogleKms) => {
+            SecretManagerClient::GoogleKms(reader(kms_resource_name(py)?))
+        }
+        Some(KeyManagementSystem::AwsKms) => SecretManagerClient::AwsKms(reader(None)),
+        Some(KeyManagementSystem::GoogleSecretManager) => {
+            SecretManagerClient::GoogleSecretManager(reader(None))
+        }
+        Some(KeyManagementSystem::HashicorpVault) => SecretManagerClient::Vault(reader(None)),
+        Some(KeyManagementSystem::Cyberark) => SecretManagerClient::CyberArk(reader(None)),
+        Some(KeyManagementSystem::Custom) => custom_client(object.bind(py))?,
+        // LiteLLM's aws_secret_manager branch reads only its own AWSSecretsManagerV2, which the package does not ship
+        Some(KeyManagementSystem::AwsSecretManager | KeyManagementSystem::Local) | None => {
+            SecretManagerClient::Uninitialized
+        }
+    })
+}
+
+fn kms_resource_name(py: Python<'_>) -> Result<Option<String>, UserManagerError> {
+    py.import(PACKAGE)
+        .and_then(|package| package.getattr(KMS_RESOURCE))
+        .and_then(|name| name.extract::<Option<String>>())
+        .map_err(|error| UserManagerError::Attribute {
+            attribute: KMS_RESOURCE,
+            source: PythonError::from_pyerr(py, &error),
+        })
+}
+
+fn custom_client(object: &Bound<'_, PyAny>) -> Result<SecretManagerClient, UserManagerError> {
+    let py = object.py();
+    let unreadable = |attribute: &'static str, error: PyErr| UserManagerError::Attribute {
+        attribute,
+        source: PythonError::from_pyerr(py, &error),
+    };
+    let base = py
+        .import(CUSTOM_MODULE)
+        .and_then(|module| module.getattr("CustomSecretManager"))
+        .map_err(|error| unreadable(CUSTOM_MODULE, error))?;
+    if !object
+        .is_instance(&base)
+        .map_err(|error| unreadable(CUSTOM_MODULE, error))?
+    {
+        return Ok(SecretManagerClient::Uninitialized);
+    }
+    let name = object
+        .getattr("secret_manager_name")
+        .and_then(|name| name.extract::<String>())
+        .map_err(|error| unreadable(CLIENT, error))?;
+    Ok(SecretManagerClient::Custom(Arc::new(PythonCustomManager {
+        object: Arc::new(object.clone().unbind()),
+        name,
+    })))
 }

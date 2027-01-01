@@ -1,86 +1,77 @@
-use std::sync::Arc;
+use std::sync::PoisonError;
 
-use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_logging::logging_failure::FailureReport;
+use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatError;
-use betterlite_openai::files::stream::flatten_headers;
-use betterlite_provider::provider::Provider;
 
-use crate::api::llm_api_exception::convert::Raised;
+use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
-    FailureCall, LlmApiAnswer, LlmApiFailure, PlainFailure, handle_llm_api_exception,
+    FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
-use crate::app::inference::failure_logging::{HookStep, call_exception, hook_step};
+use crate::app::inference::failure_logging::{HookStep, hook_step};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::messages_call::MessagesCallError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
 
 use super::blocked::hook_answer;
 use super::call_hooks::CallFailure;
 use super::call_hooks::failure::{exception_response, failure_call_id};
-use super::failure::{DispatchRaised, dispatch_failure, raised};
-use super::headers::failure_headers;
+use super::failure::dispatch_failure;
 use super::{CallContext, ChatRouteState, PreparedChat, Stepped};
 
 mod tests;
 
-// chat_completion's except branches for what ended the routed call: a call hook's error or the call's own
-pub(super) async fn call_failed(
+const ACOMPLETION: &str = "acompletion";
+
+pub(super) fn call_failed(
     failure: CallFailure<DispatchError>,
     prepared: &PreparedChat,
     call: &CallContext<'_>,
     deployment: &ChatDeployment,
 ) -> Response {
-    let Some(step) = prepared.stepped.as_ref() else {
-        return match failure {
-            CallFailure::Hook(error) => hook_answer(error, &prepared.request, call),
-            CallFailure::Call(error) => dispatch_failure(error, call, Some(deployment)),
-        };
-    };
     match failure {
-        CallFailure::Hook(error) => {
-            Box::pin(hook_failed(
-                error,
-                step,
-                &prepared.request,
-                call,
-                Some(deployment),
-            ))
-            .await
-        }
-        CallFailure::Call(error) => Box::pin(logged_failure(error, step, call, deployment)).await,
+        CallFailure::Hook(error) => hook_answer(error, &prepared.request, call),
+        CallFailure::Call(error) => dispatch_failure(error, call, Some(deployment)),
     }
 }
 
-// the wrapper logs the failed call on the request's state before _handle_llm_api_exception answers it
-async fn logged_failure(
-    error: DispatchError,
+pub(super) async fn routed_failure(
+    error: MessagesCallError,
     step: &Stepped,
     call: &CallContext<'_>,
-    deployment: &ChatDeployment,
 ) -> Response {
-    let raised = raised(error);
-    let upstream = if let DispatchRaised::Route(ChatError::Provider { response }) = &raised {
-        response.body.clone()
-    } else {
-        Vec::new()
-    };
-    let plain = raised_failure(raised, call, deployment);
-    let report = FailureReport {
-        exception: Arc::new(call_exception(&plain.message, plain.status, &upstream)),
-        traceback: String::new(),
-        start_time: None,
-        // the instant the model call failed, stamped before a pending during-call hook was awaited
-        end_time: Some(step.hooked.answered_at),
-    };
-    step.failure.log_call(&step.hooked.logging, report).await;
-    let failure = LlmApiFailure::Other(Box::new(plain));
-    let answer = Box::pin(route_step(failure, step, call, Some(deployment))).await;
+    let mut raised = error;
+    if let MessagesCallError::NotFound(missing) = &mut raised {
+        if step
+            .hooked
+            .data
+            .get("model")
+            .is_some_and(JsonValue::is_null)
+        {
+            let route = route_endpoint(ACOMPLETION).unwrap_or(ACOMPLETION);
+            *missing = ProxyModelNotFoundError::new(route, "None", true);
+        }
+        missing.detail.error = call
+            .errors
+            .redactor
+            .redact_internal_details(&missing.detail.error);
+    }
+    let mut failure = LlmApiFailure::from(RouteCallError {
+        route_type: ACOMPLETION,
+        error: raised,
+    });
+    if let LlmApiFailure::Other(plain) = &mut failure {
+        let redactor = &call.errors.redactor;
+        let masked = |text: &str| redactor.redact_internal_details(text);
+        plain.error_type = plain.error_type.as_deref().map(masked);
+        plain.param = plain.param.as_deref().map(masked);
+    }
+    let answer = Box::pin(route_step(failure, step, call, None)).await;
     rendered(answer, call.id, call.include_in_body)
 }
 
@@ -108,7 +99,8 @@ pub(super) async fn hook_failed(
         return hook_answer(error, request, call);
     }
     let failure = LlmApiFailure::from(error);
-    let answer = Box::pin(route_step(failure, step, call, deployment)).await;
+    let model_id = deployment.map(|picked| picked.model_id.as_str());
+    let answer = Box::pin(route_step(failure, step, call, model_id)).await;
     rendered(answer, call.id, call.include_in_body)
 }
 
@@ -142,14 +134,21 @@ async fn route_step(
     failure: LlmApiFailure,
     step: &Stepped,
     call: &CallContext<'_>,
-    deployment: Option<&ChatDeployment>,
+    model_id: Option<&str>,
 ) -> LlmApiAnswer {
     let server = &step.server;
+    let logged = logged_model_id(
+        &step
+            .hooked
+            .logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
     let failure_call = FailureCall {
         key: &step.hooked.hooks.key,
         data: step.hooked.data.clone(),
         call_id: Some(call.id),
-        model_id: deployment.map(|picked| picked.model_id.as_str()),
+        model_id: model_id.or(logged.as_deref()),
         version: None,
         redactor: &call.errors.redactor,
         notices: &server.proxy_diagnostics.notices,
@@ -173,51 +172,4 @@ fn rendered(answer: LlmApiAnswer, call_id: &str, include_call_id: bool) -> Respo
         }
         LlmApiAnswer::Status(status) => status.into_response(),
     }
-}
-
-// the attributes _handle_llm_api_exception reads off what the call raised; its headers are the ones a chat failure answer carries
-fn raised_failure(
-    raised: DispatchRaised,
-    call: &CallContext<'_>,
-    deployment: &ChatDeployment,
-) -> PlainFailure {
-    let redactor = &call.errors.redactor;
-    let chat_error = match &raised {
-        DispatchRaised::Route(route) => Some(route),
-        DispatchRaised::Status(_) | DispatchRaised::Internal(_) => None,
-    };
-    let headers = failure_headers(chat_error, None, call.id, Some(deployment));
-    let (status, error_type, param, message) = match raised {
-        DispatchRaised::Route(route) => {
-            let failed = route.failure(redactor, Provider::error_body(deployment));
-            let message = redactor.redact_internal_details(&route.to_string());
-            call.errors
-                .log_normalized_error(&route, &message, failed.status);
-            let error_type = redactor.redact_internal_details(&failed.error_type);
-            let param = failed
-                .param
-                .map(|value| redactor.redact_internal_details(&value));
-            (failed.status, error_type, param, message)
-        }
-        DispatchRaised::Status(rejected) => (
-            rejected.status,
-            rejected.error_type,
-            rejected.param,
-            rejected.message,
-        ),
-        DispatchRaised::Internal(message) => (
-            StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
-            "internal_server_error".to_owned(),
-            None,
-            message,
-        ),
-    };
-    let mut plain = PlainFailure::from(Raised {
-        status: Some(status),
-        message,
-    });
-    plain.error_type = Some(error_type);
-    plain.param = param;
-    plain.headers = flatten_headers(&headers).into_iter().collect();
-    plain
 }

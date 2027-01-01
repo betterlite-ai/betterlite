@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use betterlite_core::api::realtime_http_calls::RealtimeHttpCalls;
@@ -6,7 +6,8 @@ use betterlite_core::api::realtime_http_calls::call::{
     CallCommon, ClientSecretCall, TranscriptionSessionCall,
 };
 use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_env::number;
+use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
@@ -20,24 +21,34 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_provider::api::realtime_http_transport::error::RealtimeHttpError;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::Deserialize;
+use serde_path_to_error::Segment;
 use uuid::Uuid;
 
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::api::realtime_routes::RealtimeFailure;
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::realtime_executors::AttemptFailure;
+use crate::state::ServerState;
 
 use super::dispatch::{DispatchFailure, ServerDispatch};
-use super::errors::Raised;
 use super::hooks::JsonObject;
 use super::state::RouteState;
 
+#[derive(Deserialize)]
 pub(crate) struct Chosen {
+    #[serde(rename = "model")]
     pub(crate) litellm_model: String,
     pub(crate) api_base: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) api_version: Option<String>,
+    #[serde(skip)]
+    pub(crate) num_retries: Option<u32>,
+    pub(crate) extra_headers: Option<BTreeMap<String, String>>,
+    #[serde(rename = "timeout")]
     pub(crate) timeout_seconds: Option<f64>,
 }
 
@@ -57,10 +68,11 @@ pub(crate) async fn send(
     chosen: &Chosen,
     call_type: &str,
     operation: Operation<'_>,
-) -> Result<UpstreamResponse, Raised> {
-    let mut logging = logging_state(state, &chosen.litellm_model, call_type, data)?;
+) -> Result<UpstreamResponse, AttemptFailure> {
+    let mut logging = logging_state(&state.server, &chosen.litellm_model, call_type, data)?;
     let dispatch = ServerDispatch {
         state: &state.server,
+        header_order: header_order(data),
     };
     let custom_providers: BTreeSet<String> = BTreeSet::new();
     let snapshot = state.server.shared.model_cost.load();
@@ -91,11 +103,19 @@ pub(crate) async fn send(
         api_base: chosen.api_base.as_deref(),
         api_key: chosen.api_key.as_ref(),
         api_version: chosen.api_version.as_deref(),
-        extra_headers: None,
+        extra_headers: chosen.extra_headers.as_ref(),
         client: None,
         kwargs: data,
     };
     send_operation(&calls, common, operation, &mut logging).await
+}
+
+// Chosen validates the SDK's header map, but only the original arguments retain insertion order.
+pub(crate) fn header_order(data: &JsonObject) -> Vec<&str> {
+    let Some(Json::Object(headers)) = data.get("extra_headers") else {
+        return Vec::new();
+    };
+    headers.keys().map(String::as_str).collect()
 }
 
 async fn send_operation(
@@ -103,7 +123,7 @@ async fn send_operation(
     common: CallCommon<'_>,
     operation: Operation<'_>,
     logging: &mut LoggingState,
-) -> Result<UpstreamResponse, Raised> {
+) -> Result<UpstreamResponse, AttemptFailure> {
     match operation {
         Operation::ClientSecret {
             session,
@@ -134,75 +154,54 @@ async fn send_operation(
                 .await
         }
     }
-    .map_err(call_raised)
+    .map_err(call_failure)
 }
 
-pub(crate) fn choose(state: &RouteState, model: &str, route_type: &str) -> Result<Chosen, Raised> {
-    let deployment = pick_deployment(&state.server.executor, model).map_err(|_error| {
-        let missing = ProxyModelNotFoundError::new(
-            route_endpoint(route_type).unwrap_or(route_type),
-            model,
-            true,
-        );
-        Raised::Other {
-            message: missing.detail.error,
-            status: Some(400_u16),
-        }
-    })?;
-    let entry = state.server.config.model_list.iter().find(|found| {
-        found.model_name == deployment.model_group
-            && found.litellm_params.model.as_deref().unwrap_or_default() == deployment.litellm_model
-    });
-    Ok(Chosen {
-        litellm_model: deployment.litellm_model.clone(),
-        api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
-        api_key: deployment.api_key.clone(),
-        api_version: entry.and_then(|found| found.litellm_params.api_version.clone()),
-        timeout_seconds: entry.and_then(|found| found.litellm_params.timeout),
-    })
-}
+impl TryFrom<&JsonObject> for Chosen {
+    type Error = ErrorClass;
 
-// The router's session rewrite: only a session that already names a model takes the deployment's
-pub(crate) fn forwarded_session(data: &JsonObject, chosen: &Chosen) -> Option<Json> {
-    match data.get("session") {
-        Some(Json::Object(fields)) => {
-            let mut forwarded = fields.clone();
-            if forwarded.contains_key("model") {
-                forwarded.insert(
-                    String::from("model"),
-                    Json::Text(chosen.litellm_model.clone()),
-                );
+    fn try_from(data: &JsonObject) -> Result<Self, Self::Error> {
+        let fields = serde_json::to_value(data).map_err(|error| plain_error(&error.to_string()))?;
+        let mut chosen: Self = serde_path_to_error::deserialize(fields).map_err(|error| {
+            // Nested keys and malformed values can contain credentials.
+            if let Some(Segment::Map { key }) = error.path().iter().next() {
+                plain_error(&format!("invalid realtime deployment field {key}"))
+            } else {
+                plain_error(&error.inner().to_string())
             }
-            Some(Json::Object(forwarded))
-        }
-        Some(
-            value @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)),
-        ) => Some(value.clone()),
-        None => None,
+        })?;
+        chosen.api_base = chosen.api_base.filter(|base| !base.is_empty());
+        chosen.num_retries = match data.get("num_retries") {
+            None | Some(Json::Null) => None,
+            Some(Json::Text(raw)) => {
+                number("num_retries", raw).map_err(|error| plain_error(&error.to_string()))?
+            }
+            Some(value) => Some(
+                converted(value)
+                    .map_err(|_error| plain_error("num_retries must be a nonnegative integer"))?,
+            ),
+        };
+        Ok(chosen)
     }
 }
 
-fn logging_state(
-    state: &RouteState,
+pub(crate) fn logging_state(
+    state: &ServerState,
     model: &str,
     call_type: &str,
     data: &JsonObject,
-) -> Result<LoggingState, Raised> {
+) -> Result<LoggingState, RealtimeFailure> {
     let init = logging_init(model, call_type, data);
     let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
         context: &mut correlation,
         settings: CorrelationSettings::default(),
     };
-    let next_trace_id = || (state.server.executor.next_id)().to_string();
-    LoggingState::new(
-        init,
-        setup,
-        &state.server.executor.redactor,
-        next_trace_id,
-        || Duration::ZERO,
-    )
-    .map_err(|error| Raised::internal(&error))
+    let next_trace_id = || (state.executor.next_id)().to_string();
+    LoggingState::new(init, setup, &state.executor.redactor, next_trace_id, || {
+        Duration::ZERO
+    })
+    .map_err(|error| RealtimeFailure::internal(error.to_string()))
 }
 
 fn logging_init(model: &str, call_type: &str, data: &JsonObject) -> LoggingInit {
@@ -227,58 +226,22 @@ fn logging_init(model: &str, call_type: &str, data: &JsonObject) -> LoggingInit 
     }
 }
 
-fn call_raised(error: RealtimeHttpCallsError<DispatchFailure>) -> Raised {
+fn call_failure(error: RealtimeHttpCallsError<DispatchFailure>) -> AttemptFailure {
     match error {
-        RealtimeHttpCallsError::Resolution(source) => Raised::Other {
-            message: source.to_string(),
-            status: Some(400_u16),
-        },
-        RealtimeHttpCallsError::Record(source) => Raised::internal(&source),
-        RealtimeHttpCallsError::Logging(source) => Raised::internal(&source),
-        RealtimeHttpCallsError::Secret(source) => Raised::internal(&source),
-        RealtimeHttpCallsError::Timeout { seconds } => Raised::Other {
-            message: format!("the timeout of {seconds} seconds is not a duration"),
-            status: None,
-        },
-        RealtimeHttpCallsError::Dispatch(source) => dispatch_raised(source),
-    }
-}
-
-fn dispatch_raised(failure: DispatchFailure) -> Raised {
-    match failure {
-        DispatchFailure::Calls => Raised::Other {
-            message: String::from("the realtime calls endpoint is not served by this route"),
-            status: Some(400_u16),
-        },
-        DispatchFailure::Http(error) => http_raised(error),
-    }
-}
-
-// str(e) and error_status_code's status for every way the provider exchange can fail
-fn http_raised(error: RealtimeHttpError) -> Raised {
-    match error {
-        RealtimeHttpError::Provider(provider) => {
-            Raised::from((provider.message, provider.status_code))
+        RealtimeHttpCallsError::Dispatch(DispatchFailure::Http(source)) => {
+            AttemptFailure::Http(RealtimeHttpCallsError::Dispatch(source))
         }
-        RealtimeHttpError::Status(status) => Raised::from((status.message, status.status_code)),
-        RealtimeHttpError::Timeout(timeout) => Raised::from((timeout.message, 408_u16)),
-        RealtimeHttpError::Transport(transport) => Raised::from(transport.to_string()),
-        RealtimeHttpError::Client(source) => Raised::internal(&source),
-        RealtimeHttpError::Logging(source) => Raised::internal(&source),
-        RealtimeHttpError::Sdp(source) => Raised::internal(&source),
-        RealtimeHttpError::Config(source) => Raised::internal(&source),
-        RealtimeHttpError::RequestUrl { url, source } => {
-            Raised::from(format!("the request URL {url} is not a URL: {source}"))
+        RealtimeHttpCallsError::Resolution(source) => {
+            AttemptFailure::Http(RealtimeHttpCallsError::Resolution(source))
         }
-        RealtimeHttpError::HeaderName { name, source } => Raised::from(format!(
-            "the {name} header name is not a header name: {source}"
-        )),
-        RealtimeHttpError::HeaderValue { name, source } => Raised::from(format!(
-            "the {name} header value is not a header value: {source}"
-        )),
-        RealtimeHttpError::HeaderNotText { name } => {
-            Raised::from(format!("the {name} header value is not text"))
+        RealtimeHttpCallsError::Dispatch(DispatchFailure::Calls) => {
+            AttemptFailure::from(RealtimeFailure::http(400, error.to_string()))
         }
-        RealtimeHttpError::Encode(source) => Raised::internal(&source),
+        RealtimeHttpCallsError::Record(_)
+        | RealtimeHttpCallsError::Logging(_)
+        | RealtimeHttpCallsError::Secret(_)
+        | RealtimeHttpCallsError::Timeout { .. } => {
+            AttemptFailure::from(RealtimeFailure::internal(error.to_string()))
+        }
     }
 }

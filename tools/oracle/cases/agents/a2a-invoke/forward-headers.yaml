@@ -1,0 +1,42 @@
+# tasks/get forwards the agent's extra_headers, the x-a2a-<agent>- prefixed headers with the prefix cut, the static
+# headers, the caller's user id and the inbound trace id to the agent.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L790-L827
+name: a2a-invoke-forward-headers
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        name: oracle-agent
+        url: "{{upstream}}"
+      extra_headers: [x-forward-me]
+      static_headers:
+        X-Static: static-value
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-trace-id: oracle-trace-1
+    x-forward-me: forwarded-value
+    x-a2a-oracle-agent-x-tenant: tenant-1
+  body:
+    jsonrpc: "2.0"
+    id: oracle-get
+    method: tasks/get
+    params: {id: task-1}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: oracle-get
+      result: {id: task-1, contextId: ctx-1, kind: task, status: {state: completed}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-forward-me, x-tenant, x-static, x-litellm-user-id, x-litellm-trace-id]
+  ignore: []

@@ -16,13 +16,12 @@ use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::thread_runs::stream::RunStream;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use tokio::sync::Mutex as AsyncMutex;
 
 use super::convert::{self, MessageCall, ModuleSettings};
 use super::error::CallError;
 use crate::completion::setup::outbound_client;
+use crate::user_secret_manager::session_secrets;
 
 mod tests;
 
@@ -33,7 +32,7 @@ pub(crate) type ProviderRunStream = RunStream<ProxiedClient>;
 pub(crate) struct Session {
     environment: BTreeMap<String, String>,
     settings: ResourceSdkSettings,
-    // the SDK without a configured manager reads get_secret from the session's environment
+    // the SDK reads get_secret through the user's manager, over the session's environment
     secrets: LiveSecrets,
     azure: azure_endpoints::Settings,
     pub(crate) redactor: Arc<Redactor>,
@@ -54,10 +53,7 @@ impl Session {
         let client = outbound_client(&environment)?;
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
             .map_err(|source| CallError::Redactor { source })?;
-        let secrets = LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(environment.clone())),
-        };
+        let secrets = session_secrets(&environment);
         Ok(Self {
             environment,
             settings: ResourceSdkSettings::from(&settings),
