@@ -6,7 +6,7 @@ use std::sync::Arc;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::ProxyTrust;
+use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_mcp::registry::lookup::ServerLookups as _;
@@ -78,36 +78,64 @@ fn a_registry_over_the_store_reads_a_stored_row_on_the_next_call() {
     assert!(!registry.is_accessible_from_ip(&record, Some("8.8.8.8")));
     overrides.set("public_mcp_servers", stored(r#"["docs"]"#));
     assert!(registry.is_server_public("docs", None));
-    assert_eq!(registry.public_servers().len(), 1);
+    assert_eq!(
+        registry
+            .public_servers(&registry.public_mcp_servers())
+            .len(),
+        1
+    );
     assert!(registry.is_accessible_from_ip(&record, Some("8.8.8.8")));
     registry.set_public_mcp_servers(Vec::new());
     assert_eq!(overrides.get("public_mcp_servers"), Some(stored("[]")));
     assert!(!registry.is_accessible_from_ip(&record, Some("8.8.8.8")));
 }
 
-#[tokio::test]
-async fn over_store_starts_from_the_config_list_and_shares_the_store() {
-    let config = ConfigLoader {
+fn listing_docs() -> Config {
+    ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load("litellm_settings:\n  public_mcp_servers: [docs]\n")
-    .unwrap();
+    .unwrap()
+}
+
+fn inputs<'inputs>(
+    config: &'inputs Config,
+    environment: &'inputs BTreeMap<String, String>,
+) -> McpRegistryInputs<'inputs, BTreeMap<String, String>> {
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
-    let inputs = McpRegistryInputs {
-        config: &config,
+    McpRegistryInputs {
+        config,
         db: None,
         http: Arc::new(
             ProxiedClient::build(base_builder(), &policy, TransportLimits::DEFAULT).unwrap(),
         ),
-        environment: &BTreeMap::new(),
+        environment,
         tasks: TaskTracker::new(),
-    };
+    }
+}
+
+#[tokio::test]
+async fn over_store_starts_from_the_config_list_and_shares_the_store() {
+    let config = listing_docs();
+    let environment = BTreeMap::new();
     let overrides = Arc::new(RuntimeOverrides::default());
-    let registry = McpRegistry::over_store(inputs, Arc::clone(&overrides)).unwrap();
+    let registry =
+        McpRegistry::over_store(inputs(&config, &environment), Arc::clone(&overrides)).unwrap();
     let servers = &registry.servers;
     assert_eq!(servers.read().await.public_mcp_servers(), ["docs"]);
     overrides.set("public_mcp_servers", stored(r#"["github"]"#));
     assert_eq!(servers.read().await.public_mcp_servers(), ["github"]);
     servers.write().await.set_public_mcp_servers(Vec::new());
     assert_eq!(overrides.get("public_mcp_servers"), Some(stored("[]")));
+}
+
+#[tokio::test]
+async fn new_holds_the_config_list_without_a_store() {
+    let config = listing_docs();
+    let environment = BTreeMap::new();
+    let registry = McpRegistry::new(inputs(&config, &environment)).unwrap();
+    let mut servers = registry.servers.write().await;
+    assert_eq!(servers.public_mcp_servers(), ["docs"]);
+    servers.set_public_mcp_servers(vec![String::from("github")]);
+    assert_eq!(servers.public_mcp_servers(), ["github"]);
 }

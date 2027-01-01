@@ -109,8 +109,9 @@ async fn db_override_public_mcp_servers_make_public() {
         Some(stored(r#"["docs"]"#))
     );
     let servers = &state.shared.mcp_registry.servers;
-    assert_eq!(servers.read().await.public_servers().len(), 1);
+    let published = servers.read().await.public_mcp_servers();
+    assert_eq!(servers.read().await.public_servers(&published).len(), 1);
     overrides.set("public_mcp_servers", stored("[]"));
     assert!(setting.get().await.is_empty());
-    assert!(servers.read().await.public_servers().is_empty());
+    assert!(servers.read().await.public_servers(&[]).is_empty());
 }

@@ -112,11 +112,20 @@ fn public_list_source_change_reaches_every_reader_on_the_next_call() {
     let (registry, source) = swapped(&[], vec![private_server("test-config-a")]);
     let record = private_server("test-config-a");
     assert!(!registry.is_server_public("test-config-a", None));
-    assert!(registry.public_servers().is_empty());
+    assert!(
+        registry
+            .public_servers(&registry.public_mcp_servers())
+            .is_empty()
+    );
     assert!(!registry.is_accessible_from_ip(&record, Some("8.8.8.8")));
     source.set(vec!["test-config-a".to_owned()]);
     assert!(registry.is_server_public("test-config-a", None));
-    assert_eq!(registry.public_servers().len(), 1);
+    assert_eq!(
+        registry
+            .public_servers(&registry.public_mcp_servers())
+            .len(),
+        1
+    );
     assert!(registry.is_accessible_from_ip(&record, Some("8.8.8.8")));
     source.set(Vec::new());
     assert!(!registry.is_server_public("test-config-a", None));

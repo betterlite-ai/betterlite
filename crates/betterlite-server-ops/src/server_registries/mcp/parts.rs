@@ -200,7 +200,8 @@ fn registry_settings(config: &Config) -> RegistrySettings {
         Some(_) | None => None,
     };
     RegistrySettings {
-        public_mcp_servers: public.public_mcp_servers.clone().unwrap_or_default(),
+        // readers() replaces this seed with the constructor's public list source
+        public_mcp_servers: Vec::new(),
         public_hub_strict: public.public_mcp_hub_strict,
         internal_ip_ranges,
     }

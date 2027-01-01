@@ -1,4 +1,5 @@
 mod admin;
+mod assembly;
 pub mod error;
 pub mod parts;
 pub mod ports;
@@ -25,6 +26,7 @@ use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
+use betterlite_mcp::registry::public_list::HeldPublicServers;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::{ConfigOrigin, ToolRoutingCleanup as _};
@@ -40,12 +42,15 @@ use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
+use self::assembly::assemble;
 use self::error::McpRegistryError;
 use self::parts::{Collaborators, prepare_load};
 use self::ports::{
     DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
     RegistryToolSink, ToolListerCell,
 };
+use self::public_source::OverridePublicServers;
+use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
 type McpBuilder<'registry, S = ConfigStdioPolicy> =
     ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, S, McpSlots>;
@@ -102,12 +107,30 @@ struct ConfigBatch {
 }
 
 impl McpRegistry {
-    // ast-grep-ignore: no-one-line-functions - tests and the in-memory server build a registry without the proxy's store
+    // tests and the in-memory server hold the config's public list in the registry itself
     pub fn new<L>(inputs: McpRegistryInputs<'_, L>) -> Result<Self, McpRegistryError>
     where
         L: EnvironmentLookup,
     {
-        Self::over_store(inputs, Arc::default())
+        let configured = &inputs.config.sections.public_discovery.public_mcp_servers;
+        let ids = RwLock::new(configured.clone().unwrap_or_default());
+        assemble(inputs, Arc::new(HeldPublicServers { ids }))
+    }
+
+    // the proxy's registry reads and writes its public list in the store the database sync writes
+    pub fn over_store<L>(
+        inputs: McpRegistryInputs<'_, L>,
+        overrides: Arc<RuntimeOverrides>,
+    ) -> Result<Self, McpRegistryError>
+    where
+        L: EnvironmentLookup,
+    {
+        let configured = &inputs.config.sections.public_discovery.public_mcp_servers;
+        let startup = configured.clone().unwrap_or_default();
+        assemble(
+            inputs,
+            Arc::new(OverridePublicServers { overrides, startup }),
+        )
     }
 
     // startup opens the database after the config load, then hands its store to the registry once

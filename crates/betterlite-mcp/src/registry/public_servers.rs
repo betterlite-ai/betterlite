@@ -6,7 +6,7 @@ pub trait PublicServers {
     fn is_server_public(&self, server_id: &str, public_ids: Option<&[String]>) -> bool;
 
     #[must_use]
-    fn public_servers(&self) -> Vec<&MCPServer>;
+    fn public_servers(&self, public_ids: &[String]) -> Vec<&MCPServer>;
 }
 
 impl PublicServers for ServerRegistry {
@@ -30,11 +30,10 @@ impl PublicServers for ServerRegistry {
         listed || (!self.settings.public_hub_strict && record.fields.available_on_public_internet)
     }
 
-    fn public_servers(&self) -> Vec<&MCPServer> {
-        let public_ids = self.public.current();
+    fn public_servers(&self, public_ids: &[String]) -> Vec<&MCPServer> {
         self.get_registry()
             .into_iter()
-            .filter(|server| self.is_server_public(&server.fields.server_id, Some(&public_ids)))
+            .filter(|server| self.is_server_public(&server.fields.server_id, Some(public_ids)))
             .collect()
     }
 }
