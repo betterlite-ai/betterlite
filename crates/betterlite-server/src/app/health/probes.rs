@@ -1,3 +1,5 @@
+pub(crate) mod headers;
+
 use std::sync::{Arc, PoisonError, Weak};
 
 use async_trait::async_trait;
@@ -11,6 +13,7 @@ use betterlite_core::mock::chat::answer;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::masking::mask_extra_fields;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
+use betterlite_logging::spend_sanitize::REDACTED_BY_LITELM;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::client_mock;
@@ -32,6 +35,7 @@ use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::{
     EmbeddingProbeCall, TextCompletionProbeCall,
 };
+use secrecy::ExposeSecret as _;
 
 use crate::api::responses_read_routes::processor::ServerProcessor;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -58,9 +62,20 @@ struct Stopped;
 #[async_trait]
 impl EmbeddingProbeCall for DirectProbes {
     async fn embed(&self, call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let (request, row) = self
+        let explicit_key = call
+            .api_key
+            .as_ref()
+            .is_some_and(|key| !key.expose_secret().is_empty());
+        let (mut request, row) = self
             .prepare(EMBEDDING, call, AttemptCall::Embedding)
             .await?;
+        // Settings::direct reads only presence. Dispatch takes the credential from the typed row.
+        if explicit_key {
+            request.args.insert(
+                "api_key".to_owned(),
+                Json::Text(REDACTED_BY_LITELM.to_owned()),
+            );
+        }
         let mut provider = self.provider_call(&request, row)?;
         record_request(&provider, "input", None)?;
         probe_reply(Box::pin(provider.embed()).await)
@@ -87,7 +102,7 @@ impl TextCompletionProbeCall for DirectProbes {
         }
         let shown = transcode(&headers.0).map_err(unclassified)?;
         record_request(&provider, "prompt", Some(shown))?;
-        probe_reply(Box::pin(provider.complete()).await)
+        probe_reply(headers::complete(provider).await)
     }
 }
 

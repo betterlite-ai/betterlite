@@ -30,6 +30,7 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime
 use betterlite_tokenizer::count::Counter;
 use tokio::sync::OnceCell;
 
+use crate::app::health::probes::headers::capture_chat;
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -167,6 +168,7 @@ impl TextCompletionCall for CompletionCalls {
         };
         let Some(model) = codestral else {
             let bridged = Box::pin(stepped::chat(self, call, mode)).await?;
+            capture_chat(&bridged);
             return Ok(recorded_chat(bridged, self.exits.as_ref()));
         };
         let prompts = &self.anthropic()?.prompt_factory;

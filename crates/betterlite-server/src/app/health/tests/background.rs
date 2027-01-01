@@ -375,6 +375,56 @@ async fn background_loop_entry_dispatches_supplied_inputs_without_a_router(
 }
 
 #[tokio::test]
+async fn background_loop_foundry_embedding_uses_its_explicit_key_without_fallback() {
+    let upstream = provider("200 OK", EMBEDDING);
+    let row = format!(
+        "  - model_name: foundry
+    litellm_params: {{model: azure_ai/embed, api_base: 'http://{}/v1', api_key: key-foundry}}
+    model_info: {{id: foundry, mode: embedding}}",
+        upstream.address
+    );
+    let state = state_for(&config("background_health_checks: true", &row));
+    install_deployments(&state, &row);
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    let body = sent(upstream, "embeddings", "foundry");
+    assert_eq!(body["model"], Json::Text("embed".to_owned()));
+    assert_eq!(state.health.results.snapshot().healthy_count, 1);
+}
+
+#[tokio::test]
+async fn background_loop_chat_backed_completion_keeps_hidden_response_headers() {
+    let upstream = provider("200 OK", CHAT);
+    let row = format!(
+        "  - model_name: bridged
+    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{}/v1', api_key: key-bridged}}
+    model_info: {{id: bridged, mode: completion}}",
+        upstream.address
+    );
+    let state = state_for(&config("background_health_checks: true", &row));
+    install_deployments(&state, &row);
+    let app = mount(Router::new(), &state);
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    let body = sent(upstream, "chat/completions", "bridged");
+    assert!(body.contains_key("messages"));
+    assert!(!body.contains_key("prompt"));
+    let report = get_health(app).await;
+    let endpoint = &report.healthy_endpoints[0];
+    assert_eq!(
+        endpoint["x-ratelimit-remaining-requests"],
+        Json::Text("17".to_owned())
+    );
+    assert_eq!(
+        endpoint["x-ratelimit-remaining-tokens"],
+        Json::Text("111".to_owned())
+    );
+    assert_eq!(endpoint["x-ms-region"], Json::Text("east".to_owned()));
+}
+
+#[tokio::test]
 async fn background_loop_uses_current_rows_and_only_the_enabled_groups() {
     let live = provider("200 OK", CHAT);
     let disabled = provider("200 OK", CHAT);
