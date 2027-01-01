@@ -43,7 +43,6 @@ impl StreamOutputAssembler for LangfuseStreamAssembler {
     fn assemble_sse(&self, frames: &[Vec<u8>]) -> Option<OtelModelValue> {
         let items: Vec<_> = frames.iter().cloned().map(StreamItem::Bytes).collect();
         let assembler = Anthropic(OnceCell::new());
-        // Both builders use only local services, with no logging or I/O to await.
         assemble_anthropic_sse_stream(&items, &assembler, false).now_or_never()??;
         assembler.0.into_inner()
     }

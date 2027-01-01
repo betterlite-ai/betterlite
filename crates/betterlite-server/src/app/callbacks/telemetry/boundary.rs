@@ -46,7 +46,6 @@ impl ProxyCallback for Boundary {
     fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
         None
     }
-    // Chat cache hits bypass during_call but use the same response hook for JSON and SSE.
     async fn response_headers(
         &self,
         data: &JsonMap,

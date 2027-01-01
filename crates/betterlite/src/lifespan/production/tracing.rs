@@ -42,7 +42,6 @@ where
 {
     let settings = &config.sections.agent_tracing;
     let factory = Factory(|| connect(settings));
-    // the lifespan port carries no runtime overrides, so spend rows read the startup privacy settings
     let loggers = spend_loggers(settings, Arc::new(config.sections.logging_privacy));
     let result = trace_lifecycle::start(settings.enabled, &factory, &loggers, callbacks).await;
     let running = result.map_err(|source| StepError::new("start_tracing", source))?;
@@ -55,7 +54,6 @@ where
     }))
 }
 
-// Even if handed directly to the batch logger this port cannot acknowledge a write.
 #[derive(Debug, Error)]
 #[error("no native ClickHouse trace backend is installed")]
 pub(super) struct NoStore;

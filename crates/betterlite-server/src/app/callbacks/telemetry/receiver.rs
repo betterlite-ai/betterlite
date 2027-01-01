@@ -63,7 +63,6 @@ where
 
 #[must_use]
 pub fn spend_loggers(settings: &Settings, privacy: Arc<dyn Privacy>) -> ClickHouseSpendLoggers {
-    // The automatic logger shares the receiver's connection. Its own tracker drains with the batch, after server shutdown.
     ClickHouseSpendLoggers {
         settings: ClickHouseSettings {
             database: settings.clickhouse_database.clone(),

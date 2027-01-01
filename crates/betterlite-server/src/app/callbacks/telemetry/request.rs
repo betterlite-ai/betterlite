@@ -51,7 +51,6 @@ where
         sealed: OnceCell::new(),
         rejection: OnceCell::new(),
     });
-    // A logger can retain this parent for a call that never completes.
     let context = Context::current_with_value(Arc::downgrade(&active));
     let mut serving = pin!(dispatch(Request::from_parts(parts, body)));
     let (_, response) = request_slot_scope(poll_fn(|cx| {

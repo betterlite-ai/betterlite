@@ -10,7 +10,6 @@ use chrono::{Offset as _, Utc};
 use opentelemetry::logs::LoggerProvider as _;
 use std::{collections::BTreeMap, sync::Arc};
 
-// The catalog's plain() erases the lifecycle. Keep the same signal handles on the typed transport used by auth.
 pub(super) fn lifecycle(
     mut otel: LegacyOtel,
     config: &Config,

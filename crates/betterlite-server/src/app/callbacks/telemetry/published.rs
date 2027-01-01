@@ -121,7 +121,6 @@ fn publish(
     let selected = result
         .inspect_err(|error| tracing::debug!(%error, "OTel publication failed"))
         .ok()?;
-    // Match register_configured's identity so the selected callback runs once per phase.
     let callbacks = &state.shared.callbacks;
     let mut registry = callbacks.write().unwrap_or_else(PoisonError::into_inner);
     let identity = CallbackIdentity {
