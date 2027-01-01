@@ -21,4 +21,10 @@ deviations:
   - what: Startup refuses a usage-based-routing group whose routing_strategy_args.ttl is negative, naming router_settings.routing_groups.<index>.routing_strategy_args.ttl, where LiteLLM's RoutingArgs takes any int and stores the window keys with an expiry already in the past.
     why: A negative ttl expires every count as it is written, so the selector never sees usage; no working setup can rely on it, and a startup error names the key to fix.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_tpm_rpm.py#L17
+  - what: When a routing_strategy switch retires one selector of a class while another selector of that class stays, betterlite takes the class out of the lists and appends it again, so the kept logger moves to the end, where LiteLLM's _unregister_router_selectors removes only the retired instance and the kept one stays in place.
+    why: The callback registry keeps one entry per class name and removes by class, so the logger shared by both selectors can only leave and rejoin; every event still reaches it once.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1391
+  - what: An args-only rebuild of the usage-based-routing selector lists its logger again with the ttl startup read, where LiteLLM's rebuilt LowestTPMLoggingHandler takes the new routing_strategy_args.ttl.
+    why: The usage windows' ttl is fixed on the logger startup built; the selector services outlive a switch and the runtime switch that applies new args is B10446's.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1409
 kept_bugs: []

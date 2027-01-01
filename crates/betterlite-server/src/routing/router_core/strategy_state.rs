@@ -19,7 +19,9 @@ use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 use betterlite_router::usage_v2_accounting::deployment::DeploymentFacts;
 use betterlite_router::usage_v2_accounting::error::RpmLimitExceeded;
 use betterlite_router_ports::router_caches::RouterCaches;
+use tokio::sync::OnceCell;
 
+use self::switch::LiveSelectors;
 use super::rpm::Clock;
 use crate::routing::latency_observations::latency_settings;
 use crate::routing::routing_value_store::wall_clock;
@@ -41,6 +43,8 @@ pub struct StrategyState {
     pub cost: Option<Arc<CostRouter<WindowCounters<RoutingStateStore>>>>,
     // _replace_routing_groups registers a group's selector in litellm.callbacks too, and the class-name dedup keeps one v2 check
     pub pre_call: Option<Arc<UsageV2PreCall>>,
+    // the live lists startup registered the selector loggers in, which a routing_strategy switch rewrites
+    pub selector_loggers: OnceCell<LiveSelectors>,
 }
 
 impl StrategyState {
@@ -75,6 +79,7 @@ impl StrategyState {
                 .then(|| cost_router(caches)),
             usage_v2,
             pre_call,
+            selector_loggers: OnceCell::new(),
         }
     }
 

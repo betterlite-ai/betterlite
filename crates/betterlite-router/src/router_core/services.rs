@@ -21,6 +21,7 @@ use crate::routing_groups::group::RoutingGroup;
 use crate::routing_plugins::RoutingPlugin;
 use crate::routing_state_store::RoutingStateStore;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
+use crate::strategy_dispatch::selector::SelectorState;
 use crate::tag_routing::service::TagPolicy;
 use crate::usage_routing::window::UsageWindows;
 use crate::usage_v2_accounting::UsageV2Accounting;
@@ -37,6 +38,11 @@ pub type CoolingDeploymentsFuture<'read> =
     Pin<Box<dyn Future<Output = Vec<String>> + Send + 'read>>;
 
 pub type HealthInputsFuture<'read> = Pin<Box<dyn Future<Output = HealthInputs> + Send + 'read>>;
+
+// The seam a selection hands its dispatch's selectors to after a routing_strategy switch, so the state a new kind reads exists
+pub trait SelectorChanges: Send + Sync {
+    fn changed(&self, state: &SelectorState);
+}
 
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
