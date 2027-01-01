@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{AgenticCall, AgenticCallback, AgenticLoopCall};
-use betterlite_context::agentic_loop_plan::JsonMap;
+use betterlite_context::agentic_loop_plan::{JsonMap, get_text};
 use betterlite_websearch::native_blocks::ResponseJson;
 use rstest::rstest;
 use serde_json::json;
@@ -135,9 +135,10 @@ async fn chat_patch(
     if plan {
         let loop_plan = callback.build_chat_agentic_loop_plan(&call).await?;
         assert!(loop_plan.run_agentic_loop);
+        let format = get_text(&dict, "response_format");
         assert_eq!(
             serde_json::to_value(&loop_plan.metadata).unwrap(),
-            json!({"tool_type": "websearch", "response_format": "openai"})
+            json!({"tool_type": "websearch", "response_format": format.as_deref().unwrap_or("openai")})
         );
         return Ok(serde_json::to_value(loop_plan.request_patch.unwrap()).unwrap());
     }
@@ -189,6 +190,20 @@ async fn chat_hooks_default_the_response_format_to_openai(#[case] plan: bool) {
     let patch = chat_patch(&searches, &paris_gate(None), plan).await;
     assert_eq!(searches.recorded(), [QUERY]);
     assert_followup_messages(&patch.unwrap(), "call_1");
+}
+
+#[rstest]
+#[case::run(false)]
+#[case::plan(true)]
+#[tokio::test]
+async fn chat_hooks_use_the_format_from_the_gate(#[case] plan: bool) {
+    let searches = Arc::new(RecordedSearches::default());
+    let gate = paris_gate(Some("anthropic"));
+    let patch = chat_patch(&searches, &gate, plan).await.unwrap();
+    let messages = patch["messages"].as_array().unwrap();
+    assert_eq!(messages[1]["content"][0]["type"], json!("tool_use"));
+    assert_eq!(messages[2]["role"], json!("user"));
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], json!("call_1"));
 }
 
 #[rstest]
