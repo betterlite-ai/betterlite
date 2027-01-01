@@ -61,6 +61,8 @@ description: >-
   answers LiteLLM's 401 body with no upstream request.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/route_match.rs"
+    - "crates/betterlite-server/src/api/vector_store_routes.rs"
     - crates/betterlite-server/src/app/inference/vector_files.rs
     - crates/betterlite-server/src/app/inference/vector_files/mount.rs
     - crates/betterlite-server/src/app/inference/vector_files/mount/**
