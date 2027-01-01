@@ -1,3 +1,4 @@
+use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -46,6 +47,15 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
     // litellm.openai_system_messages_first as this call reads it; inputs passes it on only for openai and azure
     pub(crate) system_messages_first: bool,
+}
+
+// what one router attempt pins on its chat calls
+#[derive(Default)]
+pub(crate) struct CallAttempt {
+    // the selected row's Bedrock runtime key and its AWS keys, which reach the signer on the call's deployment and never in the request
+    pub(crate) bedrock: Option<(String, AttemptKeys)>,
+    // a test's record of each merged request, since Bedrock preparation can strip a leaked credential before the upstream body shows it
+    pub(crate) handoff: Option<Arc<Mutex<Vec<ChatRequest>>>>,
 }
 
 pub(crate) fn control_options(
