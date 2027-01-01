@@ -101,9 +101,7 @@ impl Source<'_> {
         let mut actor = if let Access::Member(row) = access {
             let default = request.default_model.as_deref();
             let scoped = authorize_member(&config, default, self.key, &row, services);
-            let mut member = self.with_key(Box::pin(scoped).await?)?;
-            self.admit_member(&mut member, request).await?;
-            member
+            self.admit_member(Box::pin(scoped).await?, request).await?
         } else {
             self.key.clone()
         };
@@ -129,18 +127,28 @@ impl Source<'_> {
 
     async fn admit_member(
         &self,
-        actor: &mut UserAPIKeyAuth,
+        mut actor: UserAPIKeyAuth,
         request: &mut Request,
-    ) -> Result<(), Error> {
+    ) -> Result<UserAPIKeyAuth, Error> {
+        if let Some(hash) = account_limits(self.key).hashed_api_key {
+            let mut fields = MemberRouterCaller::read(&actor)
+                .map_err(PreviewError::Member)?
+                .fields;
+            fields.retain(|_, value| !matches!(value, JsonData::Null));
+            fields.insert("api_key".to_owned(), JsonData::String(hash.to_owned()));
+            actor = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
+                .map_err(MemberRouterError::Caller)
+                .map_err(PreviewError::Member)?;
+        }
         let models = strategy_router_dependencies(&request.parameters());
         let mut roles = models.iter().map(|model| model.role);
         if !roles.any(|role| matches!(role, Classifier | Embedding | Evaluation)) {
-            return Ok(());
+            return Ok(actor);
         }
         let installed = self.parts.extensions.get::<Arc<AuthAdmissionRule>>();
         let rule = installed.ok_or(PreviewError::NoAccess)?;
         let checks = CommonChecksRun {
-            token: actor,
+            token: &mut actor,
             route: PATH,
             method: Some("POST"),
             headers: &self.parts.headers,
@@ -148,17 +156,7 @@ impl Source<'_> {
             body: &mut request.body,
             force_virtual_key_checks: false,
         };
-        rule.checks.run(checks).await.map_err(Error::Central)
-    }
-
-    fn with_key(&self, mut actor: UserAPIKeyAuth) -> Result<UserAPIKeyAuth, PreviewError> {
-        if let Some(hash) = account_limits(self.key).hashed_api_key {
-            let mut fields = MemberRouterCaller::read(&actor)?.fields;
-            fields.retain(|_, value| !matches!(value, JsonData::Null));
-            fields.insert("api_key".to_owned(), JsonData::String(hash.to_owned()));
-            actor = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
-                .map_err(MemberRouterError::Caller)?;
-        }
+        rule.checks.run(checks).await?;
         Ok(actor)
     }
 }

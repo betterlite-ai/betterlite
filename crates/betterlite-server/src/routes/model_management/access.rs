@@ -24,16 +24,13 @@ use betterlite_server_management::{
 };
 
 struct ListingRoles(RoutedStores);
-
 #[async_trait]
 impl OrgRoles for ListingRoles {
     async fn is_org_admin(&self, user: &str, organization: &str) -> Result<bool, TeamAccessError> {
         let store = self.0.read_target();
         let session = store.session().await.map_err(|_| TeamAccessError::Denied)?;
-        let row = user_table(Some(&session))
-            .find_by_id(user)
-            .await
-            .map_err(|_error| TeamAccessError::Denied)?;
+        let lookup = user_table(Some(&session)).find_by_id(user).await;
+        let row = lookup.map_err(|_error| TeamAccessError::Denied)?;
         Ok(holds_org_admin(row.as_ref(), organization))
     }
 }
@@ -99,9 +96,8 @@ impl AccessLookups for RouteAccess<'_> {
         let id = &team.team_id;
         let row = team_row(stores, id).await.map_err(|_| denied())?;
         let caller = TeamCaller::try_from(key).map_err(|_error| denied())?;
-        let access = TeamAccess {
-            org_roles: Arc::new(ListingRoles(stores.clone())),
-        };
+        let org_roles = Arc::new(ListingRoles(stores.clone()));
+        let access = TeamAccess { org_roles };
         validate_membership(&caller, &row, &access)
             .await
             .map_err(|_error| denied())
@@ -137,9 +133,7 @@ impl AccessLookups for RouteAccess<'_> {
     async fn agent_ceiling(&self, agent_id: &str) -> Option<BTreeSet<String>> {
         let stores = self.state.stores.as_ref()?;
         let agents = get_all_agents_from_db(stores.read_target()).await.ok()?;
-        let agent = agents
-            .into_iter()
-            .find(|agent| agent.agent_id == agent_id)?;
+        let agent = agents.into_iter().find(|row| row.agent_id == agent_id)?;
         let ids = agent.access_group_ids.filter(|groups| !groups.is_empty())?;
         let models = self.models_for_groups(&ids, |_| true).await;
         Some(BTreeSet::from_iter(models))
