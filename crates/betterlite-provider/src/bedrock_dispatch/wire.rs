@@ -1,6 +1,6 @@
 use super::converse::Identity;
 use super::gateway::{provider_error, rejected, unavailable};
-use super::runtime::{call_values, mantle_globals, regions, signing_options};
+use super::runtime::{call_values, mantle_globals, regions, signing_options, signing_settings};
 use super::transform::{Body, Inputs, Payload};
 use super::urls;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -114,37 +114,46 @@ impl SignCall<'_> {
         Ok((payload, url))
     }
 
+    async fn agent(
+        &self,
+        settings: &AwsSettings,
+        region_inputs: RegionInputs<'_>,
+    ) -> Result<Signed, OperationError> {
+        let inputs = self.inputs;
+        let credentials = &inputs.runtime.credentials;
+        let resolve = |_: &AwsSettings, region: &str| {
+            let signing = signing_settings(settings, inputs.deployment);
+            credentials.resolve(signing, region.to_owned()).boxed()
+        };
+        let (request, fake) = agent::sign(inputs, settings, region_inputs, resolve).await?;
+        Ok(Signed {
+            request,
+            warnings: Vec::new(),
+            plan: None,
+            fake,
+            json_mode: None,
+        })
+    }
+
     pub(super) async fn send(self) -> Result<Signed, OperationError> {
         let inputs = self.inputs;
         let runtime = inputs.runtime;
         let deployments = &runtime.settings.deployments;
         let settings = deployments.get(inputs.index).ok_or_else(unavailable)?;
         let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
-        let (request, json_mode, fake, warnings) =
-            if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
-                let credentials = &runtime.credentials;
-                let resolve = |_: &AwsSettings, region: &str| {
-                    credentials
-                        .resolve(settings.clone(), region.to_owned())
-                        .boxed()
-                };
-                let (signed, simulated) =
-                    agent::sign(inputs, settings, region_inputs, resolve).await?;
-                (signed, None, simulated, Vec::new())
-            } else {
-                let (payload, url) = self.payload().await?;
-                let mut body = match payload {
-                    Payload::Signed(signed) => return Ok(signed),
-                    Payload::Body(body) => body,
-                };
-                let warnings = take(&mut body.warnings);
-                let mode = body.json_mode;
-                let simulated = body.fake_stream;
-                let signed = sign(inputs, settings, region_inputs, body, url.as_deref())
-                    .boxed()
-                    .await?;
-                (signed, mode, simulated, warnings)
-            };
+        if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
+            return self.agent(settings, region_inputs).await;
+        }
+        let (payload, url) = self.payload().await?;
+        let mut body = match payload {
+            Payload::Signed(signed) => return Ok(signed),
+            Payload::Body(body) => body,
+        };
+        let warnings = take(&mut body.warnings);
+        let (json_mode, fake) = (body.json_mode, body.fake_stream);
+        let request = sign(inputs, settings, region_inputs, body, url.as_deref())
+            .boxed()
+            .await?;
         Ok(Signed {
             request,
             warnings,
@@ -163,7 +172,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
     let options = signing_options(call, settings)?;
     let headers = &pairs(&payload.headers);
     let credentials = &runtime.credentials;
-    let resolve = |_: &AwsSettings, region: &str| credentials.resolve(settings.clone(), region.to_owned()).boxed();
+    let resolve = |_: &AwsSettings, region: &str| credentials.resolve(signing_settings(settings, inputs.deployment), region.to_owned()).boxed();
     let api_key = call.api_key.as_ref();
     let model = Some(call.model.as_str());
     let values = call_values(runtime, settings, inputs.deployment);
@@ -183,7 +192,7 @@ async fn sign( inputs: &Inputs<'_>, settings: &AwsSettings, region_inputs: Regio
         let surface = if call.tag == Tag::OpenAi { Surface::Invoke } else { Surface::Runtime };
         let request = SignRequest { headers, optional_params: &options, request_data, api_base: &url,
             api_key, configured_bearer: values.bearer, model, stream, fake_stream: Some(payload.fake_stream), region_inputs, now };
-        let signer = AwsSigner { credentials: Identity(credentials, settings) };
+        let signer = AwsSigner { credentials: Identity(credentials, settings, inputs.deployment) };
         return auth::sign_request(surface, request, &signer).await.map_err(auth_failure);
     }
     let platform = call.tag == Tag::ClaudePlatform;
