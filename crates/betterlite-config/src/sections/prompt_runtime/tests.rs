@@ -85,3 +85,12 @@ fn replay_prompt_runtime_corpus() {
         })
         .unwrap();
 }
+
+#[test]
+fn accepts_prompt_deployment_defaults() {
+    let source = "model_list:\n  - model_name: prompts\n    litellm_params:\n      model: gitlab/writer\n      prompt_id: greeting\n      prompt_variables: {name: Ada}\n      prompt_label: release\n      prompt_version: 2\n      litellm_system_prompt: Answer briefly.\n";
+    assert_eq!(load(source).unwrap(), None);
+    let invalid = source.replace("{name: Ada}", "[Ada]");
+    let error = load(&invalid).unwrap_err();
+    assert!(error.to_string().contains("prompt_variables"), "{error}");
+}
