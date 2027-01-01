@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -333,16 +334,29 @@ async fn latency_failure_penalizes_only_a_timeout(#[case] error: &str, #[case] e
     assert_eq!(recorded(&logger).latency, expected);
 }
 
-#[test]
-fn latency_preserves_elapsed_time_at_zero_tokens_and_bounds_the_window() {
+// Increasing durations make it possible to tell which reply the rolling window evicted.
+fn zero_token_history(replies: i64) -> LatencySamples {
     let logger = latency();
-    for seconds in 1_i64..=11 {
-        let mut event = (*logged("acompletion", DEPLOYMENT, seconds)).clone();
-        Arc::make_mut(&mut event.payload).completion_tokens = 0;
+    for seconds in 1..=replies {
+        let mut event = logged("acompletion", DEPLOYMENT, seconds);
+        let raw = Arc::make_mut(&mut event);
+        Arc::make_mut(&mut raw.payload).completion_tokens = 0;
         logger.log_success_event(&event).unwrap();
     }
-    let samples = recorded(&logger);
-    let expected: Vec<_> = (2_i32..=11).map(f64::from).collect();
+    recorded(&logger)
+}
+
+#[rstest]
+#[case::first_reply(1, 1..=1)]
+#[case::below_capacity(9, 1..=9)]
+#[case::at_capacity(10, 1..=10)]
+#[case::oldest_evicted(11, 2..=11)]
+fn latency_preserves_elapsed_time_at_zero_tokens_and_bounds_the_window(
+    #[case] replies: i64,
+    #[case] retained: RangeInclusive<i32>,
+) {
+    let samples = zero_token_history(replies);
+    let expected: Vec<_> = retained.map(f64::from).collect();
     assert_eq!(samples.latency, expected);
 }
 
