@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_context_sources::sso::{
     SsoConfiguration, SsoRuntime, is_provider_configured,
 };
+use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
@@ -24,6 +25,7 @@ use tracing::{Level, enabled};
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::health_readiness::readiness_routes::{self, AdmissionCounter, AdmissionCounters};
+use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
@@ -47,12 +49,11 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
         readiness_config.disable_no_redis_warning,
     ));
     let callbacks = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
-    let routing = server.token_limits.as_ref();
     let sources = Sources {
         callbacks: Arc::clone(&callbacks),
         response_cache: Arc::clone(&shared.response_cache),
-        redis_configured: shared.redis.usage.is_some()
-            || routing.is_some_and(|runtime| runtime.io.remote.is_some()),
+        redis_configured: shared.redis.usage.is_some(),
+        router: Arc::clone(&shared.router),
         sso: Arc::clone(&server.auth_context_sources.sso),
     };
     readiness_routes(ReadinessState {
@@ -129,6 +130,7 @@ struct Sources {
     callbacks: Arc<Callbacks>,
     response_cache: Arc<ResponseCacheSlot>,
     redis_configured: bool,
+    router: Arc<RouterHandle>,
     sso: Arc<SsoConfiguration>,
 }
 
@@ -162,6 +164,18 @@ impl ReadinessSources for Sources {
 
     fn redis_configured(&self) -> bool {
         self.redis_configured
+            || self
+                .router
+                .get()
+                .is_some_and(|router| router.redis_cache().is_some())
+            || self.response_cache.get().is_some_and(|cache| {
+                matches!(
+                    cache.cache_type,
+                    LiteLlmCacheType::Redis
+                        | LiteLlmCacheType::RedisSemantic
+                        | LiteLlmCacheType::ValkeySemantic
+                )
+            })
     }
 
     fn sso_provider_ready(&self) -> bool {

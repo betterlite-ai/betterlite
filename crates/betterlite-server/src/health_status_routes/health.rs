@@ -20,7 +20,7 @@ use crate::health_status_routes::health_response::{
 };
 use crate::health_status_routes::query::{HealthQuery, decode_health_query};
 use crate::health_status_routes::save::{HealthProbeCall, perform_health_check_and_save};
-use crate::health_status_routes::state::{HealthCheckSource, HealthStatusState};
+use crate::health_status_routes::state::{HealthCheckSource, HealthStatusState, LiveHealth};
 use crate::health_status_routes::target::resolve_target_model_name;
 
 // The caller's model scope, as _caller_may_probe_deployment sees it
@@ -61,13 +61,17 @@ struct RouterCall<'call> {
 }
 
 pub(super) async fn health_endpoint(
-    State(state): State<HealthStatusState>,
+    State(mut state): State<HealthStatusState>,
+    live: Option<Extension<LiveHealth>>,
     identity: Option<Extension<AuthContext>>,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let Some(Extension(context)) = identity else {
         return HealthRouteError::Unauthenticated.into_response();
     };
+    if let Some(Extension(source)) = live {
+        source.refresh(&mut state);
+    }
     let query = decode_health_query(raw.as_deref());
     let start_time = state.clock.now();
     let target_model = match resolve_target_model_name(

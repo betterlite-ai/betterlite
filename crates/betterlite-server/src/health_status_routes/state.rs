@@ -14,9 +14,11 @@ use rand::rngs::{StdRng, SysError, SysRng};
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
-use crate::health_access_and_connections::visibility::HealthRouter;
+use crate::health_access_and_connections::visibility::{HealthRouter, LiveRouter, LookupFailure};
 use crate::health_cycle::ports::ProviderHealth;
 use crate::model_deprecation::clock::UtcClock;
+use crate::proxy_router::handle::RouterHandle;
+use betterlite_router::model_group_lookups::access_groups::{AccessGroupMap, AccessGroups};
 
 // health_check_details: whether a probe's endpoint rows keep the approved detail fields
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,4 +146,73 @@ pub struct HealthStatusState {
     pub clock: Arc<dyn UtcClock + Send + Sync>,
     pub tasks: TaskTracker,
     pub cycle: HealthCycleState,
+}
+
+#[derive(Clone)]
+pub(crate) struct LiveHealth(pub(crate) Arc<RouterHandle>);
+
+impl LiveHealth {
+    // Pin visibility, target resolution and dependency probes to the same request snapshot.
+    pub(super) fn refresh(&self, state: &mut HealthStatusState) {
+        let Some(router) = self.0.get() else {
+            return;
+        };
+        let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
+        state.cycle.models = Arc::clone(&router.lookup.model_cost.load().catalog);
+        state.deployments = Some(Arc::new(snapshot.models.clone()));
+        let catalog = CycleCatalog {
+            handle: Arc::new(CatalogHandle::new(snapshot)),
+            aliases: Arc::new(indexes.aliases.clone()),
+            routing_groups: Arc::new(indexes.routing_groups.clone()),
+            inferred_provider: Arc::new(move |model: &str| (router.inferred)(model)),
+        };
+        state.cycle.catalog = Some(catalog.clone());
+        state.router = Some(Arc::new(Snapshot {
+            catalog,
+            access: AccessGroups::default(),
+        }));
+    }
+}
+
+struct Snapshot {
+    catalog: CycleCatalog,
+    access: AccessGroups,
+}
+
+impl Snapshot {
+    fn with_view<F, T>(&self, read: F) -> T
+    where
+        F: FnOnce(LiveRouter<'_>) -> T,
+    {
+        read(LiveRouter {
+            catalog: &self.catalog.handle,
+            model_group_alias: &self.catalog.aliases,
+            routing_groups: &self.catalog.routing_groups,
+            access_groups: &self.access,
+            inferred_provider: self.catalog.inferred_provider.as_ref(),
+        })
+    }
+}
+
+impl HealthRouter for Snapshot {
+    fn get_deployment(&self, id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
+        self.with_view(|view| view.get_deployment(id))
+    }
+
+    fn get_model_list(
+        &self,
+        name: Option<&str>,
+        team: Option<&str>,
+    ) -> Result<Vec<DeploymentSpec>, LookupFailure> {
+        self.with_view(|view| view.get_model_list(name, team))
+    }
+
+    fn get_model_names(&self, team: Option<&str>) -> Result<Vec<String>, LookupFailure> {
+        self.with_view(|view| view.get_model_names(team))
+    }
+
+    fn get_model_access_groups(&self) -> Result<AccessGroupMap, LookupFailure> {
+        self.with_view(|view| view.get_model_access_groups())
+    }
 }

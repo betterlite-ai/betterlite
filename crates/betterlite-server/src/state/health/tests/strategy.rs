@@ -32,8 +32,8 @@ async fn targeted_strategy_health_probes_its_unhealthy_dependency() {
     .load(&yaml)
     .unwrap();
     let state = state_for(&config);
+    let app = router(std::sync::Arc::clone(&state), Router::new(), Router::new());
     assert!(install_router(&state, false));
-    let app = router(state, Router::new(), Router::new());
     let result = get_health(app, "/health?model_id=strategy-id").await;
     assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = to_bytes(result.into_body(), 8192_usize).await.unwrap();

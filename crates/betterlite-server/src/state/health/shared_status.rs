@@ -21,17 +21,20 @@ pub(super) fn router(config: &Config, shared: &Shared) -> Result<axum::Router, E
     } else {
         SharedHealthSwitch::Disabled
     };
-    let status = shared.redis.usage.as_ref().map(|redis| {
-        let cache = Arc::new(RedisHealthCache {
-            cache: Arc::clone(redis),
+    let status = shared
+        .redis
+        .usage
+        .as_ref()
+        .map(|redis| -> Arc<dyn SharedHealthStatusSource> {
+            let cache = Arc::new(RedisHealthCache {
+                cache: Arc::clone(redis),
+            });
+            Arc::new(SharedHealthCheckManager::new(
+                Some(cache),
+                ttl,
+                Arc::new(SystemClock),
+                shared.http.tracker.clone(),
+            ))
         });
-        let manager: Arc<dyn SharedHealthStatusSource> = Arc::new(SharedHealthCheckManager::new(
-            Some(cache),
-            ttl,
-            Arc::new(SystemClock),
-            shared.http.tracker.clone(),
-        ));
-        manager
-    });
     Ok(shared_status_router(SharedStatusState { checks, status }))
 }

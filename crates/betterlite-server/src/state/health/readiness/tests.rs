@@ -51,8 +51,10 @@ async fn readiness_reports_valkey_index(#[case] answer: &str, #[case] valid: boo
         callbacks: Arc::new(Callbacks(Arc::clone(&state.shared.callbacks))),
         response_cache: Arc::clone(&state.shared.response_cache),
         redis_configured: false,
+        router: Arc::clone(&state.shared.router),
         sso: Arc::clone(&state.auth_context_sources.sso),
     };
+    assert!(sources.redis_configured());
     let report = sources.cache_report().await.unwrap().unwrap();
     let CacheReport::Semantic {
         cache_type,
@@ -117,4 +119,29 @@ async fn read_resp(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Optio
         words.push(line.trim_end().to_owned());
     }
     Ok(Some(words))
+}
+
+#[tokio::test]
+async fn readiness_observes_router_redis_attached_after_mount() {
+    use crate::app::inference::router_completion::tests::install_router;
+    use crate::budget_services::tests::support::redis_cache;
+    use betterlite_redis_fixture::server::RedisFixture;
+
+    let state = state_for(&empty_config());
+    let mut sources = Sources {
+        callbacks: Arc::new(Callbacks(Arc::clone(&state.shared.callbacks))),
+        response_cache: Arc::clone(&state.shared.response_cache),
+        redis_configured: true,
+        router: Arc::clone(&state.shared.router),
+        sso: Arc::clone(&state.auth_context_sources.sso),
+    };
+    assert!(sources.redis_configured());
+    sources.redis_configured = false;
+    assert!(!sources.redis_configured());
+    assert!(install_router(&state, false));
+    assert!(!sources.redis_configured());
+    let fixture = RedisFixture::start().await.unwrap();
+    let router = state.shared.router.get().unwrap();
+    assert!(router.attach_redis(redis_cache(&fixture).await));
+    assert!(sources.redis_configured());
 }

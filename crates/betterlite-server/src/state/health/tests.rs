@@ -517,3 +517,36 @@ async fn readiness_reports_stalls_from_the_serving_key_reader() {
     drop(state);
     fixture.close().await;
 }
+
+#[tokio::test]
+async fn background_health_uses_the_slot_cache_and_the_current_catalog() {
+    use crate::health_cycle::endpoints::HealthCheckResult;
+    use betterlite_models::decisions::Json;
+    use betterlite_models::model_registration::JsonObject;
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-health-master\n  background_health_checks: true\nmodel_list:\n  - model_name: deployed\n    litellm_params:\n      model: openai/gpt-4o-mini\n    model_info:\n      id: latest-id\n")
+    .unwrap();
+    let state = state_for(&config);
+    let application = router(Arc::clone(&state), axum::Router::new(), axum::Router::new());
+    assert!(install_router(&state, false));
+    let path = "/health?model=deployed";
+    let empty = services::get_health(application.clone(), path).await;
+    assert_eq!(empty.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let mut result = HealthCheckResult::default();
+    result.healthy_endpoints.push(JsonObject::from([(
+        "model_id".to_owned(),
+        Json::Text("latest-id".to_owned()),
+    )]));
+    state.health.results.publish(&result);
+    let found = services::get_health(application.clone(), path).await;
+    assert_eq!(found.status(), StatusCode::OK);
+    let live = state.shared.router.get().unwrap();
+    {
+        let mut catalog = live.catalog.write().unwrap();
+        Arc::make_mut(&mut catalog).remove("latest-id", 0).unwrap();
+    }
+    let removed = services::get_health(application, path).await;
+    assert_eq!(removed.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
