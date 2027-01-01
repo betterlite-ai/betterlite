@@ -410,6 +410,29 @@ async fn read_hooks_delete_hands_callbacks_its_result_without_a_standard_payload
     assert!(!call.call_details.contains_key("standard_logging_object"));
 }
 
+#[tokio::test]
+async fn read_hooks_a_refused_delete_logs_its_result_before_the_failure_handler_runs() {
+    let rig = rig(FakeReply::Delete, no_cache_store());
+    rig.test.hooks.set_success(Err(refusal()));
+    let seen = Arc::new(CallDetailsLogger::default());
+    record_successes(&rig.server, &seen);
+    let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
+    let answer = read(&rig, Method::DELETE, &format!("/v1/responses/{managed}")).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    drain_tasks(&rig.server).await;
+    assert_eq!(rig.test.hooks.calls().failures, 1);
+    let calls = seen.calls.lock().unwrap().clone();
+    let [call] = calls.as_slice() else {
+        panic!("the logger ran {} times", calls.len());
+    };
+    let Json::Object(result) = &call.response else {
+        panic!("the delete result is an object: {:?}", call.response);
+    };
+    assert_eq!(result.get("deleted"), Some(&Json::Bool(true)));
+    // the failure handler stores its standard_logging_object afterwards, so the delete's log never sees it
+    assert!(!call.call_details.contains_key("standard_logging_object"));
+}
+
 #[rstest]
 #[case::delete(FakeReply::Delete, Method::DELETE)]
 #[case::cancel(FakeReply::Cancel, Method::POST)]
