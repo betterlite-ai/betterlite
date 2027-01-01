@@ -3,4 +3,7 @@ deviations:
   - what: A generic call whose original_generic_function is aresponses walks its fallbacks through the Responses create route's own engine, which does not cool a failed fallback target. Every other generic call type cools it.
     why: The route's walk lives in api/responses_routes/attempt/policy.rs, outside this task's scope, and it calls the plain fallback engine directly.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L700-L719
+  - what: A routed or direct read runs its provider call on its own logging state, and only the decoded id, provider and router metadata reach the request's object. The call's additional_args and API call timing stay on the private state.
+    why: The read executors build the provider call's state inside router_calls/responses_read_executors.rs and the shared lifecycle writes it there; copying it back needs a change in the lifecycle services outside this task's budget.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1575
 kept_bugs: []
