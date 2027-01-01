@@ -4,12 +4,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use futures_util::{SinkExt as _, Stream, StreamExt as _};
 use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -22,6 +27,8 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use crate::app::inference::pre_call::pre_call_step;
+use crate::proxy_router::handle::RouterHandle;
+use crate::route_read_through::ModelReadThrough;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{router, state_for};
 use crate::server::tests::serve_once;
@@ -34,20 +41,26 @@ use super::super::{
     ALIAS,
     live::{gateway, upgrade},
 };
-use super::FLAT;
+use super::{CREATE, FLAT};
 
 type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-pub(super) fn server(base: &str) -> Arc<ServerState> {
-    let source = format!(
+fn source(base: &str) -> String {
+    format!(
         "general_settings:\n  master_key: sk-fixed\nrouter_settings:\n  model_group_alias: {{gpt-alias: gpt-4o}}\nmodel_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {base}/v1\n      api_key: sk-provider\n  - model_name: managed\n    litellm_params:\n      model: anthropic/claude-sonnet-4-5\n      api_key: sk-provider\n      api_base: {base}\n"
-    );
+    )
+}
+
+fn configured(source: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(&source)
+    .load(source)
     .unwrap();
-    let state = state_for(&config);
+    state_for(&config)
+}
+
+fn installed(state: Arc<ServerState>) -> Arc<ServerState> {
     // startup installs the router the transport selects through
     let construction = RouterConstruction::default();
     let router = &state.shared.router;
@@ -57,6 +70,63 @@ pub(super) fn server(base: &str) -> Arc<ServerState> {
             .unwrap()
     );
     state
+}
+
+pub(super) fn server(base: &str) -> Arc<ServerState> {
+    installed(configured(&source(base)))
+}
+
+// a row whose litellm_params carry request defaults for every response.create
+fn tuned(base: &str) -> Arc<ServerState> {
+    let row = format!(
+        "  - model_name: tuned\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {base}/v1\n      api_key: sk-provider\n      instructions: speak\n      extra_body: {{service_tier: flex}}\n"
+    );
+    installed(configured(&format!("{}{row}", source(base))))
+}
+
+// the proxy before its first router: the model read-through installs it on the first miss
+pub(super) fn late(base: &str) -> Arc<ServerState> {
+    let mut state = configured(&source(base));
+    let reader = FirstRouter {
+        handle: Arc::clone(&state.shared.router),
+        config: state.config.clone(),
+    };
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .model_read_through
+        .read_through = Some(Arc::new(reader));
+    assert!(state.shared.router.get().is_none());
+    state
+}
+
+// the gpt-4o group's only row is blocked, as a model_info the config loader does not keep would mark it
+pub(super) fn paused(base: &str) -> Arc<ServerState> {
+    let state = configured(&source(base));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries[0]
+        .model_info
+        .insert("blocked".to_owned(), Json::Bool(true));
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
+struct FirstRouter {
+    handle: Arc<RouterHandle>,
+    config: Config,
+}
+
+#[async_trait]
+impl ModelReadThrough for FirstRouter {
+    async fn attempt_model(&self, _model: &str) -> bool {
+        self.handle
+            .install_from_config(&self.config, false, RouterConstruction::default())
+            .unwrap()
+    }
 }
 
 pub(super) async fn denied(path: &str, auth: Option<&str>, expected: &str) {
@@ -161,9 +231,18 @@ async fn native_pair(
     first: &str,
     tasks: &mut JoinSet<()>,
 ) -> (Client, WebSocketStream<TcpStream>) {
+    native_pair_over(path, first, tasks, server).await
+}
+
+async fn native_pair_over(
+    path: &str,
+    first: &str,
+    tasks: &mut JoinSet<()>,
+    build: fn(&str) -> Arc<ServerState>,
+) -> (Client, WebSocketStream<TcpStream>) {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", upstream.local_addr().unwrap());
-    let app = router(server(&base), Router::new(), Router::new());
+    let app = router(build(&base), Router::new(), Router::new());
     let mut client = connect(path, app, tasks, "beta").await;
     client.send(Message::text(first)).await.unwrap();
     let (tcp, _address) = timeout(Duration::from_secs(10), upstream.accept())
@@ -366,5 +445,30 @@ async fn tls_policy_failure() {
     };
     assert_eq!(u16::from(close.code), 1011);
     assert_eq!(close.reason.as_str(), "Internal server error");
+    tasks.shutdown().await;
+}
+
+// the row's litellm_params are the generic call's kwargs, so its instructions fill the frame and its extra_body overrides it
+#[tokio::test]
+async fn row_defaults_reach_the_upstream_frame() {
+    let mut tasks = JoinSet::new();
+    let (_client, mut backend) =
+        native_pair_over("/responses?model=tuned", CREATE, &mut tasks, tuned).await;
+    let first = receive(&mut backend).await;
+    let frame: Object = serde_json::from_str(first.to_text().unwrap()).unwrap();
+    assert_eq!(frame.get("type").unwrap(), "response.create");
+    assert_eq!(frame.get("instructions").unwrap(), "speak");
+    assert_eq!(frame.get("service_tier").unwrap(), "flex");
+    assert!(!frame.contains_key("extra_body"));
+    tasks.shutdown().await;
+}
+
+// route_request's model read-through installs the first router on the miss, and the retry dials its row
+#[tokio::test]
+async fn read_through_serves_the_first_miss() {
+    let mut tasks = JoinSet::new();
+    let (_client, mut backend) =
+        native_pair_over("/responses?model=gpt-4o", FLAT, &mut tasks, late).await;
+    assert_eq!(receive(&mut backend).await, Message::text(FLAT));
     tasks.shutdown().await;
 }

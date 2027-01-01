@@ -260,14 +260,11 @@ impl FallbackRouteProbe for ModelSource<'_> {
                 JsonValue::Array(vec![JsonValue::Object(message)]),
             ),
         ]);
-        // RouterCalls exist only while a router is installed, as route_request reads llm_router
-        let calls = if self.state.shared.router_views.current().is_some() {
-            let built = request_calls(self.state).await;
-            Some(built.map_err(|error| denied(&error.to_string()))?)
-        } else {
-            None
-        };
-        let planned = route_plan(self.state, calls.as_ref(), ACOMPLETION, &data, None);
+        // the plan reads llm_router at each attempt, so a router the read-through installs serves the retry
+        let calls = request_calls(self.state)
+            .await
+            .map_err(|error| denied(&error.to_string()))?;
+        let planned = route_plan(self.state, Some(&calls), ACOMPLETION, &data, None);
         Box::pin(planned)
             .await
             .map_err(|refused| denied(&refused.to_string()))

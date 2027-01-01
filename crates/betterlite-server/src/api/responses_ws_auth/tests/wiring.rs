@@ -4,6 +4,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::OriginalUri;
 use axum::routing::post;
+use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::key_context::model_access::{
     FallbackRouteProbe as _, KeyModelAuthorizer as _, RequestModelSource as _,
@@ -46,7 +48,7 @@ use super::super::{
     relay::NoGuard,
     transport::{request_defaults, target_url},
 };
-use super::{FLAT, Mode, network, trace};
+use super::{Event as Frame, FLAT, Mode, network, trace};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -56,6 +58,7 @@ use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
 
 #[test]
 fn secure_url() {
@@ -139,6 +142,82 @@ async fn fallback_probe_plans_on_the_router() {
             .contains("Invalid model name passed in model=missing"),
         "{}",
         denial.0.message
+    );
+}
+
+// the plan runs route_a2a_agent_request's registry and URL checks, so an agent that can't be called is no valid fallback
+#[tokio::test]
+async fn fallback_probe_checks_the_agent() {
+    let server = network::server("http://127.0.0.1:1");
+    let silent: AgentResponse = serde_json::from_str(
+        r#"{"agent_id":"agent-3","agent_name":"silent","agent_card_params":{"name":"silent"}}"#,
+    )
+    .unwrap();
+    server.shared.agents.registry.register_agent(silent);
+    let source = ModelSource {
+        state: &server,
+        rule: None,
+        route: PATH,
+    };
+    let absent = source.probe("a2a/missing").await.unwrap_err();
+    assert!(
+        absent.0.message.contains("a2a/missing"),
+        "{}",
+        absent.0.message
+    );
+    source.probe("a2a/silent").await.unwrap_err();
+}
+
+// the model read-through installs the first router during the probe's refresh, and the retry plans on it
+#[tokio::test]
+async fn fallback_probe_reads_through_a_missing_model() {
+    let server = network::late("http://127.0.0.1:1");
+    let source = ModelSource {
+        state: &server,
+        rule: None,
+        route: PATH,
+    };
+    source.probe("gpt-4o").await.unwrap();
+    assert!(server.shared.router.get().is_some());
+}
+
+async fn session_error(state: &Arc<ServerState>, model: &str) -> Object {
+    let live = gateway(state, pre_call_step(state), Router::new());
+    let socket = trace(FLAT, Mode::Normal, false);
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let request = Request::get(PATH).body(()).unwrap();
+    let parts = request.into_parts().0;
+    Box::pin(live.session(socket.as_ref(), parts, key, Some(model.to_owned()))).await;
+    let text = socket.observed().into_iter().find_map(|event| {
+        if let Frame::Text(sent) = event {
+            Some(sent)
+        } else {
+            None
+        }
+    });
+    serde_json::from_str(&text.unwrap()).unwrap()
+}
+
+// _raise_if_model_fully_blocked answers 403 before any pick, and an unknown model keeps route_request's 400
+#[tokio::test]
+async fn blocked_and_unknown_models_fail_the_session() {
+    let server = network::paused("http://127.0.0.1:1");
+    let blocked = session_error(&server, "gpt-4o").await;
+    assert_eq!(blocked.get("status").and_then(JsonValue::as_i64), Some(403));
+    let refused = blocked.get("error").unwrap().get("message").unwrap();
+    assert!(
+        refused.as_str().unwrap().contains("Model is blocked"),
+        "{refused}"
+    );
+    let unknown = session_error(&server, "unlisted").await;
+    assert_eq!(unknown.get("status").and_then(JsonValue::as_i64), Some(400));
+    let missing = unknown.get("error").unwrap().get("message").unwrap();
+    assert!(
+        missing
+            .as_str()
+            .unwrap()
+            .contains("Invalid model name passed in model=unlisted"),
+        "{missing}"
     );
 }
 
