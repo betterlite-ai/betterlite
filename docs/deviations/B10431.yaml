@@ -1,0 +1,9 @@
+task: B10431
+deviations:
+  - what: LowestCostLoggingHandler's synchronous log_success_event hands its cost map write to the server's task tracker and returns, where LiteLLM writes the map before the hook returns, so a pick made in the same instant may not see that one request yet.
+    why: The cost map lives in the routing state store, whose writes are async, and a synchronous hook cannot await them; the proxy's own calls log through the async hook, which awaits the write.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_cost.py#L22
+  - what: LeastBusyLoggingHandler's pre-call and synchronous success and failure hooks add to this worker's count at once and hand the shared (Redis) add to the server's task tracker, where LiteLLM's increment_cache writes both tiers before the hook returns.
+    why: betterlite-logging's log_pre_api_call is synchronous and the shared store is async; the task sets this split, and a failed shared write still only warns as LiteLLM's does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/least_busy.py#L122
+kept_bugs: []
