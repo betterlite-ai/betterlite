@@ -2,6 +2,7 @@ mod admin;
 pub mod error;
 pub mod parts;
 pub mod ports;
+pub mod public_source;
 mod tests;
 
 use std::collections::BTreeMap;

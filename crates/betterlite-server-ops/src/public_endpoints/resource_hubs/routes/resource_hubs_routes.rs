@@ -6,6 +6,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_core::api::claude_plugin_policy::DB_NOT_CONNECTED;
+use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_base::custom_url::CustomUrls;
@@ -41,7 +42,6 @@ fn state() -> ResourceHubsState {
             Vec::new(),
             Vec::new(),
         ))),
-        public_mcp_servers: None,
         plugins: None,
         custom_urls: CustomUrls::default(),
     }
@@ -112,6 +112,34 @@ async fn mcp_hub_lists_public_server() {
     assert!(text.contains(r#""server_id":"open""#), "{text}");
     assert!(text.contains(r#""is_public":true"#), "{text}");
     assert!(text.contains(r#""is_public_explicit":false"#), "{text}");
+}
+
+#[tokio::test]
+async fn mcp_hub_reads_the_public_list_per_request() {
+    let record = r#"{"server_id":"docs","name":"Docs","transport":"http"}"#;
+    let server: MCPServer = serde_json::from_str(record).expect("the MCP server record");
+    let mut hubs = state();
+    hubs.mcp = Arc::new(RwLock::new(ServerRegistry::new(
+        RegistrySettings {
+            public_mcp_servers: Vec::new(),
+            public_hub_strict: true,
+            internal_ip_ranges: None,
+        },
+        vec![server],
+        Vec::new(),
+    )));
+    let registry = Arc::clone(&hubs.mcp);
+    let application = resource_hubs_routes(hubs);
+    let (_, before) = body_text(application.clone(), "/public/mcp_hub").await;
+    assert_eq!(before, "[]");
+    registry
+        .write()
+        .await
+        .set_public_mcp_servers(vec![String::from("docs")]);
+    let (status, after) = body_text(application, "/public/mcp_hub").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(after.contains(r#""server_id":"docs""#), "{after}");
+    assert!(after.contains(r#""is_public_explicit":true"#), "{after}");
 }
 
 #[tokio::test]
