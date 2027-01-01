@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 use std::time::Instant;
 
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
@@ -13,7 +15,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::Value;
 
+use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use tokio::runtime::Builder;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,20 +65,20 @@ impl DefaultValue {
 struct NoOidcHttp;
 
 impl OidcHttp for NoOidcHttp {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(ready(Err(OidcHttpError::Request {
             message: "the oracle helper has no OIDC network".to_owned(),
-        })
+        })))
     }
 }
 
 struct NoAzureTokens;
 
 impl AzureOidcTokens for NoAzureTokens {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Err(AzureOidcError::Provider {
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Err(AzureOidcError::Provider {
             message: "the oracle helper has no Azure token provider".to_owned(),
-        })
+        })))
     }
 }
 
@@ -106,6 +110,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
+        let runtime = Builder::new_current_thread().build().or_config_error()?;
         let lookup = SecretLookup {
             manager: Arc::default(),
             oidc_http: Arc::new(NoOidcHttp),
@@ -115,24 +120,24 @@ impl Helper for Op {
         };
         let fallback = input.default_value.as_ref();
         let result = match input.function {
-            Function::GetSecret => lookup.get_secret(
+            Function::GetSecret => runtime.block_on(lookup.get_secret(
                 &input.environment,
                 &input.secret_name,
                 fallback.map(DefaultValue::to_secret_value),
-            ),
-            Function::Str => lookup
-                .get_secret_str(
+            )),
+            Function::Str => runtime
+                .block_on(lookup.get_secret_str(
                     &input.environment,
                     &input.secret_name,
                     fallback.map(DefaultValue::to_secret_value),
-                )
+                ))
                 .map(|value| value.map(SecretValue::Text)),
-            Function::Bool => lookup
-                .get_secret_bool(
+            Function::Bool => runtime
+                .block_on(lookup.get_secret_bool(
                     &input.environment,
                     &input.secret_name,
                     fallback.and_then(DefaultValue::as_bool),
-                )
+                ))
                 .map(|value| value.map(SecretValue::Bool)),
         };
         Ok(output(result))

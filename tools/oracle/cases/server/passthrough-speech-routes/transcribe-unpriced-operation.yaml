@@ -1,0 +1,25 @@
+name: speech-routes-transcribe-unpriced-operation
+# A start operation with no audio rate answers 400 before the admin check and before any signing.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AWS_REGION_NAME: us-east-1
+request:
+  method: POST
+  path: /transcribe/StartCallAnalyticsJob
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    CallAnalyticsJobName: oracle-call-job
+    Media:
+      MediaFileUri: s3://oracle-media/call.wav
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /detail
+      why: B3644 writes the unpriceable reason in betterlite's own words; the status is LiteLLM's

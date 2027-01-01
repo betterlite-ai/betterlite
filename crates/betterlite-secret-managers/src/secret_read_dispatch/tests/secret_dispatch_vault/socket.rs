@@ -124,23 +124,15 @@ async fn vault_transport_honours_follow_redirects() {
     assert_eq!(recorder.all().len(), 3);
 }
 
-#[test]
-fn vault_transport_reads_blocking() {
-    let (server, recorder) = serve_fixed(200, "blocking-body");
+#[tokio::test]
+async fn vault_transport_can_drop_the_client_on_the_runtime() {
+    let (server, recorder) = serve_fixed(200, "reply");
     let transport = transport();
     let response = transport
-        .send_blocking(request(server.url("/v1/secret/data/db")))
-        .expect("a successful reply");
+        .send(request(server.url("/v1/secret/data/db")))
+        .await
+        .unwrap();
+    drop(transport);
     assert_eq!(response.status, 200);
-    assert_eq!(response.body.expose_secret(), "blocking-body");
     assert_eq!(recorder.all().len(), 1);
-}
-
-#[tokio::test]
-async fn vault_transport_refuses_blocking_inside_a_runtime() {
-    let transport = transport();
-    let error = transport
-        .send_blocking(request("http://127.0.0.1:1/v1/secret/data/db".to_owned()))
-        .expect_err("blocking inside a runtime should fail");
-    assert!(matches!(error, HttpError::BlockingInAsyncRuntime));
 }

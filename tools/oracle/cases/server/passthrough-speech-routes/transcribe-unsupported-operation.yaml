@@ -1,0 +1,20 @@
+name: speech-routes-transcribe-unsupported-operation
+# An unknown operation answers 400 with the sorted operation list before any AWS setting is read.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /transcribe/DetectNothing
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    TranscriptionJobName: oracle-job
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

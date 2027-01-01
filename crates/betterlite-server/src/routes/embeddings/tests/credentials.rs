@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
+use betterlite_azure::azure_client_secret::SecretSnapshot;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
@@ -599,6 +600,7 @@ async fn sdk_construction_preserves_error_class(#[case] credential: &str, #[case
     let resolver = Sources {
         server: super::state_for(&config),
         environment: loader.lookup,
+        values: SecretSnapshot::default(),
     };
     let endpoint = Arc::new(IdentityEndpoint::default());
     let grants = mock_grants(&resolver.server, &endpoint);
@@ -699,6 +701,7 @@ async fn certificate_refresh_distinguishes_io_from_value_error(
     let resolver = Sources {
         server: Arc::clone(&state),
         environment: state.shared.live_secrets.environment.lock().await.clone(),
+        values: SecretSnapshot::default(),
     };
     let grants = Arc::clone(state.azure_runtime.grants.get().unwrap());
     let construction = state.shared.http.tracker.spawn_blocking(move || {
@@ -916,6 +919,7 @@ async fn sdk_workload_failure_redacts_the_chain_warning() {
     let resolver = Sources {
         server: super::state_for(&config),
         environment: loader.lookup,
+        values: SecretSnapshot::default(),
     };
     let endpoint = Arc::new(IdentityEndpoint::default());
     let grants = mock_grants(&resolver.server, &endpoint);
@@ -945,7 +949,7 @@ async fn sdk_workload_failure_redacts_the_chain_warning() {
 #[rstest]
 #[case::key(API_KEY)]
 #[case::token(AD_TOKEN)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn stalled_secret_read_keeps_grant_slot(#[case] name: &str) {
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let params = format!(

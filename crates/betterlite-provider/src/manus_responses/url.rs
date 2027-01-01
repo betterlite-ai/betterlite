@@ -6,7 +6,7 @@ use super::{
     MANUS_API_BASE, MANUS_API_BASE_ENV, ManusResponsesConfig, RESPONSES_SUFFIX, V1_SUFFIX,
 };
 
-fn base_url(
+async fn base_url(
     config: &ManusResponsesConfig,
     api_base: Option<&str>,
 ) -> Result<String, ManusResponsesError> {
@@ -22,18 +22,18 @@ fn base_url(
     {
         return Ok(base.clone());
     }
-    let environment = secret_text(&config.secrets, &config.environment, MANUS_API_BASE_ENV)?;
+    let environment = secret_text(&config.secrets, &config.environment, MANUS_API_BASE_ENV).await?;
     Ok(environment.map_or_else(
         || String::from(MANUS_API_BASE),
         |text| text.expose_secret().to_owned(),
     ))
 }
 
-pub(super) fn responses_url(
+pub(super) async fn responses_url(
     config: &ManusResponsesConfig,
     api_base: Option<&str>,
 ) -> Result<String, ManusResponsesError> {
-    let base = base_url(config, api_base)?;
+    let base = base_url(config, api_base).await?;
     let trimmed = base.trim_end_matches('/');
     if trimmed.ends_with(V1_SUFFIX) {
         Ok(format!("{trimmed}{RESPONSES_SUFFIX}"))

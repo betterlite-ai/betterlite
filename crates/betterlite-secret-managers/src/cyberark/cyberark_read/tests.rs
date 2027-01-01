@@ -12,6 +12,7 @@ use tokio::time::{Instant, advance};
 use super::secret_url;
 use crate::cyberark::tests::{AUTH_ROUTE, Reply, capture_logs, keyed};
 use crate::cyberark::ttl_cache::TtlCache;
+use crate::secret_contracts::{BaseSecretManager as _, options::SecretOptions};
 
 const SECRET_ROUTE: &str = "GET http://127.0.0.1:8080/secrets/default/variable/db";
 
@@ -39,7 +40,6 @@ async fn a_read_sends_the_token_and_returns_the_text() {
     assert_eq!(read.route, SECRET_ROUTE);
     assert_eq!(read.body, None);
     assert_eq!(read.content_type, None);
-    assert!(!read.blocking);
 }
 
 #[tokio::test(start_paused = true)]
@@ -108,20 +108,32 @@ async fn reads_do_not_check_the_name_for_unsafe_characters() {
 }
 
 #[test]
-fn the_sync_read_uses_the_blocking_transport_and_shares_the_cache() {
+fn the_sync_read_uses_the_async_transport_and_shares_the_cache() {
     let (manager, transport) = keyed(&[(SECRET_ROUTE, vec![Reply::Status(200, "v")])]);
-    let first = manager.read_blocking("db").unwrap();
-    let second = manager.read_blocking("db").unwrap();
+    let first = manager
+        .sync_read_secret("db", SecretOptions::default())
+        .unwrap()
+        .unwrap();
+    let second = manager
+        .sync_read_secret("db", SecretOptions::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(first.expose_secret(), second.expose_secret());
     let seen = transport.recorded();
     assert_eq!(seen.len(), 2);
-    assert!(seen.iter().all(|request| request.blocking));
+    assert_eq!(seen[0].route, AUTH_ROUTE);
+    assert_eq!(seen[1].route, SECRET_ROUTE);
 }
 
 #[test]
 fn the_sync_read_returns_none_for_a_missing_secret() {
     let (manager, _transport) = keyed(&[(SECRET_ROUTE, vec![Reply::Status(404, "")])]);
-    assert!(manager.read_blocking("db").is_none());
+    assert!(
+        manager
+            .sync_read_secret("db", SecretOptions::default())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test(start_paused = true)]

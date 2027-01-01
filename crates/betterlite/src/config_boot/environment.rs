@@ -28,7 +28,7 @@ const BLOCKED_ENV_KEYS: [&str; 14] = [
     "no_proxy",
 ];
 
-pub fn env_overlay(
+pub async fn env_overlay(
     config: &ConfigMap,
     process_env: &BTreeMap<String, String>,
     secrets: &SecretLookup,
@@ -47,12 +47,12 @@ pub fn env_overlay(
         });
     };
     for (key, entry) in entries {
-        overlay_entry(&mut overlay, key, entry, secrets)?;
+        overlay_entry(&mut overlay, key, entry, secrets).await?;
     }
     Ok(overlay)
 }
 
-fn overlay_entry(
+async fn overlay_entry(
     overlay: &mut BTreeMap<String, String>,
     key: &str,
     entry: &JsonValue,
@@ -78,6 +78,7 @@ fn overlay_entry(
     }
     let resolved = secrets
         .get_secret_str(overlay, text, None)
+        .await
         .map_err(|source| ConfigBootError::Environment { source })?;
     if let Some(secret) = resolved {
         overlay.insert(key.to_owned(), secret.expose_secret().to_owned());

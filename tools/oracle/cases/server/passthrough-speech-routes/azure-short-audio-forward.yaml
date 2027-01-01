@@ -1,0 +1,30 @@
+name: speech-routes-azure-short-audio-forward
+# Raw audio is forwarded byte for byte to the short audio path with the proxy's subscription key.
+config: |
+  general_settings:
+    master_key: oracle-master
+  environment_variables:
+    AZURE_SPEECH_API_BASE: "{{upstream}}"
+    AZURE_SPEECH_API_KEY: oracle-azure-speech-key
+env: {}
+request:
+  method: POST
+  path: /azure_speech/speech/recognition/conversation/cognitiveservices/v1
+  headers:
+    accept: application/json
+    authorization: Bearer oracle-master
+  body_kind: bytes
+  body: {fixture: binary-response.bin, content_type: audio/wav}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      RecognitionStatus: Success
+      DisplayText: Hello.
+      Offset: 0
+      Duration: 10000000
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept, ocp-apim-subscription-key]
+  ignore: []
