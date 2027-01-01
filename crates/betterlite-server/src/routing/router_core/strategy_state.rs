@@ -209,13 +209,10 @@ pub struct UsageV2PreCall {
 #[async_trait]
 impl DeploymentPreCallCheck for StrategyState {
     fn check(&self, deployment: &DeploymentSpec, _request: &JsonMap) -> Result<(), PreCallError> {
-        let Some(active) = self.active_v2() else {
-            return Ok(());
-        };
-        let checked = active
-            .accounting
-            .pre_call_now(&facts(deployment), (active.clock)());
-        refusal(deployment, checked)
+        reservation(self, deployment).map_or(Ok(()), |(active, facts)| {
+            let checked = active.accounting.pre_call_now(&facts, (active.clock)());
+            refusal(facts.model_id, checked)
+        })
     }
 
     async fn async_check(
@@ -223,19 +220,20 @@ impl DeploymentPreCallCheck for StrategyState {
         deployment: &DeploymentSpec,
         _request: &JsonMap,
     ) -> Result<(), PreCallError> {
-        let Some(active) = self.active_v2() else {
+        let Some((active, facts)) = reservation(self, deployment) else {
             return Ok(());
         };
-        let checked = active
-            .accounting
-            .pre_call(&facts(deployment), (active.clock)())
-            .await;
-        refusal(deployment, checked)
+        let checked = active.accounting.pre_call(&facts, (active.clock)()).await;
+        refusal(facts.model_id, checked)
     }
 }
 
 // model_info.id, litellm_params.model, and the rpm the deployment, its litellm_params or its model_info names
-fn facts(deployment: &DeploymentSpec) -> DeploymentFacts<'_> {
+fn reservation<'deployment>(
+    state: &StrategyState,
+    deployment: &'deployment DeploymentSpec,
+) -> Option<(Arc<UsageV2PreCall>, DeploymentFacts<'deployment>)> {
+    let active = state.active_v2()?;
     let model = match deployment.litellm_params.get("model") {
         Some(Json::Text(model)) => model.as_str(),
         None
@@ -243,22 +241,20 @@ fn facts(deployment: &DeploymentSpec) -> DeploymentFacts<'_> {
             ""
         }
     };
-    DeploymentFacts {
+    let facts = DeploymentFacts {
         model_id: deployment.id().unwrap_or_default(),
         model,
         limits: deployment_usage(deployment, &deployment.model_info),
         // a refusal reaches the caller as the deployment id and its 429, so the retries it would name go unread
         num_retries: None,
-    }
+    };
+    Some((active, facts))
 }
 
 // the rpm check raises litellm.RateLimitError, which the async check run cools the deployment for
-fn refusal(
-    deployment: &DeploymentSpec,
-    checked: Result<(), RpmLimitExceeded>,
-) -> Result<(), PreCallError> {
+fn refusal(deployment_id: &str, checked: Result<(), RpmLimitExceeded>) -> Result<(), PreCallError> {
     checked.map_err(|_exceeded| PreCallError::RateLimited {
-        deployment_id: deployment.id().unwrap_or_default().to_owned(),
+        deployment_id: deployment_id.to_owned(),
         status: RpmLimitExceeded::STATUS_CODE,
     })
 }
