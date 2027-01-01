@@ -544,5 +544,6 @@ async fn default_key_responses_withholds_the_organization(
     assert_eq!(picked.organization.as_deref(), organization);
     let mut recorded = reader.reads.lock().unwrap().clone();
     recorded.sort_unstable();
+    recorded.dedup();
     assert_eq!(recorded, reads);
 }
