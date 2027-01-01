@@ -5,6 +5,7 @@ use betterlite_config::types::Config;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
 use betterlite_router::cooldown_state::health::DeploymentHealthCache;
+use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::error::RoutingError;
@@ -27,6 +28,7 @@ use self::budgets::RouterBudgets;
 use self::health::HealthReads;
 use self::optional_checks::OptionalChecks;
 use self::rpm::RpmReads;
+use self::strategy_state::StrategyState;
 use crate::credentials::registry::CredentialRegistry;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::deployment_affinity;
@@ -42,9 +44,10 @@ mod health;
 pub mod model_rate_limit_check;
 pub mod optional_checks;
 mod prompt_successes;
+mod route_services;
 pub mod rpm;
-mod services;
 pub mod startup;
+pub mod strategy_state;
 mod tests;
 
 // the shared cooldown reads and the router handle whose deployments the synchronous reads cover
@@ -67,6 +70,10 @@ pub struct RouterServices {
     pub(crate) budgets: Option<RouterBudgets>,
     // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
     credentials: Option<Arc<CredentialRegistry>>,
+    // the selectors' state routing_strategy_init and _init_routing_groups built once over the router cache
+    strategies: Option<Arc<StrategyState>>,
+    // the server's one in-flight store, read only when a strategy kind is least-busy
+    in_flight: Option<Arc<LeastBusy>>,
     // Router.async_pre_routing_hook, which the async selection runs before it resolves the group
     pre_routing: Option<Arc<dyn PreRoutingHook>>,
 }
@@ -91,6 +98,8 @@ impl RouterServices {
             rpm: RpmReads::new(config.sections.router_core.routing_strategy),
             budgets: None,
             credentials: None,
+            strategies: None,
+            in_flight: None,
             pre_routing: None,
         })
     }
@@ -154,6 +163,18 @@ impl RouterServices {
             has_allowed_fails_policy: sections.cooldown_decisions.allowed_fails_policy.is_some(),
             scoped_groups: sections.health_probe_policy.model_groups.clone(),
         });
+        self
+    }
+
+    // Router.__init__ builds each strategy's selector over Router.cache once, and every route reads that same state
+    #[must_use]
+    pub fn with_strategy_state(
+        mut self,
+        state: Arc<StrategyState>,
+        in_flight: Option<Arc<LeastBusy>>,
+    ) -> Self {
+        self.in_flight = in_flight.filter(|_store| state.least_busy);
+        self.strategies = Some(state);
         self
     }
 

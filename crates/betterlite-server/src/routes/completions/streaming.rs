@@ -1,7 +1,7 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::collections::VecDeque;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -26,6 +26,7 @@ use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationRequest, OperationResult,
 };
+use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use futures_util::StreamExt as _;
@@ -36,7 +37,7 @@ use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::legacy_providers::handler;
 use crate::server::chat_setup::provider_call::{
-    CallError, Runtimes, chat_error, posted_error, vertex_operation,
+    CallAttempt, CallError, Runtimes, chat_error, posted_error, vertex_operation,
 };
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
@@ -61,6 +62,34 @@ pub(crate) enum StreamUsage {
 pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
     pub(crate) runtimes: Runtimes<'runtime>,
+    // the router attempt a chat stream serves; the text routes pin none
+    pub(crate) attempt: Option<&'runtime CallAttempt>,
+}
+
+// What a stream hands its provider: the call's deployment, which alone carries the attempt's keys, and the merged request
+fn provider_handoff(
+    deployment: &ChatDeployment,
+    request: &ChatRequest,
+    route: StreamRoute<'_>,
+    provider: &Provider,
+) -> (Deployment, ChatRequest) {
+    let attempt = route.attempt;
+    let inputs = route.runtimes.attempt_inputs(deployment, attempt);
+    let mut chat = merged_request(deployment, request);
+    // atext_completion names its route, which native Lemonade's text_completion flag reads
+    if matches!(route.usage, StreamUsage::Text) && matches!(provider, Provider::SelfHosted(_)) {
+        chat.passthrough
+            .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
+    }
+    // names only, since a passthrough value can be a caller's secret
+    tracing::debug!(params = ?chat.passthrough.keys().collect::<Vec<_>>(), "stream handed to its provider");
+    if let Some(handed) = attempt.and_then(|kept| kept.handoff.as_ref()) {
+        handed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(chat.clone());
+    }
+    (inputs, chat)
 }
 
 // The chat endpoint reached for a chat-catalog deployment; routes/chat.rs keeps its streaming module private
@@ -71,7 +100,7 @@ pub(crate) async fn provider_stream(
     control: ControlOptions,
     route: StreamRoute<'_>,
 ) -> Result<(OperationResult, HeaderMap), CallError<ChatError>> {
-    let StreamRoute { usage, runtimes } = route;
+    let runtimes = route.runtimes;
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
         Err(missing) => {
@@ -79,13 +108,7 @@ pub(crate) async fn provider_stream(
             return answered.map(|(result, headers, _)| (result, headers));
         }
     };
-    let mut inputs = runtimes.inputs(deployment);
-    let mut chat = merged_request(deployment, request);
-    // atext_completion names its route, which native Lemonade's text_completion flag reads
-    if matches!(usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
-        chat.passthrough
-            .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
-    }
+    let (mut inputs, chat) = provider_handoff(deployment, request, route, &provider);
     #[rustfmt::skip] // one line for the fallback keeps this dispatch within clippy's line limit
     let operation = match vertex_operation(executor, deployment, &chat, inputs.model.clone()) {
         Some(vertex) => vertex,
@@ -185,7 +208,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:system_messages_first(&calls.state.shared.config_sync.runtime_overrides,calls.state.config.sections.openai_chat_content.openai_system_messages_first)}};
+    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:system_messages_first(&calls.state.shared.config_sync.runtime_overrides,calls.state.config.sections.openai_chat_content.openai_system_messages_first)},attempt:None};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await

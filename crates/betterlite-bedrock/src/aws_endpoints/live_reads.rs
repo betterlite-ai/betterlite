@@ -1,3 +1,4 @@
+use betterlite_config::sections::bedrock_settings::{AwsSettings, SessionTagValue};
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -33,6 +34,29 @@ pub struct AwsEnvironment {
     pub mantle_region: Option<String>,
     pub mantle_api_base: Option<String>,
     pub mantle_api_key: Option<SecretString>,
+    // the selected attempt's own keys, set by the caller before staging; None signs with the startup row's
+    pub attempt_keys: Option<AttemptKeys>,
+}
+
+// the static keys the router merged from the selected row and the caller's kwargs for one attempt
+#[derive(Debug, Clone, Default)]
+pub struct AttemptKeys {
+    pub access_key_id: Option<SecretString>,
+    pub secret_access_key: Option<SecretString>,
+    pub session_token: Option<SecretString>,
+    pub region_name: Option<String>,
+    pub session_name: Option<String>,
+    pub profile_name: Option<String>,
+    pub role_name: Option<String>,
+    pub web_identity_token: Option<SecretString>,
+    pub external_id: Option<String>,
+    pub session_tags: Option<SessionTagValue>,
+    pub sts_endpoint: Option<String>,
+    pub runtime_endpoint: Option<String>,
+    pub dropped: Vec<String>,
+    pub resolved: Option<AwsSettings>,
+    pub routed: bool,
+    pub mantle_base: Option<String>,
 }
 
 // the message names the variable and never a value the manager or the environment answered

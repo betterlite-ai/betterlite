@@ -19,7 +19,6 @@ use crate::api::responses_read_routes::processor::ProviderOperation;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
-use crate::pre_call::route_type::RouteType;
 
 mod provider;
 
@@ -173,15 +172,6 @@ fn polling_failure(error: PollingRouteError) -> Response {
             let status = other.status_code();
             detail_response(status, &other.to_string())
         }
-    }
-}
-
-const fn route_type(operation: ProviderOperation) -> RouteType {
-    match operation {
-        ProviderOperation::Get => RouteType::GetResponses,
-        ProviderOperation::Delete => RouteType::DeleteResponses,
-        ProviderOperation::Cancel => RouteType::CancelResponses,
-        ProviderOperation::InputItems => RouteType::ListInputItems,
     }
 }
 

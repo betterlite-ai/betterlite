@@ -2,6 +2,7 @@ mod byok;
 mod facts;
 mod tests;
 
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -117,7 +118,7 @@ pub(super) async fn key_for_introspection(
     request.extensions_mut().insert(Arc::clone(&state));
     // Authentication reads the body before the OAuth flow's own bounded read.
     let limit = max_body_bytes(&request);
-    let stream = std::mem::take(request.body_mut());
+    let stream = mem::take(request.body_mut());
     match timeout(READ_TIMEOUT, read_body(stream, limit)).await {
         Ok(Ok(bytes)) => *request.body_mut() = Body::from(bytes),
         Ok(Err(BufferError::TooLarge { observed })) => {

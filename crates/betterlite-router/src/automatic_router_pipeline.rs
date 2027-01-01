@@ -6,7 +6,7 @@ use crate::affinity_claims::identity::SESSION_TTL_MARKER_KEY;
 use crate::cache_cost_routing::PreRoutingResponse;
 use crate::pre_routing_registry::attempt::{record, stamp};
 use crate::pre_routing_registry::bindings::Bindings;
-use crate::pre_routing_registry::{Request, Snapshot, Strategy};
+use crate::pre_routing_registry::{Choice, Request, Snapshot};
 use crate::router_core::pipeline::pre_routing::PreRoutingHook;
 use crate::router_predicates::JsonMap;
 use crate::semantic_router::service::RouteEmbedder;
@@ -51,6 +51,7 @@ where
     pub ports: &'deps dyn HookPorts<E>,
     // litellm.turn_off_message_logging, which redacts the recorded decision's prompt text
     pub global_redaction: bool,
+    pub on_decision: Option<&'deps (dyn Fn() + Sync)>,
 }
 
 impl<E> PreRouting<'_, E>
@@ -78,13 +79,20 @@ where
         self.ports
             .authorize(choice.marker.as_ref(), call.request_kwargs)
             .await?;
-        let response = self.routed(&name, &choice.strategy, &mut call).await?;
+        let response = self.routed(&name, &choice, &mut call).await?;
         let forwarded = record(
             call.request_kwargs,
             Some(&choice),
             response.as_ref(),
             self.global_redaction,
         );
+        if let Some(notify) = self.on_decision
+            && response
+                .as_ref()
+                .is_some_and(|route| route.routing_decision.is_some())
+        {
+            notify();
+        }
         if !forwarded.0.is_empty() {
             let keys = forwarded.0.into_iter().map(Json::Text).collect();
             let field = FORWARDED_PARAMS_KEY.to_owned();
@@ -96,7 +104,7 @@ where
     async fn routed(
         &self,
         name: &str,
-        strategy: &Strategy<'_, E>,
+        choice: &Choice<'_, E>,
         call: &mut HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         let compressed = self.ports.routing_messages(name, call).await?;
@@ -108,7 +116,7 @@ where
             specific_deployment: call.specific_deployment,
             request: call.request,
         };
-        let mut routed = strategies::route(self.ports, strategy, routing).await?;
+        let mut routed = strategies::route(self.ports, choice, routing).await?;
         // routing-only compression never reaches the model call, which reads the answer's messages
         if let (Some(found), Some(rows)) = (routed.as_mut(), compressed)
             && found.messages.as_ref() == Some(&rows)

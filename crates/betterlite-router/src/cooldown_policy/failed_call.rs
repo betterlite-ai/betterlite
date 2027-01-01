@@ -73,14 +73,7 @@ impl FailedCall {
             return None;
         };
         let deployment_id = model_info_id(params)?.to_owned();
-        let moment = |key: &str| {
-            let stamp = text_field(details, key)?;
-            DateTime::parse_from_rfc3339(stamp).ok()
-        };
-        let window = CallWindow {
-            started: moment("api_call_start_time").or(Some(state.start_time)),
-            ended: moment("end_time"),
-        };
+        let window = CallWindow::from_logging(state, None);
         let message = exception.message.clone().unwrap_or_default();
         let status = error_status(exception.status_code);
         let class = failure_class(exception);
@@ -94,7 +87,30 @@ impl FailedCall {
     }
 }
 
-fn error_status(status: Option<u16>) -> ErrorStatus {
+impl CallWindow {
+    #[must_use]
+    pub fn from_logging(state: &LoggingState, ended: Option<DateTime<FixedOffset>>) -> Self {
+        let details = &state.model_call_details;
+        let moment = |key: &str| {
+            let stamp = text_field(details, key)?;
+            DateTime::parse_from_rfc3339(stamp).ok()
+        };
+        Self {
+            started: moment("api_call_start_time").or(Some(state.start_time)),
+            ended: ended.or_else(|| moment("end_time")),
+        }
+    }
+}
+
+#[must_use]
+pub fn wrapped_exception(message: &str) -> Option<FailureClass> {
+    message
+        .contains(CONNECTION_ERROR_TEXT)
+        .then_some(FailureClass::ApiConnection)
+}
+
+#[must_use]
+pub fn error_status(status: Option<u16>) -> ErrorStatus {
     status.map_or_else(
         || ErrorStatus::Text(String::new()),
         |code| ErrorStatus::Code(i64::from(code)),
@@ -115,9 +131,7 @@ pub fn failure_facts(
         status,
         advisor_orchestration: false,
         background_response_cost_poll: is_background_cost_poll(params),
-        wrapped_exception: message
-            .contains(CONNECTION_ERROR_TEXT)
-            .then_some(FailureClass::ApiConnection),
+        wrapped_exception: wrapped_exception(message),
         caller_timeout: Some(caller_timeout(params, window)),
     }
 }

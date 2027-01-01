@@ -6,8 +6,8 @@ description: >-
   composed logging and optional stream-cost paths over the real server. B8930 builds cost
   injection and B8931 constructs the logging graph. B8640 supplies that graph to its existing
   PassThroughState, and B8606, B8607 and B8608 already mount the provider families it
-  exercises; B8609's Fal, AssemblyAI and TinyFish mounts and B10026's VLLM, GigaChat and Watsonx mounts are later work. This task registers no
-  route, builds no second handler graph, and changes no app or Shared module. Its server module
+  exercises and B3625 adds the Transcribe routes to aws_speech.rs; B8609's Fal, AssemblyAI and TinyFish mounts and B10026's VLLM, GigaChat and Watsonx mounts are later work. This task registers no
+  route, builds no second handler graph, and changes no app or Shared module. Its betterlite-server module
   passthrough_integration contains integration fixtures and tests under tests.rs or tests/;
   the skeleton declares the module. If B8640 has not acquired the runtime handoff recorded in
   the planner report, report that missing dependency implementation rather than bypassing it
@@ -90,8 +90,8 @@ scope:
     - crates/betterlite-config/src/sections/passthrough_runtime.rs
     - crates/betterlite-config/src/sections/passthrough_runtime/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/passthrough-runtime-*
-    - crates/betterlite-server-passthrough/src/passthrough_integration.rs
-    - crates/betterlite-server-passthrough/src/passthrough_integration/**
+    - crates/betterlite-server/src/passthrough_integration.rs
+    - crates/betterlite-server/src/passthrough_integration/**
     - tools/oracle/cases/server/pass-through-integration/**
   lint_tables: false
 references:

@@ -9,7 +9,7 @@ use std::time::Duration;
 use betterlite_config::api::responses_session_history::SessionLookupSettings;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
@@ -232,7 +232,7 @@ impl CompletionClient for FakeCompletions {
             Answer::Stream(chunks) => {
                 let frames = chunks.clone();
                 Ok(CompletionOutput::Stream(CompletionBody(
-                    iter(frames.into_iter().map(Ok::<Vec<u8>, HttpError>)).boxed(),
+                    iter(frames.into_iter().map(Ok::<Vec<u8>, StreamReadError>)).boxed(),
                 )))
             }
             Answer::Failure(message) => Err(FakeError(message.clone())),
@@ -775,7 +775,7 @@ async fn stream_options_reach_the_callers_sink() {
 }
 
 fn chunk_source(frames: Vec<Vec<u8>>) -> ResponsesChunkSource {
-    let body = CompletionBody(iter(frames.into_iter().map(Ok::<Vec<u8>, HttpError>)).boxed());
+    let body = CompletionBody(iter(frames.into_iter().map(Ok::<Vec<u8>, StreamReadError>)).boxed());
     ResponsesChunkSource::new(
         ChunkSourceConfig {
             provider: "openai".to_owned(),

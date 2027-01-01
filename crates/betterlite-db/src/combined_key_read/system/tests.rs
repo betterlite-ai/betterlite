@@ -5,18 +5,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use rstest::rstest;
+use secrecy::SecretString;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
+use crate::auth_reconnect::clock::SystemClock;
 use crate::auth_reconnect::request::ReconnectRequest;
+use crate::auth_reconnect::serving::{ServingEngine, ServingReconnect};
+use crate::auth_reconnect::settings::ReconnectSettings;
+use crate::auth_reconnect::stale::StaleReadEngine;
 use crate::combined_key_read::ports::{Diagnostic, KeyReadDiagnostics as _, PlanReconnect as _};
 use crate::database_failures::metrics::{
     DbService, DbServiceEvent, DbServiceEventSink as _, DbServiceFailureEvent,
 };
 use crate::database_faults::{DbError, ErrorType};
+use crate::database_refresh::handle::PoolProvider as _;
+use crate::database_refresh::native::NativePoolProvider;
+use crate::database_replica::availability::Availability;
 
-use super::{NoPlanReconnect, TracingDbSink, TracingKeyDiagnostics};
+use super::{TracingDbSink, TracingKeyDiagnostics};
 
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<Mutex<Vec<u8>>>);
@@ -132,11 +140,24 @@ async fn db_events_are_traced() {
 
 #[tokio::test]
 async fn plan_reconnect_reports_none() {
-    let reconnect = NoPlanReconnect;
+    let url = SecretString::from("postgresql://localhost/offline?sslmode=disable");
+    let pool = Arc::new(NativePoolProvider.build(&url, None).unwrap());
+    let engine = ServingEngine {
+        pool: Arc::clone(&pool),
+        availability: Arc::new(Availability::default()),
+        reader: None,
+    };
+    let reconnect = ServingReconnect::new(
+        engine,
+        ReconnectSettings::default(),
+        Arc::new(SystemClock),
+        None,
+    );
     let target = reconnect.read_target();
     assert_eq!(target.generation, 0);
-    assert!(target.handle.is_none());
+    assert!(Arc::ptr_eq(target.handle.as_ref().unwrap(), &pool));
     assert!(!target.connected);
+    let stale = StaleReadEngine::observe(&target);
     let request = ReconnectRequest {
         reason: "postgres_cached_plan_error",
         force: false,
@@ -146,10 +167,11 @@ async fn plan_reconnect_reports_none() {
         database_url: None,
     };
     let attempted = reconnect
-        .attempt(&request, None)
+        .attempt(&request, stale.as_ref())
         .await
-        .expect("the port never fails");
+        .expect("a missing startup URL declines the repair");
     assert!(!attempted);
+    assert!(reconnect.policy.has_failed_repair_for(&pool, 0));
 }
 
 fn db_event(call_type: &str, duration_seconds: f64) -> DbServiceEvent {

@@ -43,7 +43,7 @@ use rand::rngs::{StdRng, SysRng};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-pub(crate) mod eligibility;
+pub mod eligibility;
 mod pre_call;
 mod pre_routing;
 pub(crate) mod route_inputs;

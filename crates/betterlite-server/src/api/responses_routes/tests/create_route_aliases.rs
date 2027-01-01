@@ -1,3 +1,4 @@
+use super::state_for;
 use super::{MOCK_KEY, master_view, provider_exchange};
 use crate::api::responses_routes::{continuation::Continuation, mcp_calls, provider::Provider};
 use crate::app::inference::response_cache::{facade::SlotBackend, tests::chat_dict};
@@ -7,7 +8,7 @@ use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::routes::chat::streaming::ChatCalls;
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::router;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -137,6 +138,32 @@ async fn bridge_shares_the_tool_calls_cache() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(master_view(&state).get("call_1").is_some());
     upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn unregistered_app_skips_listing() {
+    use crate::app::mcp::transport::responses::{Caller, discover};
+    use uuid::Uuid;
+
+    let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
+    let _app = router(Arc::clone(&provider.server), Router::new(), Router::new());
+    let caller = Caller {
+        auth: Arc::new(provider.auth),
+        address: None,
+    };
+    let call = serde_json::from_str(
+        r#"{"model":"gpt-4o","input":"hello","stream":true,"tools":[{"type":"mcp","server_label":"external","server_url":"https://external.example/mcp/unknown"}]}"#,
+    )
+    .unwrap();
+    let listing = Box::pin(discover(
+        &provider.server,
+        &call,
+        Some(&caller),
+        Uuid::new_v4,
+    ))
+    .await
+    .unwrap();
+    assert!(listing.is_none());
 }
 
 #[tokio::test]
@@ -353,6 +380,9 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         .map_err(Arc::new);
     Continuation {
         provider: Provider {
+            caller: None,
+            rejection: Arc::default(),
+            stream_headers: Arc::default(),
             auth: default_management_auth(None).unwrap(),
             server,
             deployment,

@@ -20,6 +20,12 @@ description: |-
   aws_bedrock_runtime_endpoint over the returned value.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call/inputs.rs"
+    - "crates/betterlite-bedrock/src/aws_endpoints/live_reads.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/sdk.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming.rs"
     - crates/betterlite-provider/src/bedrock_dispatch/credentials.rs
     - crates/betterlite-provider/src/bedrock_dispatch/converse.rs
     - crates/betterlite-provider/src/bedrock_dispatch/gateway.rs
@@ -28,6 +34,8 @@ scope:
     - crates/betterlite-provider/src/bedrock_dispatch/tests.rs
     - crates/betterlite-provider/src/bedrock_dispatch/tests/**
     - crates/betterlite-server/src/app/inference/router_completion/identity.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/aws.rs
+    - crates/betterlite-config/src/sections/bedrock_settings.rs
     - crates/betterlite-server/src/app/inference/router_completion/identity/tests.rs
     - crates/betterlite-server/src/app/inference/router_completion/identity/tests/**
     - crates/betterlite-server/src/app/inference/router_completion/chat_target/tests.rs
@@ -118,5 +126,5 @@ pitfalls:
   - Keep the routed settings in effect through both prepare_with_secrets and signed_call in the live_environment tests.
 review_level: security
 budget:
-  max_changed_lines: 300
+  max_changed_lines: 450
   max_new_expects: 0

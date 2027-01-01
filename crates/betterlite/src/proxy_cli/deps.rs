@@ -31,7 +31,7 @@ pub mod ports;
 
 use ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
-    TokenAuthApplier, XaiLogin,
+    NativeBackend, TokenAuthApplier, XaiLogin,
 };
 
 #[derive(Clone)]
@@ -174,7 +174,7 @@ pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts {
         tokens: Some(Arc::new(EnvironmentTokens)),
         database: None,
         metrics: None,
-        backends: None,
+        backends: Some(Arc::new(NativeBackend)),
         lifespan: None,
         startup: Some(Arc::new(
             ProductionStartup::new(reload).with_spend_runtime(Arc::clone(&spend_runtime)),

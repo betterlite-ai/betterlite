@@ -2,7 +2,7 @@ use opentelemetry::trace::{Span, SpanContext};
 use rust_decimal::Decimal;
 
 use crate::otel::legacy_attributes::context::AttributeContext;
-use crate::otel::legacy_attributes::dispatch::set_attributes;
+use crate::otel::legacy_attributes::dispatch::set_event_attributes;
 use crate::otel::legacy_metrics::events::EventCall;
 use crate::otel::legacy_metrics::recorder::MetricCall;
 use crate::otel::legacy_policy::annotations::write_team_attributes;
@@ -29,7 +29,13 @@ pub(crate) fn apply_attributes(
         capture_mode,
     };
     let mut target = span.lock();
-    if let Err(error) = set_attributes(&mut *target, &attributes, call.kwargs, call.response) {
+    if let Err(error) = set_event_attributes(
+        &mut *target,
+        &attributes,
+        call.kwargs,
+        call.response,
+        call.flags.turn_off_message_logging,
+    ) {
         drop(target);
         tracing::warn!(%error, "OpenTelemetry logging error in set_attributes");
         context::count_failure(lifecycle);
@@ -55,6 +61,7 @@ pub(super) fn record_success(
     lifecycle: &LegacyLifecycle,
     call: &LifecycleCall<'_>,
     span_context: Option<&SpanContext>,
+    capture_mode: CaptureMode,
 ) -> Result<(), LegacyLifecycleError> {
     if let Some(recorder) = &lifecycle.metrics {
         recorder.record_metrics(&MetricCall {
@@ -71,7 +78,7 @@ pub(super) fn record_success(
             kwargs: call.kwargs,
             response: call.response,
             span_context: resolved_context,
-            capture_mode: lifecycle.capture_policy.resolve(call.flags),
+            capture_mode,
         })?;
     }
     Ok(())

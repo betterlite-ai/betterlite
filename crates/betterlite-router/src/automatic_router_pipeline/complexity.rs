@@ -1,14 +1,18 @@
 use std::time::Duration;
 
 use betterlite_config::sections::routing_plugins::DEFAULT_CLASSIFIER_TIMEOUT_MS;
+use betterlite_models::decisions::Json;
 use rand::Rng;
 
 use crate::affinity_claims::AffinityClaims;
 use crate::cache_cost_routing::CacheCostRouting;
-use crate::catalog_updates::catalog::DeploymentCatalog;
+use crate::classifier_context::images::VisionSettings;
+use crate::classifier_message_text::encrypted::encrypted_classifier_task;
+use crate::classifier_message_text::error::ClassifierTextError;
 use crate::complexity_pipeline::turn::Semantic;
 use crate::complexity_pipeline::{
     Classifier, ComplexityDecision, DefaultPool, Observations, Pipeline, PipelineError,
+    SessionTurn as _,
 };
 use crate::complexity_placement::TierPlacement;
 use crate::complexity_placement_gates::eligibility::GroupEligibility;
@@ -18,8 +22,6 @@ use crate::complexity_scoring::decision::SavingsBaseline;
 use crate::complexity_sessions::ports::{SessionPinCache, SessionRequest};
 use crate::complexity_turn_overrides::keywords::LexicalRules;
 use crate::context_placement::ContextPlacement;
-use crate::context_placement::facts::RouterModelInfo;
-use crate::context_placement::request::RequestCounter;
 use crate::routing_plugins::classify::PluginClassifier;
 use crate::strategy_registration::complexity::ComplexityStrategy;
 use crate::strategy_registration::complexity::classifier::Classifier as Built;
@@ -27,97 +29,122 @@ use crate::tier_definitions::checks::ClassifierKind;
 
 // what ComplexityRouter reads from its router and the gateway on a request; auto_router_preview lends the same set
 pub struct ComplexityPorts<'deps> {
-    pub deployments: &'deps DeploymentCatalog,
-    pub model_info: &'deps dyn RouterModelInfo,
-    pub counter: &'deps dyn RequestCounter,
+    pub placement: &'deps TierPlacement<'deps>,
     pub vision: &'deps dyn VisionLookup,
     pub eligibility: &'deps dyn GroupEligibility,
-    pub claims: &'deps AffinityClaims,
     pub pins: &'deps dyn SessionPinCache,
     pub semantic: Option<&'deps dyn Semantic>,
     pub cache_cost: Option<&'deps CacheCostRouting<'deps>>,
     pub savings_baseline: Option<SavingsBaseline<'deps>>,
 }
 
+pub type ResolveItem<'call, E> = dyn Fn(&Json) -> Result<Vec<Json>, E> + Sync + 'call;
+
 // one async_pre_routing_hook call: the request, what the gateway observed about it, and the placement draw
-pub struct ComplexityCall<'call> {
+pub struct ComplexityCall<'call, E> {
     pub request: SessionRequest<'call>,
-    pub observations: &'call Observations<'call>,
+    pub observations: Observations<'call>,
+    pub resolve_item: Option<&'call ResolveItem<'call, E>>,
     pub random: &'call mut (dyn Rng + Send),
 }
 
-// ComplexityRouter.async_pre_routing_hook: B366's pipeline over one registered strategy and the ports
-pub async fn decide(
-    strategy: &ComplexityStrategy,
-    ports: &ComplexityPorts<'_>,
-    call: ComplexityCall<'_>,
-) -> Result<Option<ComplexityDecision>, PipelineError> {
-    let context = ContextPlacement {
-        config: &strategy.context_window,
-        deployments: ports.deployments,
-        model_info: ports.model_info,
-        counter: ports.counter,
-    };
-    let placement = TierPlacement {
+#[must_use]
+pub const fn placement<'deps>(
+    strategy: &'deps ComplexityStrategy,
+    context: &'deps ContextPlacement<'deps>,
+    claims: &'deps AffinityClaims,
+) -> TierPlacement<'deps> {
+    TierPlacement {
         config: &strategy.placement,
         tiers: &strategy.resolved.tiers,
         default_model: Some(strategy.default_model.as_str()),
-        context: &context,
-        claims: ports.claims,
-        model_name: &strategy.model_name,
-        tier_affinity_config: &strategy.tier_affinity_config,
+        context,
+        claims,
+        model_name: strategy.model_name.as_str(),
+        tier_affinity_config: strategy.tier_affinity_config.as_str(),
         deployment_pin: strategy.sessions.uses_deployment_pin(),
         session_affinity_ttl_seconds: strategy.sessions.session_affinity_ttl_seconds,
-    };
-    let picker = PlacementTierPicker {
-        placement: &placement,
-    };
+    }
+}
+
+pub async fn decide<E>(
+    strategy: &ComplexityStrategy,
+    ports: &ComplexityPorts<'_>,
+    call: ComplexityCall<'_, E>,
+) -> Result<Option<ComplexityDecision>, E>
+where
+    E: From<PipelineError> + From<ClassifierTextError>,
+{
     let gates = PlacementGates {
         config: strategy.gates,
         scoring: &strategy.scoring,
-        placement: &placement,
-        deployments: ports.deployments,
+        placement: ports.placement,
+        deployments: ports.placement.context.deployments,
         vision: ports.vision,
         turn_settings: &strategy.turns,
         eligibility: ports.eligibility,
-        picker: &picker,
+        picker: &PlacementTierPicker {
+            placement: ports.placement,
+        },
         plugins: strategy.sessions.plugins_configured.0,
         savings_baseline: ports.savings_baseline,
     };
-    route(strategy, ports, &gates, call).await
-}
-
-async fn route(
-    strategy: &ComplexityStrategy,
-    ports: &ComplexityPorts<'_>,
-    gates: &PlacementGates<'_>,
-    call: ComplexityCall<'_>,
-) -> Result<Option<ComplexityDecision>, PipelineError> {
+    let encrypted = call.encrypted(&gates)?;
+    let observations = Observations {
+        encrypted_task: encrypted.as_ref().or(call.observations.encrypted_task),
+        ..call.observations
+    };
     Pipeline {
-        gates,
+        gates: &gates,
         classifier: classifier(strategy, custom_classifier(strategy).as_ref()),
         plugins: strategy
             .plugins
             .as_ref()
             .map_or(&[][..], |tier| tier.plugins.as_slice()),
-        lexical: &LexicalRules::compile(
-            &strategy.resolved.tiers,
-            &strategy.turns.keyword_tier_rules,
-        )?,
+        lexical: &lexical(strategy).map_err(E::from)?,
         semantic: ports.semantic,
-        // only a classifier that calls a model reads image parts, under that model's own vision settings
-        vision: match &strategy.classifier {
-            Built::Llm(service) => Some(&service.settings.vision),
-            Built::Capability(service) => Some(&service.settings.llm.vision),
-            Built::Scorer(_) | Built::Predictor(_) => None,
-        },
+        vision: classifier_vision(strategy),
         adaptive: strategy.adaptive.as_ref(),
         cache_cost: ports.cache_cost,
         session: &strategy.sessions,
         pins: ports.pins,
     }
-    .classify_and_route(call.request, call.observations, call.random)
+    .classify_and_route(call.request, &observations, call.random)
     .await
+    .map_err(E::from)
+}
+
+impl<E> ComplexityCall<'_, E>
+where
+    E: From<ClassifierTextError>,
+{
+    fn encrypted(&self, gates: &PlacementGates<'_>) -> Result<Option<Json>, E> {
+        let Some(resolve) = self.resolve_item else {
+            return Ok(None);
+        };
+        let request = &self.request;
+        let input = request
+            .input
+            .or_else(|| request.request_kwargs.get("input"));
+        let messages = request.messages.is_some_and(|rows| !rows.is_empty());
+        let markers = gates.markers(request.request_kwargs);
+        encrypted_classifier_task(input, messages, resolve, &markers)
+    }
+}
+
+fn classifier_vision(strategy: &ComplexityStrategy) -> Option<&VisionSettings> {
+    match &strategy.classifier {
+        Built::Llm(service) => Some(&service.settings.vision),
+        Built::Capability(service) => Some(&service.settings.llm.vision),
+        Built::Scorer(_) | Built::Predictor(_) => None,
+    }
+}
+
+fn lexical(strategy: &ComplexityStrategy) -> Result<LexicalRules, PipelineError> {
+    Ok(LexicalRules::compile(
+        &strategy.resolved.tiers,
+        &strategy.turns.keyword_tier_rules,
+    )?)
 }
 
 // aclassify's dispatch over the classifier ComplexityRouter.__init__ built

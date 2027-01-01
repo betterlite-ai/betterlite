@@ -1,5 +1,6 @@
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
+use super::bridge::logging::Attempt;
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::port::NativeRequest;
 use super::{GatewayParts, bridge, projection, render};
@@ -33,12 +34,14 @@ use serde::Serialize;
 struct GatewayCall<'call> {
     parts: &'call GatewayParts,
     native: NativeRequest,
+    attempt: Option<&'call Attempt<'call>>,
 }
 
 // the hooks one call's entry runs: the route's interceptors and the deployment callbacks' pre-request and search hooks
 pub(super) struct EntryHooks<'hooks> {
     pub(super) interceptors: &'hooks [Arc<dyn MessagesInterceptor>],
     pub(super) sdk: &'hooks SdkHooks,
+    pub(super) attempt: Option<&'hooks Attempt<'hooks>>,
 }
 
 pub(super) async fn dispatch_with(
@@ -51,14 +54,15 @@ pub(super) async fn dispatch_with(
     let model = text_field(&data, "model").unwrap_or_default();
     let provider = text_field(&data, "custom_llm_provider");
     let (context, errors) = tracking(&parts.redactor, &model, provider.as_deref());
-    let host = parts
+    let hosts = parts
         .host
         .as_ref()
         .map_err(|error| render::plain(error.to_string()))?;
+    let native = parts.native_request(&**hosts, logging, Arc::default());
     let request = projection::entry_request(data, parts.settings.default_max_tokens)?;
     let seams = MessagesEntrySeams {
-        cache: &parts.cache,
-        provider_resolution: &host.anthropic,
+        cache: &*native.host,
+        provider_resolution: &native.host.anthropic,
         pre_request_hooks: &hooks.sdk.pre_request,
         search_short_circuits: &hooks.sdk.search,
         interceptors: hooks.interceptors,
@@ -73,12 +77,8 @@ pub(super) async fn dispatch_with(
     };
     let call = GatewayCall {
         parts,
-        native: NativeRequest {
-            host: Arc::clone(host),
-            logging,
-            superseded: Arc::default(),
-            shared: Weak::clone(&parts.shared),
-        },
+        attempt: hooks.attempt,
+        native,
     };
     let dispatch_result = dispatch_outcome(&call, mcp, &context, &continuation.dispatch).await?;
     let resumed = continuation
@@ -163,8 +163,8 @@ async fn outcome_entry(
         }
         MessagesNativeCallResult::Native(result) => Ok(*result),
         MessagesNativeCallResult::Chat(chat) => {
-            let logging = call.native.logging.clone();
-            bridge::chat_entry(call.parts, &call.native.host, *chat, logging).await
+            let logging = call.native.logging.as_ref();
+            bridge::chat_entry(call.parts, &call.native.host, &chat, logging, call.attempt).await
         }
         MessagesNativeCallResult::Responses(_) => {
             let error = DispatchError::NotBuilt {
