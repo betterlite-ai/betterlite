@@ -13,9 +13,11 @@ use betterlite_config::sections::complexity_sessions as sessions_section;
 use betterlite_config::sections::complexity_turn_overrides as turns_section;
 use betterlite_config::sections::context_placement as window_section;
 use betterlite_config::sections::custom_dimensions as dimensions_section;
+use betterlite_config::sections::jev_classifier as jev_section;
 use betterlite_config::sections::llm_classifier as llm_section;
 use betterlite_config::sections::tier_artifact_predictor as predictor;
 use betterlite_config::sections::tier_definitions as tier_section;
+use betterlite_config::sections::two_solver_classifier as solver_section;
 use sha2::{Digest as _, Sha256};
 
 use super::Ports;
@@ -35,11 +37,12 @@ use crate::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
 use crate::tier_definitions::model::TierSet;
 
 pub mod classifier;
+pub mod gateway;
 
 use self::classifier::{Classifier, classifier};
 
 // one complexity router deployment's sections; None in a section reads as that section's declared defaults
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ComplexityDeclaration {
     // complexity_router_default_model, which no config section reads yet
     pub default_model: Option<String>,
@@ -60,6 +63,9 @@ pub struct ComplexityDeclaration {
     pub scoring: scoring_section::Config,
     pub classifier: llm_section::Config,
     pub capability: Option<capability_section::Config>,
+    // llm_v2_config and jev_classifier_config, which the gateway's classifier builder reads
+    pub two_solver: Option<solver_section::Config>,
+    pub jev: Option<jev_section::Config>,
     pub sessions: sessions_section::Config,
     pub turns: turns_section::Config,
     pub adaptive: placement_section::Config,

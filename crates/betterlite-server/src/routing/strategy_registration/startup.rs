@@ -16,7 +16,6 @@ use betterlite_router::strategy_registration::error::RegistrationError;
 
 use super::adaptive::{config_failures, prepare};
 use super::catalog::{CatalogError, strategy_model};
-use super::pending_classifier::pending_classifier;
 
 type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
 type Failure<'row> = (Row<'row>, CatalogError);
@@ -93,7 +92,7 @@ where
     let retry = !registration.published.load().semantic.entries.is_empty();
     let mut failures = Vec::new();
     for (deployment, row) in dedicated.into_iter().chain(others) {
-        if (retry && matches!(deployment.marker, Marker::Semantic(_))) || pending(deployment) {
+        if retry && matches!(deployment.marker, Marker::Semantic(_)) {
             continue;
         }
         if let Err(error) = register_marker(registration, deployment, facts, adaptive) {
@@ -150,20 +149,6 @@ fn quality_conflicts<'row>(candidates: &[(&MarkerDeployment, Row<'row>)]) -> Vec
         }
     }
     failures
-}
-
-fn pending(deployment: &MarkerDeployment) -> bool {
-    if let Marker::Complexity(complexity) = &deployment.marker
-        && let Some(kind) = pending_classifier(complexity)
-    {
-        tracing::warn!(
-            model_name = %deployment.key.model_name,
-            classifier_type = %kind.name(),
-            "complexity router not registered: its classifier has no production completion yet"
-        );
-        return true;
-    }
-    false
 }
 
 fn rejected_rows<'row>(

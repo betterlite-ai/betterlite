@@ -8,9 +8,14 @@ use rstest::rstest;
 use tokio_util::task::TaskTracker;
 
 use super::{complexity, declared, key, load, quality_default, register, registration, slots};
+use crate::jev_classifier::service::JevClassifierService;
 use crate::strategy_registration::Release;
+use crate::strategy_registration::complexity::gateway::{
+    GatewayClassifiers, GatewayInputs, SolverClassifier,
+};
 use crate::strategy_registration::declarations::{Marker, MarkerDeployment, QualityDeclaration};
 use crate::strategy_registration::error::RegistrationError;
+use crate::tier_definitions::checks::ClassifierKind;
 
 mod prompts;
 
@@ -54,6 +59,9 @@ fn error_name(error: &RegistrationError) -> String {
         | RegistrationError::Scoring(_)
         | RegistrationError::Classifier(_)
         | RegistrationError::TwoSolver(_)
+        | RegistrationError::SolverSettings(_)
+        | RegistrationError::JevSettings(_)
+        | RegistrationError::Gateway { .. }
         | RegistrationError::Capability(_)
         | RegistrationError::Forecast(_)
         | RegistrationError::Quality(_)
@@ -296,4 +304,49 @@ async fn retirement_waits_for_tasks() {
     assert!(tracker.is_closed());
     drop(pending);
     drain.await;
+}
+
+// a gateway that answers with the section its kind reads, so the test sees which builder ran over which config
+struct NamingGateway;
+
+impl GatewayClassifiers for NamingGateway {
+    fn llm_v2(&self, inputs: GatewayInputs<'_>) -> Result<SolverClassifier, RegistrationError> {
+        let solver = inputs.declared.two_solver.as_ref();
+        Err(named(
+            ClassifierKind::LlmV2,
+            solver.map(|config| config.capable_tier.as_str()),
+        ))
+    }
+
+    fn jev(&self, inputs: GatewayInputs<'_>) -> Result<JevClassifierService, RegistrationError> {
+        let jev = inputs.declared.jev.as_ref();
+        Err(named(
+            ClassifierKind::Jev,
+            jev.map(|config| config.model.as_str()),
+        ))
+    }
+}
+
+fn named(kind: ClassifierKind, section: Option<&str>) -> RegistrationError {
+    RegistrationError::Gateway {
+        kind,
+        message: section.unwrap_or_default().to_owned(),
+    }
+}
+
+#[rstest]
+#[case::llm_v2(
+    "        classifier_type: llm_v2\n        classifier_llm_config: {model: judge}\n        llm_v2_config: {max_quality_gap: 0.25}\n        tiers: {SIMPLE: small, REASONING: large}\n",
+    "classifier_type llm_v2 cannot be built: REASONING"
+)]
+#[case::jev(
+    "        classifier_type: jev\n        jev_classifier_config: {model: jev-next, api_key: typesafe-key}\n",
+    "classifier_type jev cannot be built: jev-next"
+)]
+fn gateway_builds_each_kind_over_its_section(#[case] config: &str, #[case] expected: &str) {
+    let (deployment, facts) = complexity(config);
+    let mut gated = registration(false);
+    gated.ports.gateway = Some(Arc::new(NamingGateway));
+    let error = register(&gated, &deployment, &facts).unwrap_err();
+    assert_eq!(error.to_string(), expected);
 }

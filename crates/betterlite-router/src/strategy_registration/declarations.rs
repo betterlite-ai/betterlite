@@ -124,6 +124,7 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
     let predictor = &sections.tier_artifact_predictor.deployments;
     let reminders = &sections.classifier_message_text.deployments;
     let capability = &sections.capability_forecast.deployments;
+    let two_solver = &sections.two_solver_classifier.deployments;
     ComplexityDeclaration {
         default_model: None,
         configured: scoring.get(index).is_some_and(Option::is_some),
@@ -151,6 +152,13 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
         reminders: reminders.get(index).cloned().flatten(),
         classifier: entry(&sections.llm_classifier.deployments, index),
         capability: capability.get(index).cloned().flatten(),
+        two_solver: two_solver.get(index).cloned().flatten(),
+        jev: sections
+            .jev_classifier
+            .deployments
+            .get(index)
+            .cloned()
+            .flatten(),
         sessions: entry(&sections.complexity_sessions.deployments, index),
         turns: entry(&sections.complexity_turn_overrides.deployments, index),
         adaptive: entry(&sections.complexity_adaptive_placement.deployments, index),

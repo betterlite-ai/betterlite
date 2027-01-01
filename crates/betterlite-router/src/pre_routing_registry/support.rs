@@ -51,6 +51,7 @@ pub fn load(text: &str) -> Result<Snapshot<Offline>, LoadError> {
             embedder: Arc::new(Offline),
             classifier: None,
             capability: None,
+            gateway: None,
             clock: Arc::new(|| 0.0_f64),
             sampler: || QualitySampler::Beta(Box::new(StdRng::seed_from_u64(0))),
             plugins: BTreeMap::new(),

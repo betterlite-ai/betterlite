@@ -1,8 +1,8 @@
 mod adaptive;
 pub mod catalog;
 mod deferral;
+pub mod gateway_classifiers;
 mod participation;
-pub mod pending_classifier;
 mod persistence;
 mod startup;
 mod tests;
@@ -26,6 +26,7 @@ use tokio_util::task::TaskTracker;
 use tracing::dispatcher;
 
 use self::catalog::CatalogError;
+use self::gateway_classifiers::ServerClassifiers;
 use self::persistence::{Installed, Persistence};
 use super::automatic_router_pipeline::resources::Slots;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
@@ -78,6 +79,9 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
                 }),
                 classifier: Some(Arc::<RouterClassifier>::clone(&classifier)),
                 capability: Some(classifier),
+                gateway: Some(Arc::new(ServerClassifiers {
+                    state: Arc::downgrade(state),
+                })),
                 clock: wall_clock(),
                 // LiteLLM's AdaptiveRouter draws from the random module, which the OS seeds
                 sampler: || QualitySampler::Beta(Box::new(make_rng::<StdRng>())),

@@ -90,6 +90,7 @@ pub(super) fn registration(completions: bool) -> StrategyRegistration<Embedder> 
             embedder: Arc::new(Embedder),
             classifier: completions.then_some(classifier),
             capability: completions.then_some(capability),
+            gateway: None,
             clock: Arc::new(|| 0.0_f64),
             sampler,
             plugins: BTreeMap::new(),

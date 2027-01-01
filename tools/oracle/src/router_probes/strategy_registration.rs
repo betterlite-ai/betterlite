@@ -121,6 +121,7 @@ pub(crate) fn run(
             embedder: Arc::new(Unused),
             classifier: None,
             capability: None,
+            gateway: None,
             clock: Arc::new(|| 0.0_f64),
             sampler,
             plugins: BTreeMap::new(),
