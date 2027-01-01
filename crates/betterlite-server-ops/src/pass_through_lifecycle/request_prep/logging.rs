@@ -89,31 +89,21 @@ pub(super) fn record_provider(
     });
 }
 
-pub(super) fn update_logging_environment(
+pub fn update_logging_environment(
     logging: &PassThroughLoggingObject,
     model: &str,
     litellm_params: &RequestData,
     call_id: &str,
 ) -> Result<(), PassThroughError> {
-    let update = CallUpdate {
-        model: Some(model.to_owned()),
-        user: Some(UNKNOWN_USER.to_owned()),
-        optional_params: IndexMap::new(),
-        additional_params: IndexMap::new(),
-    };
-    update_environment(logging, &update, litellm_params, call_id)
-}
-
-// update_environment_variables with the call's own model and user, then the call id the success handlers read
-pub fn update_environment(
-    logging: &PassThroughLoggingObject,
-    update: &CallUpdate,
-    litellm_params: &RequestData,
-    call_id: &str,
-) -> Result<(), PassThroughError> {
     let mut failure = None;
     logging.object.edit(&mut |state| {
-        if let Err(error) = update_environment_variables(state, litellm_params, update.clone()) {
+        let update = CallUpdate {
+            model: Some(model.to_owned()),
+            user: Some(UNKNOWN_USER.to_owned()),
+            optional_params: IndexMap::new(),
+            additional_params: IndexMap::new(),
+        };
+        if let Err(error) = update_environment_variables(state, litellm_params, update) {
             failure = Some(error);
         }
         state

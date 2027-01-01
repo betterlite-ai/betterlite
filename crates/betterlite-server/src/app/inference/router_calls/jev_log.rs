@@ -2,7 +2,6 @@ mod tests;
 
 use std::sync::Arc;
 
-use betterlite_logging::logging_state::updates::CallUpdate;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_logging_state::usage::PassThroughCallState;
 use betterlite_models::decisions::Json;
@@ -11,7 +10,7 @@ use betterlite_server_ops::pass_through_lifecycle::handler::logging::call_log_sn
 use betterlite_server_ops::pass_through_lifecycle::request_prep::errors::PassThroughError;
 use betterlite_server_ops::pass_through_lifecycle::request_prep::logging::{
     LoggingObjectFactory, LoggingObjectSpec, PassThroughLoggingObject, SuccessJob,
-    SuccessQueueError, submit_success, update_environment,
+    SuccessQueueError, submit_success, update_logging_environment,
 };
 use betterlite_server_passthrough::pass_through_logging::log_payload::PassthroughLogPayload;
 use betterlite_server_passthrough::pass_through_logging::success_completion::exchange::{
@@ -95,13 +94,18 @@ impl ProxyJevObserver {
                     .insert("litellm_trace_id".to_owned(), Json::Text(trace_id.clone()));
             });
         }
-        let update = CallUpdate {
-            model: Some(record.model.clone()),
-            user: record.user.clone(),
-            optional_params: IndexMap::new(),
-            additional_params: IndexMap::new(),
-        };
-        update_environment(&logging, &update, &params, &call_id)?;
+        update_logging_environment(&logging, &record.model, &params, &call_id)?;
+        // the pass-through update stamps user "unknown", and _log_response passes the parent's user instead
+        let user = record
+            .user
+            .as_ref()
+            .map_or(Json::Null, |name| Json::Text(name.clone()));
+        logging.object.edit(&mut |state| {
+            state.user.clone_from(&record.user);
+            state
+                .model_call_details
+                .insert("user".to_owned(), user.clone());
+        });
         let job = self.success_job(record, &logging, params)?;
         let binder = self.runtime.binder(None);
         submit_success(job, self.runtime.streaming.queue.as_ref(), binder.as_ref())?;

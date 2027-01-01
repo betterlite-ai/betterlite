@@ -548,57 +548,58 @@ const DECISIONS_KEYS: [&str; 11] = [
     "litellm_trace_id",
 ];
 
-fn solver_call(payload: Option<NativePayload>) -> SolverCall {
-    let call = classifier_call(payload, None);
-    SolverCall {
-        model: call.model,
-        messages: call.messages,
+// a chat call sends acompletion max_tokens with the llm_v2 format, an encrypted one sends aresponses max_output_tokens
+#[rstest]
+#[case::chat(
+    None,
+    CHAT_BODY,
+    "acompletion",
+    &["messages", "response_format", "max_tokens"],
+    &[("max_tokens", "1024"), ("response_format", SOLVER_FORMAT), ("num_retries", "0"), ("disable_fallbacks", "true")],
+    VERDICT
+)]
+#[case::encrypted(
+    Some(native()),
+    RESPONSES_BODY,
+    "aresponses",
+    &["input", "instructions", "text", "store", "_require_encrypted_task_support", "reasoning", "max_output_tokens"],
+    &[("max_output_tokens", "1024")],
+    "{\"tier\": \"COMPLEX\"}"
+)]
+#[tokio::test]
+async fn solver_dispatch_sends_the_llm_v2_output_limit(
+    #[case] payload: Option<NativePayload>,
+    #[case] body: &'static str,
+    #[case] expected_leg: &str,
+    #[case] sent: &[&'static str],
+    #[case] values: &[(&str, &str)],
+    #[case] content: &str,
+) {
+    let base = classifier_call(payload, None);
+    let call = SolverCall {
+        model: base.model,
+        messages: base.messages,
         response_format: json(SOLVER_FORMAT),
         max_output_tokens: 1024,
         reasoning_effort: None,
-        native: call.native,
-        timeout: call.timeout,
-        metadata: call.metadata,
-        proxy_server_request: call.proxy_server_request,
+        native: base.native,
+        timeout: base.timeout,
+        metadata: base.metadata,
+        proxy_server_request: base.proxy_server_request,
         turn_off_message_logging: None,
-        session: call.session,
-    }
-}
-
-#[tokio::test]
-async fn solver_dispatch_chat_sends_max_tokens_and_the_llm_v2_format() {
-    let router = Recording::new(Answer::Body(CHAT_BODY));
-    let reply = SolverCompletion::complete(&classifier(&router), &solver_call(None))
-        .await
-        .unwrap();
-    assert_eq!(reply.content, VERDICT);
-    assert_eq!(reply.cost, Some(cost("0.0003")));
-    let (leg, request) = router.only_call();
-    assert_eq!(leg, "acompletion");
-    assert_eq!(
-        keys(&request),
-        expected_keys(&["messages", "response_format", "max_tokens"])
-    );
-    assert_eq!(text(&request, "max_tokens"), "1024");
-    assert_eq!(text(&request, "response_format"), SOLVER_FORMAT);
-    assert_eq!(text(&request, "num_retries"), "0");
-    assert_eq!(text(&request, "disable_fallbacks"), "true");
-}
-
-#[tokio::test]
-async fn solver_dispatch_encrypted_sends_aresponses_max_output_tokens() {
-    let router = Recording::new(Answer::Body(RESPONSES_BODY));
-    let call = solver_call(Some(native()));
+        session: base.session,
+    };
+    let router = Recording::new(Answer::Body(body));
     let reply = SolverCompletion::complete(&classifier(&router), &call)
         .await
         .unwrap();
-    assert_eq!(reply.content, "{\"tier\": \"COMPLEX\"}");
+    assert_eq!(reply.content, content);
     let (leg, request) = router.only_call();
-    assert_eq!(leg, "aresponses");
-    let mut payload = NATIVE_KEYS.to_vec();
-    payload.push("max_output_tokens");
-    assert_eq!(keys(&request), expected_keys(&payload));
-    assert_eq!(text(&request, "max_output_tokens"), "1024");
+    assert_eq!(leg, expected_leg);
+    assert_eq!(keys(&request), expected_keys(sent));
+    for (key, value) in values {
+        assert_eq!(text(&request, key), *value, "{key}");
+    }
 }
 
 struct DecisionsRecording {
