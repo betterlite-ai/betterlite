@@ -6,15 +6,13 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_db::database_replica::stores::RoutedStores;
 use secrecy::ExposeSecret as _;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{cleanup_tick, install};
-use crate::app::spend::cli_writer_store;
 use crate::routes::key_delete::deps::build;
-use crate::routes::tests::{state_for, state_over};
+use crate::routes::tests::auth_state;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::{database, shared_config};
@@ -39,8 +37,8 @@ async fn session_cleanup_deletes_an_expired_dashboard_key() {
         "general_settings:\n  master_key: secret-master-key\n  database_url: {}\nlitellm_settings:\n  store_audit_logs: true\n",
         fixture.options.url.expose_secret()
     ));
-    let store = cli_writer_store(&state_for(&config)).expect("the writer store builds");
-    let state = state_over(&config, Some(RoutedStores::writer_only(Arc::clone(&store))));
+    let state = auth_state(&config);
+    let store = state.shared.db.as_ref().unwrap();
     let tasks = TaskTracker::new();
     let _parts = AuditSinkSlot::parts_with_tracker(&state, &tasks);
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
@@ -68,7 +66,7 @@ async fn session_cleanup_deletes_an_expired_dashboard_key() {
 
 #[tokio::test]
 async fn session_cleanup_installs_nothing_when_disabled() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let deps = build(&state);
     let tasks = TaskTracker::new();
     install(&state, &deps, &tasks, &CancellationToken::new());
@@ -77,7 +75,7 @@ async fn session_cleanup_installs_nothing_when_disabled() {
 
 #[tokio::test]
 async fn session_cleanup_installs_one_loop_when_enabled() {
-    let state = state_for(&enabled_config(
+    let state = auth_state(&enabled_config(
         "general_settings:\n  master_key: secret-master-key\n  database_url: postgresql://betterlite:betterlite@127.0.0.1:5432/betterlite\n",
     ));
     let deps = build(&state);
@@ -92,7 +90,7 @@ async fn session_cleanup_installs_one_loop_when_enabled() {
 
 #[tokio::test]
 async fn session_cleanup_locks_with_the_shared_spend_lock() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let deps = build(&state);
     let tick = cleanup_tick(&state, &deps).expect("the delete ports build");

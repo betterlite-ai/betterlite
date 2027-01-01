@@ -7,11 +7,65 @@ config: |-
         model: openrouter/google/gemini-2.5-flash-image
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-openrouter-key
-      model_info: {id: openrouter-image-id}
+        size: 1024x1536
+        quality: medium
+        additional_drop_params: [image_config]
+      model_info: {id: openrouter-image-id, output_cost_per_image: 0.16}
+    # a base that already ends in /chat/completions is used as it is
+    - model_name: openrouter-image-chat-url
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1/chat/completions"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-image-chat-url-id}
+    - model_name: openrouter-defaults
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/gateway?route=/chat/completions"
+        api_key: oracle-OpenRouter-Key
+        "n": 2
+        seed: 41
+        temperature: 0.25
+        top_p: 0.8
+        presence_penalty: 0.1
+        frequency_penalty: 0.15
+        tools: [{type: web_search}]
+        web_search_options: {search_context_size: low}
+        drop_params: true
+        additional_drop_params: [quality, image_config]
+      model_info: {id: openrouter-defaults-id}
+    - model_name: openrouter-pixels
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-pixel-key
+        input_cost_per_pixel: 0.000001
+        additional_drop_params: [image_config]
+      model_info: {id: openrouter-pixels-id}
+    - model_name: openrouter-tools
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+        tools: [{type: web_search}]
+      model_info: {id: openrouter-tools-id}
+    - model_name: openrouter-search
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+        web_search_options: {search_context_size: low}
+      model_info: {id: openrouter-search-id}
   general_settings:
     master_key: sk-test
   router_settings:
     num_retries: 0
+    default_litellm_params:
+      top_p: 0.4
+      top_k: 17
+      image_config: {aspect_ratio: '4:3'}
+      stop_token_ids: [1, 2]
+      return_token_ids: true
 env: {}
 steps:
   # size and quality become image_config; generation sends one plain user message and no modalities
@@ -23,13 +77,13 @@ steps:
       body: &generation_body {model: openrouter-image, prompt: a lighthouse on a cliff at dusk, size: 1792x1024, quality: high}
     upstream: &generation_reply
       - status: 200
-        headers: {content-type: application/json}
+        headers: {content-type: application/json, x-litellm-response-cost: "0.25"}
         body:
           id: gen-openrouter-lighthouse
           object: chat.completion
           created: 1700000400
           model: google/gemini-2.5-flash-image
-          choices:
+          choices: &generated_choices
             - index: 0
               finish_reason: stop
               message:
@@ -44,9 +98,10 @@ steps:
             total_tokens: 2595
             completion_tokens_details: {image_tokens: 2580}
             cost: 0.0774
+    capture: [{name: inline_image, pointer: /body/data/0/b64_json}]
     compare: &generation_compare
       headers: [content-type, x-litellm-response-cost]
-      headers_present: []
+      headers_present: [content-type, x-litellm-response-cost]
       upstream_headers: [authorization, content-type]
       body: whole
       ignore:
@@ -58,6 +113,7 @@ steps:
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: *generation_body
     upstream: *generation_reply
+    capture: [{name: short_link, pointer: /body/data/1/url}]
     compare: *generation_compare
   # the deployment path names the model, so the body carries none
   - name: deployment-path-generation
@@ -67,4 +123,186 @@ steps:
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {prompt: a lighthouse on a cliff at dusk, size: 1792x1024, quality: high}
     upstream: *generation_reply
+    capture: [{name: path_text_tokens, pointer: /body/usage/input_tokens_details/text_tokens}]
     compare: *generation_compare
+  - name: generation-inherits-router-provider-options
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image-chat-url, prompt: a lighthouse at dawn}
+    upstream: *generation_reply
+    capture: [{name: inherited_options_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-overrides-router-provider-options
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: openrouter-image-chat-url
+        prompt: a lighthouse at noon
+        image_config: {aspect_ratio: '3:2'}
+        top_k: 0
+        stop_token_ids: [3]
+        return_token_ids: false
+    upstream: *generation_reply
+    capture: [{name: caller_options_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-clears-default-stop-token-ids
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image-chat-url, prompt: a lighthouse at night, stop_token_ids: [], return_token_ids: false}
+    upstream: *generation_reply
+    capture: [{name: cleared_stop_ids_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  # n passes through, a size outside the table becomes 1:1 and a quality outside it adds no image_size
+  - name: generation-keeps-n-and-maps-unknown-size-and-quality
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image-chat-url, prompt: a red kite over a beach, "n": 2, size: 800x600, quality: ultra, additional_drop_params: [image_config, top_k]}
+    # a data URL without a comma has no base64 part, an empty URL is skipped, and a reply without usage reports none
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: gen-openrouter-kite
+          object: chat.completion
+          created: 1700000600
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: Here are your kites.
+                images:
+                  - {type: image_url, index: 0, image_url: {url: "data:image/png;base64"}}
+                  - {type: image_url, index: 1, image_url: {url: ""}}
+                  - {type: image_url, index: 2, image_url: {url: "https://images.example.test/openrouter/kite.png"}}
+    capture: [{name: kite_link, pointer: /body/data/1/url}]
+    compare:
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: [content-type]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
+  # The router's top_p of 0.4 wins over the deployment's 0.8. The deployment still drops quality.
+  - name: generation-uses-deployment-count-drops-options-and-reads-header-price
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-defaults, prompt: two lighthouses, quality: high, size: 1792x1024, response_format: url}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json, x-litellm-response-cost: "0.25"}
+        body:
+          id: gen-openrouter-header-cost
+          object: chat.completion
+          created: 1700000900
+          model: google/gemini-2.5-flash-image
+          choices: *generated_choices
+          usage:
+            prompt_tokens: 9
+            completion_tokens: 2586
+            total_tokens: 2595
+            completion_tokens_details: {image_tokens: 2580}
+    capture: [{name: default_count_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-overrides-deployment-count
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: openrouter-defaults
+        prompt: a lighthouse
+        "n": 1
+        seed: 17
+        temperature: 0.5
+        top_p: 0.6
+        presence_penalty: 0
+        frequency_penalty: -0.2
+    upstream: *generation_reply
+    capture: [{name: override_count_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-drops-router-sampling-default
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: openrouter-defaults
+        prompt: a lighthouse
+        quality: high
+        additional_drop_params: [top_p, image_config, stop_token_ids, return_token_ids]
+    upstream: *generation_reply
+    capture: [{name: dropped_sampling_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-uses-deployment-price-without-provider-cost
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image, prompt: an island lighthouse}
+    upstream: &unpriced
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: gen-openrouter-unpriced
+          object: chat.completion
+          created: 1700001000
+          model: google/gemini-2.5-flash-image
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: The lighthouse on the island.
+                images:
+                  - {type: image_url, index: 0, image_url: {url: "data:image/png;base64,aXNsYW5k"}}
+          usage:
+            prompt_tokens: 9
+            completion_tokens: 1293
+            total_tokens: 1302
+            completion_tokens_details: {image_tokens: 1290}
+    capture: [{name: deployment_price_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-bills-the-mapped-options
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-pixels, prompt: an island lighthouse, size: 512x512, quality: high}
+    upstream: *unpriced
+    capture: [{name: pixel_priced_generation, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-rejects-default-tools
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-tools, prompt: an island lighthouse}
+    upstream: []
+    capture: [{name: tools_error, pointer: /body/error/code}]
+    compare: &unsupported
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: betterlite names the unsupported option in its own words.}
+  - name: generation-rejects-default-search
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-search, prompt: an island lighthouse}
+    upstream: []
+    capture: [{name: search_error, pointer: /body/error/code}]
+    compare: *unsupported

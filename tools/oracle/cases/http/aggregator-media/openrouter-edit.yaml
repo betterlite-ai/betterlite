@@ -7,16 +7,50 @@ config: |-
         model: openrouter/google/gemini-2.5-flash-image
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-openrouter-key
-      model_info: {id: openrouter-image-id}
+        size: 1792x1024
+        quality: high
+      model_info: {id: openrouter-image-id, output_cost_per_image: 0.16}
+    # a trailing slash is trimmed before /chat/completions is appended
+    - model_name: openrouter-image-slash-base
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1/"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-image-slash-base-id}
+    - model_name: openrouter-defaults
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/gateway?route=/chat/completions"
+        api_key: oracle-OpenRouter-Key
+        headers: {X-Source: primary, X-Title: original}
+        extra_headers: {X-Title: override, X-View: custom}
+        "n": 2
+        drop_params: true
+        additional_drop_params: [quality]
+      model_info: {id: openrouter-defaults-id}
+    - model_name: openrouter-pixels
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-pixel-key
+        input_cost_per_pixel: 0.000001
+      model_info: {id: openrouter-pixels-id}
+    - model_name: openrouter-primary
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/primary/api/v1"
+        api_key: oracle-primary-key
+      model_info: {id: openrouter-primary-id}
   general_settings:
     master_key: sk-test
   router_settings:
     num_retries: 0
+    fallbacks: [{openrouter-primary: [{model: openrouter-pixels, quality: high, "n": 2}]}]
 env: {}
 steps:
   # the upload becomes a JSON chat request: the image as a data URL first, the prompt second, modalities [image, text]
   - name: v1-edit-reaches-the-chat-endpoint
-    request:
+    request: &edit_request
       method: POST
       path: /v1/images/edits
       headers: {authorization: Bearer sk-test}
@@ -30,13 +64,16 @@ steps:
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream: &edit_reply
       - status: 200
-        headers: {content-type: application/json}
+        headers: &provider_headers
+          content-type: application/json
+          x-ratelimit-remaining-requests: "9"
+          x-litellm-response-cost: "0.25"
         body:
           id: gen-openrouter-starry-night
           object: chat.completion
           created: 1700000500
           model: google/gemini-2.5-flash-image
-          choices:
+          choices: &edited_choices
             - index: 0
               finish_reason: stop
               message:
@@ -51,9 +88,19 @@ steps:
             prompt_tokens_details: {image_tokens: 258}
             completion_tokens_details: {image_tokens: 1290}
             cost: 0.0387243
+    capture: [{name: edited_image, pointer: /body/data/0/b64_json}]
     compare: &edit_compare
-      headers: [content-type, x-litellm-response-cost, llm_provider-x-litellm-response-cost]
-      headers_present: []
+      headers: &edit_headers
+        - content-type
+        - x-litellm-response-cost
+        - x-litellm-model-name
+        - x-litellm-model-group
+        - x-litellm-attempted-retries
+        - x-litellm-attempted-fallbacks
+        - llm_provider-x-litellm-response-cost
+        - x-ratelimit-remaining-requests
+        - llm_provider-x-ratelimit-remaining-requests
+      headers_present: *edit_headers
       upstream_headers: [authorization, content-type]
       body: whole
       ignore:
@@ -66,6 +113,27 @@ steps:
       body_kind: multipart
       body: *edit_body
     upstream: *edit_reply
+    capture: [{name: short_image_tokens, pointer: /body/usage/input_tokens_details/image_tokens}]
+    compare: *edit_compare
+  # With the same provider headers, dropping usage.cost makes the text header the only reported price.
+  - name: edit-uses-provider-header-without-usage-cost
+    request: *edit_request
+    upstream:
+      - status: 200
+        headers: *provider_headers
+        body:
+          id: gen-openrouter-header-cost
+          object: chat.completion
+          created: 1700000600
+          model: google/gemini-2.5-flash-image
+          choices: *edited_choices
+          usage:
+            prompt_tokens: 270
+            completion_tokens: 1295
+            total_tokens: 1565
+            prompt_tokens_details: {image_tokens: 258}
+            completion_tokens_details: {image_tokens: 1290}
+    capture: [{name: header_priced_image, pointer: /body/data/0/b64_json}]
     compare: *edit_compare
   # the deployment path names the model, so the form carries none
   - name: deployment-path-edit
@@ -81,4 +149,198 @@ steps:
           - {name: quality, text: medium}
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream: *edit_reply
+    capture: [{name: path_text_tokens, pointer: /body/usage/input_tokens_details/text_tokens}]
     compare: *edit_compare
+  # every upload becomes a data URL with its own detected type, in upload order, before the prompt
+  - name: edit-sends-every-upload-before-the-prompt
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-image-slash-base}
+          - {name: prompt, text: add a rainbow over both pictures}
+          - {name: "n", text: "2"}
+          - {name: quality, text: low}
+          - {name: "image[]", filename: first.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+          - {name: "image[]", filename: second.jpg, content_type: image/jpeg, fixture: aggregator-media/second-source.jpg}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json, x-ratelimit-remaining-requests: "8"}
+        body:
+          id: gen-openrouter-rainbow
+          object: chat.completion
+          created: 1700000700
+          model: google/gemini-2.5-flash-image
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: Here are both pictures with a rainbow.
+                images:
+                  - {type: image_url, image_url: {url: "data:image/png;base64,cmFpbmJvdy1vbmU="}}
+                  - {type: image_url, image_url: {url: "data:image/png;base64,cmFpbmJvdy10d28="}}
+          usage:
+            prompt_tokens: 524
+            completion_tokens: 2590
+            total_tokens: 3114
+            prompt_tokens_details: {image_tokens: 516}
+            completion_tokens_details: {image_tokens: 2580}
+            cost: 0.0778
+    capture: [{name: second_edit, pointer: /body/data/1/b64_json}]
+    compare: *edit_compare
+  # without a prompt the message holds only the image, and a size alone fills image_config
+  - name: edit-without-a-prompt-sends-only-the-image
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-image-slash-base}
+          - {name: size, text: 1024x1792}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json, x-ratelimit-remaining-requests: "7"}
+        body:
+          id: gen-openrouter-portrait
+          object: chat.completion
+          created: 1700000800
+          model: google/gemini-2.5-flash-image
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: Here is the portrait version.
+                images:
+                  - {type: image_url, image_url: {url: "https://images.example.test/openrouter/portrait.png"}}
+          usage:
+            prompt_tokens: 258
+            completion_tokens: 1290
+            total_tokens: 1548
+            prompt_tokens_details: {image_tokens: 258}
+            completion_tokens_details: {image_tokens: 1290}
+            cost: 0.0387
+    capture: [{name: portrait, pointer: /body/data/0/url}]
+    compare: *edit_compare
+  - name: edit-uses-deployment-count-and-drops-options
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-defaults}
+          - {name: prompt, text: two lighthouses}
+          - {name: response_format, text: url}
+          - {name: quality, text: high}
+          - {name: size, text: 1792x1024}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: *edit_reply
+    capture: [{name: default_count_image, pointer: /body/data/0/b64_json}]
+    compare: &configured_headers
+      headers: *edit_headers
+      headers_present: *edit_headers
+      upstream_headers: [authorization, content-type, x-source, x-title, x-view]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
+  - name: edit-overrides-deployment-count
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-defaults}
+          - {name: prompt, text: one lighthouse}
+          - {name: "n", text: "1"}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: *edit_reply
+    capture: [{name: override_count_image, pointer: /body/data/0/b64_json}]
+    compare: *configured_headers
+  - name: edit-uses-deployment-price-without-provider-cost
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-image}
+          - {name: prompt, text: light the sky}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: &unpriced
+      - &unpriced_image
+        status: 200
+        headers: {content-type: application/json}
+        body:
+          id: edit-openrouter-unpriced
+          object: chat.completion
+          created: 1700001000
+          model: google/gemini-2.5-flash-image
+          choices: *edited_choices
+          usage:
+            prompt_tokens: 270
+            completion_tokens: 1295
+            total_tokens: 1565
+            prompt_tokens_details: {image_tokens: 258}
+            completion_tokens_details: {image_tokens: 1290}
+    capture: [{name: deployment_price_image, pointer: /body/data/0/b64_json}]
+    compare: &priced_edit
+      headers: *edit_headers
+      headers_present:
+        - content-type
+        - x-litellm-response-cost
+        - x-litellm-model-name
+        - x-litellm-model-group
+        - x-litellm-attempted-retries
+        - x-litellm-attempted-fallbacks
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
+  - name: edit-bills-the-mapped-options
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-pixels}
+          - {name: prompt, text: light the sky}
+          - {name: size, text: 512x512}
+          - {name: quality, text: high}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: *unpriced
+    capture: [{name: pixel_priced_edit, pointer: /body/data/0/b64_json}]
+    compare: *priced_edit
+  - name: edit-falls-back-after-provider-503
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-primary}
+          - {name: quality, text: low}
+          - {name: prompt, text: light the sky}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream:
+      - status: 503
+        headers: {content-type: application/json}
+        body:
+          error: {message: service unavailable, code: 503}
+      - *unpriced_image
+    capture: [{name: fallback_image, pointer: /body/data/0/b64_json}]
+    compare: *priced_edit
