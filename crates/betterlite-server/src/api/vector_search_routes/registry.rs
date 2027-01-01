@@ -167,6 +167,29 @@ pub(crate) fn registration(store: &ManagedVectorStore) -> Result<Object, serde_j
     Ok(fields)
 }
 
+// the database reads and the permission lookup the attached-file routes take from these stores
+pub(crate) struct FileAccess {
+    database: Option<PostgresVectorDatabase>,
+    teams: Arc<TeamLookup>,
+    reads: ReadContext,
+}
+
+impl Stores {
+    pub(crate) fn file_access(&self) -> FileAccess {
+        FileAccess {
+            database: self.database.as_ref().map(|held| PostgresVectorDatabase {
+                stores: held.stores.clone(),
+            }),
+            teams: Arc::clone(&self.teams),
+            reads: ReadContext {
+                default_deadline_seconds: self.reads.default_deadline_seconds,
+                tracker: Arc::clone(&self.reads.tracker),
+                tasks: self.reads.tasks.clone(),
+            },
+        }
+    }
+}
+
 #[async_trait]
 impl ObjectPermissionLookup for Stores {
     fn has_database(&self) -> bool {
@@ -177,16 +200,37 @@ impl ObjectPermissionLookup for Stores {
         &self,
         object_permission_id: &str,
     ) -> Result<Option<LiteLLMObjectPermissionTable>, PermissionError> {
-        let stores = self.teams.database.as_ref().map(|db| PermissionStores {
-            normal: db.permission_reader.as_ref(),
-            writer: db.permission_writer.as_ref(),
-        });
-        let source = ObjectPermissionSource {
-            cache: self.teams.permission_cache.as_ref(),
-            stores,
-        };
-        get_object_permission(&source, object_permission_id, false).await
+        load_permission(&self.teams, object_permission_id).await
     }
+}
+
+#[async_trait]
+impl ObjectPermissionLookup for FileAccess {
+    fn has_database(&self) -> bool {
+        self.database.is_some()
+    }
+
+    async fn load_permission(
+        &self,
+        object_permission_id: &str,
+    ) -> Result<Option<LiteLLMObjectPermissionTable>, PermissionError> {
+        load_permission(&self.teams, object_permission_id).await
+    }
+}
+
+async fn load_permission(
+    teams: &TeamLookup,
+    object_permission_id: &str,
+) -> Result<Option<LiteLLMObjectPermissionTable>, PermissionError> {
+    let stores = teams.database.as_ref().map(|db| PermissionStores {
+        normal: db.permission_reader.as_ref(),
+        writer: db.permission_writer.as_ref(),
+    });
+    let source = ObjectPermissionSource {
+        cache: teams.permission_cache.as_ref(),
+        stores,
+    };
+    get_object_permission(&source, object_permission_id, false).await
 }
 
 #[async_trait]
@@ -195,31 +239,46 @@ impl ManagedVectorStoreRows for Stores {
         &self,
         query: ManagedRowsQuery,
     ) -> Result<Vec<VectorStoreRow>, VectorStoreRowsFailure> {
-        let failure = |error| VectorStoreRowsFailure {
-            source: Box::new(AuthReadError::Repository(error)),
-        };
-        let db = self
-            .database
-            .as_ref()
-            .ok_or_else(|| failure(DbError::NoDbConnected))?;
-        let client = db.stores.read_target().session().await.map_err(|error| {
-            if let DbError::Pool { source } = error {
-                failure(DbError::Pool { source })
-            } else {
-                failure(DbError::NoDbConnected)
-            }
-        })?;
-        let context = ReadContext {
-            default_deadline_seconds: self.reads.default_deadline_seconds,
-            tracker: Arc::clone(&self.reads.tracker),
-            tasks: self.reads.tasks.clone(),
-        };
-        let rows = open_grant_rows(
-            Arc::new(client),
-            ManagedVectorStoreTable,
-            AuthReadAdapter::VectorStore,
-            context,
-        );
-        rows.by_uuids(query).await
+        managed_rows(self.database.as_ref(), &self.reads, query).await
     }
+}
+
+#[async_trait]
+impl ManagedVectorStoreRows for FileAccess {
+    async fn by_uuids(
+        &self,
+        query: ManagedRowsQuery,
+    ) -> Result<Vec<VectorStoreRow>, VectorStoreRowsFailure> {
+        managed_rows(self.database.as_ref(), &self.reads, query).await
+    }
+}
+
+async fn managed_rows(
+    database: Option<&PostgresVectorDatabase>,
+    reads: &ReadContext,
+    query: ManagedRowsQuery,
+) -> Result<Vec<VectorStoreRow>, VectorStoreRowsFailure> {
+    let failure = |error| VectorStoreRowsFailure {
+        source: Box::new(AuthReadError::Repository(error)),
+    };
+    let db = database.ok_or_else(|| failure(DbError::NoDbConnected))?;
+    let client = db.stores.read_target().session().await.map_err(|error| {
+        if let DbError::Pool { source } = error {
+            failure(DbError::Pool { source })
+        } else {
+            failure(DbError::NoDbConnected)
+        }
+    })?;
+    let context = ReadContext {
+        default_deadline_seconds: reads.default_deadline_seconds,
+        tracker: Arc::clone(&reads.tracker),
+        tasks: reads.tasks.clone(),
+    };
+    let rows = open_grant_rows(
+        Arc::new(client),
+        ManagedVectorStoreTable,
+        AuthReadAdapter::VectorStore,
+        context,
+    );
+    rows.by_uuids(query).await
 }

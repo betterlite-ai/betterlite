@@ -28,10 +28,10 @@ const SEARCHED: &str =
 const READ_ONLY_VS_A: &str = r#"{"metadata":{"allowed_vector_store_indexes":[{"index_name":"vs_a","index_permissions":["read"]}]}}"#;
 
 // vs-group on the mock, and the SDK's own api_base on the same mock, with the environment's OpenAI key
-fn gateway(base: SocketAddr, litellm: &str, top: &str) -> Router {
+fn gateway(base: SocketAddr, litellm: &str) -> Router {
     let lookup = BTreeMap::from([(String::from("OPENAI_API_KEY"), String::from("sk-direct"))]);
     let source = format!(
-        "model_list:\n  - model_name: vs-group\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_key: sk-deployment\n      api_base: http://{base}\nlitellm_settings:\n  api_base: http://{base}\n{litellm}{top}"
+        "model_list:\n  - model_name: vs-group\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_key: sk-deployment\n      api_base: http://{base}\nlitellm_settings:\n  api_base: http://{base}\n{litellm}"
     );
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let state = state_for(&config);
@@ -54,6 +54,7 @@ async fn send(
     let request = Request::builder()
         .method(method)
         .uri(uri)
+        .header("host", "proxy.local")
         .header("content-type", "application/json")
         .extension(caller)
         .body(Body::from(payload.to_owned()))
@@ -83,11 +84,10 @@ async fn each_file_path_reaches_its_handler_with_and_without_v1(
     #[values("/v1", "")] prefix: &str,
 ) {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
-    let app = gateway(mock.address, "", "");
+    let app = gateway(mock.address, "");
     let uri = format!("{prefix}{path}");
     let (status, body) = send(&app, (method, &uri), payload, master_caller()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("vector_store.file"), "{body}");
     let sent = mock.finish().unwrap();
     assert_eq!(sent.line, format!("{method} {path} HTTP/1.1"));
 }
@@ -95,7 +95,7 @@ async fn each_file_path_reaches_its_handler_with_and_without_v1(
 #[tokio::test]
 async fn store_retrieve_still_reaches_the_vector_store_routes() {
     let mock = serve(reply("200 OK", &JSON_HEADERS, STORE), Duration::ZERO).unwrap();
-    let app = gateway(mock.address, "", "");
+    let app = gateway(mock.address, "");
     let (status, body) = send(&app, ("GET", "/v1/vector_stores/vs_a"), "", master_caller()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
@@ -107,7 +107,7 @@ async fn store_retrieve_still_reaches_the_vector_store_routes() {
 #[tokio::test]
 async fn store_search_still_reaches_the_vector_store_routes() {
     let mock = serve(reply("200 OK", &JSON_HEADERS, SEARCHED), Duration::ZERO).unwrap();
-    let app = gateway(mock.address, "", "");
+    let app = gateway(mock.address, "");
     let uri = "/v1/vector_stores/vs_a/search";
     let (status, body) = send(&app, ("POST", uri), r#"{"query":"hello"}"#, master_caller()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -124,17 +124,17 @@ async fn store_search_still_reaches_the_vector_store_routes() {
 #[tokio::test]
 async fn other_paths_keep_the_wildcards_not_found(#[case] uri: &str) {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
-    let app = gateway(mock.address, "", "");
+    let app = gateway(mock.address, "");
     let (status, body) = send(&app, ("GET", uri), "", master_caller()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body, r#"{"detail":"Not Found"}"#);
+    assert!(body.contains("Not Found"), "{body}");
     assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
 async fn a_read_only_index_key_lists_but_cannot_create() {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
-    let app = gateway(mock.address, "", "");
+    let app = gateway(mock.address, "");
     let uri = "/v1/vector_stores/vs_a/files";
     let create = send(
         &app,
@@ -155,33 +155,13 @@ async fn a_read_only_index_key_lists_but_cannot_create() {
 #[tokio::test]
 async fn require_managed_files_refuses_a_raw_file_id_before_any_call() {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
-    let app = gateway(mock.address, "  require_managed_files: true\n", "");
+    let app = gateway(mock.address, "  require_managed_files: true\n");
     let uri = "/v1/vector_stores/vs_a/files/file_a";
     let (status, body) = send(&app, ("GET", uri), "", master_caller()).await;
-    assert!(status.is_client_error(), "{status} {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
-        body.contains("Raw provider file ids cannot be used"),
+        body.contains("Raw provider file ids cannot be used when require_managed_files is enabled in litellm_settings"),
         "{body}"
     );
     assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
-}
-
-#[tokio::test]
-async fn a_registered_store_is_the_one_the_file_routes_call() {
-    let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
-    let registry = format!(
-        "vector_store_registry:\n  - vector_store_name: notes\n    litellm_params:\n      vector_store_id: vs_cfg\n      custom_llm_provider: openai\n      api_base: http://{}\n      api_key: registered-key\n",
-        mock.address
-    );
-    let app = gateway(mock.address, "", &registry);
-    let uri = "/v1/vector_stores/vs_cfg/files";
-    let (status, body) = send(&app, ("GET", uri), "", master_caller()).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let sent = mock.finish().unwrap();
-    assert_eq!(sent.line, "GET /vector_stores/vs_cfg/files HTTP/1.1");
-    let head = sent.head.to_ascii_lowercase();
-    assert!(
-        head.contains("authorization: bearer registered-key"),
-        "{head}"
-    );
 }

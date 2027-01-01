@@ -8,9 +8,9 @@ mod tests;
 
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{Method, Request, StatusCode, request::Parts};
+use axum::http::{Method, StatusCode, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -25,7 +25,6 @@ use betterlite_openai::openai_base_config::Object;
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::OnceCell;
-use tower::ServiceExt as _;
 
 use self::registry::{RegistryError, Stores};
 use self::router_port::VectorStoreRouter;
@@ -37,7 +36,7 @@ use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
 use crate::app::inference::pre_call::step_over;
 use crate::app::inference::route_ports::vector_store::vector_store_router;
-use crate::app::inference::vector_files::mount::state::{file_router, is_file_path};
+use crate::app::inference::vector_files::mount::state::{file_router, forward, is_file_path};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
@@ -55,7 +54,7 @@ const TIMED_OUT: &str = "request timed out";
 
 pub(super) struct Routes {
     pub(super) server: Arc<ServerState>,
-    stores: Result<Arc<Stores>, RegistryError>,
+    stores: Result<Stores, RegistryError>,
     // the attached-file routes, which the wildcard hands their paths to because matchit refuses a {vector_store_id} route beside it
     files: Option<Router>,
     pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
@@ -91,7 +90,7 @@ impl Routes {
             user_model: options.user_model,
             model_defaults: ModelDefaults::from(&server.config.sections.moderation_model),
         };
-        let stores = Stores::new(&server, routed_stores(&server)).map(Arc::new);
+        let stores = Stores::new(&server, routed_stores(&server));
         let files = stores
             .as_ref()
             .ok()
@@ -140,9 +139,7 @@ async fn handle(State(state): State<Arc<Routes>>, parts: Parts, body: Bytes) -> 
         return StatusCode::NOT_FOUND.into_response();
     };
     if let Some(files) = state.files.as_ref().filter(|_| is_file_path(&path)) {
-        let request = Request::from_parts(parts, Body::from(body));
-        let Ok(response) = files.clone().oneshot(request).await;
-        return response;
+        return forward(files, parts, body).await;
     }
     if let Some(response) = search_method_error(&path, &parts.method) {
         return response;
