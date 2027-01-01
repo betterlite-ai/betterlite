@@ -217,8 +217,8 @@ fn full_reply(
 ) -> Result<FullReply, ResponseRewriteError> {
     let mut logged: Json = match &outcome.body {
         ProviderBody::Response(response) => transcode(response)?,
-        // LiteLLM's logging recognizes no DeleteResponseResult, so it builds no standard payload for one
-        ProviderBody::Delete(_) => Json::Null,
+        // the success handler builds no standard payload for a delete's result, and callbacks still get it
+        ProviderBody::Delete(result) => transcode(result)?,
         ProviderBody::InputItems(items) => items.clone(),
     };
     if let Json::Object(fields) = &mut logged {

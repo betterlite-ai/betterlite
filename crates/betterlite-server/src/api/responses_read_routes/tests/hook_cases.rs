@@ -15,7 +15,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -350,17 +350,51 @@ async fn read_hooks_get_answers_while_a_slow_success_logger_runs() {
     assert_eq!(slow.delivered.load(Ordering::Acquire), 1);
 }
 
+// a logger that reads the call details, as LiteLLM's CustomLogger gets kwargs and the response object
+#[derive(Default)]
+struct CallDetailsLogger {
+    calls: Mutex<Vec<Arc<SuccessCall>>>,
+}
+
+#[async_trait]
+impl CallbackLogger for CallDetailsLogger {
+    fn callback_name(&self) -> &'static str {
+        "call_details_logger"
+    }
+
+    fn reads_call_details(&self) -> bool {
+        true
+    }
+
+    async fn async_log_success_call(
+        &self,
+        _event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        self.calls.lock().unwrap().push(call);
+        Ok(())
+    }
+}
+
 #[tokio::test]
-async fn read_hooks_delete_logs_no_standard_payload() {
+async fn read_hooks_delete_hands_callbacks_its_result_without_a_standard_payload() {
     let rig = rig(FakeReply::Delete, no_cache_store());
-    let seen = Arc::new(SeenSuccesses::default());
+    let seen = Arc::new(CallDetailsLogger::default());
     record_successes(&rig.server, &seen);
     let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
     let answer = read(&rig, Method::DELETE, &format!("/v1/responses/{managed}")).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.json()["deleted"], true);
     drain_tasks(&rig.server).await;
-    assert!(seen.logged().iter().all(|entry| entry.response.is_none()));
+    let calls = seen.calls.lock().unwrap().clone();
+    let [call] = calls.as_slice() else {
+        panic!("the logger ran {} times", calls.len());
+    };
+    let Json::Object(result) = &call.response else {
+        panic!("the delete result is an object: {:?}", call.response);
+    };
+    assert_eq!(result.get("deleted"), Some(&Json::Bool(true)));
+    assert!(!call.call_details.contains_key("standard_logging_object"));
 }
 
 #[tokio::test]

@@ -121,9 +121,14 @@ pub(super) fn store_payload(state: &mut LoggingState, payload: Option<&StandardL
     }
 }
 
-// LiteLLM builds nothing for a missing result, and also logs a plain dict or list no call type recognizes
+// LiteLLM builds nothing for a missing result or a DeleteResponseResult, a model it neither recognizes nor takes for a dict, and logs a plain dict or list no call type recognizes
 fn recognizes_service_call(state: &LoggingState, result: &SuccessResult) -> bool {
-    if matches!(result, SuccessResult::Other(Json::Null)) {
+    if matches!(result, SuccessResult::Other(Json::Null))
+        || matches!(
+            state.call_type.as_str(),
+            "delete_responses" | "adelete_responses"
+        )
+    {
         return false;
     }
     is_recognized_call_type(result, &state.call_type)

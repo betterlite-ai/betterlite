@@ -61,6 +61,28 @@ fn typed_result_hands_its_model_id_and_api_base_to_the_payload_hidden_params() {
     );
 }
 
+// DeleteResponseResult is a pydantic model LiteLLM neither recognizes nor reads as a dict
+#[rstest]
+#[case::async_delete("adelete_responses")]
+#[case::sync_delete("delete_responses")]
+fn delete_result_builds_no_standard_payload(#[case] call_type: &str) {
+    let fixture = Fixture::new();
+    let mut log = state(Some(false));
+    call_type.clone_into(&mut log.call_type);
+    let deleted = parse(r#"{"id": "resp_1", "object": "response", "deleted": true}"#);
+    let request = bare_request(SuccessResult::Other(deleted));
+    prepare(&fixture.handler(), &mut log, &request).unwrap();
+    assert_eq!(fixture.builder.builds(), 0);
+    assert!(
+        !log.model_call_details
+            .contains_key("standard_logging_object")
+    );
+    assert_eq!(
+        log.model_call_details.get("response_cost"),
+        Some(&Json::Null)
+    );
+}
+
 #[test]
 fn typed_json_logged_as_other_builds_no_hidden_params() {
     let (fixture, log) = logged(SuccessResult::Other(parse(IMAGE)));
