@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
-use std::sync::Arc;
+use std::future::ready;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::proxy::bypass::resolve_httpx;
@@ -9,12 +9,9 @@ use betterlite_core::api::runway::speech::response::task_limits;
 use betterlite_core::api::runway::tasks::poll::TaskTransport;
 use betterlite_core::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use betterlite_core::api::speech_call::call::SpeechCall;
-use betterlite_core::api::speech_call::error::{SpeechCallError, SpeechException, SpeechFailure};
+use betterlite_core::api::speech_call::error::{SpeechException, SpeechFailure};
 use betterlite_core::api::speech_call::service::SpeechDispatch;
 use betterlite_core::api::speech_call_plan::{AsyncSpeech, SpeechReturn};
-use betterlite_core::api::speech_chat_bridge::{
-    SpeechCompletionCall, SpeechCompletionOutput, SpeechCompletions,
-};
 use betterlite_core::api::speech_providers::SpeechInvocation;
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
 use betterlite_core::api::speech_providers::operations::{ProviderSpeechOperations, SpeechClients};
@@ -35,17 +32,18 @@ use tokio::sync::Mutex;
 use super::super::calls::{
     AudioFailure, ServedSpeech, SpeechCallInput, SpeechRoute, generic_failure,
 };
-use super::build_client;
+use super::gemini::GeminiCompletions;
 use super::provider_error::{client_failure, provider_failure};
 use super::support::{Routing, call_logging};
+use super::{ProviderCall, build_client, openai};
 use crate::server::chat_setup::custom_providers;
 use crate::state::ServerState;
 
-pub(super) async fn speech(
+pub(super) async fn speech<Context>(
     state: &ServerState,
     mut call: SpeechCallInput<'_>,
     deployment: &ChatDeployment,
-    index: Option<usize>,
+    provider: &ProviderCall<'_, Context>,
     route: &SpeechRoute<'_>,
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
@@ -55,8 +53,8 @@ pub(super) async fn speech(
     context.custom_providers = &names;
     let env = context.environment;
     let target = route.submission;
-    let (timeout, versions) = call.prepare_submission(state, deployment, index, target)?;
-    let submission = Submission::resolve(state, index, env, timeout)?;
+    let (timeout, versions) = call.prepare_submission(state, deployment, provider.index, target)?;
+    let submission = Submission::resolve(state, provider.index, env, timeout)?;
     let request = request(call, &deployment.litellm_model, route, timeout.0)?;
     let selected = target.map(|_| deployment.model_id.as_str());
     let tls = &submission.tls;
@@ -83,12 +81,19 @@ pub(super) async fn speech(
     };
     let override_slug = request.custom_llm_provider.as_deref();
     let eden = override_slug.unwrap_or_else(|| Provider::slug(deployment)) == "edenai";
-    let audio = invoke(state, target, request, &context, &clients).await?;
+    let wire = openai::Observed(&clients, &provider.headers, StdMutex::default());
+    let completions = GeminiCompletions {
+        server: state,
+        deployment,
+        headers: &provider.headers,
+        completion: &provider.completion,
+    };
+    let audio = invoke(&completions, target, request, &context, &wire).await?;
     Ok(served(audio, deployment, eden))
 }
 
 async fn invoke<T>(
-    state: &ServerState,
+    completions: &GeminiCompletions<'_>,
     target: Option<&str>,
     request: SpeechCall,
     context: &ResolutionContext<'_>,
@@ -97,6 +102,7 @@ async fn invoke<T>(
 where
     T: SpeechTransport + TaskTransport + ArtifactTransport,
 {
+    let state = completions.server;
     let settings = &state.config.sections.speech_call;
     let operations = ProviderSpeechOperations {
         transport,
@@ -109,7 +115,7 @@ where
         secrets: &state.shared.live_secrets,
         resolution: context,
         transport: &state.shared.client,
-        completions: &NoCompletions,
+        completions,
         configs: &SpeechProviderConfigs::default(),
         operations: &operations,
     };
@@ -282,18 +288,4 @@ fn failure(exception: SpeechException) -> AudioFailure {
         Some(status),
         None,
     ))
-}
-
-struct NoCompletions;
-
-impl SpeechCompletions for NoCompletions {
-    type Error = SpeechCallError;
-    fn speech_completion(
-        &self,
-        _call: SpeechCompletionCall<'_>,
-    ) -> impl Future<Output = Result<SpeechCompletionOutput, SpeechCallError>> + Send {
-        ready(Err(SpeechCallError::Internal {
-            message: String::from("the speech bridge is not composed on the audio route"),
-        }))
-    }
 }

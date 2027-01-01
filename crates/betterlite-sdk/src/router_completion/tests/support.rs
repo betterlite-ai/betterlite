@@ -496,6 +496,7 @@ impl PromptManagement for FakePrompts {
 pub(super) struct FakeFallbacks {
     pub updated: Mutex<Vec<String>>,
     pub runs: Mutex<Vec<FallbackRun>>,
+    pub handles: Mutex<Vec<Option<LoggingHandle>>>,
     pub sync_runs: Mutex<Vec<FallbackRun>>,
     pub async_reply: Mutex<Option<Json>>,
     pub sync_answer: Mutex<Option<Result<SyncAnswer, RouterError>>>,
@@ -520,6 +521,7 @@ impl FallbackRuns for FakeFallbacks {
         if let Some(receiver) = gate {
             receiver.await.expect("the test opens the mirror gate");
         }
+        lock(&self.handles).push(attempt.logging().cloned());
         let recorded = (*run).clone();
         lock(&self.runs).push(recorded);
         let canned = lock(&self.async_reply).clone();
@@ -534,6 +536,7 @@ impl FallbackRuns for FakeFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
+        lock(&self.handles).push(attempt.logging().cloned());
         lock(&self.sync_runs).push((*run).clone());
         let canned = lock(&self.sync_answer).take();
         if let Some(answer) = canned {
@@ -861,6 +864,7 @@ fn fake_fallbacks() -> Arc<FakeFallbacks> {
         updated: Mutex::new(Vec::new()),
         runs: Mutex::new(Vec::new()),
         sync_runs: Mutex::new(Vec::new()),
+        handles: Mutex::new(Vec::new()),
         async_reply: Mutex::new(None),
         sync_answer: Mutex::new(None),
         run_gate: Mutex::new(None),
