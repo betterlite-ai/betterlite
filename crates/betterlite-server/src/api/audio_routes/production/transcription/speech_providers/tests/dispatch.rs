@@ -9,7 +9,7 @@ use std::str;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{Mutex as AsyncMutex, OnceCell};
+use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -110,6 +110,7 @@ fn speech_input(model: &str, options: SpeechOptions) -> SpeechCallInput<'_> {
             .map(|format| format.wire_name().to_owned()),
         options,
         timeouts: RequestTimeouts::default(),
+        metadata: None,
     }
 }
 
@@ -684,7 +685,7 @@ async fn leaves_ignore_startup_values() {
     let server = ServerTranscription {
         headers: &OnceCell::new(),
         state: &state,
-        logging: &AsyncMutex::new(logged.unwrap()),
+        logging: &Mutex::new(logged.unwrap()),
         mappers: &SpeechProviderMappers::default(),
         model,
     };

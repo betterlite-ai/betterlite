@@ -37,9 +37,9 @@ use betterlite_provider::xai_mistral::audio::{Audio, AudioError};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::OnceCell;
 const OPENAI_MAX_RETRIES: u32 = 2;
 const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
@@ -66,7 +66,7 @@ pub(crate) struct ProviderCall<'call, Context> {
     pub(crate) completion: OnceCell<Json>,
     pub(crate) index: Option<usize>,
     pub(crate) shared_base: bool,
-    // the call's own logging object; the speech and transcription handlers write their pre-call and post-call logs on it
+    // the call's own logging object; each handler lends it out around its provider await and puts it back
     pub(crate) logging: &'call Mutex<LoggingState>,
 }
 

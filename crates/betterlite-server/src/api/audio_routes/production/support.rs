@@ -14,14 +14,15 @@ use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use tokio::sync::{Mutex, OnceCell};
+use std::mem;
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::OnceCell;
 
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -29,6 +30,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::api::rerank_operations::logging;
+use betterlite_redact::secret::Redactor;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -146,6 +148,16 @@ pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
         logger_fn: None,
         now: Utc::now().fixed_offset(),
     }
+}
+
+// a handler awaits with the call's state borrowed mutably, so the shared slot holds a blank state until the handler puts the call's back
+pub(super) fn lend(
+    redactor: &Redactor,
+    slot: &Mutex<LoggingState>,
+) -> Result<LoggingState, LoggingStateError> {
+    let blank = logging::logging_state(redactor, "", "", "", &IndexMap::new())?;
+    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(mem::replace(&mut *held, blank))
 }
 
 pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {

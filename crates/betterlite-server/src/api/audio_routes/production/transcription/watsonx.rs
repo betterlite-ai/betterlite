@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_context::non_default_params::Params;
@@ -76,10 +76,10 @@ pub(super) async fn watsonx(
         supplied: None,
         shared_session: input.shared_session,
     };
-    let mut logging = server.logging.lock().await;
+    let mut lent = server.lent()?;
     let env = pre_post_env(server.state);
     let mut log = LogContext {
-        state: &mut logging,
+        state: &mut lent,
         env: &env,
     };
     let mut transcription = WatsonxTranscription {
@@ -87,10 +87,12 @@ pub(super) async fn watsonx(
         client: &server.state.shared.client,
         log: &mut log,
     };
-    let reply = transcription
-        .transcribe(&call)
-        .await
-        .map_err(watsonx_failure)?;
+    let transcribed = transcription.transcribe(&call).await;
+    *server
+        .logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = lent;
+    let reply = transcribed.map_err(watsonx_failure)?;
     Ok(http::reply_answer(reply))
 }
 

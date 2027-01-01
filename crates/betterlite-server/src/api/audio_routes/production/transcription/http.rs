@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_core::api::speech_providers::live_reads::AudioProvider;
@@ -253,16 +254,18 @@ where
         source: server,
         supplied: None,
     };
-    let mut logging = server.logging.lock().await;
+    let mut lent = server.lent()?;
     let env = pre_post_env(server.state);
     let mut log = LogContext {
-        state: &mut logging,
+        state: &mut lent,
         env: &env,
     };
-    audio_transcriptions(&deps, &call, &mut log)
-        .await
-        .map_err(http_failure)
-        .map(reply_answer)
+    let answered = audio_transcriptions(&deps, &call, &mut log).await;
+    *server
+        .logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = lent;
+    answered.map_err(http_failure).map(reply_answer)
 }
 
 pub(super) fn params(input: &TranscriptionInput<'_>) -> Result<(Object, Object), DispatchFailure> {

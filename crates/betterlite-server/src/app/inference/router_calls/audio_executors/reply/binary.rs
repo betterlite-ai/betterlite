@@ -2,6 +2,7 @@ use std::future::ready;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_http::error::HttpError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -9,6 +10,7 @@ use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use chrono::{DateTime, FixedOffset};
 use futures_util::stream::{self, BoxStream, StreamExt as _};
 use indexmap::IndexMap;
 use serde_json::Number;
@@ -23,7 +25,7 @@ pub(super) async fn speech_outcome(
     media: Option<Arc<Media>>,
     answer: Json,
     limit: usize,
-    own: Option<OwnCall>,
+    own: Option<(OwnCall, LoggingState, DateTime<FixedOffset>)>,
 ) -> Result<GenericOutcome, GenericError> {
     let ServedSpeech {
         response_cost,
@@ -35,15 +37,15 @@ pub(super) async fn speech_outcome(
     let bytes = match content(content_type.clone(), body, limit).await {
         Ok(bytes) => bytes,
         Err(error) => {
-            if let Some(call) = own {
-                Box::pin(call.failed_call(&error)).await;
+            if let Some((call, state, end)) = own {
+                Box::pin(call.failed_call(state, &error, end)).await;
             }
             return Err(error);
         }
     };
-    if let Some(call) = own {
+    if let Some((call, state, end)) = own {
         let summary = binary_summary(content_type.as_deref(), bytes.len(), &answer);
-        call.served(SuccessResult::Typed(summary));
+        call.served(state, SuccessResult::Typed(summary), end);
     }
     let Some(slot) = media else {
         return Ok(GenericOutcome::Bytes(bytes));

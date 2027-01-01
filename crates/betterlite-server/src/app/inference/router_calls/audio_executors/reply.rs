@@ -13,6 +13,7 @@ use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_error::parse::extract_facts;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::status::status_error_class;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::Json;
@@ -55,7 +56,7 @@ impl Answer {
         executor: &AudioExecutor,
         request: &GenericRequest,
         times: CallTimes,
-        own: Option<OwnCall>,
+        own: Option<(OwnCall, LoggingState)>,
     ) -> Result<GenericOutcome, GenericError> {
         let update = MetadataUpdate {
             logging: request.logging.as_ref(),
@@ -84,12 +85,13 @@ impl Answer {
         let mut result = Json::Object(body);
         update_answer(&executor.metadata, &mut result, update).await;
         let Self::Speech(speech, _, media, _) = self else {
-            if let Some(call) = own {
-                call.served(SuccessResult::Typed(result.clone()));
+            if let Some((call, state)) = own {
+                call.served(state, SuccessResult::Typed(result.clone()), times.end);
             }
             return Ok(GenericOutcome::Json(result));
         };
-        speech_outcome(*speech, media, result, executor.limit, own).await
+        let own_end = own.map(|(call, state)| (call, state, times.end));
+        speech_outcome(*speech, media, result, executor.limit, own_end).await
     }
 
     fn fields(&self) -> Result<(JsonObject, JsonObject), GenericError> {
@@ -142,6 +144,7 @@ fn transcript_fields(
     }
     if let Some(key) = &served.cache_key {
         hidden.insert("cache_key".to_owned(), Json::Text(key.clone()));
+        hidden.insert("cache_hit".to_owned(), Json::Bool(true));
         hidden.insert("response_cost".to_owned(), decimal_json(Decimal::ZERO));
     } else if let Some(cost @ Json::Number(_)) = served.additional_headers.get(RESPONSE_COST_HEADER)
     {

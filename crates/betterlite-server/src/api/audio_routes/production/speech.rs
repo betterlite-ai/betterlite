@@ -1,6 +1,7 @@
+mod answer;
+
 use std::collections::BTreeMap;
-use std::future::ready;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::proxy::bypass::resolve_httpx;
@@ -8,33 +9,30 @@ use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::runway::tasks::poll::TaskTransport;
 use betterlite_core::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use betterlite_core::api::speech_call::call::SpeechCall;
-use betterlite_core::api::speech_call::error::{SpeechException, SpeechFailure};
 use betterlite_core::api::speech_call::service::SpeechDispatch;
 use betterlite_core::api::speech_call_plan::{AsyncSpeech, SpeechReturn};
 use betterlite_core::api::speech_providers::SpeechInvocation;
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
 use betterlite_core::api::speech_providers::operations::{ProviderSpeechOperations, SpeechClients};
-use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::edenai_common::reported_cost_from_headers;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_provider::provider::Provider;
 use betterlite_router::routing_timeouts::seconds::Seconds;
-use futures_util::{StreamExt as _, stream};
 use tokio::sync::Mutex;
 
+use self::answer::{failure, served};
 use super::super::calls::{
     AudioFailure, ServedSpeech, SpeechCallInput, SpeechRoute, generic_failure,
 };
 use super::gemini::GeminiCompletions;
 use super::provider_error::{client_failure, provider_failure};
-use super::support::{Routing, build_client, task_client};
+use super::support::{Routing, build_client, lend, task_client};
 use super::{ProviderCall, openai};
 use crate::server::chat_setup::custom_providers;
 use crate::state::ServerState;
@@ -95,7 +93,7 @@ where
 // a submission target runs the async speech service; both write the call's own logging object
 struct Leg<'call> {
     submission: Option<&'call str>,
-    logging: &'call Mutex<LoggingState>,
+    logging: &'call StdMutex<LoggingState>,
 }
 
 async fn invoke<T>(
@@ -126,20 +124,29 @@ where
         operations: &operations,
     };
     let redactor = &state.executor.redactor;
-    if leg.submission.is_none() {
-        let mut logging = leg.logging.lock().await;
-        let response = dispatch.speech(&request, &mut logging, redactor).await;
-        return response.map_err(failure);
-    }
-    let service = AsyncSpeech {
-        invoker: &SpeechInvocation(&dispatch),
-        resolution: context,
+    let mut lent = lend(redactor, leg.logging).map_err(|error| {
+        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+    })?;
+    let answered = if leg.submission.is_none() {
+        let response = dispatch.speech(&request, &mut lent, redactor).await;
+        response.map_err(failure)
+    } else {
+        let service = AsyncSpeech {
+            invoker: &SpeechInvocation(&dispatch),
+            resolution: context,
+        };
+        // the async service locks its own context around the provider call, so that context holds only the lent state
+        let context_state = Mutex::new(lent);
+        let result = service.aspeech(request, &context_state).await;
+        lent = context_state.into_inner();
+        match result.map_err(|error| provider_failure(&error, redactor)) {
+            Ok(SpeechReturn::Finished(audio)) => Ok(audio),
+            Ok(SpeechReturn::Coroutine(pending)) => pending.await.map_err(client_failure),
+            Err(error) => Err(error),
+        }
     };
-    let result = service.aspeech(request, leg.logging).await;
-    match result.map_err(|error| provider_failure(&error, redactor))? {
-        SpeechReturn::Finished(audio) => Ok(audio),
-        SpeechReturn::Coroutine(pending) => pending.await.map_err(client_failure),
-    }
+    *leg.logging.lock().unwrap_or_else(PoisonError::into_inner) = lent;
+    answered
 }
 
 fn request(
@@ -172,7 +179,7 @@ fn request(
         base_url: None,
         max_retries: None,
         timeout_seconds: Some(timeout),
-        metadata: None,
+        metadata: call.metadata,
         response_format: call.response_format,
         speed: call.options.speed,
         instructions: call.options.instructions,
@@ -263,32 +270,4 @@ impl Submission {
         }
         self.connect(state).await
     }
-}
-
-fn served(content: BinaryContent, deployment: &ChatDeployment, eden: bool) -> ServedSpeech {
-    let content_type = content.headers.get("content-type").cloned();
-    let cost = eden
-        .then(|| reported_cost_from_headers(&content.headers.into_iter().collect()))
-        .flatten();
-    ServedSpeech {
-        response_cost: cost,
-        content_type,
-        body: stream::once(ready(Ok::<Vec<u8>, HttpError>(content.body))).boxed(),
-        model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
-    }
-}
-
-fn failure(exception: SpeechException) -> AudioFailure {
-    let status = match &exception.failure {
-        SpeechFailure::Mapped(class) => class.metadata().status_code,
-        SpeechFailure::Class { .. } => 500,
-    };
-    AudioFailure::Other(generic_failure(
-        exception.message,
-        None,
-        None,
-        Some(status),
-        None,
-    ))
 }

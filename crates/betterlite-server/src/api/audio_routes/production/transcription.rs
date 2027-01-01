@@ -2,20 +2,18 @@ mod error;
 mod http;
 mod riva;
 mod soniox;
+mod state;
 mod watsonx;
 
 #[path = "transcription/speech_providers/tests.rs"]
 mod speech_providers;
 
-use std::collections::BTreeMap;
-use tokio::sync::{Mutex, OnceCell};
+use std::sync::Mutex;
+use tokio::sync::OnceCell;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
-use betterlite_core::api::speech_providers::live_reads::{
-    AudioProvider, CallValues, provider_answers,
-};
 use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
 use betterlite_core::api::transcription_call::call::TranscriptionCall;
 use betterlite_core::api::transcription_call::dispatch::{
@@ -24,10 +22,8 @@ use betterlite_core::api::transcription_call::dispatch::{
 use betterlite_core::api::transcription_call::error::TranscriptionError;
 use betterlite_core::api::transcription_call::service::{DurationDecoder, Transcriptions};
 use betterlite_core::api::transcription_call::target::{
-    InjectedTranscription, TranscriptionInput, TranscriptionTarget,
+    InjectedTranscription, TranscriptionTarget,
 };
-use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::controls::json_value::JsonValue;
@@ -35,12 +31,12 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::{AudioFile as InputAudio, AudioTuple, TupleContent};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_provider::api::transcription_http::config::{ClientRequest, ClientSource};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use secrecy::SecretString;
 use uuid::Uuid;
 
 use self::error::DispatchFailure;
+use self::state::stamped_kwargs;
 use super::super::calls::{
     AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
 };
@@ -73,6 +69,8 @@ where
         model: &deployment.litellm_model,
     };
     let (mut request, audio) = request(&call, deployment, api_key)?;
+    stamped_kwargs(provider.logging, &mut request.params)
+        .map_err(|source| encode_failure(&source))?;
     let drop_params =
         normalize_drop_params(call.data.get("drop_params")).or(deployment.drop_policy.drop_params);
     if let Some(flag) = drop_params {
@@ -89,7 +87,7 @@ where
         files: &NoFiles,
         decoder: DurationDecoder::Unavailable,
         redactor: &state.executor.redactor,
-        logging: None,
+        logging: Some(provider.logging),
         identify: Uuid::new_v4,
     };
     let answer = service
@@ -184,27 +182,6 @@ struct ServerTranscription<'deps> {
     model: &'deps str,
 }
 
-impl ServerTranscription<'_> {
-    async fn answers(
-        &self,
-        provider: AudioProvider,
-        input: &TranscriptionInput<'_>,
-    ) -> Result<BTreeMap<String, String>, DispatchFailure> {
-        let call = CallValues {
-            api_key: input.api_key,
-            api_base: input.api_base,
-            settings_keys: [None, None],
-            explicit_region: false,
-        };
-        provider_answers(provider, &call, &self.state.shared.live_secrets)
-            .await
-            .map_err(|error| DispatchFailure::Provider {
-                status: None,
-                message: provider.lookup_failure(&call, &error),
-            })
-    }
-}
-
 impl TranscriptionDispatch for ServerTranscription<'_> {
     type Error = DispatchFailure;
 
@@ -252,13 +229,6 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
         watsonx::watsonx(self, operation)
             .await
             .map_err(TranscriptionError::Dispatch)
-    }
-}
-
-impl ClientSource for ServerTranscription<'_> {
-    type Client = ProxiedClient;
-    fn client(&self, _request: ClientRequest<'_>) -> Result<ProxiedClient, ClientError> {
-        Ok(self.state.shared.client.clone())
     }
 }
 
