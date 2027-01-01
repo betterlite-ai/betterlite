@@ -1,4 +1,5 @@
 pub mod context;
+mod embeddings;
 pub mod error;
 pub mod failure;
 pub mod guardrail;

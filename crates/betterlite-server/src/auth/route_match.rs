@@ -20,12 +20,12 @@ use crate::virtual_key_auth::authorize;
 use axum::extract::{MatchedPath, Request};
 use axum::http::{Method, header::ALLOW};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, body::Body, http::StatusCode, middleware::Next};
+use axum::{body::Body, http::StatusCode, middleware::Next};
 pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
-use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
+use betterlite_server_mcp::mcp::submission_review::REVIEW_PATHS;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -60,13 +60,7 @@ pub enum RouteMatchError {
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        (
-            StatusCode::NOT_FOUND,
-            Json(DetailBody {
-                detail: "Not Found",
-            }),
-        )
-            .into_response()
+        detail_response(404, "Not Found")
     }
 }
 
@@ -134,13 +128,17 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
         return Box::pin(admit_intake(Intake::Accepted, request, next, route)).await;
     }
     let method = request.method().as_str().to_owned();
-    let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
-        server_admin::is_admin_write(pattern, &method)
-            || pass_through::PATHS.contains(&pattern)
-            || user_routes::SERVER_PATHS.contains(&pattern)
-            || user_routes::LIST_PATHS.contains(&pattern)
-    });
+    let deadline = matched.is_none_or(|path| auth_deadline(path.as_str(), &method));
     dispatch_admitted(request, next, route, &method, deadline).await
+}
+
+fn auth_deadline(pattern: &str, method: &str) -> bool {
+    server_admin::is_admin_write(pattern, method)
+        || REVIEW_PATHS.contains(&pattern)
+        || matches!((pattern, method), ("/v1/mcp/server/health", "DELETE"))
+        || pass_through::PATHS.contains(&pattern)
+        || user_routes::SERVER_PATHS.contains(&pattern)
+        || user_routes::LIST_PATHS.contains(&pattern)
 }
 
 enum Intake {
