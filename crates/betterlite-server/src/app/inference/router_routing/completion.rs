@@ -1,82 +1,172 @@
-use betterlite_models::decisions::Json;
-use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterStream};
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use crate::app::inference::failure_logging::FailureExit;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::model_registration::JsonObject;
+use opentelemetry::Context;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use super::failure::{class_failure, router_stream_failure, stream_failure};
-use super::{routed, take_hidden_params};
+use crate::server::error::STREAM_FAILURE_MESSAGE;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::{
+    envelope::WireField,
+    error::{ErrorClass, class_message},
+};
+use betterlite_models::decisions::Json;
+use betterlite_redact::secret::Redactor;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
+use futures_util::{StreamExt as _, stream};
+use tokio::runtime::Handle;
+use tokio_util::task::TaskTracker;
+
+use super::failure::{class_failure, router_failure, stream_failure};
+use super::{SPECIFIC_DEPLOYMENT, routed, take_hidden_params};
 use crate::app::inference::google_sdk_call::converted;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::shared_stream::call::SharedSource;
-use crate::sse_data_generator::types::{ItemStream, StreamFailure};
+use crate::sse_data_generator::types::{FailureParam, FailureType, ItemStream, StreamFailure};
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
-const NOT_AN_OBJECT: &str = "the router stream answered a chunk that is no JSON object";
+#[derive(Clone)]
+pub struct CompletionCall {
+    pub(crate) failure: Arc<FailureExit>,
+    pub(crate) logging: Arc<Mutex<LoggingState>>,
+    pub(crate) router: Arc<RouterCompletion>,
+    pub(crate) caller: Option<UserAPIKeyAuth>,
+    pub(crate) tasks: TaskTracker,
+    pub(crate) redactor: Arc<Redactor>,
+}
 
-// What Router.acompletion answered, in the shape the messages steps answer: a response takes the message shape and a stream the shared source
-pub(crate) async fn router_answer(
+impl CompletionCall {
+    pub(super) async fn route(
+        &self,
+        mut request: RequestMap,
+        specific_deployment: bool,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        if specific_deployment {
+            let model = request.get("model").cloned();
+            let pinned = model.ok_or(MessagesCallError::MissingModel)?;
+            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), pinned);
+        }
+        let handle = logging.map(|state| LoggingHandle {
+            state,
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        });
+        let call = self
+            .router
+            .acompletion(request, handle.as_ref(), self.caller.as_ref());
+        let answer = Box::pin(call).await.map_err(router_failure)?;
+        completion_outcome(answer, &self.tasks, &self.redactor)
+    }
+}
+
+pub fn completion_outcome(
     answer: AsyncAnswer,
+    tasks: &TaskTracker,
+    redactor: &Arc<Redactor>,
 ) -> Result<MessagesOutcome, MessagesCallError> {
     match answer {
         AsyncAnswer::Response(body) => routed(GenericOutcome::Json(*body)),
-        AsyncAnswer::Stream(mut source) => match converted(source.hidden_params()) {
-            Ok(hidden) => Ok(MessagesOutcome::Stream {
+        AsyncAnswer::Stream(reader) => {
+            let hidden =
+                converted(reader.hidden_params()).map_err(|class| class_failure(&class))?;
+            let open = OpenStream {
+                reader: Some(reader),
+                tasks: tasks.clone(),
+            };
+            Ok(MessagesOutcome::Stream {
                 source: SharedSource {
-                    items: chunk_items(source),
+                    items: chunk_items(open, redactor),
                     snapshot: None,
                     buffered: None,
                 },
                 hidden,
-            }),
-            // the stream holds its deployment until it is closed, so a stream the route cannot answer is closed here
-            Err(class) => {
-                source.close().await;
-                Err(class_failure(&class))
-            }
-        },
+            })
+        }
     }
 }
 
-// The router stream's chunks as the generator's items; the stream closes once it ends or fails
-fn chunk_items(source: Box<dyn RouterStream>) -> ItemStream {
-    stream::unfold(Some(source), |state| async move {
-        let mut current = state?;
-        match next_item(current.as_mut()).await {
-            Some(Ok(item)) => Some((Ok(item), Some(current))),
-            Some(Err(failure)) => {
-                current.close().await;
-                Some((Err(failure), None))
-            }
-            None => {
-                current.close().await;
-                None
-            }
+// the router's stream until it ends; one that is dropped before its end still closes, so its deployment slot is released
+pub(super) struct OpenStream {
+    pub(super) reader: Option<Box<dyn RouterStream>>,
+    pub(super) tasks: TaskTracker,
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        if let (Some(mut reader), Ok(runtime)) = (self.reader.take(), Handle::try_current()) {
+            let closing = async move { reader.close().await };
+            drop(self.tasks.spawn_on(closing, &runtime));
         }
-    })
+    }
+}
+
+// The reader's metadata after the read polled under it, so a fallback adopted on a read that raised or ended still names the deployment
+#[derive(Default)]
+pub(crate) struct FirstRead(pub(crate) Mutex<Option<JsonObject>>);
+
+pub(super) fn chunk_items(open: OpenStream, redactor: &Arc<Redactor>) -> ItemStream {
+    stream::unfold(
+        (open, Arc::clone(redactor)),
+        |(mut current, redactor)| async move {
+            let reader = current.reader.as_mut()?;
+            let read = reader.next_chunk().await;
+            if let Some(first) = Context::current().get::<FirstRead>() {
+                let mut seen = first.0.lock().unwrap_or_else(PoisonError::into_inner);
+                *seen = Some(reader.hidden_params());
+            }
+            let failed = match read {
+                Ok(Some(Json::Object(mut body))) => {
+                    let hidden = take_hidden_params(&mut body);
+                    let chunk = StreamChunk {
+                        body,
+                        hidden,
+                        kind: ChunkKind::ModelStream,
+                    };
+                    return Some((Ok(StreamItem::Chunk(chunk)), (current, redactor)));
+                }
+                Ok(Some(
+                    Json::Null | Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::List(_),
+                )) => Some(stream_failure("expected a chat chunk".to_owned())),
+                Ok(None) => None,
+                Err(error) => Some(raised(&error, &redactor)),
+            };
+            if let Some(mut done) = current.reader.take() {
+                done.close().await;
+            }
+            failed.map(|failure| (Err(failure), (current, redactor)))
+        },
+    )
     .boxed()
 }
 
-// One chunk object the generator restamps and frames, without its _hidden_params; a null chunk is an empty read, so the next one stands in
-async fn next_item(source: &mut dyn RouterStream) -> Option<Result<StreamItem, StreamFailure>> {
-    loop {
-        match source.next_chunk().await {
-            Ok(Some(Json::Object(mut body))) => {
-                let hidden = take_hidden_params(&mut body);
-                let chunk = StreamChunk {
-                    body,
-                    kind: ChunkKind::ModelStream,
-                    hidden,
-                };
-                return Some(Ok(StreamItem::Chunk(chunk)));
-            }
-            Ok(Some(Json::Null)) => {}
-            Ok(Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))) => {
-                return Some(Err(stream_failure(NOT_AN_OBJECT.to_owned())));
-            }
-            Ok(None) => return None,
-            Err(error) => return Some(Err(router_stream_failure(&error))),
-        }
+fn raised(error: &RouterError, redactor: &Redactor) -> StreamFailure {
+    let message = if matches!(
+        error.class,
+        ErrorClass::ApiConnection(_) | ErrorClass::ApiResponseValidation(_)
+    ) {
+        STREAM_FAILURE_MESSAGE.to_owned()
+    } else {
+        redactor.redact_internal_details(&class_message(&error.class))
+    };
+    let details = error.class.metadata();
+    StreamFailure {
+        status_code: Some(details.status_code),
+        error_type: match details.error_type {
+            WireField::Missing(_) => FailureType::Missing,
+            WireField::Null => FailureType::Null,
+            WireField::Text(text) => FailureType::Text(redactor.redact_internal_details(&text)),
+        },
+        param: match details.param {
+            WireField::Missing(_) => FailureParam::Missing,
+            WireField::Null => FailureParam::Null,
+            WireField::Text(text) => FailureParam::Text(redactor.redact_internal_details(&text)),
+        },
+        ..stream_failure(message)
     }
 }

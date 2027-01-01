@@ -22,12 +22,11 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AttemptScope, NoDeploymentFacts, RouterError, RouterStream,
 };
-use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
+use tokio_util::task::TaskTracker;
 
-use super::super::completion::router_answer;
-use super::super::failure::{router_failure, router_stream_failure};
+use super::super::failure::router_failure;
 use super::failed::failed_item;
 use super::{RouterBatch, stamp_group};
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -37,9 +36,7 @@ use crate::messages_call::batch::{BatchAnswer, BatchAnswers, BatchRouting as _};
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routing::cooldown_policy::tests::listener::routed_state;
-use crate::sse_data_generator::types::{FailureParam, FailureType};
 use crate::state::ServerState;
-use crate::stream_chunks::StreamItem;
 
 const ANSWER: &str = r#"{"id":"chatcmpl-oracle","object":"chat.completion","created":1700000000,"model":"oracle-model","choices":[{"index":0,"message":{"role":"assistant","content":"Hello!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
@@ -61,6 +58,8 @@ fn batch_over(state: &Arc<ServerState>) -> RouterBatch {
         calls: Arc::new(router_calls(state).unwrap()),
         scope: AttemptScope::default(),
         views: Arc::clone(&state.shared.router_views),
+        tasks: TaskTracker::new(),
+        redactor: Arc::clone(&state.redactor),
     }
 }
 
@@ -501,55 +500,6 @@ pub(crate) fn chunk(text: &str) -> Result<Option<Json>, RouterError> {
     Ok(Some(serde_json::from_str(text).unwrap()))
 }
 
-async fn streamed(answer: AsyncAnswer) -> (Vec<Result<StreamItem, String>>, JsonMap) {
-    let MessagesOutcome::Stream { source, hidden } = router_answer(answer).await.unwrap() else {
-        panic!("a router stream answers a stream");
-    };
-    let items = source
-        .items
-        .map(|item| item.map_err(|failure| failure.message))
-        .collect()
-        .await;
-    (items, hidden)
-}
-
-#[tokio::test]
-async fn a_router_stream_skips_null_chunks_takes_hidden_params_off_and_closes_at_its_end() {
-    let (answer, closed) = scripted(vec![
-        Ok(Some(Json::Null)),
-        chunk(r#"{"id":"s","_hidden_params":{"model_id":"x"}}"#),
-    ]);
-    let (items, hidden) = streamed(answer).await;
-    let [Ok(StreamItem::Chunk(only))] = items.as_slice() else {
-        panic!("one chunk object, got {items:?}");
-    };
-    assert_eq!(only.body.get("id"), Some(&Json::Text("s".to_owned())));
-    assert!(!only.body.contains_key("_hidden_params"));
-    assert_eq!(
-        only.hidden.get("model_id"),
-        Some(&Json::Text("x".to_owned()))
-    );
-    assert_eq!(hidden.get("model_id"), Some(&JsonValue::from("dep-1")));
-    assert!(closed.load(Ordering::SeqCst));
-}
-
-#[rstest]
-#[case::not_an_object(
-    chunk(r#""text""#),
-    "the router stream answered a chunk that is no JSON object"
-)]
-#[case::failed_read(Err(RouterError::from("read failed")), "read failed")]
-#[tokio::test]
-async fn a_router_stream_ends_on_a_bad_chunk_and_closes(
-    #[case] bad: Result<Option<Json>, RouterError>,
-    #[case] message: &str,
-) {
-    let (answer, closed) = scripted(vec![bad, chunk(r#"{"id":"never"}"#)]);
-    let (items, _hidden) = streamed(answer).await;
-    assert_eq!(items, vec![Err(message.to_owned())]);
-    assert!(closed.load(Ordering::SeqCst));
-}
-
 // the 429 a provider raises, with no type, param or code of its own
 pub(crate) fn throttled() -> RouterError {
     RouterError::from(ErrorClass::RateLimit(Box::new(RateLimitDetails {
@@ -567,40 +517,4 @@ pub(crate) fn throttled() -> RouterError {
         dimension: None,
         headers: BTreeMap::new(),
     })))
-}
-
-#[test]
-fn a_router_stream_failure_keeps_the_status_type_and_param_of_its_class() {
-    let limited = router_stream_failure(&throttled());
-    assert_eq!(limited.status_code, Some(429));
-    assert_eq!(
-        limited.error_type,
-        FailureType::Text("throttling_error".to_owned())
-    );
-    assert_eq!(limited.param, FailureParam::Null);
-    // a plain error never set either attribute, so the frame reads both as absent
-    let plain = router_stream_failure(&RouterError::from("read failed"));
-    assert_eq!(plain.message, "read failed");
-    assert_eq!(plain.status_code, Some(500));
-    assert_eq!(plain.error_type, FailureType::Missing);
-    assert_eq!(plain.param, FailureParam::Missing);
-}
-
-#[tokio::test]
-async fn a_router_response_answers_a_message_without_its_hidden_params() {
-    let body: Json =
-        serde_json::from_str(r#"{"id":"c1","_hidden_params":{"model_id":"dep-1"}}"#).unwrap();
-    let outcome = router_answer(AsyncAnswer::Response(Box::new(body)))
-        .await
-        .unwrap();
-    let MessagesOutcome::Message {
-        body: fields,
-        hidden,
-    } = outcome
-    else {
-        panic!("a response answers a message");
-    };
-    assert_eq!(fields.get("id"), Some(&JsonValue::from("c1")));
-    assert!(!fields.contains_key("_hidden_params"));
-    assert_eq!(hidden.get("model_id"), Some(&JsonValue::from("dep-1")));
 }

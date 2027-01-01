@@ -17,7 +17,7 @@ use super::TransportDeps;
 use super::client::select;
 use super::decode::decode_realtime_sdp;
 use super::error::RealtimeHttpError;
-use super::send::{WireRequest, send};
+use super::send::{WireRequest, merge_headers, send};
 
 // async_realtime_calls_handler's input: the ephemeral key, the SDP offer and the session the caller asked for
 pub struct CallsCall<'call> {
@@ -42,10 +42,8 @@ where
 {
     let client = select(deps.source, deps.supplied)?;
     let model = call.model.unwrap_or_default();
-    let (url, mut headers) = endpoint(deps.config, call, model);
-    for (name, value) in call.extra_headers.into_iter().flatten() {
-        headers.insert(name.clone(), Json::Text(value.clone()));
-    }
+    let (url, defaults) = endpoint(deps.config, call, model);
+    let headers = merge_headers(defaults, call.extra_headers, deps.source.header_order());
     let session = session_data(call.session, call.model);
     let sdp = decode_realtime_sdp(call.sdp, deps.limits)?;
     let form = parts(sdp, &session)?;
@@ -54,7 +52,7 @@ where
         model: None,
         additional_args: AdditionalArgs {
             api_base: Some(url.clone()),
-            headers: Some(headers.clone().into_iter().collect()),
+            headers: Some(headers.clone()),
             complete_input_dict: None,
             request_str: None,
             openai_sdk: None,

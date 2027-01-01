@@ -13,7 +13,7 @@ use crate::app::inference::json_tail::TailCall;
 use crate::app::inference::router_routing::batch::tests::{
     chunk, scripted, throttled, unreachable_groups,
 };
-use crate::app::inference::router_routing::completion::router_answer;
+use crate::app::inference::router_routing::completion::completion_outcome;
 use crate::messages_call::outcome::MessagesOutcome;
 
 // create_response reads the first frame, so a 429 the router stream raises first answers as its JSON error
@@ -39,7 +39,8 @@ async fn a_router_stream_that_raises_a_429_first_answers_the_429_error() {
         include: false,
     };
     let (answer, _closed) = scripted(vec![Err(throttled()), chunk(r#"{"id":"never"}"#)]);
-    let outcome = router_answer(answer).await.unwrap();
+    let tasks = &server.shared.http.tracker;
+    let outcome = completion_outcome(answer, tasks, &server.redactor).unwrap();
     let MessagesOutcome::Stream { source, hidden } = outcome else {
         panic!("a router stream answers a stream");
     };

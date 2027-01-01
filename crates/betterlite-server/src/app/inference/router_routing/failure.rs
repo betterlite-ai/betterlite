@@ -78,40 +78,27 @@ pub fn generic_failure(error: GenericError) -> MessagesCallError {
     answer
 }
 
-// What Router.acompletion raised: the class's answer, the cooldown its no-deployment facts carry, the timeout of a timeout and the provider's headers.
+// What Router.acompletion raised: the class's fields, the no-deployment type and cooldown_time, and the provider's headers; a polyfill error keeps its own branch
 #[must_use]
 pub fn router_failure(error: RouterError) -> MessagesCallError {
+    if let Some(raised) = error.context {
+        return MessagesCallError::Context(Context {
+            status: raised.status_code,
+            message: raised.message,
+        });
+    }
     let mut answer = class_failure(&error.class);
     if let MessagesCallError::Call(call) = &mut answer {
         if let Some(facts) = error.no_deployment {
             call.cooldown = Some(facts.cooldown_time);
+            call.error_type = Some(facts.error_type);
         }
-        call.timeout = error.timeout.and_then(|timeout| match *timeout {
-            Json::Number(seconds) => seconds.as_f64(),
-            Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
-        });
+        if let Some(Json::Number(seconds)) = error.timeout.as_deref() {
+            call.timeout = seconds.as_f64();
+        }
         call.provider_headers = error.response_headers;
     }
     answer
-}
-
-// What a router stream raised: the generator's frame reads status_code, type and param off the exception, each absent, null or text
-#[must_use]
-pub fn router_stream_failure(error: &RouterError) -> StreamFailure {
-    let metadata = error.class.metadata();
-    let mut failure = stream_failure(error.to_string());
-    failure.status_code = Some(metadata.status_code);
-    failure.error_type = match metadata.error_type {
-        WireField::Missing(_) => FailureType::Missing,
-        WireField::Null => FailureType::Null,
-        WireField::Text(text) => FailureType::Text(text),
-    };
-    failure.param = match metadata.param {
-        WireField::Missing(_) => FailureParam::Missing,
-        WireField::Null => FailureParam::Null,
-        WireField::Text(text) => FailureParam::Text(text),
-    };
-    failure
 }
 
 // An event the stream could not produce ends it with its text, as LiteLLM's iterator raises it.

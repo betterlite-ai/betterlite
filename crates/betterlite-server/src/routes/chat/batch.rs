@@ -130,6 +130,8 @@ fn batch_port(server: &Arc<ServerState>, hooked: &Hooked) -> Option<RouterBatch>
             caller: Some(Arc::new(hooked.hooks.key.clone())),
         },
         views: Arc::clone(&server.shared.router_views),
+        tasks: server.shared.http.tracker.clone(),
+        redactor: Arc::clone(&server.redactor),
     })
 }
 
@@ -245,5 +247,6 @@ fn stepped(step: &BatchStep<'_>, hooked: Hooked) -> Result<Stepped, Box<Response
             .and_then(JsonValue::as_str)
             .map(str::to_owned),
         cache: None,
+        routed: None,
     })
 }
