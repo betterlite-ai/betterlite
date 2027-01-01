@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::automatic_router_pipeline::FORWARDED_PARAMS_KEY;
 use betterlite_router::tag_routing::request::ROUTING_REQUEST_TAGS_KEY;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
@@ -95,6 +96,26 @@ fn hidden_of(body: &Json) -> JsonObject {
         panic!("the router answer carries its deployment");
     };
     hidden.clone()
+}
+
+// _update_kwargs_with_deployment drops the marker defaults the deployment sets itself, with the key that tracked them
+#[test]
+fn forwarded_marker_defaults_yield_to_the_deployment() {
+    let router = two_deployments();
+    let mut deployment = first_deployment(&router);
+    let clients = clients_over(Arc::new(router), None);
+    let mut request = chat_request("chat");
+    request.insert(String::from("timeout"), json("1"));
+    request.insert(String::from("aws_region_name"), text("eu-west-1"));
+    let forwarded = json(r#"["timeout","aws_region_name"]"#);
+    request.insert(String::from(FORWARDED_PARAMS_KEY), forwarded);
+    deployment
+        .litellm_params
+        .insert(String::from("timeout"), json("30"));
+    clients.update(&deployment, &mut request).unwrap();
+    assert_eq!(request.get("timeout"), None);
+    assert_eq!(request.get("aws_region_name"), Some(&text("eu-west-1")));
+    assert!(!request.contains_key(FORWARDED_PARAMS_KEY));
 }
 
 #[test]
