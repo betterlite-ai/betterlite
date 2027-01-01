@@ -3,7 +3,7 @@ use secrecy::SecretString;
 use super::SecretManagerClient;
 use super::error::SecretDispatchError;
 
-pub(super) fn read(
+pub(super) async fn read(
     client: &SecretManagerClient,
     secret_name: &str,
 ) -> Result<Option<SecretString>, SecretDispatchError> {
@@ -15,7 +15,8 @@ pub(super) fn read(
         });
     };
     handle
-        .sync_read_secret(secret_name)
+        .read_secret(secret_name)
+        .await
         .map(Some)
         .ok_or_else(|| SecretDispatchError::VaultMissing {
             secret_name: secret_name.to_owned(),

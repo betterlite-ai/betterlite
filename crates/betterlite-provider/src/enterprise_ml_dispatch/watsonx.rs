@@ -1,5 +1,12 @@
+use std::collections::BTreeMap;
+
 use betterlite_openai::watsonx_auth::WatsonxAuth;
-use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
+use betterlite_openai::watsonx_auth::environment::{
+    PROJECT_ID, REGION, SPACE_ID, WATSONX_API_BASE, WATSONX_API_KEY, WATSONX_APIKEY,
+    WATSONX_DEPLOYMENT_SPACE_ID, WATSONX_IAM_URL, WATSONX_PROJECT_ID, WATSONX_REGION,
+    WATSONX_SPACE_ID, WATSONX_TOKEN, WATSONX_URL, WATSONX_ZENAPIKEY, WML_URL, WX_API_KEY,
+    WX_PROJECT_ID, WX_REGION, WX_SPACE_ID, WX_URL, WatsonxEnvironment,
+};
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -11,30 +18,41 @@ use crate::watsonx_rerank::WatsonxRerankConfig;
 use super::context::{ChatContext, ReplacedCall, handler_call};
 use super::error::EnterpriseError;
 
-// every name B5970's WatsonxEnvironment carries, read when the call runs
-pub fn environment(source: &EnvironmentSource<'_>) -> Result<WatsonxEnvironment, EnterpriseError> {
-    Ok(WatsonxEnvironment {
-        watsonx_iam_url: source.text("WATSONX_IAM_URL")?,
-        wx_api_key: source.secret("WX_API_KEY")?,
-        watsonx_api_key: source.secret("WATSONX_API_KEY")?,
-        watsonx_apikey: source.secret("WATSONX_APIKEY")?,
-        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY")?,
-        watsonx_token: source.secret("WATSONX_TOKEN")?,
-        watsonx_api_base: source.text("WATSONX_API_BASE")?,
-        watsonx_url: source.text("WATSONX_URL")?,
-        wx_url: source.text("WX_URL")?,
-        wml_url: source.text("WML_URL")?,
-        watsonx_project_id: source.text("WATSONX_PROJECT_ID")?,
-        wx_project_id: source.text("WX_PROJECT_ID")?,
-        project_id: source.text("PROJECT_ID")?,
-        watsonx_region: source.text("WATSONX_REGION")?,
-        wx_region: source.text("WX_REGION")?,
-        region: source.text("REGION")?,
-        watsonx_deployment_space_id: source.text("WATSONX_DEPLOYMENT_SPACE_ID")?,
-        watsonx_space_id: source.text("WATSONX_SPACE_ID")?,
-        wx_space_id: source.text("WX_SPACE_ID")?,
-        space_id: source.text("SPACE_ID")?,
-    })
+// the names WatsonxEnvironment::from_lookup reads, in its field order
+const NAMES: [&str; 20] = [
+    WATSONX_IAM_URL,
+    WX_API_KEY,
+    WATSONX_API_KEY,
+    WATSONX_APIKEY,
+    WATSONX_ZENAPIKEY,
+    WATSONX_TOKEN,
+    WATSONX_API_BASE,
+    WATSONX_URL,
+    WX_URL,
+    WML_URL,
+    WATSONX_PROJECT_ID,
+    WX_PROJECT_ID,
+    PROJECT_ID,
+    WATSONX_REGION,
+    WX_REGION,
+    REGION,
+    WATSONX_DEPLOYMENT_SPACE_ID,
+    WATSONX_SPACE_ID,
+    WX_SPACE_ID,
+    SPACE_ID,
+];
+
+// every name B5970's WatsonxEnvironment carries, awaited when the call runs and built by the sync reader's one literal
+pub async fn environment(
+    source: &EnvironmentSource<'_>,
+) -> Result<WatsonxEnvironment, EnterpriseError> {
+    let mut answers = BTreeMap::new();
+    for name in NAMES {
+        if let Some(value) = source.text(name).await? {
+            answers.insert(name.to_owned(), value);
+        }
+    }
+    Ok(WatsonxEnvironment::from_lookup(&answers))
 }
 
 // an absent or null value takes the next default, and an explicit text is used as given, empty included
@@ -67,7 +85,7 @@ fn field_object(
 }
 
 // api_key or popped apikey or WATSONX_APIKEY, WATSONX_API_KEY, WX_API_KEY
-fn text_api_key(
+async fn text_api_key(
     base: &DispatchContext<'_>,
     params: &mut Object,
 ) -> Result<Option<SecretString>, EnterpriseError> {
@@ -78,7 +96,7 @@ fn text_api_key(
         return Ok(Some(SecretString::from(value)));
     }
     for name in ["WATSONX_APIKEY", "WATSONX_API_KEY", "WX_API_KEY"] {
-        if let Some(value) = base.env.secret(name)? {
+        if let Some(value) = base.env.secret(name).await? {
             return Ok(Some(value));
         }
     }
@@ -86,7 +104,7 @@ fn text_api_key(
 }
 
 // api_base or the three pops, else WATSONX_API_BASE, WATSONX_URL, WX_URL, WML_URL
-fn text_api_base(
+async fn text_api_base(
     base: &DispatchContext<'_>,
     params: &mut Object,
 ) -> Result<Option<String>, EnterpriseError> {
@@ -101,7 +119,7 @@ fn text_api_base(
         return Ok(Some(value));
     }
     for name in ["WATSONX_API_BASE", "WATSONX_URL", "WX_URL", "WML_URL"] {
-        if let Some(value) = base.env.text(name)? {
+        if let Some(value) = base.env.text(name).await? {
             return Ok(Some(value));
         }
     }
@@ -146,11 +164,11 @@ fn text_credentials(
 }
 
 // _complete_watsonx_text: the key, base and credentials chains, popping the keys it reads like the dict pops
-pub fn text_call(context: &ChatContext<'_>) -> Result<CompletionCall, EnterpriseError> {
+pub async fn text_call(context: &ChatContext<'_>) -> Result<CompletionCall, EnterpriseError> {
     let base = &context.base;
     let mut params: Object = base.optional_params.clone();
-    let mut api_key = text_api_key(base, &mut params)?;
-    let mut api_base = text_api_base(base, &mut params)?;
+    let mut api_key = text_api_key(base, &mut params).await?;
+    let mut api_base = text_api_base(base, &mut params).await?;
     text_credentials(&mut params, &mut api_key, &mut api_base)?;
     Ok(handler_call(
         base,

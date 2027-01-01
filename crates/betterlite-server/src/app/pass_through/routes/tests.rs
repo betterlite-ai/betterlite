@@ -9,7 +9,7 @@ use crate::passthrough::route_registration::{
 };
 use crate::state::ServerState;
 
-fn install(state: &ServerState, endpoint_json: &str) {
+async fn install(state: &ServerState, endpoint_json: &str) {
     let endpoint: PassThroughEndpoint = serde_json::from_str(endpoint_json).unwrap();
     let shared = &state.shared;
     initialize_pass_through_endpoints(
@@ -19,5 +19,6 @@ fn install(state: &ServerState, endpoint_json: &str) {
         &shared.secrets,
         &shared.environment,
     )
+    .await
     .unwrap();
 }

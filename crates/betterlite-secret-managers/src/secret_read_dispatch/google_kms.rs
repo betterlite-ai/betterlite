@@ -10,7 +10,7 @@ use super::base64_codec;
 use super::error::SecretDispatchError;
 use super::protocols::GoogleKmsDecryptRequest;
 
-pub(super) fn read(
+pub(super) async fn read(
     client: &SecretManagerClient,
     secret_name: &str,
     environment: &BTreeMap<String, String>,
@@ -36,6 +36,7 @@ pub(super) fn read(
             name: handle.resource_name(),
             ciphertext: &ciphertext,
         })
+        .await
         .map_err(SecretDispatchError::GoogleKms)?;
     let text = from_utf8(&plaintext).map_err(SecretDispatchError::GoogleKmsUtf8)?;
     Ok(Some(SecretString::from(text)))

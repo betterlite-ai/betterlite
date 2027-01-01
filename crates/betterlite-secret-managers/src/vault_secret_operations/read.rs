@@ -36,46 +36,6 @@ where
     finish(manager, &target, reply)
 }
 
-pub(super) fn sync_read<T>(
-    manager: &HashicorpSecretManager<T>,
-    secret_name: &str,
-    options: SecretOptions<'_, VaultSecretParams>,
-) -> Option<SecretString>
-where
-    T: VaultTransport,
-{
-    let target = match manager.build_secret_target(secret_name, options.optional_params) {
-        Ok(target) => target,
-        Err(error) => {
-            tracing::error!("error reading secret from Hashicorp Vault: {error}");
-            return None;
-        }
-    };
-    if let Some(cached) = manager.body_cache().get(&target.url) {
-        return secret_value(cached.expose_secret().as_bytes(), &target.data_key);
-    }
-    let token = match manager.request_token_blocking() {
-        Ok(token) => token,
-        Err(error) => {
-            tracing::error!("error reading secret from Hashicorp Vault: {error}");
-            return None;
-        }
-    };
-    let request = VaultRequest {
-        method: VaultMethod::Get,
-        url: target.url.clone(),
-        token: Some(token),
-        namespace: None,
-        body: None,
-        client_certificate: None,
-        timeout: READ_TIMEOUT,
-        follow_redirects: true,
-        max_response_bytes: MAX_RESPONSE_BYTES,
-    };
-    let reply = super::checked_reply::<T>(manager.transport.send_blocking(request));
-    finish(manager, &target, reply)
-}
-
 fn target_for<T>(
     manager: &HashicorpSecretManager<T>,
     secret_name: &str,

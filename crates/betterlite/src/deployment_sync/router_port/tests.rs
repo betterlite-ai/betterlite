@@ -31,8 +31,9 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
-use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{
+    RouterModelInfoLookup as _, SelfHostedLookups,
+};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -302,8 +303,8 @@ fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
         .is_some()
 }
 
-#[test]
-fn build_installs_a_router_the_handle_returns() {
+#[tokio::test]
+async fn build_installs_a_router_the_handle_returns() {
     let (handle, port) = router();
     let store = handle.cost_store();
     let (logs, _guard) = capture_logs();
@@ -311,7 +312,7 @@ fn build_installs_a_router_the_handle_returns() {
     assert!(port.model_ids().is_empty());
     assert_eq!(port.db_model("dep-1"), None);
 
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
 
     assert!(port.exists());
     assert!(
@@ -326,8 +327,8 @@ fn build_installs_a_router_the_handle_returns() {
     assert_eq!(port.db_model("missing"), None);
 }
 
-#[test]
-fn build_uses_the_shared_environment_for_deployment_activity() {
+#[tokio::test]
+async fn build_uses_the_shared_environment_for_deployment_activity() {
     let environment = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
     let (handle, port) = router_with_environment(environment);
     let mut active = deployment("gpt-4o", "active");
@@ -343,19 +344,19 @@ fn build_uses_the_shared_environment_for_deployment_activity() {
         Json::List(vec![Json::Text("staging".to_owned())]),
     );
 
-    port.build(build(vec![active, inactive]));
+    port.build(build(vec![active, inactive])).await;
 
     assert_eq!(handle.get().unwrap().catalog_snapshot().models.len(), 1);
 }
 
-#[test]
-fn build_keeps_the_cache_flag_and_router_across_a_rebuild() {
+#[tokio::test]
+async fn build_keeps_the_cache_flag_and_router_across_a_rebuild() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
     let first = handle.get().unwrap();
     first.enable_cache_responses();
 
-    port.build(build(vec![deployment("gpt-4o", "dep-2")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-2")])).await;
 
     let second = handle.get().unwrap();
     assert!(Arc::ptr_eq(&first, &second));
@@ -363,12 +364,12 @@ fn build_keeps_the_cache_flag_and_router_across_a_rebuild() {
     assert_eq!(port.model_ids(), BTreeSet::from(["dep-1".to_owned()]));
 }
 
-#[test]
-fn db_model_reports_the_model_info_flag() {
+#[tokio::test]
+async fn db_model_reports_the_model_info_flag() {
     let (handle, port) = router();
     let mut entry = deployment("gpt-4o", "dep-db");
     set_info(&mut entry, "db_model", Json::Bool(true));
-    port.build(build(vec![entry]));
+    port.build(build(vec![entry])).await;
 
     assert_eq!(port.db_model("dep-db"), Some(true));
     let router = handle.get().unwrap();
@@ -379,8 +380,8 @@ fn db_model_reports_the_model_info_flag() {
     );
 }
 
-#[test]
-fn build_filters_malformed_deployments_and_installs_search_tools() {
+#[tokio::test]
+async fn build_filters_malformed_deployments_and_installs_search_tools() {
     let (handle, port) = router();
     let mut bad_params = deployment("gpt-4o", "bad-params");
     bad_params.insert("litellm_params".to_owned(), Json::Text("none".to_owned()));
@@ -391,7 +392,7 @@ fn build_filters_malformed_deployments_and_installs_search_tools() {
     ]);
     tools.search_tools = Some(vec![search_tool("web")]);
 
-    port.build(tools);
+    port.build(tools).await;
 
     assert_eq!(port.model_ids(), BTreeSet::from(["dep-1".to_owned()]));
     let installed = handle.get().unwrap();
@@ -401,12 +402,12 @@ fn build_filters_malformed_deployments_and_installs_search_tools() {
     );
 }
 
-#[test]
-fn set_search_tools_replaces_the_router_list() {
+#[tokio::test]
+async fn set_search_tools_replaces_the_router_list() {
     let (handle, port) = router();
     let mut initial = build(vec![deployment("gpt-4o", "dep-1")]);
     initial.search_tools = Some(vec![search_tool("web")]);
-    port.build(initial);
+    port.build(initial).await;
     let installed = handle.get().unwrap();
     assert_eq!(
         installed.search_tools.tool_names(),
@@ -509,10 +510,10 @@ fn split_deployment_rejects_a_non_object_model_info() {
     assert!(split_deployment(bool_info).is_none());
 }
 
-#[test]
-fn upsert_adds_changes_and_reports_unchanged_deployments() {
+#[tokio::test]
+async fn upsert_adds_changes_and_reports_unchanged_deployments() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
     let mut added = deployment("gpt-4o", "dep-2");
     set_info(&mut added, "db_model", Json::Bool(true));
 
@@ -537,10 +538,10 @@ fn upsert_adds_changes_and_reports_unchanged_deployments() {
     assert_eq!(changed_row.model_name, "other-chat");
 }
 
-#[test]
-fn upsert_inherits_the_backend_cache_price() {
+#[tokio::test]
+async fn upsert_inherits_the_backend_cache_price() {
     let (handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     let mut entry = deployment("chat", "priced");
     let Some(Json::Object(params)) = entry.get_mut("litellm_params") else {
         panic!("missing deployment parameters");
@@ -563,17 +564,17 @@ fn upsert_inherits_the_backend_cache_price() {
     drop(registry);
 }
 
-#[test]
-fn busy_environment_logs_the_skipped_router_operation_and_deployment() {
+#[tokio::test]
+async fn busy_environment_logs_the_skipped_router_operation_and_deployment() {
     let (_handle, port) = router();
     let (logs, _guard) = capture_logs();
     let busy = port.environment.try_lock().unwrap();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     drop(busy);
     assert!(!port.exists());
     assert!(logs.text().contains("build router"));
 
-    port.build(build(vec![deployment("chat", "old-id")]));
+    port.build(build(vec![deployment("chat", "old-id")])).await;
     let held = port.environment.try_lock().unwrap();
     assert!(!port.upsert_deployment(deployment("chat", "new-id")));
     port.delete_deployment("old-id");
@@ -584,10 +585,10 @@ fn busy_environment_logs_the_skipped_router_operation_and_deployment() {
     assert!(messages.contains("delete deployment old-id"));
 }
 
-#[test]
-fn upsert_drops_invalid_deployments_without_changing_the_catalog() {
+#[tokio::test]
+async fn upsert_drops_invalid_deployments_without_changing_the_catalog() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
 
     assert!(!port.upsert_deployment(JsonObject::new()));
     let mut bad_id = deployment("gpt-4o", "dep-2");
@@ -611,9 +612,10 @@ fn upsert_drops_invalid_deployments_without_changing_the_catalog() {
 #[rstest]
 #[case::access_windows("access_windows")]
 #[case::supported_environments("supported_environments")]
-fn live_upsert_keeps_malformed_window_and_environment_metadata(#[case] field: &str) {
+#[tokio::test]
+async fn live_upsert_keeps_malformed_window_and_environment_metadata(#[case] field: &str) {
     let (handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     let mut entry = deployment("gpt-4o", "dep-2");
     let malformed = Json::Text("not-a-list".to_owned());
     set_info(&mut entry, field, malformed.clone());
@@ -626,11 +628,11 @@ fn live_upsert_keeps_malformed_window_and_environment_metadata(#[case] field: &s
     assert_eq!(row.model_info.get(field), Some(&malformed));
 }
 
-#[test]
-fn live_upsert_preserves_deployments_for_other_environments() {
+#[tokio::test]
+async fn live_upsert_preserves_deployments_for_other_environments() {
     let environment = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
     let (handle, port) = router_with_environment(environment);
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     let mut active = deployment("gpt-4o", "active");
     set_info(
         &mut active,
@@ -659,10 +661,10 @@ fn live_upsert_preserves_deployments_for_other_environments() {
     );
 }
 
-#[test]
-fn construction_policy_checks_windows_and_environment_before_admission() {
+#[tokio::test]
+async fn construction_policy_checks_windows_and_environment_before_admission() {
     let (handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     let installed = handle.get().unwrap();
     let cost_snapshot = installed.lookup.model_cost.load();
     let resolution = installed.lookup.resolution(&cost_snapshot);
@@ -692,13 +694,14 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     assert!(!policy.is_active_for_environment(&info).unwrap());
 }
 
-#[test]
-fn delete_trims_the_catalog_and_drops_discovered_info() {
+#[tokio::test]
+async fn delete_trims_the_catalog_and_drops_discovered_info() {
     let (handle, port) = router();
     port.build(build(vec![
         deployment("gpt-4o", "dep-1"),
         deployment("gpt-4o", "dep-2"),
-    ]));
+    ]))
+    .await;
     let router = handle.get().unwrap();
     router.discovery.store(
         "dep-2",
@@ -719,8 +722,8 @@ fn delete_trims_the_catalog_and_drops_discovered_info() {
     assert_eq!(port.model_ids(), BTreeSet::from(["dep-1".to_owned()]));
 }
 
-#[test]
-fn upsert_invalidates_the_access_groups_cache() {
+#[tokio::test]
+async fn upsert_invalidates_the_access_groups_cache() {
     let (handle, port) = router();
     let mut first = deployment("gpt-4o", "dep-1");
     set_info(
@@ -728,7 +731,7 @@ fn upsert_invalidates_the_access_groups_cache() {
         "access_groups",
         Json::List(vec![Json::Text("alpha".to_owned())]),
     );
-    port.build(build(vec![first]));
+    port.build(build(vec![first])).await;
     let installed = handle.get().unwrap();
     let before = access_groups(&installed);
     assert_eq!(before.len(), 1);
@@ -757,7 +760,7 @@ fn upsert_invalidates_the_access_groups_cache() {
 #[tokio::test(flavor = "current_thread")]
 async fn upsert_invalidates_the_model_group_info_cache() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
     let installed = handle.get().unwrap();
     let calls = Arc::new(AtomicU64::new(0));
     let info = CountingInfo {
@@ -777,7 +780,7 @@ async fn upsert_invalidates_the_model_group_info_cache() {
 #[tokio::test(flavor = "current_thread")]
 async fn routing_group_updates_invalidate_the_model_group_info_cache() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
     let installed = handle.get().unwrap();
     let calls = Arc::new(AtomicU64::new(0));
     let info = CountingInfo {
@@ -815,10 +818,10 @@ fn read_cache_sizes(router: &ProxyRouter) -> (usize, usize, usize) {
     )
 }
 
-#[test]
-fn live_lookup_clears_the_router_read_caches() {
+#[tokio::test]
+async fn live_lookup_clears_the_router_read_caches() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
     let installed = handle.get().expect("the router is installed");
     seed_read_caches(&installed);
     assert_eq!(read_cache_sizes(&installed), (1, 1, 1));
@@ -829,10 +832,10 @@ fn live_lookup_clears_the_router_read_caches() {
     assert_eq!(read_cache_sizes(&installed), (0, 0, 0));
 }
 
-#[test]
-fn settings_update_clears_the_router_read_caches() {
+#[tokio::test]
+async fn settings_update_clears_the_router_read_caches() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    port.build(build(vec![deployment("gpt-4o", "dep-1")])).await;
     let installed = handle.get().expect("the router is installed");
     seed_read_caches(&installed);
     assert_eq!(read_cache_sizes(&installed), (1, 1, 1));
@@ -868,7 +871,7 @@ fn assert_ollama_metadata(info: &JsonObject, context: i64) {
 async fn live_ollama_metadata_stays_static() {
     let (base, calls, _tasks) = ollama_server().await;
     let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let installed = handle.get().expect("the live router is installed");
@@ -888,7 +891,7 @@ async fn live_ollama_metadata_stays_static() {
 async fn live_read_avoids_stale_cache() {
     let (base, calls, received, release, _tasks) = held_ollama_server().await;
     let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     let installed = handle.get().expect("the live router is installed");
     let mut reads = JoinSet::new();
     let reading = Arc::clone(&installed);
@@ -936,10 +939,10 @@ fn acme_deployment() -> JsonObject {
     entry
 }
 
-#[test]
-fn cost_map_follows_an_upserted_deployment() {
+#[tokio::test]
+async fn cost_map_follows_an_upserted_deployment() {
     let (handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     let installed = handle.get().expect("the router is installed");
     let built = installed.cost_map_snapshot();
     assert!(!built.entries.contains_key("openai/acme-finetune"));
@@ -961,35 +964,19 @@ fn cost_map_follows_an_upserted_deployment() {
 #[tokio::test]
 async fn budget_upsert_refreshes_only_changes_and_delete_releases() {
     let (state, port, tasks) = budgets::installed().await;
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     let installed = state.shared.router.budgets.current().unwrap();
     let windows = &installed.runtime.windows;
     assert!(port.upsert_deployment(budgets::entry("1")));
     let added = windows.load_full();
-    assert_eq!(
-        added
-            .deployment
-            .as_ref()
-            .unwrap()
-            .get("live")
-            .unwrap()
-            .max_budget,
-        Decimal::ONE
-    );
+    let initial = added.deployment.as_ref().unwrap().get("live").unwrap();
+    assert_eq!(initial.max_budget, Decimal::ONE);
     assert!(!port.upsert_deployment(budgets::entry("1")));
     assert!(Arc::ptr_eq(&added, &windows.load_full()));
     assert!(port.upsert_deployment(budgets::entry("2")));
     let updated = windows.load_full();
-    assert_eq!(
-        updated
-            .deployment
-            .as_ref()
-            .unwrap()
-            .get("live")
-            .unwrap()
-            .max_budget,
-        Decimal::TWO
-    );
+    let budget = updated.deployment.as_ref().unwrap().get("live").unwrap();
+    assert_eq!(budget.max_budget, Decimal::TWO);
     port.delete_deployment("unknown");
     assert!(Arc::ptr_eq(&updated, &windows.load_full()));
     port.delete_deployment("live");

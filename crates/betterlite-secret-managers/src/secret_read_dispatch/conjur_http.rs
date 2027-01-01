@@ -69,9 +69,4 @@ impl ConjurTransport for ConjurHttpTransport {
         let response = self.exchange.send(spec(request)).await?;
         conjur_response(response)
     }
-
-    fn send_blocking(&self, request: ConjurRequest<'_>) -> Result<ConjurResponse, HttpError> {
-        let response = self.exchange.send_blocking(spec(request))?;
-        conjur_response(response)
-    }
 }
