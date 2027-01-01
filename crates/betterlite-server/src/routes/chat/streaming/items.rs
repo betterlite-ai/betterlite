@@ -1,8 +1,10 @@
 use super::render::{Batch, close, next_batch, stream_chunk};
+use crate::routes::chat::routed::stream::{RoutedItems, event as routed_event};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
+use opentelemetry::Context;
 use std::fmt::Display;
 use std::sync::{Arc, PoisonError};
 use std::vec::IntoIter;
@@ -22,11 +24,13 @@ use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::routes::completions::streaming::frames::failure_envelope;
-use crate::server::error::{STREAM_FAILURE_MESSAGE, reported_status};
+use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
 use crate::stream_chunks::StreamItem;
+
+pub(crate) use self::failure::reported_failure;
 
 type Item = Result<StreamItem, StreamFailure>;
 
@@ -68,12 +72,18 @@ pub(crate) fn upstream_items<Source>(input: Source, deployment: &ChatDeployment)
 where
     RelaySource: From<Source>,
 {
-    let (source, billing) = RelaySource::from(input);
+    let (mut source, billing) = RelaySource::from(input);
+    let routed = Context::current().get::<RoutedItems>().and_then(|route| {
+        source.hidden.clone_from(&route.1);
+        let slot = &route.0;
+        slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    });
     let header = hidden_response_cost(Some(&source.hidden)).ok().flatten();
     let messages = source.end.log.collected().messages;
     let limit = source.executor.client.limits.body_bytes;
     let model = Some(deployment.provider.clone());
     let mut reader = Reader {
+        routed,
         report: None,
         usage: Accumulator::new(billing.pricing.is_none(), &messages, header, limit, model),
         source,
@@ -106,6 +116,7 @@ where
 }
 
 struct Reader {
+    routed: Option<ItemStream>,
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
@@ -134,17 +145,30 @@ impl Reader {
         Box::pin(fail_stream(&self.source.end, failure)).await;
     }
 
-    async fn read(&mut self) -> Read {
+    async fn next_event(&mut self) -> Result<Vec<u8>, StreamFailure> {
+        if let Some(items) = &mut self.routed {
+            return routed_event(items, &mut self.source.hidden).await;
+        }
         loop {
             let Some(event) = self.buffered.next() else {
                 let upstream = &mut self.source.upstream;
                 let read = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await;
                 self.buffered = match read {
                     Ok(Batch::Events(events)) => events.into_iter(),
-                    Ok(Batch::Failed(failure)) => return Read::Failed(self.refused(&failure)),
-                    Err(error) => return Read::Failed(relay_failure(&error)),
+                    Ok(Batch::Failed(failure)) => return Err(self.refused(&failure)),
+                    Err(error) => return Err(relay_failure(&error)),
                 };
                 continue;
+            };
+            return Ok(event);
+        }
+    }
+
+    async fn read(&mut self) -> Read {
+        loop {
+            let event = match self.next_event().await {
+                Ok(event) => event,
+                Err(failure) => return Read::Failed(failure),
             };
             match self.decode(&event) {
                 Decoded::Chunk(body) => {
@@ -265,31 +289,5 @@ fn provider_failure(envelope: &[u8]) -> StreamFailure {
     }
 }
 
-// what an error event's error object sets on the failure it raises; a text completion stream reads it off its decoded chunk
-pub(crate) fn reported_failure(mut failure: StreamFailure, error: Option<&Json>) -> StreamFailure {
-    let Some(Json::Object(fields)) = error else {
-        return failure;
-    };
-    if let Some(Json::Text(message)) = fields.get("message") {
-        failure.message.clone_from(message);
-    }
-    failure.error_type = match fields.get("type") {
-        None => FailureType::Missing,
-        Some(Json::Text(text)) => FailureType::Text(text.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            FailureType::Null
-        }
-    };
-    failure.param = match fields.get("param") {
-        None => FailureParam::Missing,
-        Some(Json::Text(text)) => FailureParam::Text(text.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            FailureParam::Null
-        }
-    };
-    let status = fields.get("code").and_then(reported_status);
-    failure.status_code = Some(status.unwrap_or(500));
-    failure
-}
-
+mod failure;
 mod tests;
