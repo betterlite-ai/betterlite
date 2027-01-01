@@ -438,6 +438,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vector_file_error"
+path = "fuzz_targets/vector_file_error.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "completion_header_order"
 path = "fuzz_targets/completion_header_order.rs"
 test = false
