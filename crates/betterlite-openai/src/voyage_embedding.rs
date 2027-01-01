@@ -3,6 +3,11 @@ use std::str;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+// the key chain Voyage's embedding config reads when the call has no key, in LiteLLM's order
+pub const VOYAGE_API_KEY: &str = "VOYAGE_API_KEY";
+pub const VOYAGE_AI_API_KEY: &str = "VOYAGE_AI_API_KEY";
+pub const VOYAGE_AI_TOKEN: &str = "VOYAGE_AI_TOKEN";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoyageEmbeddingVariant {
     Text,
@@ -152,10 +157,10 @@ where
 {
     explicit.map_or_else(
         || {
-            lookup("VOYAGE_API_KEY")
+            lookup(VOYAGE_API_KEY)
                 .filter(|value| !value.is_empty())
-                .or_else(|| lookup("VOYAGE_AI_API_KEY").filter(|value| !value.is_empty()))
-                .or_else(|| lookup("VOYAGE_AI_TOKEN").filter(|value| !value.is_empty()))
+                .or_else(|| lookup(VOYAGE_AI_API_KEY).filter(|value| !value.is_empty()))
+                .or_else(|| lookup(VOYAGE_AI_TOKEN).filter(|value| !value.is_empty()))
         },
         |key| Some(key.to_owned()),
     )

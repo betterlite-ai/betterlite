@@ -45,6 +45,7 @@ mod chat_cases;
 mod embedding_cases;
 mod rerank_cases;
 mod route_cases;
+mod voyage_credentials;
 const EXCHANGE: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(30);
 

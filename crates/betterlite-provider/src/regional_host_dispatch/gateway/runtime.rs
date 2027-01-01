@@ -129,7 +129,7 @@ pub struct RegionalRuntime {
     pub(crate) redactor: Redactor,
     pub(crate) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<IndexMap<Identity, Uploader<'static>>>,
-    // the three config sections the embedding and rerank family reads per request
+    // the two config sections the embedding and rerank family reads per request
     pub(crate) embedding_rerank: FamilySettings,
     // the six hosted platforms' keys and handler flag
     pub(crate) hosted: HostedSettings,
@@ -174,7 +174,6 @@ impl RegionalRuntime {
             embedding_rerank: FamilySettings {
                 provider: config.sections.embedding_provider_settings.clone(),
                 host: config.sections.embedding_host_settings.clone(),
-                voyage: config.sections.voyage_credentials.clone(),
             },
             hosted: HostedSettings {
                 catalog: Arc::default(),

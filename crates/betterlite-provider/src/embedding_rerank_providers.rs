@@ -3,9 +3,7 @@ use std::fmt;
 use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::{
-    embedding_host_settings, embedding_provider_settings::Settings, voyage_credentials,
-};
+use betterlite_config::sections::{embedding_host_settings, embedding_provider_settings::Settings};
 use betterlite_context::chat_config_selection::cohere::CohereRoute;
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_http::proxy::ProxiedClient;
@@ -20,8 +18,11 @@ use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::infinity_embedding::InfinityEmbeddingResponse;
 use betterlite_openai::jina_embedding;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object as BaseObject};
-use betterlite_openai::voyage_embedding::VoyageEmbeddingVariant;
+use betterlite_openai::voyage_embedding::{
+    VOYAGE_AI_API_KEY, VOYAGE_AI_TOKEN, VOYAGE_API_KEY, VoyageEmbeddingVariant,
+};
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use betterlite_tokenizer::engine::Engine;
 use http::{HeaderMap, Method};
 use secrecy::SecretString;
@@ -31,6 +32,7 @@ use crate::operation::{OperationError, OperationRequest, OperationResult, Reques
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use crate::provider::credentials::read_failure;
 
 pub mod answer;
 pub mod chat;
@@ -51,12 +53,11 @@ pub struct EmbeddingRerank {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EmbeddingRerankRequest;
 
-// The three config sections the family's leaves read once per request.
+// The two config sections the family's leaves read once per request.
 #[derive(Debug, Clone)]
 pub struct FamilySettings {
     pub provider: Settings,
     pub host: embedding_host_settings::Settings,
-    pub voyage: voyage_credentials::Settings,
 }
 
 #[derive(Clone)]
@@ -188,6 +189,28 @@ impl Adapter for EmbeddingRerank {
         .then_some(Self { provider })
     }
 
+    // Voyage's embedding config reads its key chain through get_secret_str only when the call has no key
+    async fn credentials<'call>(
+        &'call self,
+        _request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        if self.provider != ProviderId::Voyage || deployment.api_key.is_some() {
+            return Ok(());
+        }
+        let Some(runtime) = deployment.regional.clone() else {
+            return Ok(());
+        };
+        let names = [VOYAGE_API_KEY, VOYAGE_AI_API_KEY, VOYAGE_AI_TOKEN];
+        deployment.api_key = runtime.secrets.first_str(&names).await.map_err(|source| {
+            read_failure(SecretTextError::Lookup {
+                name: names.join(" or "),
+                source,
+            })
+        })?;
+        Ok(())
+    }
+
     fn prepare(
         &self,
         operation: &OperationRequest,
@@ -202,9 +225,6 @@ impl Adapter for EmbeddingRerank {
         let family = &runtime.embedding_rerank;
         let mut base = Some(deployment.api_base.clone()).filter(|value| !value.is_empty());
         let mut key = deployment.api_key.clone();
-        if self.provider == ProviderId::Voyage && key.is_none() {
-            key.clone_from(&family.voyage.api_key);
-        }
         if self.provider == ProviderId::JinaAi {
             // get_llm_provider fills a jina_ai deployment's base and key from its own environment first
             let jina_base = base
