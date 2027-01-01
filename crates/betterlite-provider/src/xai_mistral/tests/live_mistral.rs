@@ -2,13 +2,14 @@
 
 use super::live_target::{chat, prepare};
 use super::{
-    Deployment, OperationError, OperationRequest, PreparedRequest, SelfHostedRuntime, XaiMistral,
-    catalog, environment_secrets, shared_environment, target,
+    Deployment, OperationError, OperationRequest, PreparedRequest, ProxiedClient,
+    SelfHostedRuntime, XaiMistral, catalog, environment_secrets, shared_environment, target,
 };
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::compatible_providers::tests::live_credentials::{config, embedding, entry};
 use crate::provider::Provider;
 use crate::provider::credentials::Purpose;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::regional_host_dispatch::gateway::tests::live_gigachat::{
     asked, live_runtime as regional, manager,
 };
@@ -24,6 +25,14 @@ fn with_litellm(call: &mut Deployment, source: &str) {
     let (_, client, models) = shared_environment(BTreeMap::new());
     let runtime = SelfHostedRuntime::new(&config(source), BTreeMap::new(), &client, &models);
     call.self_hosted = Some(Arc::new(runtime.unwrap()));
+}
+
+// no manager, so the map answers every name and a lowercase true reads as the boolean it parses to
+fn unmanaged(map: BTreeMap<String, String>) -> Arc<RegionalRuntime> {
+    let (loaded, client, models) = shared_environment(BTreeMap::new());
+    let media: &ProxiedClient = &client;
+    let runtime = RegionalRuntime::new(&loaded, media, models, environment_secrets(map));
+    Arc::new(runtime.unwrap())
 }
 
 #[tokio::test]
@@ -116,20 +125,24 @@ async fn live_mistral_empty_base_reads_the_unhosted_map_base() {
 }
 
 #[rstest]
-#[case::manager(&[("MISTRAL_API_KEY", "True")], None, &[])]
-#[case::environment(&[], Some(Vec::new()), &[("MISTRAL_API_KEY", "true")])]
+#[case::manager(Some("True"), None)]
+#[case::environment(None, Some("true"))]
 #[tokio::test]
 async fn live_mistral_boolean_key_names_the_variable_on_a_chat(
-    #[case] answers: &[(&str, &str)],
-    #[case] hosted: Option<Vec<String>>,
-    #[case] environment: &[(&str, &str)],
+    #[case] managed: Option<&str>,
+    #[case] variable: Option<&str>,
 ) {
-    let reader = manager(answers);
-    let map = environment
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+    let map = variable
+        .map(|value| ("MISTRAL_API_KEY".to_owned(), value.to_owned()))
+        .into_iter()
         .collect();
-    let runtime = regional(&config("{}"), &reader, hosted, map);
+    let runtime = match managed {
+        Some(answer) => {
+            let reader = manager(&[("MISTRAL_API_KEY", answer)]);
+            regional(&config("{}"), &reader, None, map)
+        }
+        None => unmanaged(map),
+    };
     let mut call = entry(MISTRAL, None, &runtime);
     let Err(OperationError::Provider { response }) =
         prepare(&mut call, &OperationRequest::Chat(chat(MISTRAL))).await
@@ -170,7 +183,7 @@ async fn live_mistral_embedding_reads_only_the_key() {
 #[tokio::test]
 async fn live_mistral_embedding_reads_a_boolean_key_as_unset() {
     let map = BTreeMap::from([("MISTRAL_API_KEY".to_owned(), "true".to_owned())]);
-    let runtime = regional(&config("{}"), &manager(&[]), Some(Vec::new()), map);
+    let runtime = unmanaged(map);
     let call = entry(MISTRAL, None, &runtime);
     let resolved = target::resolve_live(&call, "mistral", Purpose::Embedding, &runtime.secrets)
         .await
