@@ -1,6 +1,5 @@
-use std::future;
-use std::sync::RwLock;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::{Arc, RwLock};
+use std::{collections::BTreeMap, future};
 
 use crate::proxy_state::ProxyState;
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
@@ -16,18 +15,15 @@ use betterlite_models::reload::{BundledSource, CatalogService};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::router_views::RouterViews;
-use betterlite_server::server::component::serve_component;
-use betterlite_server::server::error::ChatSetupError;
-use betterlite_server::server::filter::ComponentRoutes;
-use betterlite_server::server::inputs::StartupOutputs;
-use betterlite_server::server::{self, ServerError};
+use betterlite_server::server::{self, ServerError, listener::ListenerOptions};
+use betterlite_server::server::{component::serve_component, error::ChatSetupError};
+use betterlite_server::server::{filter::ComponentRoutes, inputs::StartupOutputs};
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server::spend::startup::SpendProducerHandle;
@@ -119,6 +115,7 @@ pub struct ServeAddress<'serve> {
 
 // what the server takes over from start
 pub struct ServeApp {
+    pub listener: ListenerOptions,
     pub config: Config,
     pub chat: ChatExecutor,
     pub startup: StartupOutputs,

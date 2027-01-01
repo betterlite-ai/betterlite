@@ -23,7 +23,7 @@ const KEEP_ORIGINAL: DecryptPolicy = DecryptPolicy {
 };
 
 // _resolve_db_litellm_param: decrypt a stored string, then read an os.environ reference through the secret lookup.
-pub fn resolve_db_param(
+pub async fn resolve_db_param(
     key: &str,
     value: &JsonData,
     cipher: &DbCipher,
@@ -41,14 +41,14 @@ pub fn resolve_db_param(
     if !plaintext.starts_with("os.environ/") {
         return Ok(JsonData::String(plaintext.to_owned()));
     }
-    let resolved = secrets.get_secret_str(environment, plaintext, None)?;
+    let resolved = secrets.get_secret_str(environment, plaintext, None).await?;
     Ok(resolved.map_or(JsonData::Null, |secret| {
         JsonData::String(secret.expose_secret().to_owned())
     }))
 }
 
 // decrypt_model_list_from_db: each row's params resolved and validated, invalid rows skipped, as Deployment.to_json.
-pub fn decrypt_model_rows(
+pub async fn decrypt_model_rows(
     rows: &[ProxyModelTable],
     cipher: &DbCipher,
     secrets: &SecretLookup,
@@ -59,7 +59,7 @@ pub fn decrypt_model_rows(
     for row in rows {
         let mut resolved = JsonObject::new();
         for (key, value) in &row.fields.litellm_params.0 {
-            let decrypted = resolve_db_param(key, value, cipher, secrets, environment)?;
+            let decrypted = resolve_db_param(key, value, cipher, secrets, environment).await?;
             resolved.insert(key.clone(), json_of(&decrypted));
         }
         let checked = require_model(&resolved)

@@ -1,0 +1,16 @@
+# A 503 from the preset catalog URL falls back to the bundled catalog.
+name: public-hub-composition-presets-http-fallback
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    autorouter_presets_url: "{{upstream}}/presets.json"
+env: {ORACLE_CASE_GROUP: public-hub-composition-presets-http-fallback}
+request: {method: GET, path: /public/autorouter_presets, headers: {}, body: null}
+upstream:
+  - {status: 503, headers: {content-type: text/plain}, body: unavailable}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

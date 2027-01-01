@@ -21,7 +21,7 @@ use betterlite_core::api::messages_reasoning_route::seams::{
 };
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_core::responses_bridge::ModelInfoError;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
@@ -62,7 +62,8 @@ impl MessagesCore {
         let credentials = CredentialSettings::resolve_environment(&environment)?;
         let bytes = (BundledCatalog::default().asset)()?;
         let map = ModelCostMap::parse(&bytes)?;
-        let source = serde_json::from_slice(&bytes).map_err(SessionError::CatalogJson)?;
+        let source = Arc::new(serde_json::from_slice(&bytes).map_err(SessionError::CatalogJson)?);
+        let catalog = ModelCatalog::parse(&bytes, UnknownFields::Reject).unwrap_or_default();
         let patterns = CandidatePatterns::new()?;
         let api_key = wire.api_key;
         Ok(Self {
@@ -74,10 +75,11 @@ impl MessagesCore {
             host: AnthropicMessagesHost {
                 client,
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-                catalog: BundledCatalog::default().get(),
-                map,
+                catalog: Arc::new(catalog),
+                map: Arc::new(map),
+                packaged: Arc::clone(&source),
                 source,
-                patterns,
+                patterns: Arc::new(patterns),
                 provider_catalog: Catalog::new(),
                 environment,
                 known_model_names: BTreeSet::new(),
@@ -124,7 +126,7 @@ impl MessagesCore {
         let catalogs = CatalogSources {
             patterns: &self.host.patterns,
             runtime: &self.host.source,
-            packaged: &self.host.source,
+            packaged: &self.host.packaged,
         };
         let seams = MessagesNativeCallSeams {
             selector: self,

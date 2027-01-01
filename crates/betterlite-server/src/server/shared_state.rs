@@ -86,7 +86,6 @@ struct SharedValues {
     block_unpriced: bool,
 }
 
-// what Shared builds once over the lifespan's values
 struct Derived {
     aws_credentials: AwsCredentialChain,
     cache: Arc<DualCache<LocalMemoryOps>>,
@@ -171,6 +170,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
     add_proxy_callbacks(logging, Arc::<SemanticFilterSlot>::clone(&semantic_filter));
     Shared {
         model_cost: values.model_cost,
+        anthropic_catalogs: Arc::default(),
         http: values.client.clone(),
         client: values.client,
         aws_credentials: derived.aws_credentials,

@@ -1,15 +1,17 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::{Extension, Request};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_form::values::{FormParts, PartValue, UploadFile};
-use betterlite_core::operation::Operation;
-use betterlite_core::operation::image_edit::{
-    ImageEditCall as EditPort, ImageEditRequest as DispatchEditRequest,
-};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_core::routes::CallType;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
+use betterlite_openai::api::image_contracts::records::ImageFile;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
@@ -21,8 +23,11 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::request_form::decode_request_form;
 
-use super::success::{Answer, deployment_or_failure, execute, failure_response, optional_fields};
-use super::{ImageCalls, ImageState, Incoming, error, read};
+use super::edit_outbound::{EditAttempts, EditCall};
+use super::success::{
+    Answer, deployment_or_failure, failure_response, optional_fields, reported_cost, respond,
+};
+use super::{ImageState, Incoming, error, read};
 
 const IMAGE_FIELD: &str = "image";
 const IMAGE_ARRAY_FIELD: &str = "image[]";
@@ -60,7 +65,7 @@ pub(super) async fn handle(
         Ok(data) => data,
         Err(response) => return *response,
     };
-    finish(state, data, &uploads, incoming).await
+    Box::pin(finish(state, data, uploads, incoming)).await
 }
 
 async fn decode_form(
@@ -111,38 +116,74 @@ async fn run_pre_call(
     }
 }
 
-async fn finish(
-    state: &ImageState,
-    data: JsonMap,
-    files: &Uploads,
-    incoming: Incoming,
-) -> Response {
-    let deployment = match deployment_or_failure(state, &data, &incoming.call_id).await {
+async fn finish(state: &ImageState, data: JsonMap, files: Uploads, incoming: Incoming) -> Response {
+    let primary = match deployment_or_failure(state, &data, &incoming.call_id).await {
         Ok(deployment) => deployment,
         Err(response) => return *response,
     };
-    let calls: Arc<dyn EditPort> = Arc::<ImageCalls>::clone(&state.calls);
-    let operation = Operation::ImageEdit(DispatchEditRequest {
-        call_id: incoming.call_id.clone(),
-        model_id: deployment.model_id.clone(),
-        prompt: data
-            .get("prompt")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
-        image: (!files.image.is_empty()).then_some(files.image.clone()),
-        mask: (!files.mask.is_empty()).then_some(files.mask.clone()),
-        options: optional_fields(&data),
-        dispatch: Arc::clone(&state.dispatch),
-        calls,
-    });
+    let attempts = edit_attempts(state, &data, incoming, files);
+    let outcome = attempts.execute(primary).await;
+    let (selected, projected) = attempts
+        .port
+        .metadata
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unzip();
+    let deployment = selected.as_ref().unwrap_or(primary);
+    let mut metadata = projected.unwrap_or_default();
     let answer = Answer {
-        incoming: &incoming,
+        incoming: &attempts.incoming,
         deployment,
         data,
-        call_id: incoming.call_id.as_str(),
+        call_id: &attempts.incoming.call_id,
         entry: "image_edit",
     };
-    execute(state, operation, &answer).await
+    let result = outcome.map(|(body, router)| {
+        let headers = &mut metadata.hidden.additional_headers;
+        headers.extend(router);
+        (body, edit_headers(headers, deployment))
+    });
+    respond(state, &answer, result, metadata, CallType::AimageEdit).await
+}
+
+fn edit_attempts(
+    state: &ImageState,
+    data: &JsonMap,
+    incoming: Incoming,
+    files: Uploads,
+) -> Arc<EditAttempts> {
+    let port = Arc::new(EditCall {
+        calls: Arc::clone(&state.calls),
+        metadata: Mutex::default(),
+    });
+    let mut options = optional_fields(data);
+    if let Some(JsonValue::String(prompt)) = data.get("prompt") {
+        options.insert(String::from("prompt"), Json::Text(prompt.clone()));
+    }
+    let (routed, passthrough) = options.into_iter().partition(|(key, _)| routed_field(key));
+    Arc::new(EditAttempts {
+        incoming,
+        files,
+        routed,
+        passthrough,
+        dispatch: Arc::clone(&state.dispatch),
+        port,
+    })
+}
+
+fn edit_headers(headers: &mut AdditionalHeaders, deployment: &ChatDeployment) -> Option<JsonValue> {
+    for (name, value) in [
+        ("x-litellm-model-name", &deployment.litellm_model),
+        ("x-litellm-model-group", &deployment.model_group),
+    ] {
+        headers.insert(name.to_owned(), Json::Text(value.clone()));
+    }
+    // The original price also reaches the client under its provider header.
+    headers
+        .get(RESPONSE_COST_HEADER)
+        .cloned()
+        .and_then(reported_cost)
 }
 
 fn upload_field(name: &str) -> Option<&'static str> {
@@ -221,12 +262,39 @@ fn edit_data(uploads: &Uploads, call_id: &str) -> JsonMap {
         data.insert(name.clone(), value);
     }
     // prompt exists in data for models that do not require it
-    if !data.contains_key("prompt") {
-        data.insert(String::from("prompt"), JsonValue::Null);
-    }
+    data.entry(String::from("prompt"))
+        .or_insert(JsonValue::Null);
     data.insert(
         String::from("litellm_call_id"),
         JsonValue::String(call_id.to_owned()),
     );
     data
+}
+
+// a form upload as image_edit receives it: the bytes the route read, under the name the form gave
+pub(super) fn uploaded(file: &ImageEditFile) -> ImageFile {
+    ImageFile {
+        filename: file.name.clone(),
+        content: file.content.clone(),
+        content_type: None,
+    }
+}
+
+pub(super) const EDIT_OPTIONS: &[&str] = &[
+    "n",
+    "size",
+    "quality",
+    "user",
+    "response_format",
+    "background",
+    "input_fidelity",
+    "imageConfig",
+];
+
+// Credentials and routing metadata must stay private.
+pub(super) fn routed_field(name: &str) -> bool {
+    let arguments = ["prompt", "headers", "extra_headers", "extra_body"];
+    EDIT_OPTIONS.contains(&name)
+        || arguments.contains(&name)
+        || matches!(name, "drop_params" | "additional_drop_params")
 }

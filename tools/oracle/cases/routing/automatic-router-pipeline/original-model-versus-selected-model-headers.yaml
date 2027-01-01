@@ -1,0 +1,35 @@
+# The hook answers the selected tier while the request keeps the model the caller named; a plain group answers none.
+kind: helper
+name: automatic-router-pipeline-original-model-versus-selected-model-headers
+call:
+  b021:
+      surface: chat
+      model_list:
+        - model_name: plain
+          litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+          model_info: {id: plain}
+        - model_name: smart
+          litellm_params:
+            model: auto_router/quality_router
+            aws_region_name: eu-west-1
+            quality_router_config:
+              available_models: [cheap, strong]
+              complexity_to_quality: {SIMPLE: 1, MEDIUM: 1, COMPLEX: 3, REASONING: 3}
+              default_model: strong
+          model_info: {id: quality}
+        - model_name: cheap
+          litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+          model_info:
+            id: cheap
+            litellm_routing_preferences: {quality_tier: 1}
+        - model_name: strong
+          litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+          model_info:
+            id: strong
+            litellm_routing_preferences: {quality_tier: 3}
+      mode: sequential
+      turns:
+        - {"model": "smart", "request_kwargs": {"model": "smart", "metadata": {"model_group": "smart"}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
+        - {"model": "plain", "request_kwargs": {"model": "plain", "metadata": {"model_group": "plain"}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
+env: {}
+compare: {ignore: []}

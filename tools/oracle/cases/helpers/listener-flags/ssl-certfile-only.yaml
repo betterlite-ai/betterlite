@@ -1,0 +1,5 @@
+kind: helper
+name: ssl-certfile-only
+call: {"b121": {"argv": [], "env": {"SSL_CERTFILE_PATH": "cert.pem"}}}
+env: {"SSL_CERTFILE_PATH": "cert.pem"}
+compare: {ignore: []}

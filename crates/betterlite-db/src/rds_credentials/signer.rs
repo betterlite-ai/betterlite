@@ -17,7 +17,7 @@ impl RdsSigner {
         inputs: RdsCredentialInputs,
         sources: RdsSources<'_>,
     ) -> Result<Self, RdsCredentialsError> {
-        let selection = selection::prepare(inputs, sources.secrets)?;
+        let selection = selection::prepare(inputs, sources.secrets).await?;
         let client_timeout = rds_timeout_config(selection.timeout)?;
         let credentials = selection::select(&selection, &sources).await?;
         Ok(Self {

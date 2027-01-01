@@ -9,6 +9,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
+use tokio::runtime::{Handle, Runtime};
 use tokio::time::Instant;
 
 #[derive(Clone, Deserialize)]
@@ -35,10 +36,12 @@ pub(super) struct Script {
     replies: Mutex<BTreeMap<String, Vec<Reply>>>,
     requests: Requests,
     origin: Instant,
+    asynchronous: Handle,
 }
 
 impl Script {
-    pub(super) fn new(routes: &[Route], requests: Requests) -> Self {
+    pub(super) fn new(routes: &[Route], requests: Requests, runtime: &Runtime) -> Self {
+        let _entered = runtime.enter();
         let replies = routes
             .iter()
             .map(|entry| {
@@ -50,6 +53,7 @@ impl Script {
             replies: Mutex::new(replies),
             requests,
             origin: Instant::now(),
+            asynchronous: runtime.handle().clone(),
         }
     }
 
@@ -116,10 +120,8 @@ impl ConjurTransport for Script {
         &'borrowed self,
         request: ConjurRequest<'borrowed>,
     ) -> impl Future<Output = Result<ConjurResponse, Refused>> + Send {
-        ready(self.answer(&request, false))
-    }
-
-    fn send_blocking(&self, request: ConjurRequest<'_>) -> Result<ConjurResponse, Refused> {
-        self.answer(&request, true)
+        let blocking = Handle::current().id() != self.asynchronous.id();
+        let _entered = self.asynchronous.enter();
+        ready(self.answer(&request, blocking))
     }
 }
