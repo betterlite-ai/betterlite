@@ -2,11 +2,12 @@ use super::{
     AgentBridge, AgentRoute, Arc, JsonMap, RegisteredA2aAgent, RequestMap, ResponseRewriteError,
     ServerState, transcode,
 };
+use crate::api::ocr_wiring::azure::Sources;
 use crate::app::inference::sdk_hooks::continuation::streamed;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::redis_cloud_auth::azure_http::AzureHttp;
 use async_trait::async_trait;
-use betterlite_azure::azure_client_secret::transport::Transport;
+use betterlite_azure::azure_client_secret::{SecretSnapshot, transport::Transport};
 use betterlite_azure::azure_username_password::transport::Transport as PasswordTransport;
 use betterlite_azure::oidc_exchange::transport::Transport as ExchangeTransport;
 use betterlite_core::api::messages_chat_content::{
@@ -28,7 +29,7 @@ use betterlite_prompts::arguments::json::{Json, Object as Options};
 use betterlite_prompts::message_content::Message;
 use betterlite_provider::a2a_chat::records::A2aReply;
 use betterlite_provider::a2a_chat::{
-    auth::EntraResolver,
+    auth::{EntraResolver, a2a_hop_uses_entra},
     error::{A2aError, A2aFailure},
     registry::{A2aAgentLookup, RegistryInput, resolve_agent_config},
     reply::{ReplyInput, TokenCounter, transform_response},
@@ -82,9 +83,41 @@ trait GrantHttp: Transport + PasswordTransport + ExchangeTransport {}
 impl<Client> GrantHttp for Client where Client: Transport + PasswordTransport + ExchangeTransport {}
 struct Authorized {
     agent: RegisteredA2aAgent,
-    server: Arc<ServerState>,
+    live: Sources,
+    resolved: AgentSecrets,
     http: Arc<dyn GrantHttp>,
-    environment: BTreeMap<String, String>,
+}
+impl Authorized {
+    async fn prepare(
+        agent: RegisteredA2aAgent,
+        server: Arc<ServerState>,
+        http: Arc<dyn GrantHttp>,
+    ) -> Result<Self, A2aFailure> {
+        let environment = server.shared.live_secrets.environment.lock().await.clone();
+        let mut live = Sources {
+            server,
+            environment,
+            values: SecretSnapshot::default(),
+        };
+        let params = &agent.litellm_params;
+        let provider = params.get("custom_llm_provider").and_then(Json::as_str);
+        let mut resolved = AgentSecrets::default();
+        if a2a_hop_uses_entra(params, provider) {
+            let lookup = &live.server.shared.live_secrets.lookup;
+            resolved = AgentSecrets::resolve(params, &live.environment, lookup).await?;
+            let assertion = params
+                .get("azure_ad_token")
+                .and_then(Json::as_str)
+                .map(SecretString::from);
+            live.values = SecretSnapshot::prepare(&live, None, assertion.as_ref()).await;
+        }
+        Ok(Self {
+            agent,
+            live,
+            resolved,
+            http,
+        })
+    }
 }
 impl A2aAgentLookup for Authorized {
     fn agent_by_name(&self, _name: &str) -> Option<RegisteredA2aAgent> {
@@ -95,11 +128,11 @@ impl EntraResolver for Authorized {
     fn token(&self, params: &Options) -> Result<SecretString, CredentialsError> {
         let request = AgentTokenRequest {
             params,
-            environment: &self.environment,
-            secrets: &self.server.shared.live_secrets.lookup,
+            environment: &self.live.environment,
+            secrets: &self.live.server.shared.live_secrets.lookup,
             sources: self,
         };
-        get_azure_ai_agent_entra_token(&request, &AgentSecrets::resolve(&request)?)
+        get_azure_ai_agent_entra_token(&request, &self.resolved)
     }
     fn auth_header(&self, params: &Options) -> Result<BTreeMap<String, String>, CredentialsError> {
         let mut headers = validate_environment(&BTreeMap::new(), Some(&self.token(params)?));
@@ -158,12 +191,7 @@ async fn environment(
         runtime: Handle::current(),
         client: server.shared.client.clone(),
     });
-    let resolver = Authorized {
-        agent: entry.clone(),
-        environment: server.shared.live_secrets.environment.lock().await.clone(),
-        server: Arc::clone(server),
-        http,
-    };
+    let resolver = Authorized::prepare(entry.clone(), Arc::clone(server), http).await?;
     let resolve = move || {
         let input = RegistryInput {
             agent_name: &name,

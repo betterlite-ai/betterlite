@@ -33,9 +33,10 @@ use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
-use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
+use crate::api::vector_store_routes::{Call, Operation, validate_destination, vector_method_error};
 use crate::app::inference::pre_call::step_over;
 use crate::app::inference::route_ports::vector_store::vector_store_router;
+use crate::app::inference::vector_files::mount::state::{file_router, with_files};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
@@ -54,6 +55,8 @@ const TIMED_OUT: &str = "request timed out";
 pub(super) struct Routes {
     pub(super) server: Arc<ServerState>,
     stores: Result<Stores, RegistryError>,
+    // the attached-file routes, which the wildcard hands their paths to because matchit refuses a {vector_store_id} route beside it
+    files: Option<Router>,
     pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     // route_request's llm_router branch, which hands both vector route types to the router with or without a model
     router: Option<Arc<dyn VectorStoreRouter>>,
@@ -73,6 +76,7 @@ impl ClientSource for sdk::Pending<'_> {
 
 impl Routes {
     fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
+        let file_settings = options.clone();
         let settings = PreCallSettings {
             fallback_errors: server.config.sections.fallback_errors.clone(),
             pre_call: server.config.sections.pre_call.clone(),
@@ -86,8 +90,14 @@ impl Routes {
             user_model: options.user_model,
             model_defaults: ModelDefaults::from(&server.config.sections.moderation_model),
         };
+        let stores = Stores::new(&server, routed_stores(&server));
+        let files = stores
+            .as_ref()
+            .ok()
+            .and_then(|held| file_router(&server, held, file_settings));
         Self {
-            stores: Stores::new(&server, routed_stores(&server)),
+            stores,
+            files,
             step: step_over(&server, settings),
             router: Some(vector_store_router(&server)),
             server,
@@ -96,7 +106,7 @@ impl Routes {
     }
 }
 
-pub(super) fn timeout_response() -> Response {
+pub(crate) fn timeout_response() -> Response {
     json_error(
         StatusCode::REQUEST_TIMEOUT,
         TIMED_OUT,
@@ -106,16 +116,18 @@ pub(super) fn timeout_response() -> Response {
 }
 
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
-    let state = Routes::new(Arc::clone(server), options);
+    let mut state = Routes::new(Arc::clone(server), options);
+    let files = state.files.take();
     let collection = get(handle).post(handle);
     let item = collection.clone().delete(handle);
-    Router::new()
+    let app = Router::new()
         .route("/v1/vector_stores", collection.clone())
         .route("/vector_stores", collection.clone())
         .route("/v1/vector_stores/{*tail}", item.clone())
         .route("/vector_stores/{*tail}", item)
         .route(INDEX_PATH, collection)
-        .with_state(Arc::new(state))
+        .with_state(Arc::new(state));
+    with_files(app, server, files)
 }
 
 pub(crate) fn search_id(path: &str) -> Option<&str> {
@@ -128,7 +140,7 @@ async fn handle(State(state): State<Arc<Routes>>, parts: Parts, body: Bytes) -> 
     let Some(path) = decoded_route_path(parts.uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Some(response) = search_method_error(&path, &parts.method) {
+    if let Some(response) = vector_method_error(&path, &parts.method) {
         return response;
     }
     let auth = if let Some(token) = parts.extensions.get::<UserAPIKeyAuth>() {

@@ -202,7 +202,8 @@ pub(super) fn stamped_attempts(request: &RequestMap, model: &str) -> Option<Atte
     Some(attempted)
 }
 
-pub(super) fn facts_for(selection: &Selection<'_>, request: &RequestMap) -> RequestFacts {
+pub(super) fn facts_for(selection: &Selection<'_>, input: Option<&Json>) -> RequestFacts {
+    let request = selection.3;
     let messages = if let Json::List(items) = selection.1 {
         Some(items.clone())
     } else {
@@ -210,7 +211,7 @@ pub(super) fn facts_for(selection: &Selection<'_>, request: &RequestMap) -> Requ
     };
     RequestFacts {
         messages,
-        input: request.get("input").cloned(),
+        input: input.filter(|value| !matches!(value, Json::Null)).cloned(),
         instructions: text(request, "instructions").map(str::to_owned),
         system: request.get("system").cloned(),
         tools: list(request, "tools"),

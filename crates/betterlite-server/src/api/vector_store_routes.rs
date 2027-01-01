@@ -12,6 +12,7 @@ use aws_lc_rs::signature::RsaKeyPair;
 use axum::http::{Method, Uri, header::ALLOW, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::vertex_credential_sources::credential_source::{
     CredentialSource, decode_vertex_credentials,
@@ -30,6 +31,7 @@ use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::vector_file_routes::failure::detail_response;
 use super::vector_management_read::query::QueryError;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
+use crate::app::inference::vector_files::mount::state::FILE_PATHS;
 use crate::mcp::oauth_routes::body_failure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,10 +218,19 @@ fn google_field(name: &str, value: &str) -> bool {
 }
 
 // The shared wildcard must report a method mismatch before route admission or authentication.
-pub(crate) fn search_method_error(path: &str, method: &Method) -> Option<Response> {
-    if method == Method::POST || search_id(path).is_none() {
+pub(crate) fn vector_method_error(path: &str, method: &Method) -> Option<Response> {
+    let file = FILE_PATHS
+        .iter()
+        .find(|(template, ..)| check_route_access(path, &[*template]));
+    let search = search_id(path).is_some();
+    // FastAPI routes take no HEAD, and the path-valued search takes only POST
+    if file.is_some_and(|(_, methods, _)| methods.contains(&method.as_str()))
+        || (search && method == Method::POST)
+    {
         return None;
     }
+    // LiteLLM answers from the first route on the path, and it mounts the search route ahead of the file routes
+    let allow = if search { "POST" } else { file?.2 };
     let response = detail_response(405, "Method Not Allowed");
-    Some(([(ALLOW, "POST")], response).into_response())
+    Some(([(ALLOW, allow)], response).into_response())
 }

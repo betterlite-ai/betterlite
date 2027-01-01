@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+mod moderation_pins;
 mod responses_resume;
+mod responses_tier;
 mod search_walk;
 mod weighted_passthrough;
 
@@ -497,6 +499,15 @@ struct Feed(Option<Vec<u8>>);
 impl GenericStream for Feed {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let frame = self.0.take();
+        let failed_group = match frame.as_deref() {
+            Some(b"pre-output") => Some("tier"),
+            Some(b"middle-failure") => Some("middle"),
+            Some(_) | None => None,
+        };
+        if let Some(group) = failed_group {
+            let failure = mid_stream_failure(server_error(), String::new(), true, group, None);
+            return Err(GenericError::from(failure.class));
+        }
         if frame.as_deref() == Some(b"window".as_slice()) {
             return Err(GenericError::from(category_failure(
                 "context_window_fallbacks",

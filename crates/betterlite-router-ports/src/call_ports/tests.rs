@@ -1,6 +1,7 @@
 #![cfg(test)]
 mod adapter_cases;
 mod applied;
+mod cooled_cases;
 mod messages_cases;
 mod pure_cases;
 mod support;
@@ -453,7 +454,7 @@ async fn no_router_attempt_checks() {
     .await
     .err()
     .unwrap();
-    let failure = router_from_generic(attempt_error);
+    let failure = router_from_generic(attempt_error.error);
     assert_eq!(class_message(&failure.class), NO_ROUTER);
 }
 #[test]

@@ -154,14 +154,10 @@ async fn healthy_deployments(
     let EligibilityProbe {
         model_group,
         messages: rows,
-        input: carried,
+        input,
         request_kwargs,
         health_check_probe,
     } = probe;
-    // the window check reads input, which a Responses call carries instead of messages
-    if let Some(input) = carried {
-        request_kwargs.insert(String::from("input"), input.clone());
-    }
     let messages = rows.map_or(Json::Null, |listed| Json::List(messages_json(listed)));
     let selection = Selection(model_group, &messages, None, &*request_kwargs, caller, None);
     // with the flag the health filter keeps no all-unhealthy pool as a last resort
@@ -171,6 +167,7 @@ async fn healthy_deployments(
         RouteKind::Selection
     };
     let shape = RouteShape {
+        input,
         specific_deployment: false,
         affinity: None,
         kind,

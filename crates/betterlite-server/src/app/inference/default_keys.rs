@@ -1,4 +1,4 @@
-mod managed_environment;
+pub(crate) mod managed_environment;
 mod tests;
 
 use std::collections::BTreeSet;

@@ -1,0 +1,27 @@
+kind: http_scenario
+name: health-routes-shared-status-enabled
+# Shared checks on the fixture Redis: get_health_check_status reports the TTLs, no lock and no cached result, since no background cycle runs.
+config: |-
+  general_settings:
+    master_key: oracle-master
+    use_shared_health_check: true
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: redis
+      url: "{{redis}}"
+env: {REDIS_PROTOCOL: "2"}
+steps:
+  - name: status-reads-the-live-redis
+    request:
+      method: GET
+      path: /health/shared-status
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /status/pod_id, why: each process names its pod from its own start time}

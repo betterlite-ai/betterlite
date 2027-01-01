@@ -463,6 +463,7 @@ fn step(method: &str, capture: Option<&str>, assertion: Option<SamlAssertion>) -
             .collect(),
         form: false,
         saml_assertion: assertion,
+        until: None,
     }
 }
 
