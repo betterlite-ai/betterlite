@@ -266,7 +266,8 @@ fn the_gateway_host_knows_configured_model_group_names() {
         .parts
         .host
         .as_ref()
-        .expect("the Vertex Messages host builds");
+        .expect("the Vertex Messages host builds")
+        .current();
     assert!(host.anthropic.known_model_names.contains("vertex-messages"));
     assert_eq!(
         host.vertex_models
