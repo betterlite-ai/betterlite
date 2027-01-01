@@ -1,21 +1,20 @@
 mod memberships;
 pub(crate) mod stores;
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
 use betterlite_auth::auth_model_budgets::global_spend::GlobalSpendFetcher;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
-use betterlite_auth::auth_org_lookup::store::DatabaseOrgStore;
-use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
 use betterlite_auth::auth_team_lookup::ports::{GatewayTeamCache, TeamCache};
 use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
-use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
 use betterlite_auth::central_auth_checks::fetch::CentralFetches;
 use betterlite_auth::end_user_registry::EndUserRegistry;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
@@ -43,7 +42,7 @@ use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::budget_admission_handoff::counters::ReservationCounters;
 use crate::state::end_user_identity::{
-    production_cache, serving_end_users, user_lookup, wall_clock,
+    ResolverSettings, end_user_rows, production_cache, user_lookup, wall_clock,
 };
 
 // litellm/constants.py: DEFAULT_IN_MEMORY_TTL = int(os.getenv("DEFAULT_IN_MEMORY_TTL", 5))
@@ -70,20 +69,6 @@ struct BuildParts<'build> {
     max_end_user_budget_id: Option<String>,
 }
 
-// These three concrete stores have different lookup traits but the same routed database inputs.
-macro_rules! serving_store {
-    ($kind:ident, $state:ident, $stores:ident, $settings:ident, $tasks:ident) => {
-        Arc::new($kind {
-            reader: $stores.reader.as_ref().clone(),
-            writer: $stores.writer.as_ref().clone(),
-            availability: Arc::clone(&$stores.availability),
-            default_deadline_seconds: $settings.deadline_seconds,
-            tracker: Arc::clone(&$state.lookup_stalls),
-            tasks: $tasks.clone(),
-        })
-    };
-}
-
 pub(super) fn build(
     state: &Arc<ServerState>,
     slot: &PortsInstall,
@@ -95,44 +80,20 @@ pub(super) fn build(
     let cache = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.cache))
         .or_else(|| production_cache(&settings.cache))?;
-    let mut parts = BuildParts {
+    let parts = BuildParts {
         state,
         slot,
         store,
         tasks,
-        team_lookup: team_lookup(state, store, &cache, tasks)?,
-        org: org_lookup(state, None, &cache, settings.deadline_seconds, tasks),
-        rows: store.map(|stores| serving_end_users(state, stores, tasks)),
-        users: serving_users(state, store, &cache, tasks)?,
+        team_lookup: team_lookup(state, store, &cache, settings, tasks)?,
+        org: org_lookup(state, store, &cache, settings.deadline_seconds, tasks),
+        rows: store.map(|stores| end_user_rows(stores, settings.reads(tasks))),
+        users: user_lookup(store, &cache, settings, tasks)?,
         deadline_seconds: settings.deadline_seconds,
         max_end_user_budget_id: state.end_user_identity.max_end_user_budget_id.clone(),
         cache,
     };
-    if let Some(stores) = store {
-        let org = serving_store!(DatabaseOrgStore, state, stores, settings, tasks);
-        Arc::get_mut(&mut parts.org)?.store = Some(org);
-    }
     Some(central_ports(&parts))
-}
-
-pub(crate) fn serving_users(
-    state: &ServerState,
-    store: Option<&RoutedStores>,
-    cache: &Arc<GatewayCache>,
-    tasks: &TaskTracker,
-) -> Option<Arc<UserLookup>> {
-    let settings = &state.end_user_identity.validation.settings;
-    let mut users = user_lookup(None, cache, settings, tasks)?;
-    if let Some(stores) = store {
-        Arc::get_mut(&mut users)?.store = Some(serving_store!(
-            DatabaseUserStore,
-            state,
-            stores,
-            settings,
-            tasks
-        ));
-    }
-    Some(users)
 }
 
 fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
@@ -217,28 +178,22 @@ fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
     })
 }
 
-pub(crate) fn serving_permissions(
-    state: &ServerState,
-    stores: &RoutedStores,
-    tasks: &TaskTracker,
-    use_writer: bool,
-) -> Arc<dyn ObjectPermissionStore> {
-    let settings = &state.end_user_identity.validation.settings;
-    let mut permissions = permission_store(stores, settings, tasks, use_writer);
-    permissions.context.tracker = Arc::clone(&state.lookup_stalls);
-    Arc::new(permissions)
-}
-
 pub(crate) fn serving_team_database(
-    state: &ServerState,
+    settings: &ResolverSettings,
     stores: &RoutedStores,
     tasks: &TaskTracker,
 ) -> TeamDatabase {
-    let settings = &state.end_user_identity.validation.settings;
     TeamDatabase {
-        store: serving_store!(DatabaseTeamStore, state, stores, settings, tasks),
-        permission_reader: serving_permissions(state, stores, tasks, false),
-        permission_writer: serving_permissions(state, stores, tasks, true),
+        store: Arc::new(DatabaseTeamStore {
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
+            default_deadline_seconds: settings.deadline_seconds,
+            tracker: Arc::clone(&settings.lookup_stalls),
+            tasks: tasks.clone(),
+        }),
+        permission_reader: Arc::new(permission_store(stores, settings, tasks, false)),
+        permission_writer: Arc::new(permission_store(stores, settings, tasks, true)),
     }
 }
 
@@ -246,6 +201,7 @@ fn team_lookup(
     state: &Arc<ServerState>,
     store: Option<&RoutedStores>,
     cache: &Arc<GatewayCache>,
+    settings: &ResolverSettings,
     tasks: &TaskTracker,
 ) -> Option<Arc<TeamLookup>> {
     let invalidation = invalidation_writer(state, cache)?;
@@ -256,7 +212,7 @@ fn team_lookup(
     Some(Arc::new(TeamLookup {
         cache: team_cache,
         permission_cache: Arc::<GatewayCache>::clone(cache),
-        database: store.map(|stores| serving_team_database(state, stores, tasks)),
+        database: store.map(|stores| serving_team_database(settings, stores, tasks)),
         provisioner: None,
         cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
         in_memory_ttl: DEFAULT_IN_MEMORY_TTL,

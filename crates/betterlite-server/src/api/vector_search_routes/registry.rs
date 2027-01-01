@@ -40,10 +40,8 @@ use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
-use crate::state::central_auth_checks::build::{
-    GatewayCache, serving_team_database, serving_users,
-};
-use crate::state::end_user_identity::production_cache;
+use crate::state::central_auth_checks::build::{GatewayCache, serving_team_database};
+use crate::state::end_user_identity::{production_cache, user_lookup};
 use crate::state::health::lookup::tracked_lookup;
 
 mod credentials;
@@ -79,7 +77,7 @@ fn overlay_teams(
     let mut teams = empty_team_lookup();
     if let Some(stores) = db {
         teams.database = Some(serving_team_database(
-            state,
+            &state.end_user_identity.validation.settings,
             stores,
             &state.auth_key_lookup.tasks,
         ));
@@ -101,7 +99,7 @@ impl Stores {
             .or_else(|| production_cache(&settings.cache))
             .ok_or(RegistryError::Access)?;
         let users =
-            serving_users(state, db.as_ref(), &cache, tasks).ok_or(RegistryError::Access)?;
+            user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
         let teams = overlay_teams(state, db.as_ref(), &cache);
         Ok(Self {
             registry,
@@ -120,11 +118,7 @@ impl Stores {
             teams,
             users,
             cache,
-            reads: ReadContext {
-                default_deadline_seconds: settings.deadline_seconds,
-                tracker: Arc::clone(&state.lookup_stalls),
-                tasks: tasks.clone(),
-            },
+            reads: settings.reads(tasks),
         })
     }
 

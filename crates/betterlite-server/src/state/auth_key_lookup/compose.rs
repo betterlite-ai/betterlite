@@ -8,13 +8,14 @@ use betterlite_auth::auth_key_lookup::permission::{KeyPermissionLookup, Permissi
 use betterlite_auth::auth_key_lookup::reader::KeyReader;
 use betterlite_auth::auth_key_lookup::{HashedKeyAuthenticator, KeyAuthenticator, KeyLookups};
 use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
+use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::identity_store::ports::{KeyObjectCache, Ports};
 use betterlite_auth::master_database_auth::ports::MasterKeyCacheSink;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::database_failures::Settings;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
-use betterlite_db::database_failures::gate::{DbLookupStallTracker, LoopBoundSemaphore};
+use betterlite_db::database_failures::gate::LoopBoundSemaphore;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::lock::{LockError, SystemJitter};
 use tokio_util::task::TaskTracker;
@@ -24,7 +25,7 @@ use super::failure_hook::DbFailureAlerts;
 use super::master_sink::CachedMasterKey;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::build;
-use crate::state::central_auth_checks::build::stores::invalidation_writer;
+use crate::state::central_auth_checks::build::stores::{invalidation_writer, permission_store};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::{Shared, shared_stores};
 
@@ -48,11 +49,11 @@ pub(super) fn compose(
     let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
     let writer: Arc<dyn KeyCacheWriter> = Arc::<AuthInvalidation>::clone(&invalidation);
     let permissions = permission_source(state, &stores, &cache, tasks);
-    let reader = shared.tracked_key_reader(
+    let reader = shared.key_reader(
         &state.config.sections.database_failures,
-        (stores, reconnect),
+        stores,
+        reconnect,
         tasks,
-        Arc::clone(&state.lookup_stalls),
     )?;
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
@@ -78,11 +79,16 @@ fn permission_source(
     cache: &Arc<build::GatewayCache>,
     tasks: &TaskTracker,
 ) -> Arc<dyn KeyPermissionLookup> {
+    let settings = &state.end_user_identity.validation.settings;
+    let normal: Arc<dyn ObjectPermissionStore> =
+        Arc::new(permission_store(stores, settings, tasks, false));
+    let pinned: Arc<dyn ObjectPermissionStore> =
+        Arc::new(permission_store(stores, settings, tasks, true));
     let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<build::GatewayCache>::clone(cache);
     Arc::new(PermissionSource {
         cache: permission_cache,
-        normal: build::serving_permissions(state, stores, tasks, false),
-        writer: build::serving_permissions(state, stores, tasks, true),
+        normal,
+        writer: pinned,
     })
 }
 
@@ -93,21 +99,6 @@ impl Shared {
         stores: RoutedStores,
         reconnect: &Arc<ServingReconnect>,
         tasks: &TaskTracker,
-    ) -> Result<Arc<KeyReader>, LockError> {
-        self.tracked_key_reader(
-            limits,
-            (stores, reconnect),
-            tasks,
-            Arc::new(build::tracker()),
-        )
-    }
-
-    fn tracked_key_reader(
-        &self,
-        limits: &Settings,
-        (stores, reconnect): (RoutedStores, &Arc<ServingReconnect>),
-        tasks: &TaskTracker,
-        tracker: Arc<DbLookupStallTracker>,
     ) -> Result<Arc<KeyReader>, LockError> {
         let transport = Arc::clone(reconnect);
         Ok(Arc::new(KeyReader {
@@ -124,7 +115,7 @@ impl Shared {
                 value: limits.max_concurrency,
                 slot: Mutex::new(None),
             }),
-            tracker,
+            tracker: Arc::clone(&self.lookup_stalls),
             tasks: tasks.clone(),
             default_deadline_seconds: limits.deadline_seconds,
         }))

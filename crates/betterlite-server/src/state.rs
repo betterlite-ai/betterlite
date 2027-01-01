@@ -80,7 +80,6 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::error::ChatCallsError;
-use crate::state::central_auth_checks::build::tracker;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
@@ -199,7 +198,7 @@ impl ServerState {
             responses_polling: polling::store(config),
             executor,
             redactor,
-            lookup_stalls: Arc::new(tracker()),
+            lookup_stalls: Arc::clone(&shared.lookup_stalls),
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config, Arc::clone(&shared.model_cost)),

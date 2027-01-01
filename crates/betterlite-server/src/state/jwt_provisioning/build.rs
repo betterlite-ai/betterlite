@@ -5,8 +5,7 @@ use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::central_auth_checks::CentralPorts;
-use crate::state::central_auth_checks::build::serving_users;
-use crate::state::end_user_identity::{production_cache, serving_end_users};
+use crate::state::end_user_identity::{end_user_rows, production_cache, user_lookup};
 use crate::state::shared::routed_stores;
 use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_cache::AuthCache;
@@ -41,7 +40,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         .map(|ports| Arc::clone(&ports.cache))
         .or_else(|| production_cache(&settings.cache))
         .ok_or_else(|| errors::missing("JWT auth cache could not be built"))?;
-    let users = serving_users(state, stores.as_ref(), &cache, tasks)
+    let users = user_lookup(stores.as_ref(), &cache, settings, tasks)
         .ok_or_else(|| errors::missing("JWT user lookup could not be built"))?;
     let central = state
         .virtual_key_auth
@@ -102,7 +101,7 @@ fn services(
         orgs,
         identity: Arc::new(identity),
         end_users: Arc::new(EndUsers {
-            rows: stores.map(|routed| serving_end_users(state, routed, tasks)),
+            rows: stores.map(|routed| end_user_rows(routed, settings.reads(tasks))),
             stores: stores.cloned(),
             cache: Arc::clone(&cache),
             registry: EndUserRegistry::new(settings.registry.clone()),

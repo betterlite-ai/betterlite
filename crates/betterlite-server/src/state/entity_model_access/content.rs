@@ -110,7 +110,11 @@ fn teams(state: &ServerState, stores: &RoutedStores, tasks: &TaskTracker) -> Tea
     TeamLookup {
         cache: Arc::new(Uncached),
         permission_cache: Arc::new(Uncached),
-        database: Some(serving_team_database(state, stores, tasks)),
+        database: Some(serving_team_database(
+            &state.end_user_identity.validation.settings,
+            stores,
+            tasks,
+        )),
         provisioner: None,
         cadence: Arc::new(Cadence::new(100, Arc::new(WallClock))),
         in_memory_ttl: 0,
