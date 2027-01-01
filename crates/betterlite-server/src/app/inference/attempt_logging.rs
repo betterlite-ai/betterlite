@@ -1,13 +1,14 @@
 mod call;
+mod exception;
+pub(crate) mod own_call;
 pub(crate) mod tests;
 
 use std::sync::{Arc, PoisonError};
 
-use betterlite_error::error::{ErrorClass, class_message};
-use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
-use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_observations::logged::model_info_id;
@@ -15,15 +16,14 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::function_setup::environment::{
     SetupEnvironment, setup_environment,
 };
-use betterlite_sdk::call_wrapper::error::{
-    CallError, class_name, class_status, field_error, plain_error,
-};
+use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_types::RouterCallType;
 use chrono::{DateTime, FixedOffset};
 
 use self::call::AttemptCall;
+use self::exception::exception_facts;
 use crate::app::inference::failure_logging::FailureExit;
 
 // The @client wrapper's two steps around one router attempt, over the failure exit the router assembly holds.
@@ -40,8 +40,7 @@ impl AttemptLogging {
         call_type: Option<&str>,
     ) -> Result<DateTime<FixedOffset>, CallError> {
         let started = self.exit.runtime.clock.now();
-        let called = call_type.map(AttemptCall::from_name).transpose()?;
-        write_attempt(handle, request, called)?;
+        write_attempt(handle, request, call_type)?;
         Ok(started)
     }
 
@@ -87,8 +86,22 @@ pub(in crate::app::inference) fn record_attempt(
 fn write_attempt(
     handle: &LoggingHandle,
     request: &RequestMap,
-    call_type: Option<AttemptCall>,
+    call_type: Option<&str>,
 ) -> Result<(), CallError> {
+    let mut state = handle
+        .state
+        .lock()
+        .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
+    stamp_state(&mut state, request, call_type)
+}
+
+// the attempt's litellm_params on a state no other task holds yet, as the locked stamp writes them
+pub(crate) fn stamp_state(
+    state: &mut LoggingState,
+    request: &RequestMap,
+    call_type: Option<&str>,
+) -> Result<(), CallError> {
+    let called = call_type.map(AttemptCall::from_name).transpose()?;
     // update_environment_variables keeps the object's model when a direct call, such as a vector store call, passes none
     let model = match request.get("model") {
         None | Some(Json::Null) => None,
@@ -97,18 +110,14 @@ fn write_attempt(
             return Err(field_error("model", "a string"));
         }
     };
-    let mut environment = attempt_environment(model, request, call_type);
-    let mut state = handle
-        .state
-        .lock()
-        .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
+    let mut environment = attempt_environment(model, request, called);
     mask_bases(
         &mut environment.litellm_params,
         &mut state.litellm_params,
         request,
     );
     // ChatTarget stamps acompletion for its async leg even when provider resolution fails.
-    let sync_stream = call_type.is_some()
+    let sync_stream = called.is_some()
         || matches!(
             environment.litellm_params.get("acompletion"),
             Some(Json::Bool(true))
@@ -116,7 +125,7 @@ fn write_attempt(
     if sync_stream && let Some(Json::Bool(stream)) = request.get("stream") {
         state.stream = Some(*stream);
     }
-    update_environment_variables(&mut state, &environment.litellm_params, environment.update)
+    update_environment_variables(state, &environment.litellm_params, environment.update)
         .map_err(|error| CallError::from(plain_error(&error.to_string())))
 }
 
@@ -257,33 +266,4 @@ fn mask_bases(params: &mut RequestMap, existing: &mut RequestMap, request: &Requ
             *base = mask_api_base(base);
         }
     }
-}
-
-// the exception LiteLLM's exception_type raises, with the class's provider, code and rate limit facts and the provider's headers
-fn exception_facts(class: &ErrorClass, headers: Option<&ResponseHeaders>) -> ExceptionFacts {
-    let metadata = class.metadata();
-    let mut facts = failure_facts(class_name(class), class_message(class), class_status(class));
-    facts.llm_provider = metadata.provider;
-    facts.code = metadata.openai_code;
-    facts.category = metadata.rate_limit_category.map(|category| {
-        match category {
-            RateLimitCategory::VendorRateLimit => "vendor_rate_limit",
-            RateLimitCategory::VendorBatchRateLimit => "vendor_batch_rate_limit",
-            RateLimitCategory::LitellmRateLimit => "litellm_rate_limit",
-            RateLimitCategory::LitellmBatchRateLimit => "litellm_batch_rate_limit",
-        }
-        .to_owned()
-    });
-    facts.rate_limit_type = metadata.rate_limit_dimension.map(|dimension| {
-        match dimension {
-            RateLimitDimension::Requests => "requests",
-            RateLimitDimension::Tokens => "tokens",
-            RateLimitDimension::ConcurrentRequests => "concurrent_requests",
-            RateLimitDimension::Budget => "budget",
-            RateLimitDimension::MaxIterations => "max_iterations",
-        }
-        .to_owned()
-    });
-    facts.litellm_response_headers = headers.map(|provided| provided.0.clone());
-    facts
 }
