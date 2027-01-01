@@ -115,13 +115,6 @@ impl GatewayParts {
         self
     }
 
-    pub(super) fn bridge_logging(&self) -> Option<&BridgeLogging> {
-        self.polyfill
-            .as_ref()
-            .ok()
-            .and_then(|polyfill| polyfill.logging.as_ref())
-    }
-
     pub(in super::super) fn native_request(
         &self,
         hosts: Arc<GatewayHosts>,
@@ -129,7 +122,10 @@ impl GatewayParts {
         superseded: Arc<AtomicBool>,
     ) -> NativeRequest {
         let streams = self
-            .bridge_logging()
+            .polyfill
+            .as_ref()
+            .ok()
+            .and_then(|polyfill| polyfill.logging.as_ref())
             .map(|wiring| Arc::clone(&wiring.streams));
         NativeRequest {
             host: hosts.current(),
