@@ -597,9 +597,15 @@ async fn solver_dispatch_sends_the_llm_v2_output_limit(
     let (leg, request) = router.only_call();
     assert_eq!(leg, expected_leg);
     assert_eq!(keys(&request), expected_keys(sent));
-    for (key, value) in values {
-        assert_eq!(text(&request, key), *value, "{key}");
-    }
+    let actual: Vec<(&str, String)> = values
+        .iter()
+        .map(|(key, _)| (*key, text(&request, key)))
+        .collect();
+    let expected: Vec<(&str, String)> = values
+        .iter()
+        .map(|(key, value)| (*key, (*value).to_owned()))
+        .collect();
+    assert_eq!(actual, expected);
 }
 
 struct DecisionsRecording {

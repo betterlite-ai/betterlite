@@ -58,9 +58,11 @@ async fn jev_classifies_through_its_client(
     });
     let address = provider.address.to_string();
     let mut environment = state.shared.live_secrets.environment.lock().await;
-    for (name, value) in secrets {
-        environment.insert((*name).to_owned(), value.replace("ADDRESS", &address));
-    }
+    environment.extend(
+        secrets
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.replace("ADDRESS", &address))),
+    );
     drop(environment);
     let log = startup_log(&state).await;
     assert!(!log.contains("JEV response logging is off"), "{log}");

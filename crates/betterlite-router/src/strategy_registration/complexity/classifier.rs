@@ -3,7 +3,7 @@ use std::sync::Arc;
 use betterlite_config::sections::capability_forecast as capability_section;
 
 use super::ComplexityDeclaration;
-use super::gateway::{GatewayInputs, SolverClassifier};
+use super::gateway::{GatewayClassifiers, GatewayInputs, SolverClassifier};
 use crate::capability_classifier::service::CapabilityService;
 use crate::capability_classifier::settings::{
     Settings as CapabilitySettings, SettingsInputs as CapabilityInputs,
@@ -63,7 +63,8 @@ where
             .map(Box::new)
             .map(Classifier::Capability),
         ClassifierKind::LlmV2 | ClassifierKind::Jev => {
-            gateway_classifier(ports, declared, resolved, &scoring, kind)
+            let inputs = gateway_inputs(ports, declared, resolved, &scoring);
+            gateway_classifier(ports.gateway.as_ref(), inputs, kind)
         }
         ClassifierKind::HeuristicV2 => {
             let config = declared
@@ -82,32 +83,38 @@ where
     Ok((built, scoring))
 }
 
-// the gateway builds the llm_v2 and jev clients, and a registration without one refuses both kinds
-fn gateway_classifier<E>(
+// what the gateway's llm_v2 and jev builders read from this router's registration
+fn gateway_inputs<'input, E>(
     ports: &Ports<E>,
-    declared: &ComplexityDeclaration,
-    resolved: &Resolved,
+    declared: &'input ComplexityDeclaration,
+    resolved: &'input Resolved,
     scoring: &ScoringConfig,
-    kind: ClassifierKind,
-) -> Result<Classifier, RegistrationError>
+) -> GatewayInputs<'input>
 where
     E: RouteEmbedder + 'static,
 {
-    let gateway = ports
-        .gateway
-        .as_ref()
-        .ok_or(RegistrationError::ClassifierUnavailable { kind })?;
-    let inputs = GatewayInputs {
+    GatewayInputs {
         declared,
         llm: llm_inputs(declared, resolved, scoring),
         resolved,
         scoring: scoring.clone(),
         clock: Arc::clone(&ports.clock),
+    }
+}
+
+// the gateway builds the llm_v2 and jev clients, and a registration without one refuses both kinds
+fn gateway_classifier(
+    gateway: Option<&Arc<dyn GatewayClassifiers>>,
+    inputs: GatewayInputs<'_>,
+    kind: ClassifierKind,
+) -> Result<Classifier, RegistrationError> {
+    let Some(builder) = gateway else {
+        return Err(RegistrationError::ClassifierUnavailable { kind });
     };
     if kind == ClassifierKind::Jev {
-        return Ok(Classifier::Jev(Box::new(gateway.jev(inputs)?)));
+        return Ok(Classifier::Jev(Box::new(builder.jev(inputs)?)));
     }
-    Ok(Classifier::LlmV2(Box::new(gateway.llm_v2(inputs)?)))
+    Ok(Classifier::LlmV2(Box::new(builder.llm_v2(inputs)?)))
 }
 
 // the inputs the llm classifiers' settings resolve from, shared by llm, llm_v2 and the hybrids
