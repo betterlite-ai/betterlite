@@ -89,31 +89,30 @@ pub(crate) fn skill_executors(
         .collect())
 }
 
-impl Parts {
-    // the logging object function_setup builds when the call was passed none, which holds the handle's place while the call runs
-    fn blank(&self, request: &GenericRequest) -> Result<LoggingState, GenericError> {
-        let call_id = request
-            .args
-            .get("litellm_call_id")
-            .and_then(Json::optional_str);
-        let logged = init(&request.call_type, call_id, &self.runtime, &self.runtime);
-        let mut correlation = CorrelationContext::default();
-        let setup = CorrelationSetup {
-            context: &mut correlation,
-            settings: CorrelationSettings::default(),
-        };
-        LoggingState::new(
-            logged,
-            setup,
-            &self.redactor,
-            || self.runtime.next_call_id(),
-            || self.runtime.monotonic(),
-        )
-        .map_err(|error| GenericError::from(plain_error(&error.to_string())))
-    }
+// the logging object function_setup builds when the call was passed none, which holds the handle's place while the call runs
+pub(crate) fn blank(
+    runtime: &Runtime,
+    redactor: &Redactor,
+    call_type: &str,
+    call_id: Option<&str>,
+) -> Result<LoggingState, GenericError> {
+    let logged = init(call_type, call_id, runtime, runtime);
+    let mut correlation = CorrelationContext::default();
+    let setup = CorrelationSetup {
+        context: &mut correlation,
+        settings: CorrelationSettings::default(),
+    };
+    LoggingState::new(
+        logged,
+        setup,
+        redactor,
+        || runtime.next_call_id(),
+        || runtime.monotonic(),
+    )
+    .map_err(|error| GenericError::from(plain_error(&error.to_string())))
 }
 
-fn swapped(handle: &LoggingHandle, state: LoggingState) -> Result<LoggingState, GenericError> {
+pub(crate) fn swapped(handle: &LoggingHandle, state: LoggingState) -> Result<LoggingState, GenericError> {
     let mut held = handle
         .state
         .lock()
@@ -158,7 +157,11 @@ impl GenericCallExecutor for SkillExecutor {
         let start = parts.runtime.now();
         let mut args = request.args.clone();
         let blobs = self.blobs(&mut args)?;
-        let mut logging = parts.blank(&request)?;
+        let call_id = request
+            .args
+            .get("litellm_call_id")
+            .and_then(Json::optional_str);
+        let mut logging = blank(&parts.runtime, &parts.redactor, &request.call_type, call_id)?;
         // the provider call runs on the handle's state; nothing fails between the two swaps
         if let Some(handle) = &request.logging {
             logging = swapped(handle, logging)?;

@@ -18,10 +18,10 @@ use betterlite_ocr::ocr_input::OcrDocumentInput;
 use betterlite_ocr::request_format::{
     OCR_REQUEST_FORMAT_HEADER, OCR_REQUEST_FORMAT_PARAM, RequestFormat,
 };
-use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::openai_base_config::Object;
 
 use self::failure::{RouteError, failed};
+use self::routing::Routed;
 use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::ocr_request::{
@@ -194,15 +194,15 @@ impl Call<'_> {
     async fn answer(
         &mut self,
         hooks: &RouteHooks,
-        response: OCRResponse,
+        routed: Routed,
         format: Option<RequestFormat>,
         client_model: Option<&str>,
     ) -> Result<Response, LlmApiFailure> {
+        let Routed { response, hidden } = routed;
         let body = serde_json::to_value(&response).map_err(RouteError::from)?;
         let mut headers = HeaderMap::new();
         let mut answered = hooks.answer(&mut self.data, body, &mut headers).await?;
         let view = KeyHeaderView::from_key(self.key).map_err(RouteError::from)?;
-        let hidden = Object::new();
         let cost = header_cost(&hidden, &self.data);
         let mut input = header_input(view, self.id.as_deref(), &hidden, &self.data, cost);
         input.version = Some(VERSION.to_owned());

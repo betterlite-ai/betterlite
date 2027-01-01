@@ -24,6 +24,12 @@ use crate::state::ServerState;
 
 const ROUTE_TYPE: &str = "aocr";
 
+// the OCR answer and the hidden params the router's attempt wrote beside it, which carry the retry count for the headers
+pub(super) struct Routed {
+    pub(super) response: OCRResponse,
+    pub(super) hidden: Object,
+}
+
 struct Direct {
     server: Arc<ServerState>,
     upload: Option<OcrDocumentInput>,
@@ -81,7 +87,7 @@ pub(super) async fn route(
     key: &UserAPIKeyAuth,
     mut data: Object,
     upload: Option<OcrDocumentInput>,
-) -> Result<OCRResponse, LlmApiFailure> {
+) -> Result<Routed, LlmApiFailure> {
     let calls = router_calls(server).map_err(|error| {
         LlmApiFailure::from(Raised {
             status: None,
@@ -136,17 +142,17 @@ pub(super) async fn route(
     response(outcome)
 }
 
-fn response(outcome: MessagesOutcome) -> Result<OCRResponse, LlmApiFailure> {
-    let MessagesOutcome::Message { body, hidden } = outcome else {
+fn response(outcome: MessagesOutcome) -> Result<Routed, LlmApiFailure> {
+    let MessagesOutcome::Message { body, mut hidden } = outcome else {
         return Err(LlmApiFailure::from(Raised {
             status: None,
             message: "OCR calls do not stream".to_owned(),
         }));
     };
-    let mut parsed: OCRResponse =
+    let mut response: OCRResponse =
         serde_json::from_value(JsonValue::Object(body)).map_err(RouteError::from)?;
-    parsed.provider_native_response = hidden
-        .get("provider_native_response")
-        .and_then(|value| serde_json::from_value(value.clone()).ok());
-    Ok(parsed)
+    response.provider_native_response = hidden
+        .remove("provider_native_response")
+        .and_then(|value| serde_json::from_value(value).ok());
+    Ok(Routed { response, hidden })
 }

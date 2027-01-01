@@ -1,6 +1,7 @@
 mod binding;
 pub mod error;
 pub(crate) mod executors;
+pub mod pipeline;
 mod tests;
 use self::binding::{CreateArguments, ListArguments, SkillArguments, bind};
 use self::error::SkillCallError;

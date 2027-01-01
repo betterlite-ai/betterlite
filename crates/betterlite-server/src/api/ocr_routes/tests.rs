@@ -10,6 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -57,6 +58,10 @@ fn state(base: &str) -> (Arc<ServerState>, TestProxyLogging) {
     let recorded = proxy_logging().unwrap();
     shared.proxy_logging = Arc::clone(&recorded.logging);
     let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    // route_request sends an OCR call to the router, which has to be installed
+    let construction = RouterConstruction::default();
+    let handle = &server.shared.router;
+    assert!(handle.install_from_config(&config, false, construction).unwrap());
     (Arc::new(server), recorded)
 }
 
