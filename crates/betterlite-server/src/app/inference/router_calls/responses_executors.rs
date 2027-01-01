@@ -1,9 +1,13 @@
+use std::mem;
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater as _};
-use betterlite_sdk::call_wrapper::{error::plain_error, ports::CallTimes};
+use betterlite_sdk::call_wrapper::ports::CallTimes;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::Answer as Outcome;
 use chrono::{DateTime, Utc};
@@ -40,19 +44,33 @@ pub(super) fn responses_executors(
     Ok(vec![(CALL_TYPE.to_owned(), Arc::new(executor))])
 }
 
+impl Create {
+    // Direct::dispatch drops model_info, and the route's direct branch keeps its startup deployment
+    async fn attempt_row(&self, request: &mut GenericRequest) -> Result<ChatDeployment, CallError> {
+        if model_info_id(&request.args).is_none() {
+            return self.target.pick(&request.args);
+        }
+        let args = mem::take(&mut request.args);
+        let (ready, arguments) =
+            attempt_deployment(&self.target, args, AttemptCall::Responses).await?;
+        request.args = arguments;
+        ready.pick(&request.args)
+    }
+}
+
 #[async_trait]
 impl GenericCallExecutor for Create {
-    async fn call(&self, request: GenericRequest) -> Outcome {
+    async fn call(&self, mut request: GenericRequest) -> Outcome {
         let start = (self.clock)().fixed_offset();
         let server = self
             .server
             .upgrade()
             .ok_or_else(|| plain_error("Responses server stopped"))?;
-        let args = &request.args;
-        let picked = attempt_deployment(&self.target, args.clone(), AttemptCall::Responses).await;
-        let deployment = picked
-            .and_then(|(ready, arguments)| ready.pick(&arguments))
+        let deployment = self
+            .attempt_row(&mut request)
+            .await
             .map_err(|error| error.class)?;
+        let args = &request.args;
         let model = deployment.litellm_model.clone();
         let (answer, mut hidden) = Box::pin(attempt::create(server, deployment, &request)).await?;
         let end = (self.clock)().fixed_offset();
