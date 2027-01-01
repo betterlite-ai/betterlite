@@ -51,9 +51,9 @@ where
         .await
         .map_err(|error| {
             if let AudioError::Handler(SpeechError::Provider(failure)) = &error {
-                provider
+                let _previous = provider
                     .headers
-                    .get_or_init(|| ResponseHeaders(failure.headers.clone()));
+                    .set(ResponseHeaders(failure.headers.clone()));
             }
             AudioFailure::Other(error.exception())
         })?;
