@@ -776,6 +776,7 @@ const CLI_EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedd
 const CLI_JSON: [(&str, &str); 1] = [("content-type", "application/json")];
 const CLI_MESSAGES: &str =
     r#"{"model":"openai/gpt-cli","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+const CLI_MESSAGE_ANSWER: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-cli","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 const CLI_ROUTED: &str = "model_list:\n  - {model_name: known, litellm_params: {model: openai/known-model, api_base: 'http://127.0.0.1:9/v1', api_key: sk-known}}\n";
 
 #[derive(Deserialize)]
@@ -893,14 +894,27 @@ async fn cli_model_chat_takes_the_direct_branch_without_a_cli_api_base() {
 
 #[tokio::test]
 async fn cli_model_messages_take_the_direct_branch() {
-    let upstream = serve(reply("200 OK", &CLI_JSON, CLI_CHAT_ANSWER), Duration::ZERO).unwrap();
-    let base = format!("http://{}/v1", upstream.address);
-    let cli = cli_values(Some("openai/gpt-cli"), None, None);
-    let (app, state) = cli_app("", cli, cli_environment(Some(base))).await;
+    let upstream = serve(
+        reply("200 OK", &CLI_JSON, CLI_MESSAGE_ANSWER),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let environment = BTreeMap::from([
+        ("ANTHROPIC_API_KEY".to_owned(), "sk-ant-cli".to_owned()),
+        (
+            "ANTHROPIC_API_BASE".to_owned(),
+            format!("http://{}", upstream.address),
+        ),
+    ]);
+    let cli = cli_values(Some("anthropic/claude-cli"), None, None);
+    let (app, state) = cli_app("", cli, environment).await;
+    assert!(state.shared.router.get().is_none());
     let (status, body) = cli_answer(app, "/v1/messages", CLI_MESSAGES).await;
-    assert_ne!(status, StatusCode::BAD_REQUEST, "{body}");
-    let sent: SentBody = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
-    assert_eq!(sent.model, "gpt-cli");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = upstream.finish().unwrap();
+    assert!(sent.line.contains("/v1/messages"), "{}", sent.line);
+    let upstream_body: SentBody = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(upstream_body.model, "claude-cli");
     drain_tasks(&state).await;
 }
 
