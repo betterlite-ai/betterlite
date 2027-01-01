@@ -12,6 +12,7 @@ use betterlite_core::agents::json::AgentJson;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve;
 use serde::Deserialize;
 use tower::ServiceExt as _;
@@ -25,6 +26,8 @@ use crate::state::ServerState;
 
 const SCAN: &str = "POST /beta/litellm_basic_guardrail_api HTTP/1.1";
 const CARD_LINE: &str = "GET /a2a/.well-known/agent-card.json HTTP/1.1";
+const CORE_PARAMS: &str =
+    r#"{"message":{"role":"ROLE_USER","parts":[{"text":"hi"}],"messageId":"m-1"}}"#;
 // the native transport speaks core v1.0 to the agent whatever the card's version (docs/deviations/B4801.yaml)
 const CORE_EVENTS: &str = concat!(
     r#"data: {"jsonrpc":"2.0","id":"agent-1","result":{"statusUpdate":{"taskId":"task-1","contextId":"ctx-1","status":{"state":"TASK_STATE_WORKING","message":{"messageId":"status-1","role":"ROLE_AGENT","parts":[{"text":"Call Ana "}]}}}}}"#,
@@ -38,6 +41,15 @@ const CORE_EVENTS: &str = concat!(
 const WORKING: &str = r#"{"jsonrpc":"2.0","id":"setup","result":{"kind":"status-update","taskId":"task-1","contextId":"ctx-1","status":{"state":"working","message":{"kind":"message","role":"agent","messageId":"status-1","parts":[{"kind":"text","text":"Call Ana "}]}},"final":false}}"#;
 const ARTIFACT: &str = r#"{"jsonrpc":"2.0","id":"setup","result":{"kind":"artifact-update","taskId":"task-1","contextId":"ctx-1","artifact":{"artifactId":"artifact-1","parts":[{"kind":"text","text":"at 555-0100."},{"kind":"data","data":{"ticket":"7"}}]},"append":false,"lastChunk":false}}"#;
 const COMPLETED: &str = r#"{"jsonrpc":"2.0","id":"setup","result":{"kind":"status-update","taskId":"task-1","contextId":"ctx-1","status":{"state":"completed"},"final":true}}"#;
+
+// the id is a fresh uuid per call, so it is the one field the test does not pin
+#[derive(Deserialize)]
+struct StreamCall {
+    jsonrpc: String,
+    id: String,
+    method: String,
+    params: AgentJson,
+}
 
 // the scan request's texts; its structured_messages carry A2A messages the chat message type can't read
 #[derive(Deserialize)]
@@ -95,6 +107,23 @@ async fn a_blocked_pre_call_scan_answers_400_before_the_agent_is_called() {
     assert_eq!(answer, json(r#"{"detail":"eval policy denied"}"#));
 }
 
+// the agent is registered without credentials, so no header to it may carry the caller's key
+fn assert_agent_calls(card: &Captured, streamed: &Captured) {
+    assert_eq!(card.line, CARD_LINE);
+    assert!(!card.head.contains(MASTER_KEY), "{}", card.head);
+    assert_eq!(streamed.line, "POST / HTTP/1.1");
+    let head = streamed.head.to_ascii_lowercase();
+    assert!(head.contains("a2a-version: 1.0\r\n"), "{head}");
+    assert!(head.contains("accept: text/event-stream\r\n"), "{head}");
+    assert!(!head.contains("authorization:"), "{head}");
+    assert!(!head.contains(MASTER_KEY), "{head}");
+    let call: StreamCall = serde_json::from_str(&streamed.body).unwrap();
+    assert_eq!(call.jsonrpc, "2.0");
+    assert!(!call.id.is_empty());
+    assert_eq!(call.method, "SendStreamingMessage");
+    assert_eq!(call.params, json(CORE_PARAMS));
+}
+
 // LiteLLM never scans these events (docs/deviations/B8992.yaml); the block_only scan runs once the stream is exhausted and rewrites copies, so the client keeps what the agent sent until the stream owner delivers rewrites
 #[tokio::test]
 async fn a_url_agent_stream_is_scanned_once_as_one_joined_text() {
@@ -125,13 +154,9 @@ async fn a_url_agent_stream_is_scanned_once_as_one_joined_text() {
         .map(|frame| json(frame.strip_prefix("data: ").unwrap()))
         .collect();
     assert_eq!(frames, [json(WORKING), json(ARTIFACT), json(COMPLETED)]);
-    assert_eq!(capture(cards).await.unwrap().line, CARD_LINE);
-    let streamed = capture(events).await.unwrap();
-    assert!(streamed.line.starts_with("POST /"), "{}", streamed.line);
-    assert!(
-        streamed.body.contains("SendStreamingMessage"),
-        "{}",
-        streamed.body
+    assert_agent_calls(
+        &capture(cards).await.unwrap(),
+        &capture(events).await.unwrap(),
     );
     let scan = capture(scanner).await.unwrap();
     assert_eq!(scan.line, SCAN);

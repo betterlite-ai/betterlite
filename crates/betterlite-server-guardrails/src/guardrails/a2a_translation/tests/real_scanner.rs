@@ -94,7 +94,7 @@ async fn pre_call_blocks_an_a2a_message_without_content() {
     assert_eq!(data, body(MESSAGE));
 }
 
-// the whole rewrite lands in the first text location and every later text is cleared; ids, states and the data part stay
+// the HTTP stream wrapper has already sent the original events when this rewrite runs, so only the translation boundary shows it
 #[tokio::test]
 async fn stream_rewrite_puts_the_scanned_text_in_the_first_update_and_clears_the_rest() {
     let headers = [("content-type", "application/json")];
