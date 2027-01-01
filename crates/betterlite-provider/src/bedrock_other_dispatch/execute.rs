@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::bedrock_embedding_io::transport::ClientFactory as EmbeddingClientFactory;
 use betterlite_bedrock::count_call::handler::{CountTokensHandler, CountTokensTransport};
 use betterlite_bedrock::credentials::CredentialSource;
@@ -40,7 +39,6 @@ mod transcription;
 // The one dependency bundle every non-chat family reads; the family's own transport seam picks what it needs
 pub struct Services<'deps, Source, Factory, Transport, Files> {
     pub secrets: &'deps SecretLookup,
-    pub region_worker: &'deps ManagedRegionWorker,
     pub source: &'deps Source,
     pub factory: &'deps Factory,
     pub transport: &'deps Transport,

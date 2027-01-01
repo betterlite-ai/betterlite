@@ -2,7 +2,6 @@ use betterlite_guardrails::prompt_injection::error::PromptInjectionError;
 use betterlite_server_management::db_row_decrypt::error::DbRowDecryptError;
 use thiserror::Error;
 
-use crate::background_jobs::adapters::worker::OffRuntimeError;
 use crate::startup_checks::team_budgets::TeamEntryProblem;
 
 #[derive(Debug, Error)]
@@ -21,8 +20,6 @@ pub enum StartupCheckError {
     TeamEntry(#[from] TeamEntryProblem),
     #[error("could not read and decrypt model rows for the tuning baseline: {0}")]
     TuningBaselineDecrypt(#[from] DbRowDecryptError),
-    #[error("could not run the tuning baseline model-row worker: {0}")]
-    TuningBaselineWorker(#[from] OffRuntimeError),
     #[error("model_list: {violation} {remedy}")]
     TuningLimit {
         violation: String,

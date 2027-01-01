@@ -122,8 +122,4 @@ impl VaultTransport for Script {
             settle(reply)
         }
     }
-
-    fn send_blocking(&self, request: VaultRequest) -> Result<VaultResponse, Refused> {
-        settle(self.answer(&request))
-    }
 }

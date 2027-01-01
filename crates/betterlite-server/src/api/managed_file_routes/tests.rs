@@ -82,7 +82,14 @@ fn load_gateway(source: &str, environment: BTreeMap<String, String>) -> Arc<Serv
 
 fn install_router(state: &ServerState, source: String) {
     let shared = &state.shared;
-    let construction = RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+    let construction = RouterConstruction::from_snapshot(
+        shared.environment.clone(),
+        state
+            .config
+            .sections
+            .deployment_construction
+            .ptu_cost_attribution,
+    );
     let mut parts = RouterParts::from_config(&state.config, false, construction);
     // Startup supplies resolved model entries, including the provider-specific credential fields.
     let resolved = shared

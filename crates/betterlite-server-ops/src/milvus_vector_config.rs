@@ -23,13 +23,14 @@ pub struct MilvusProviderPorts {
 }
 
 impl MilvusProviderPorts {
-    pub fn complete_url(
+    pub async fn complete_url(
         &self,
         litellm_params: &VectorStoreParams,
     ) -> Result<String, MilvusConfigError> {
-        let environment_base =
-            self.secrets
-                .get_secret_str(&self.environment, MILVUS_API_BASE, None)?;
+        let environment_base = self
+            .secrets
+            .get_secret_str(&self.environment, MILVUS_API_BASE, None)
+            .await?;
         let milvus_env = MilvusEnv {
             api_key: None,
             api_base: environment_base.map(|base| base.expose_secret().to_owned()),

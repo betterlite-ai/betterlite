@@ -95,10 +95,11 @@ fn audited_router() -> JsonObject {
     row
 }
 
-#[test]
-fn catalog_marker_matches_config() {
+#[tokio::test]
+async fn catalog_marker_matches_config() {
     let (handle, port) = router();
-    port.build(build(vec![deployment("small", "base"), audited_router()]));
+    port.build(build(vec![deployment("small", "base"), audited_router()]))
+        .await;
     let snapshot = handle.get().unwrap().catalog_snapshot();
     let catalog = catalog_config(&snapshot.models).unwrap();
     let actual = declarations(&catalog).unwrap();
@@ -160,7 +161,7 @@ async fn installed_with(rows: Vec<JsonObject>) -> (Arc<ServerState>, HandleRoute
             credentials: SelfHostedCredentials::default(),
         },
     );
-    port.build(build(rows));
+    port.build(build(rows)).await;
     start(&state).await.unwrap();
     (state, port)
 }
@@ -169,10 +170,10 @@ fn snapshots(state: &ServerState) -> Vec<Vec<StateSnapshot>> {
     strategy_snapshot(state).unwrap().adaptive_snapshots()
 }
 
-#[test]
-fn unset_slot_waits_for_start() {
+#[tokio::test]
+async fn unset_slot_waits_for_start() {
     let (_handle, port) = router();
-    port.build(build(Vec::new()));
+    port.build(build(Vec::new())).await;
     assert!(port.upsert_deployment(adaptive("bandit", "db")));
     assert_eq!(port.db_model("db"), Some(true));
     assert!(port.strategies.get().is_none());
@@ -688,9 +689,10 @@ async fn previous_router_triggers_pass() {
 #[case::placement(tiered(true), true)]
 #[case::fixed_tiers(tiered(false), false)]
 #[case::ordinary(deployment("chat", "regular"), false)]
-fn finalize_participation(#[case] row: JsonObject, #[case] expected: bool) {
+#[tokio::test]
+async fn finalize_participation(#[case] row: JsonObject, #[case] expected: bool) {
     let (handle, port) = router();
-    port.build(build(vec![row]));
+    port.build(build(vec![row])).await;
     let installed = handle.get().unwrap();
     let snapshot = installed.catalog_snapshot();
     let cost = installed.lookup.model_cost.load();
