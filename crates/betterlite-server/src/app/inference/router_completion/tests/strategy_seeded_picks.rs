@@ -25,12 +25,12 @@ use crate::routing::io_token_limits::Runtime;
 use crate::state::ServerState;
 
 // a cold latency pick between two unseen deployments is a coin toss, so a dozen calls in a row prove the samples steer it
-const LATENCY_CALLS: usize = 12;
+pub(super) const LATENCY_CALLS: usize = 12;
 
 // one deployment that allows one request a minute under the v2 strategy, with the model rate limit check left off so only v2 refuses
 const V2_LIMITED: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-limited\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      rpm: 1\nrouter_settings:\n  routing_strategy: usage-based-routing-v2\n  num_retries: 0\n";
 
-fn answer() -> Vec<u8> {
+pub(crate) fn answer() -> Vec<u8> {
     reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -39,7 +39,12 @@ fn answer() -> Vec<u8> {
 }
 
 // dep-first sits first in the pool, which is the deployment a cold least-busy pick answers
-fn two_deployments(strategy: &str, suffix: &str, first: SocketAddr, second: SocketAddr) -> String {
+pub(crate) fn two_deployments(
+    strategy: &str,
+    suffix: &str,
+    first: SocketAddr,
+    second: SocketAddr,
+) -> String {
     format!(
         "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-first-{suffix}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{first}/v1\n      api_key: deployment-key\n  - model_name: chat\n    model_info:\n      id: dep-second-{suffix}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://{second}/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: {strategy}\n  num_retries: 0\n"
     )
@@ -53,7 +58,7 @@ fn load(source: &str, variables: &BTreeMap<String, String>) -> Config {
     .unwrap()
 }
 
-// startup refuses the stateful strategies until B10431, so the server starts under simple-shuffle and routes under the strategy
+// the server starts under simple-shuffle, so no selector logger is registered and only the seeded state steers the pick
 fn seeded_state(source: &str, strategy: &str) -> Arc<ServerState> {
     let variables = environment();
     let shuffled = load(&source.replace(strategy, "simple-shuffle"), &variables);
@@ -94,7 +99,7 @@ fn chat_success(id: &str, seconds: i64) -> SuccessEvent<'_> {
     }
 }
 
-fn called(serving: Serving) -> bool {
+pub(super) fn called(serving: Serving) -> bool {
     !matches!(serving.finish(), Err(FixtureError::NoRequest))
 }
 
@@ -174,7 +179,8 @@ async fn strategy_seeded_v2_pre_call_runs_before_the_model_rate_limit_check() {
     let runtime = state.token_limits.as_ref().unwrap();
     let config = inputs.routing_config(seam.config, runtime).unwrap();
     assert_eq!(config.checks.len(), 2);
-    let registered = runtime.strategies.pre_call.as_ref().unwrap();
+    let registered = &runtime.strategies;
+    assert!(registered.active_v2().is_some());
     let leading = config.checks.first().unwrap();
     assert!(ptr::addr_eq(Arc::as_ptr(leading), Arc::as_ptr(registered)));
 }

@@ -12,6 +12,7 @@ use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
+use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::compaction::CompactionAdapter;
@@ -37,6 +38,7 @@ use crate::routing::retry_policy;
 use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::model_rate_limit_check::ModelRateLimitPreCall;
 use crate::routing::router_core::startup::startup_services;
+use crate::routing::router_core::strategy_state::StrategyState;
 use crate::routing::routing_timeouts as timeouts;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::ServerState;
@@ -69,12 +71,6 @@ impl Inputs {
         let counter = Arc::clone(&seam.calls.counter);
         let services = Arc::new(started_services(state, seam)?);
         let route_services: Arc<dyn RouteServices> = Arc::<RouterServices>::clone(&services);
-        let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(RouterTokenLimits {
-            source: Arc::clone(&router_source),
-        });
-        let params: Arc<dyn ParamSupport + Send + Sync> = Arc::new(RouterParams {
-            source: Arc::clone(&router_source),
-        });
         let tool_calls: Arc<dyn ToolCallViews> = Arc::new(CallerToolCalls {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
@@ -92,8 +88,12 @@ impl Inputs {
             services: route_services,
             scheduler: services.scheduler(),
             router_services: services,
-            limits,
-            params,
+            limits: Arc::new(RouterTokenLimits {
+                source: Arc::clone(&router_source),
+            }),
+            params: Arc::new(RouterParams {
+                source: router_source,
+            }),
             tokens: Arc::new(RouterTokenCounter {
                 counter: Arc::clone(&counter),
             }),
@@ -130,10 +130,12 @@ impl Inputs {
         let cooldown_policy = Arc::clone(&runtime.cooldowns);
         let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
         // the pre-call checks in the order Router.__init__ registers them: the v2 strategy's rpm check, then the model rate limits
-        let mut checks = runtime.strategies.pre_call_checks();
-        checks.push(Arc::new(ModelRateLimitPreCall {
-            services: Arc::clone(&self.router_services),
-        }));
+        let checks: Vec<Arc<dyn DeploymentPreCallCheck>> = vec![
+            Arc::<StrategyState>::clone(&runtime.strategies),
+            Arc::new(ModelRateLimitPreCall {
+                services: Arc::clone(&self.router_services),
+            }),
+        ];
         let seconds = self.clock;
         Ok(RoutingConfig {
             clock: Box::new(move || {

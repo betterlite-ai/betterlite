@@ -71,7 +71,7 @@ pub struct RouterServices {
     credentials: Option<Arc<CredentialRegistry>>,
     // the selectors' state routing_strategy_init and _init_routing_groups built once over the router cache
     strategies: Option<Arc<StrategyState>>,
-    // the server's one in-flight store, read only when a strategy kind is least-busy
+    // A completion assembled before a switch to least-busy must read the same store as the new logger.
     in_flight: Option<Arc<LeastBusy>>,
     // the selection's kept dispatch, whose strategy switch builds a missing service into the strategy state
     switch: Option<StrategySwitch>,
