@@ -34,12 +34,13 @@ use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
-use super::bridge::ResponsesBridge;
 use super::create::create;
 use super::lend::{Lend, give_back};
 use super::polls::Polls;
 use super::stream::Answer;
 use crate::api::interaction_routes::processing::Operation;
+use crate::api::responses_routes::provider::bridge::ResponsesBridge;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::sdk_hooks::messages::status_class;
 use crate::server::ServerError;
 use crate::server::chat_setup::entry::RowInputs;
@@ -124,10 +125,15 @@ pub(crate) struct InteractionCalls<Release> {
     pub(super) polls: Polls<Release>,
     pub(super) rows: Arc<RowInputs>,
     pub(super) release: Release,
+    pub(super) failure: Arc<FailureExit>,
 }
 
 impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
-    pub(crate) fn new(state: &Arc<ServerState>, release: Release) -> Result<Self, SetupError> {
+    pub(crate) fn new(
+        state: &Arc<ServerState>,
+        release: Release,
+        failure: Arc<FailureExit>,
+    ) -> Result<Self, SetupError> {
         let sections = &state.config.sections;
         let shared = &state.shared;
         let wiring = logging_wiring::Slot::wiring(state)
@@ -156,6 +162,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
                 Arc::clone(state.embedding_runtimes().azure),
             )),
             release,
+            failure,
         })
     }
 

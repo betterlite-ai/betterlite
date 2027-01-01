@@ -143,16 +143,15 @@ pub(crate) fn calls_over(
     executors.extend(vector_store_executors(state)?);
     executors.extend(vector_file_executors(state)?);
     executors.extend(responses_read_executors(state, seam)?);
-    let interactions = interaction_executors(state, &mut executors)?;
-    assemble(state, seam, assembled, executors, (sdk_call, interactions))
+    assemble(state, seam, assembled, executors, sdk_call)
 }
 
 fn assemble(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     assembled: AssembledCompletion,
-    executors: CallExecutors,
-    (genai, interactions): (Arc<GoogleSdkCall>, SharedCalls),
+    mut executors: CallExecutors,
+    genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
     let mut ports = call_ports(state, seam, &assembled.completion)?;
     install_fallbacks(&mut ports, seam);
@@ -164,6 +163,7 @@ fn assemble(
     // A media attempt resolves the same startup rows and TLS overrides as the embedding cache.
     let (embedding, picker) = cache_executor(state, seam);
     let attempts = attempt_logging(state, seam)?;
+    let interactions = interaction_executors(state, &mut executors, &attempts.exit)?;
     let (audio, images, uploads) = upload_calls(state, seam, &attempts, picker, &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));

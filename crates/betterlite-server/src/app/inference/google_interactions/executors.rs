@@ -22,6 +22,7 @@ use super::lend::{Lend, fresh_logging, text};
 use super::stream::{Answer, InteractionStream, framed};
 use crate::api::interaction_routes::processing::Operation;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::route_ports::router_metadata;
@@ -50,14 +51,17 @@ struct Executor {
 pub(crate) fn interaction_executors(
     state: &Arc<ServerState>,
     executors: &mut CallExecutors,
+    failure: &Arc<FailureExit>,
 ) -> Result<Arc<InteractionCalls<InteractionRelease>>, RouterCallsError> {
-    let built =
-        InteractionCalls::new(state, interaction_release(&state.shared)).map_err(|error| {
-            match error {
-                SetupError::Logging(source) => RouterCallsError::Logging(source),
-                SetupError::Tls(source) => RouterCallsError::Agents(source),
-            }
-        })?;
+    let built = InteractionCalls::new(
+        state,
+        interaction_release(&state.shared),
+        Arc::clone(failure),
+    )
+    .map_err(|error| match error {
+        SetupError::Logging(source) => RouterCallsError::Logging(source),
+        SetupError::Tls(source) => RouterCallsError::Agents(source),
+    })?;
     let calls = Arc::new(built);
     let metadata = Arc::new(router_metadata(state)?);
     let runtime = Arc::new(SdkRuntime {

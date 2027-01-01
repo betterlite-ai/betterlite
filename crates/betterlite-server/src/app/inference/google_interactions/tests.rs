@@ -386,14 +386,14 @@ async fn a_provider_quota_failure_keeps_its_class_and_status() {
 }
 
 // a model group on an openai deployment has no native interactions, so the create goes through the /v1/responses provider to the mock
-fn bridged(responses: SocketAddr) -> Harness {
+fn bridge_provider(responses: SocketAddr, provider: &str) -> Harness {
     let yaml = format!(
         "general_settings:
   master_key: sk-master
 model_list:
   - model_name: oracle-chat
     litellm_params:
-      model: openai/oracle-model
+      model: {provider}/oracle-model
       api_key: sk-bridge
       api_base: http://{responses}/v1
 router_settings:
@@ -408,7 +408,7 @@ const BRIDGED: &str = r#"{"model":"oracle-chat","input":"hello"}"#;
 #[tokio::test]
 async fn bridge_answers_a_complete_interaction_from_the_responses_call() {
     let responses = upstream("200 OK", RESPONSES_JSON);
-    let harness = bridged(responses.address);
+    let harness = bridge_provider(responses.address, "openai");
     let response = send(&harness, Method::POST, "/interactions", BRIDGED).await;
     let status = response.status();
     let answered = text(response).await;
@@ -427,7 +427,7 @@ async fn bridge_streams_interaction_events_from_the_responses_events() {
     let stream_type = [("content-type", "text/event-stream")];
     let events = reply("200 OK", &stream_type, RESPONSES_EVENTS);
     let responses = serve(events, Duration::ZERO).unwrap();
-    let harness = bridged(responses.address);
+    let harness = bridge_provider(responses.address, "openai");
     let body = r#"{"model":"oracle-chat","input":"hello","stream":true}"#;
     let response = send(&harness, Method::POST, "/interactions", body).await;
     let status = response.status();
@@ -460,13 +460,67 @@ fn frames(answered: &str) -> Vec<JsonValue> {
         .collect()
 }
 
-async fn bridged_stream(events: &str) -> (Response, Serving) {
-    let stream_type = [("content-type", "text/event-stream")];
-    let responses = serve(reply("200 OK", &stream_type, events), Duration::ZERO).unwrap();
-    let harness = bridged(responses.address);
+async fn bridge_reply(bytes: Vec<u8>, provider: &str) -> (Response, Serving) {
+    let responses = serve(bytes, Duration::ZERO).unwrap();
+    let harness = bridge_provider(responses.address, provider);
     let body = r#"{"model":"oracle-chat","input":"hello","stream":true}"#;
     let response = send(&harness, Method::POST, "/interactions", body).await;
     (response, responses)
+}
+
+fn stream_reply(events: &str) -> Vec<u8> {
+    reply("200 OK", &[("content-type", "text/event-stream")], events)
+}
+
+async fn bridged_stream(events: &str) -> (Response, Serving) {
+    bridge_reply(stream_reply(events), "openai").await
+}
+
+#[tokio::test]
+async fn bridge_normalizes_a_volcengine_text_delta_without_content_index() {
+    let delta = DELTA.replace(r#""content_index":0,"#, "");
+    let events = format!("data: {delta}\n\ndata: {INCOMPLETE}\n\n");
+    let (response, responses) = bridge_reply(stream_reply(&events), "volcengine").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = text(response).await;
+    assert!(body.contains("partial"), "{body}");
+    assert!(body.contains("step.delta"), "{body}");
+    responses.finish().unwrap();
+}
+
+const INCOMPLETE: &str = r#"{"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_1","object":"response","created_at":1,"status":"incomplete","model":"oracle-model","output":[]}}"#;
+
+async fn broken_read(events: &str) -> Response {
+    // The advertised length includes one extra byte so the body reader sees a premature close.
+    let mut bytes = stream_reply(&format!("{events}x"));
+    bytes.pop().unwrap();
+    let (response, responses) = bridge_reply(bytes, "openai").await;
+    responses.finish().unwrap();
+    response
+}
+
+#[tokio::test]
+async fn bridge_read_failure_before_output_returns_a_503() {
+    let response = broken_read(": connected\n\n").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let answer: JsonValue = serde_json::from_str(&text(response).await).unwrap();
+    assert_eq!(answer["error"]["code"], "503");
+}
+
+#[tokio::test]
+async fn bridge_read_failure_after_incomplete_synthesizes_completion() {
+    let events = format!("data: {DELTA}\n\ndata: {INCOMPLETE}\n\n");
+    let response = broken_read(&events).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = text(response).await;
+    let events_seen = frames(&body);
+    let mut ending = events_seen.iter().rev();
+    assert_eq!(
+        ending.next().unwrap()["event_type"],
+        "interaction.completed"
+    );
+    assert_eq!(ending.next().unwrap()["event_type"], "step.stop");
+    assert!(body.contains("partial"), "{body}");
 }
 
 #[rstest]
@@ -644,7 +698,7 @@ async fn bridge_failure_from_the_responses_upstream_keeps_its_status() {
         "429 Too Many Requests",
         r#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#,
     );
-    let harness = bridged(responses.address);
+    let harness = bridge_provider(responses.address, "openai");
     let response = send(&harness, Method::POST, "/interactions", BRIDGED).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     responses.finish().unwrap();

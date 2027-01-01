@@ -22,7 +22,6 @@ use crate::api::interaction_routes::processing::{
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, convert::RouteCallError, handle_llm_api_exception, logged_model_id,
 };
-use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::{RouterRouting, table_call_type};
 use crate::failure_hook::ports::RequestStatus;
@@ -93,8 +92,7 @@ impl InteractionProcessor {
             .map(str::to_owned);
         let model_id = logging
             .and_then(|held| logged_model_id(&held.lock().unwrap_or_else(PoisonError::into_inner)));
-        let exit = FailureExit::for_server(state).ok();
-        let adapter = logging.zip(exit).map(|(held, exit)| exit.logging(held));
+        let adapter = logging.map(|held| self.calls.realtime_failure.logging(held));
         let call = FailureCall {
             key,
             data,

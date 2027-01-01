@@ -14,7 +14,7 @@ use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
 
-use super::interaction_executors;
+use super::{FailureExit, interaction_executors};
 use crate::app::inference::router_calls::CallExecutors;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -39,7 +39,9 @@ fn state(base: &Serving) -> Arc<ServerState> {
 
 fn registered(base: &Serving) -> CallExecutors {
     let mut executors = Vec::new();
-    interaction_executors(&state(base), &mut executors).unwrap();
+    let server = state(base);
+    let exit = FailureExit::for_server(&server).unwrap();
+    interaction_executors(&server, &mut executors, &Arc::new(exit)).unwrap();
     executors
 }
 

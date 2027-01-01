@@ -1,37 +1,53 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::app::inference::failure_logging::FailureExit;
+use crate::app::inference::sdk_hooks::messages::status_class;
+use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::api::responses_stream_primitives::StreamDurationError;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
+use betterlite_core::api::interactions::create::error::operation::{ClassScope, OperationFailure};
 use betterlite_core::api::response_synthetic_events::error::SyntheticEventsError;
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
-use betterlite_core::api::responses_create_http::service::CreateLive;
+use betterlite_core::api::responses_handler::operation::AsyncResponsesOperation;
+use betterlite_core::api::responses_handler::streams::{AsyncResponsesAnswer, ResponsesAnswer};
 use betterlite_core::api::responses_stream_driver::errors::TransportFailure;
-use betterlite_core::api::responses_stream_driver::source::SourceFailure;
 use betterlite_core::api::responses_transform::request::ResponsesRequest;
 use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use serde_json::Number;
 
+use super::Provider;
 use crate::api::responses_routes::continuation;
 use crate::api::responses_routes::handler::{placed, projected, provider};
 use crate::api::responses_routes::{dispatch, stream};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
 
-pub(crate) enum Bridged {
-    Response(Box<ResponsesApiResponse>),
-    Live(Box<CreateLive>),
+mod callbacks;
+mod events;
+
+pub(crate) struct ResponsesBridge {
+    pub(crate) state: Arc<ServerState>,
+    pub(crate) rows: Arc<RowInputs>,
+    pub(crate) caller: Option<Arc<UserAPIKeyAuth>>,
+    pub(crate) callbacks: Arc<OwnedSuccessHandler>,
+    pub(crate) failure: Arc<FailureExit>,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("could not initialize Responses logging")]
+pub(crate) struct LoggingError(#[source] Box<continuation::ContinuationError>);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BridgedError {
@@ -40,7 +56,7 @@ pub(crate) enum BridgedError {
     #[error(transparent)]
     Resolution(RowError),
     #[error("the bridged call's logging could not start")]
-    Logging(#[source] Box<dyn std::error::Error + Send + Sync>),
+    Logging(#[source] LoggingError),
     #[error(transparent)]
     Create(AsyncCreateError),
     #[error("the Responses answer is not usable")]
@@ -49,12 +65,8 @@ pub(crate) enum BridgedError {
     Synthetic(SyntheticEventsError),
     #[error("the Responses event stream could not be read")]
     Transport(#[source] TransportFailure),
-    #[error("the Responses event stream frame could not be decoded: {0}")]
-    SourceDecode(String),
-    #[error("the Responses event could not be read")]
-    Decode(#[source] serde_json::Error),
-    #[error("the Responses event's ids could not be encoded")]
-    Rewrite(#[source] ResponseRewriteError),
+    #[error(transparent)]
+    Duration(#[from] StreamDurationError),
     #[error("the Responses stream sent an error event")]
     Event(ErrorClass),
     #[error(
@@ -128,52 +140,90 @@ fn deployment_row(request: &ResponsesRequest) -> (ModelDeployment, JsonObject) {
     (row, params)
 }
 
-pub(crate) async fn run(
-    server: &Arc<ServerState>,
-    rows: &RowInputs,
-    key: Option<&UserAPIKeyAuth>,
-    request: &ResponsesRequest,
-) -> Result<Bridged, BridgedError> {
-    let mut call: ResponsesCreateCall =
-        projected(&wire_fields(request)).map_err(BridgedError::Generic)?;
-    call.api_key.clone_from(&request.api_key);
-    let (row, params) = deployment_row(request);
-    let deployment = rows
-        .resolve(&row, &params)
-        .map_err(BridgedError::Resolution)?;
-    let call = placed(call, &deployment);
-    let bridge =
-        provider(Arc::clone(server), deployment, key, None).map_err(BridgedError::Generic)?;
-    let mut logging = continuation::logging(server, &call.model, CallType::Aresponses, None)
-        .map_err(|error| BridgedError::Logging(Box::new(error)))?;
-    let env = dispatch::environment(server, logging.start_time);
-    let mut log = LogContext {
-        state: &mut logging,
-        env: &env,
-    };
-    let created = bridge
-        .invoke(&call, &mut log)
-        .await
-        .map_err(BridgedError::Create)?;
-    match created {
-        Created::Responses(stamped) => Ok(Bridged::Response(Box::new(stamped.response))),
-        Created::Raw(raw) => serde_json::from_str(raw.get())
-            .map(|response| Bridged::Response(Box::new(response)))
-            .map_err(BridgedError::Answer),
-        Created::Live(live) => Ok(Bridged::Live(live)),
-        Created::Synthetic(value) => stream::synthetic(*value)
-            .await
-            .map(|live| Bridged::Live(Box::new(live)))
-            .map_err(BridgedError::Synthetic),
-        Created::Chat(_) => Err(BridgedError::Chat),
+impl ResponsesBridge {
+    fn resolve(
+        &self,
+        request: &ResponsesRequest,
+    ) -> Result<(Provider, ResponsesCreateCall), BridgedError> {
+        let mut call: ResponsesCreateCall =
+            projected(&wire_fields(request)).map_err(BridgedError::Generic)?;
+        call.api_key.clone_from(&request.api_key);
+        let (row, params) = deployment_row(request);
+        let deployment = self
+            .rows
+            .resolve(&row, &params)
+            .map_err(BridgedError::Resolution)?;
+        let placed_call = placed(call, &deployment);
+        let bridge = provider(
+            Arc::clone(&self.state),
+            deployment,
+            self.caller.as_deref(),
+            None,
+        )
+        .map_err(BridgedError::Generic)?;
+        Ok((bridge, placed_call))
     }
 }
 
-impl From<SourceFailure> for BridgedError {
-    fn from(failure: SourceFailure) -> Self {
-        match failure {
-            SourceFailure::Transport(transport) => Self::Transport(transport),
-            SourceFailure::Decode(text) => Self::SourceDecode(text),
-        }
+#[async_trait]
+impl AsyncResponsesOperation for ResponsesBridge {
+    type Context = ();
+    type Error = BridgedError;
+
+    async fn aresponses(
+        &self,
+        request: &ResponsesRequest,
+        (): (),
+    ) -> Result<AsyncResponsesAnswer<BridgedError>, BridgedError> {
+        let server = &self.state;
+        let (bridge, placed_call) = self.resolve(request)?;
+        let mut logging =
+            continuation::logging(server, &placed_call.model, CallType::Aresponses, None)
+                .map_err(|error| BridgedError::Logging(LoggingError(Box::new(error))))?;
+        let env = dispatch::environment(server, logging.start_time);
+        let mut log = LogContext {
+            state: &mut logging,
+            env: &env,
+        };
+        let created = bridge
+            .invoke(&placed_call, &mut log)
+            .await
+            .map_err(BridgedError::Create)?;
+        let live = match created {
+            Created::Responses(stamped) => {
+                return Ok(ResponsesAnswer::Complete(Box::new(stamped.response)));
+            }
+            Created::Raw(raw) => {
+                return serde_json::from_str(raw.get())
+                    .map(ResponsesAnswer::Complete)
+                    .map_err(BridgedError::Answer);
+            }
+            Created::Live(live) => *live,
+            Created::Synthetic(value) => stream::synthetic(*value)
+                .await
+                .map_err(BridgedError::Synthetic)?,
+            Created::Chat(_) => return Err(BridgedError::Chat),
+        };
+        let stream = events::live_events(self, bridge, logging, live)?;
+        Ok(ResponsesAnswer::Stream(Box::new(stream)))
+    }
+}
+
+impl OperationFailure for BridgedError {
+    fn operation_class(&self, scope: &ClassScope<'_>) -> ErrorClass {
+        let status = match self {
+            Self::Create(error) => return error.operation_class(scope),
+            Self::Generic(error) => return error.class(),
+            Self::Event(class) => return class.clone(),
+            Self::Resolution(_) => 400,
+            Self::Logging(_)
+            | Self::Answer(_)
+            | Self::Synthetic(_)
+            | Self::Transport(_)
+            | Self::Duration(_)
+            | Self::Chat => 500,
+        };
+        let text = scope.redactor.redact_string(&self.to_string());
+        status_class(status, &text).unwrap_or_else(|| plain_error(&text))
     }
 }

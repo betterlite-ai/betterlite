@@ -1,4 +1,3 @@
-mod bridge;
 pub(crate) mod calls;
 mod create;
 pub(crate) mod executors;

@@ -28,11 +28,11 @@ use jiff::tz::TimeZone;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::bridge::ResponsesBridge;
 use super::calls::{Configs, Failure, InteractionCalls, decode};
 use super::lend::{Lend, give_back};
 use super::polls::Registry;
 use super::stream::Answer;
+use crate::api::responses_routes::provider::bridge::ResponsesBridge;
 
 #[derive(Deserialize)]
 struct Creation {
@@ -167,7 +167,8 @@ where
         state: Arc::clone(&calls.state),
         rows: Arc::clone(&calls.rows),
         caller,
-        clock: Arc::clone(&calls.callbacks.clock),
+        callbacks: Arc::clone(&calls.callbacks),
+        failure: Arc::clone(&calls.failure),
     };
     let inputs = (&request, &endpoint, settings);
     let (answer, registry) = attempt(calls, handover, configs, &bridge, inputs).await?;
