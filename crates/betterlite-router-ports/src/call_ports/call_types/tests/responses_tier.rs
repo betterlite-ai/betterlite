@@ -25,7 +25,7 @@ use crate::completion_ports::tests::support::{
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
-// Fail on the tier's model and record each model the router sends.
+// The selected tier and the optional intermediate provider both fail before output.
 #[derive(Default)]
 struct TierModelFails(Mutex<Vec<String>>);
 
@@ -35,10 +35,16 @@ impl GenericCallExecutor for TierModelFails {
         let Some(Json::Text(model)) = request.args.get("model") else {
             panic!("the attempt sends the deployment's model");
         };
-        lock(&self.0).push(model.clone());
+        {
+            let mut seen = lock(&self.0);
+            assert!(!seen.contains(model), "unexpected retry of {model}");
+            seen.push(model.clone());
+        }
         if request.args.get("stream") == Some(&Json::Bool(true)) {
             let frame = if model == "openai/gpt-4o-mini" {
                 b"pre-output".as_slice()
+            } else if model == "openai/gpt-4.1-mini" {
+                b"middle-failure".as_slice()
             } else if request.call_type == "anthropic_messages" {
                 PING
             } else {
@@ -53,9 +59,17 @@ impl GenericCallExecutor for TierModelFails {
     }
 }
 
-fn tier_ports(hook: &Arc<TierHook>, available: bool) -> (Arc<ProxyRouter>, RouterGenericParts) {
+const DIRECT: &str = r#"[{"tier":["backup"]}]"#;
+const VIA_MIDDLE: &str = r#"[{"tier":["middle"]},{"middle":["backup"]}]"#;
+
+fn tier_ports(
+    hook: &Arc<TierHook>,
+    available: bool,
+    chain: &str,
+) -> (Arc<ProxyRouter>, RouterGenericParts) {
     let mut entries = vec![
         entry("chat", "dep-marker", "openai/gpt-4o"),
+        entry("middle", "dep-middle", "openai/gpt-4.1-mini"),
         entry("backup", "dep-backup", "openai/gpt-4.1"),
     ];
     if available {
@@ -65,13 +79,7 @@ fn tier_ports(hook: &Arc<TierHook>, available: bool) -> (Arc<ProxyRouter>, Route
         entries.push(tier);
     }
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
-    install_applied(
-        &router,
-        &[
-            ("fallbacks", r#"[{"tier": ["backup"]}]"#),
-            ("num_retries", "0"),
-        ],
-    );
+    install_applied(&router, &[("fallbacks", chain), ("num_retries", "0")]);
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     let mut ports = services(Arc::clone(&router), &source);
     let hooked = routed(Arc::clone(&router), Hooked(Arc::clone(hook)));
@@ -80,7 +88,7 @@ fn tier_ports(hook: &Arc<TierHook>, available: bool) -> (Arc<ProxyRouter>, Route
 }
 
 fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
-    let (router, ports) = tier_ports(hook, true);
+    let (router, ports) = tier_ports(hook, true, DIRECT);
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     ResponsesAdapter {
         source: Arc::clone(&source),
@@ -103,7 +111,7 @@ async fn batch_creation_follows_the_selected_tiers_chain(
     #[case] available: bool,
     #[case] expected: &[&str],
 ) {
-    let (_, ports) = tier_ports(&tier_hook(None, None), available);
+    let (_, ports) = tier_ports(&tier_hook(None, None), available, DIRECT);
     let executor = Arc::new(TierModelFails::default());
     let batch = RouterBatchCreate::new(ports, Arc::<TierModelFails>::clone(&executor));
     let answer = batch
@@ -118,7 +126,7 @@ fn messages_wrapper(router: Arc<ProxyRouter>) -> Arc<dyn MessagesAttempt> {
     let config = MessagesConfig {
         fallbacks: fallbacks_adapter(Arc::clone(&router)).config,
         plans: fallback_plans::Settings {
-            fallbacks: from_str(r#"[{"tier":["backup"]}]"#).unwrap(),
+            fallbacks: router.applied_settings().fallbacks.clone().unwrap(),
             context_window_fallbacks: Vec::new(),
             content_policy_fallbacks: Vec::new(),
             max_fallbacks: 5,
@@ -133,12 +141,15 @@ fn messages_wrapper(router: Arc<ProxyRouter>) -> Arc<dyn MessagesAttempt> {
 }
 
 #[rstest]
-#[case::responses("aresponses", EVENT)]
-#[case::messages("anthropic_messages", PING)]
+#[case::responses("aresponses", EVENT, DIRECT, &["openai/gpt-4o-mini","openai/gpt-4.1"])]
+#[case::messages("anthropic_messages", PING, DIRECT, &["openai/gpt-4o-mini","openai/gpt-4.1"])]
+#[case::plain_backup_also_fails("anthropic_messages", PING, VIA_MIDDLE, &["openai/gpt-4o-mini","openai/gpt-4.1-mini","openai/gpt-4.1"])]
 #[tokio::test]
 async fn opened_stream_uses_only_the_selected_tiers_backup(
     #[case] name: &str,
     #[case] expected: &[u8],
+    #[case] chain: &str,
+    #[case] providers: &[&str],
 ) {
     let hook = tier_hook(None, None);
     let executor = Arc::new(TierModelFails::default());
@@ -161,7 +172,7 @@ async fn opened_stream_uses_only_the_selected_tiers_backup(
         logging: None,
     };
     let result = if messages {
-        let (router, ports) = tier_ports(&hook, true);
+        let (router, ports) = tier_ports(&hook, true, chain);
         let generic = RouterGeneric::new(ports, Vec::new()).unwrap();
         generic
             .generic_call_with_fallbacks(target, Some(messages_wrapper(router)), request)
@@ -177,10 +188,7 @@ async fn opened_stream_uses_only_the_selected_tiers_backup(
         stream.next_chunk().await.unwrap().as_deref(),
         Some(expected)
     );
-    assert_eq!(
-        lock(&executor.0).as_slice(),
-        ["openai/gpt-4o-mini", "openai/gpt-4.1"]
-    );
+    assert_eq!(lock(&executor.0).as_slice(), providers);
 }
 
 #[tokio::test]

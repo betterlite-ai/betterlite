@@ -499,8 +499,13 @@ struct Feed(Option<Vec<u8>>);
 impl GenericStream for Feed {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let frame = self.0.take();
-        if frame.as_deref() == Some(b"pre-output".as_slice()) {
-            let failure = mid_stream_failure(server_error(), String::new(), true, "tier", None);
+        let failed_group = match frame.as_deref() {
+            Some(b"pre-output") => Some("tier"),
+            Some(b"middle-failure") => Some("middle"),
+            Some(_) | None => None,
+        };
+        if let Some(group) = failed_group {
+            let failure = mid_stream_failure(server_error(), String::new(), true, group, None);
             return Err(GenericError::from(failure.class));
         }
         if frame.as_deref() == Some(b"window".as_slice()) {
