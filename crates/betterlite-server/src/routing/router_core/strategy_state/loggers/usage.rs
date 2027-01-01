@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_models::decisions::Json;
 use betterlite_router::usage_routing::record::{SuccessUse, record_success};
 use betterlite_router::usage_routing::window::UsageWindows;
 use betterlite_router::usage_v2_accounting::success::{
@@ -29,7 +30,7 @@ impl UsageLogger {
         let success = SuccessUse {
             call_type: Some(event.payload.call_type.as_str()),
             litellm_params: &params,
-            total_tokens: Some(event.payload.total_tokens),
+            total_tokens: reported_tokens(event),
         };
         record_success(
             self.windows.as_ref(),
@@ -37,6 +38,27 @@ impl UsageLogger {
             (self.clock)(),
             &success,
         );
+    }
+}
+
+// response_obj["usage"]["total_tokens"]: a logged reply without usage raises there, so the handler writes nothing
+fn reported_tokens(event: &LoggerEvent) -> Option<i64> {
+    let Some(Json::Object(response)) = &event.payload.response else {
+        return Some(event.payload.total_tokens);
+    };
+    match response.get("usage") {
+        Some(Json::Object(usage)) if usage.contains_key("total_tokens") => {
+            Some(event.payload.total_tokens)
+        }
+        Some(
+            Json::Object(_)
+            | Json::Null
+            | Json::Bool(_)
+            | Json::Number(_)
+            | Json::Text(_)
+            | Json::List(_),
+        )
+        | None => None,
     }
 }
 

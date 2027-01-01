@@ -1,6 +1,7 @@
 pub mod cost;
 pub mod latency;
 pub mod least_busy;
+pub mod selectors;
 pub(crate) mod tests;
 pub mod usage;
 
@@ -13,6 +14,7 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use chrono::Utc;
@@ -21,9 +23,9 @@ use indexmap::IndexMap;
 use self::cost::CostLogger;
 use self::latency::LatencyLogger;
 use self::least_busy::LeastBusyLogger;
+use self::selectors::{registration_order, usage_ttl};
 use self::usage::{UsageLogger, UsageV2Logger};
 use crate::routing::router_core::rpm::windows::CacheWindows;
-use crate::routing::usage_routing::resolve;
 use crate::state::ServerState;
 
 pub const LEAST_BUSY_NAME: &str = "LeastBusyLoggingHandler";
@@ -31,15 +33,6 @@ pub const LATENCY_NAME: &str = "LowestLatencyLoggingHandler";
 pub const USAGE_NAME: &str = "LowestTPMLoggingHandler";
 pub const USAGE_V2_NAME: &str = "LowestTPMLoggingHandler_v2";
 pub const COST_NAME: &str = "LowestCostLoggingHandler";
-
-// the kinds a selector logger exists for, in the order startup registers them
-pub const SELECTOR_KINDS: [RoutingStrategy; 5] = [
-    RoutingStrategy::LeastBusy,
-    RoutingStrategy::LatencyBasedRouting,
-    RoutingStrategy::UsageBasedRouting,
-    RoutingStrategy::UsageBasedRoutingV2,
-    RoutingStrategy::CostBasedRouting,
-];
 
 // _register_router_selector: least-busy joins litellm.input_callback for log_pre_api_call, and every selector litellm.callbacks
 const INPUT_AND_CALLBACKS: &[CallbackList] = &[CallbackList::Input, CallbackList::Callbacks];
@@ -53,6 +46,8 @@ pub struct SelectorLoggers {
     pub usage: Option<Arc<UsageLogger>>,
     pub usage_v2: Option<Arc<UsageV2Logger>>,
     pub cost: Option<Arc<CostLogger>>,
+    // the configured strategy, then each routing group's in config order, as Router.__init__ registers them
+    pub order: Vec<RoutingStrategy>,
 }
 
 impl SelectorLoggers {
@@ -84,7 +79,7 @@ impl SelectorLoggers {
                     windows: Arc::new(CacheWindows {
                         cache: Arc::clone(&state.shared.cache),
                     }),
-                    ttl_seconds: resolve(&state.config.sections.usage_routing).ttl_seconds,
+                    ttl_seconds: usage_ttl(&state.config),
                     clock: Arc::new(Utc::now),
                 })
             }),
@@ -99,13 +94,14 @@ impl SelectorLoggers {
                     tracker,
                 })
             }),
+            order: registration_order(&state.config),
         }
     }
 
-    // Router.__init__ registers the selectors before deployment_callback_on_success and the budget limiter
+    // Router.__init__ registers the default selector first, then each routing group's, before deployment_callback_on_success and the budget limiter
     pub fn register(&self, registry: &mut CallbackRegistry) {
-        for kind in SELECTOR_KINDS {
-            self.register_kind(registry, kind);
+        for kind in &self.order {
+            self.register_kind(registry, *kind);
         }
     }
 
@@ -186,6 +182,12 @@ pub fn model_group(event: &LoggerEvent) -> Option<&str> {
     }
 }
 
+// litellm_params.model_info.id, which the router copies into the metadata, so a payload that excludes model_id still names the deployment
+#[must_use]
+pub fn deployment_id(event: &LoggerEvent) -> Option<&str> {
+    model_info_id(&event.litellm_metadata).or(event.payload.model_id.as_deref())
+}
+
 // the two litellm_params keys the usage selector reads: the logged metadata and model_info.id
 #[must_use]
 pub fn litellm_params(event: &LoggerEvent) -> JsonMap {
@@ -194,8 +196,8 @@ pub fn litellm_params(event: &LoggerEvent) -> JsonMap {
         "metadata".to_owned(),
         Json::Object((*event.litellm_metadata).clone()),
     );
-    if let Some(id) = &event.payload.model_id {
-        let model_info = IndexMap::from([("id".to_owned(), Json::Text(id.clone()))]);
+    if let Some(id) = deployment_id(event) {
+        let model_info = IndexMap::from([("id".to_owned(), Json::Text(id.to_owned()))]);
         params.insert("model_info".to_owned(), Json::Object(model_info));
     }
     params

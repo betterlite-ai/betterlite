@@ -71,11 +71,13 @@ impl LoggedTarget {
             Some(handle) => {
                 let leg = Json::Bool(matches!(self.picker.leg, Leg::Async));
                 request.insert("acompletion".to_owned(), leg);
-                Some((handle, attempts.stamp(handle, &request, None)?))
+                let started = attempts.stamp(handle, &request, None)?;
+                // only an attempt with a logging handle reaches the outcome hooks that release the count
+                self.input.log_pre_api_call(&request).await;
+                Some((handle, started))
             }
             None => None,
         };
-        self.input.log_pre_api_call(&request);
         let outcome = self.picker.invoke(request, logging, attempt).await;
         if let (Some((handle, started)), Err(error)) = (stamped, &outcome) {
             let headers = error.response_headers.as_deref();
