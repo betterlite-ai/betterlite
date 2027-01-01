@@ -49,7 +49,6 @@ struct Executor {
     operation: Operation,
     name: &'static str,
     calls: Arc<InteractionCalls<InteractionRelease>>,
-    release: InteractionRelease,
     state: Arc<ServerState>,
     metadata: Arc<AttemptMetadata>,
     runtime: Arc<SdkRuntime>,
@@ -59,12 +58,14 @@ struct Executor {
 pub(crate) fn interaction_executors(
     state: &Arc<ServerState>,
 ) -> Result<(Arc<InteractionCalls<InteractionRelease>>, CallExecutors), RouterCallsError> {
-    let built = InteractionCalls::new(state).map_err(|error| match error {
-        SetupError::Logging(source) => RouterCallsError::Logging(source),
-        SetupError::Tls(source) => RouterCallsError::Agents(source),
-    })?;
+    let built =
+        InteractionCalls::new(state, interaction_release(&state.shared)).map_err(|error| {
+            match error {
+                SetupError::Logging(source) => RouterCallsError::Logging(source),
+                SetupError::Tls(source) => RouterCallsError::Agents(source),
+            }
+        })?;
     let calls = Arc::new(built);
-    let release = interaction_release(&state.shared);
     let metadata = Arc::new(router_metadata(state)?);
     let runtime = Arc::new(SdkRuntime {
         start: Instant::now(),
@@ -76,7 +77,6 @@ pub(crate) fn interaction_executors(
                 operation,
                 name,
                 calls: Arc::clone(&calls),
-                release: release.clone(),
                 state: Arc::clone(state),
                 metadata: Arc::clone(&metadata),
                 runtime: Arc::clone(&runtime),
@@ -147,13 +147,10 @@ impl GenericCallExecutor for Executor {
         let start = self.runtime.now();
         let logging = self.logging(&request)?;
         let data: Object = converted(request.args.clone())?;
-        let answer = Box::pin(self.calls.call(
-            self.operation,
-            data,
-            logging,
-            self.release.clone(),
-            request.caller.clone(),
-        ))
+        let answer = Box::pin(
+            self.calls
+                .call(self.operation, data, logging, request.caller),
+        )
         .await
         .map_err(|failure| GenericError::from(failure.class()))?;
         let mut body = match answer {

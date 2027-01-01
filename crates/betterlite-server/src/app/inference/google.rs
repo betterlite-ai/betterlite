@@ -16,7 +16,6 @@ use crate::app::inference::google_generation::GoogleGeneration;
 use crate::app::inference::google_interactions::pipeline::InteractionProcessor;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
-use crate::app::spend::budget::interaction_release;
 use crate::state::ServerState;
 
 // The Google API routes, merged where the key check covers them; the interaction routes share the generate content pre-call step
@@ -35,7 +34,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
         token_counter: ProxyTokenCounter::new(state),
         include_call_id_in_error_body: error_body.include_call_id_in_error_body,
     });
-    let processor = InteractionProcessor::new(state, calls, interaction_release(&state.shared));
+    let processor = InteractionProcessor::new(state, calls);
     let interactions =
         interaction_routes::routes(state, Arc::clone(&pre_call), Arc::new(processor));
     let agents = collection_routes::routes::<UserAPIKeyAuth>(AgentCollectionState {

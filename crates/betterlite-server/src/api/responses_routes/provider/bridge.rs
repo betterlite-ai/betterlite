@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::error::Error as StdError;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -8,9 +7,10 @@ use betterlite_core::api::response_synthetic_events::error::SyntheticEventsError
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
-use betterlite_core::api::responses_stream_driver::source::PayloadSource;
+use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::api::responses_transform::request::ResponsesRequest;
 use betterlite_core::routes::CallType;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
@@ -19,8 +19,9 @@ use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use serde_json::Number;
 
+use crate::api::responses_routes::continuation::{self, ContinuationError};
 use crate::api::responses_routes::handler::{placed, projected, provider};
-use crate::api::responses_routes::{continuation, dispatch, stream};
+use crate::api::responses_routes::{dispatch, stream};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
 
@@ -37,17 +38,20 @@ pub(crate) enum BridgedError {
     #[error(transparent)]
     Resolution(RowError),
     #[error("the bridged call's logging could not start")]
-    Logging(#[source] Box<dyn StdError + Send + Sync>),
+    Logging(#[source] ContinuationError),
     #[error(transparent)]
     Create(AsyncCreateError),
     #[error("the Responses answer is not usable")]
     Answer(#[source] serde_json::Error),
     #[error(transparent)]
     Synthetic(SyntheticEventsError),
-    #[error("the Responses event stream failed: {0}")]
-    Stream(String),
-    #[error("the Responses stream sent a {kind} event: {message}")]
-    Event { kind: String, message: String },
+    #[error("the Responses event stream failed: {0:?}")]
+    Stream(SourceFailure),
+    #[error("the Responses event could not be read")]
+    Decode(#[source] serde_json::Error),
+    // the class an error or response.failed event maps to, with the status and code the provider sent
+    #[error("the Responses stream sent an error event")]
+    Event(ErrorClass),
     #[error(
         "the model answered through the chat bridge, which the interactions bridge does not adapt"
     )]
@@ -139,7 +143,7 @@ pub(crate) async fn run(
     let bridge =
         provider(Arc::clone(server), deployment, key, None).map_err(BridgedError::Generic)?;
     let mut logging = continuation::logging(server, &call.model, CallType::Aresponses, None)
-        .map_err(|error| BridgedError::Logging(Box::new(error)))?;
+        .map_err(BridgedError::Logging)?;
     let env = dispatch::environment(server, logging.start_time);
     let mut log = LogContext {
         state: &mut logging,

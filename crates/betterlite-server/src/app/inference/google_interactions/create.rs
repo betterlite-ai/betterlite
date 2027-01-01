@@ -90,7 +90,7 @@ pub(super) async fn create<Release>(
     data: Object,
     handles: StreamHandles,
     configs: &Configs,
-    (release, caller): (Release, Option<Arc<UserAPIKeyAuth>>),
+    caller: Option<Arc<UserAPIKeyAuth>>,
 ) -> Result<Answer, Failure>
 where
     Release: ReservationRelease + Clone + 'static,
@@ -109,7 +109,7 @@ where
         http: &mut Logging::default(),
         logging: &handles.state,
         callbacks: &handles.callbacks,
-        release,
+        release: calls.release.clone(),
         redactor: &calls.state.executor.redactor,
         resolution: &calls.google.tables.context(&snapshot),
         endpoint: &endpoint,

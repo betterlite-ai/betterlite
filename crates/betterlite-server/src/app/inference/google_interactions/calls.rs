@@ -128,10 +128,11 @@ pub(crate) struct InteractionCalls<Release> {
     pub(super) polling: Result<PollSettings, PollSettingsError>,
     pub(super) polls: Polls<Release>,
     pub(super) rows: Arc<RowInputs>,
+    pub(super) release: Release,
 }
 
 impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
-    pub(crate) fn new(state: &Arc<ServerState>) -> Result<Self, SetupError> {
+    pub(crate) fn new(state: &Arc<ServerState>, release: Release) -> Result<Self, SetupError> {
         let sections = &state.config.sections;
         let shared = &state.shared;
         let wiring = logging_wiring::Slot::wiring(state)
@@ -149,7 +150,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
                     .clone(),
             }),
             callbacks: Arc::clone(&wiring.success),
-            tasks: TaskTracker::new(),
+            tasks: shared.http.tracker.clone(),
             tls: TlsPolicy::resolve(&state.config, &shared.environment, None)?,
             polling: PollSettings::from_env_map(&shared.environment),
             polls: Polls::default(),
@@ -159,6 +160,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
                 Arc::clone(&shared.model_cost),
                 Arc::clone(state.embedding_runtimes().azure),
             )),
+            release,
         })
     }
 
@@ -175,7 +177,6 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
         operation: Operation,
         data: Object,
         mut logging: LoggingState,
-        release: Release,
         caller: Option<Arc<UserAPIKeyAuth>>,
     ) -> Result<Answer, Failure> {
         let handles = StreamHandles {
@@ -190,7 +191,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
                     logging,
                     correlation: CorrelationContext::default(),
                 });
-            return create(self, data, handles, &configs, (release, caller)).await;
+            return create(self, data, handles, &configs, caller).await;
         }
         let deps = InteractionLifecycleDeps {
             clients: self.clients(),

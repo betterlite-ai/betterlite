@@ -8,11 +8,14 @@ use betterlite_core::api::responses_handler::streams::{
     AsyncResponsesAnswer, AsyncResponsesEventStream, ResponsesAnswer,
 };
 use betterlite_core::api::responses_stream_driver::source::PayloadSource;
+use betterlite_core::api::responses_stream_primitives::error_fields::StreamErrorObject;
+use betterlite_core::api::responses_stream_primitives::failure::map_stream_error_to_exception;
 use betterlite_core::api::responses_transform::request::ResponsesRequest;
 use betterlite_error::error::ErrorClass;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as Event;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use serde::Deserialize;
 
 use crate::api::responses_routes::provider::bridge::{Bridged, BridgedError, run};
 use crate::app::inference::sdk_hooks::messages::status_class;
@@ -29,56 +32,69 @@ pub(crate) struct ResponsesBridge {
     pub(super) caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
-// the type and message an error or failed event carries, read before the typed parse so neither can end as a completed interaction
-#[derive(Deserialize)]
-struct Head {
-    #[serde(rename = "type")]
-    kind: String,
-    message: Option<String>,
-    response: Option<Terminal>,
+// the typed events of a live provider stream, one per payload; an error event ends the stream with the class LiteLLM maps it to
+struct LiveEvents {
+    source: Box<dyn PayloadSource>,
+    state: Arc<ServerState>,
+    model: String,
+    provider: String,
 }
 
-#[derive(Deserialize)]
-struct Terminal {
-    error: Option<Detail>,
+fn object_at(fields: &JsonObject, name: &str) -> JsonObject {
+    match fields.get(name) {
+        Some(Json::Object(inner)) => inner.clone(),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            JsonObject::new()
+        }
+    }
 }
 
-#[derive(Deserialize)]
-struct Detail {
-    message: Option<String>,
+// the error object of an error or response.failed event; an error event with no nested error is its own object
+fn failure_fields(fields: &JsonObject) -> Option<JsonObject> {
+    let Some(Json::Text(kind)) = fields.get("type") else {
+        return None;
+    };
+    match kind.as_str() {
+        "error" => {
+            let nested = object_at(fields, "error");
+            if !nested.is_empty() {
+                return Some(nested);
+            }
+            let mut flat = fields.clone();
+            flat.shift_remove("type");
+            Some(flat)
+        }
+        "response.failed" => Some(object_at(&object_at(fields, "response"), "error")),
+        _ => None,
+    }
 }
-
-// the typed events of a live provider stream, one per payload
-struct LiveEvents(Box<dyn PayloadSource>);
 
 #[async_trait]
 impl AsyncResponsesEventStream for LiveEvents {
     type Error = BridgedError;
 
     async fn next_event(&mut self) -> Option<Result<Event, BridgedError>> {
-        let payload = self.0.next_payload().await?;
+        let payload = self.source.next_payload().await?;
         let bytes = match payload {
             Ok(bytes) => bytes,
-            Err(error) => return Some(Err(BridgedError::Stream(format!("{error:?}")))),
+            Err(error) => return Some(Err(BridgedError::Stream(error))),
         };
         if bytes.as_slice() == DONE {
             return None;
         }
-        if let Ok(head) = serde_json::from_slice::<Head>(&bytes)
-            && matches!(head.kind.as_str(), "error" | "response.failed")
+        if let Ok(fields) = serde_json::from_slice::<JsonObject>(&bytes)
+            && let Some(failure) = failure_fields(&fields)
         {
-            let nested = head
-                .response
-                .and_then(|terminal| terminal.error)
-                .and_then(|detail| detail.message);
-            return Some(Err(BridgedError::Event {
-                kind: head.kind,
-                message: head.message.or(nested).unwrap_or_default(),
-            }));
+            let class = map_stream_error_to_exception(
+                StreamErrorObject::Mapping(&failure),
+                &self.model,
+                &self.provider,
+                &self.state.executor.redactor,
+            );
+            return Some(Err(BridgedError::Event(class)));
         }
-        Some(
-            serde_json::from_slice(&bytes).map_err(|error| BridgedError::Stream(error.to_string())),
-        )
+        Some(serde_json::from_slice(&bytes).map_err(BridgedError::Decode))
     }
 }
 
@@ -95,8 +111,17 @@ impl AsyncResponsesOperation for ResponsesBridge {
         match run(&self.state, &self.rows, self.caller.as_deref(), request).await? {
             Bridged::Response(response) => Ok(ResponsesAnswer::Complete(response)),
             Bridged::Live(source) => {
+                let provider = request
+                    .model
+                    .split_once('/')
+                    .map_or("openai", |(name, _)| name);
                 let events: Box<dyn AsyncResponsesEventStream<Error = BridgedError>> =
-                    Box::new(LiveEvents(source));
+                    Box::new(LiveEvents {
+                        source,
+                        state: Arc::clone(&self.state),
+                        model: request.model.clone(),
+                        provider: provider.to_owned(),
+                    });
                 Ok(ResponsesAnswer::Stream(events))
             }
         }
@@ -108,12 +133,13 @@ impl OperationFailure for BridgedError {
         let status = match self {
             Self::Create(error) => return error.operation_class(scope),
             Self::Generic(error) => return error.class(),
+            Self::Event(class) => return class.clone(),
             Self::Resolution(_) => 400,
             Self::Logging(_)
             | Self::Answer(_)
             | Self::Synthetic(_)
             | Self::Stream(_)
-            | Self::Event { .. }
+            | Self::Decode(_)
             | Self::Chat => 500,
         };
         let text = scope.redactor.redact_string(&self.to_string());

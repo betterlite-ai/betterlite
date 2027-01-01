@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
@@ -24,6 +25,7 @@ pub(super) enum RouterTarget {
     Table {
         call_type: &'static str,
         call_types: Arc<RouterCallTypes>,
+        caller: Option<Arc<UserAPIKeyAuth>>,
     },
 }
 
@@ -74,13 +76,14 @@ impl RouterRouting {
             RouterTarget::Table {
                 call_type,
                 call_types,
+                caller,
             } => {
                 let attempt = responses::scope(call_type).unwrap_or_else(|| scope.clone());
                 let call = GenericRequest {
                     call_type: (*call_type).to_owned(),
                     args: request,
                     logging: attempt.logging,
-                    caller: attempt.caller,
+                    caller: attempt.caller.or_else(|| caller.clone()),
                 };
                 Box::pin(call_types.call_with(call)).await
             }

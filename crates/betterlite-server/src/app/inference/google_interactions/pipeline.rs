@@ -25,7 +25,6 @@ use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::calls_routing;
-use crate::app::spend::budget::InteractionRelease;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -39,7 +38,6 @@ const CALL_ID: &str = "litellm_call_id";
 pub struct InteractionProcessor {
     state: Arc<ServerState>,
     calls: Arc<RouterCalls>,
-    release: InteractionRelease,
     read_through: Option<Arc<dyn ModelReadThrough>>,
     mock: MockTestingParams,
     user_model: Option<String>,
@@ -47,11 +45,10 @@ pub struct InteractionProcessor {
 
 impl InteractionProcessor {
     #[must_use]
-    pub fn new(state: &Arc<ServerState>, calls: &RouterCalls, release: InteractionRelease) -> Self {
+    pub fn new(state: &Arc<ServerState>, calls: &RouterCalls) -> Self {
         Self {
             state: Arc::clone(state),
             calls: Arc::new(calls.clone()),
-            release,
             read_through: state.model_read_through.read_through.clone(),
             mock: state.config.sections.mock_testing_params,
             user_model: state.shared.cli.user_model.clone(),
@@ -141,18 +138,20 @@ impl InteractionProcessor {
     ) -> MessagesCallSteps {
         let shared = &self.state.shared;
         // LiteLLM's llm_router is None until a router is installed
-        let routing = shared
-            .router_views
-            .current()
-            .is_some()
-            .then(|| calls_routing(route_type, Arc::clone(&shared.router), &self.calls));
+        let routing = shared.router_views.current().is_some().then(|| {
+            calls_routing(
+                route_type,
+                Arc::clone(&shared.router),
+                &self.calls,
+                Some(Arc::clone(&caller)),
+            )
+        });
         MessagesCallSteps::new(
             route_type,
             MessagesCallParts {
                 dispatch: Arc::new(InteractionDirect {
                     operation,
                     calls: Arc::clone(&self.calls.interactions),
-                    release: self.release.clone(),
                     caller,
                     logging,
                 }),

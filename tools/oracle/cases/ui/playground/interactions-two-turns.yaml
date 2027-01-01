@@ -4,6 +4,7 @@ name: ui-playground-interactions-two-turns
 config: |
   general_settings:
     master_key: oracle-master
+    database_url: "{{postgres}}"
   model_list:
     - model_name: gemini-group
       model_info: {id: gemini-one}

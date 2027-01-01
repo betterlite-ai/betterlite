@@ -443,13 +443,22 @@ async fn bridge_streams_interaction_events_from_the_responses_events() {
 
 #[rstest]
 #[case::failed_response(
-    r#"{"type":"response.failed","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":1,"status":"failed","model":"oracle-model","output":[],"error":{"code":"server_error","message":"upstream broke"}}}"#
+    r#"{"type":"response.failed","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":1,"status":"failed","model":"oracle-model","output":[],"error":{"code":"server_error","message":"upstream broke"}}}"#,
+    "500"
 )]
 #[case::error_event(
-    r#"{"type":"error","sequence_number":1,"code":"server_error","message":"upstream broke"}"#
+    r#"{"type":"error","sequence_number":1,"code":"server_error","message":"upstream broke"}"#,
+    "500"
+)]
+#[case::rate_limited_response(
+    r#"{"type":"response.failed","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":1,"status":"failed","model":"oracle-model","output":[],"error":{"code":"rate_limit_exceeded","message":"slow down"}}}"#,
+    "429"
 )]
 #[tokio::test]
-async fn bridge_failure_event_never_ends_as_a_completed_interaction(#[case] failure: &str) {
+async fn bridge_failure_event_never_ends_as_a_completed_interaction(
+    #[case] failure: &str,
+    #[case] code: &str,
+) {
     let created = r#"{"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","created_at":1,"status":"in_progress","model":"oracle-model","output":[]}}"#;
     let events = format!("data: {created}\n\ndata: {failure}\n\n");
     let stream_type = [("content-type", "text/event-stream")];
@@ -459,7 +468,20 @@ async fn bridge_failure_event_never_ends_as_a_completed_interaction(#[case] fail
     let response = send(&harness, Method::POST, "/interactions", body).await;
     let answered = text(response).await;
     assert!(!answered.contains("interaction.completed"), "{answered}");
-    assert!(answered.contains("upstream broke"), "{answered}");
+    let frames: Vec<JsonValue> = answered
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    assert!(frames.len() >= 2, "{answered}");
+    assert!(frames[0]["error"].is_null(), "{answered}");
+    let ended = &frames[frames.len() - 1];
+    assert!(ended["error"].is_object(), "{answered}");
+    assert!(
+        ended["error"]["code"].to_string().contains(code),
+        "{answered}"
+    );
     responses.finish().unwrap();
 }
 

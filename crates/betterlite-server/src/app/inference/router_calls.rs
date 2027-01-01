@@ -23,6 +23,7 @@ mod tests;
 pub(crate) mod text_executors;
 pub(crate) mod upload_handoff;
 mod vector;
+mod video;
 
 use crate::api::responses_routes::attempt::policy::Walks;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -38,21 +39,19 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
-use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
 use self::audio_executors::{AudioExecutor, audio_executors, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
 use self::image_executors::{ImageExecutor, image_executors};
 use self::ports::{CallPorts, call_ports};
+use self::video::video_client;
 use self::{assistants::AssistantAdapter, attempt_executor::attempt_executors};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
@@ -154,10 +153,7 @@ fn assemble(
     (genai, interactions): (Arc<GoogleSdkCall>, SharedCalls),
 ) -> Result<RouterCalls, RouterCallsError> {
     let mut ports = call_ports(state, seam, &assembled.completion)?;
-    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
-        source: Arc::clone(&ports.source),
-        config: Arc::clone(&ports.fallbacks),
-    })));
+    install_fallbacks(&mut ports);
     let containers = container_sdk(state);
     let mut unwrapped = container_executors(&containers);
     unwrapped.extend(video_executors(video_client(state)?.entries()));
@@ -173,12 +169,7 @@ fn assemble(
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), listed.clone())
-            .map_err(RouterCallsError::Executors)?,
-    );
-    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    assembled.summary.bind_generic(&generic);
+    let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
@@ -201,6 +192,26 @@ fn assemble(
         semantic,
         embedding,
     })
+}
+
+fn install_fallbacks(ports: &mut CallPorts) {
+    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
+        source: Arc::clone(&ports.source),
+        config: Arc::clone(&ports.fallbacks),
+    })));
+}
+
+fn bind_generic(
+    assembled: &AssembledCompletion,
+    ports: &CallPorts,
+    listed: CallExecutors,
+) -> Result<Arc<RouterGeneric>, RouterCallsError> {
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed).map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    assembled.summary.bind_generic(&generic);
+    Ok(generic)
 }
 
 // the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows
@@ -279,26 +290,6 @@ fn single_and_table(
         engine: Arc::clone(&types.generic),
     });
     Ok((single, table))
-}
-
-fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
-    let sections = &state.config.sections;
-    let shared = &state.shared;
-    let mut catalog = CatalogTables::new(Arc::clone(&shared.model_cost));
-    catalog.environment.clone_from(&shared.environment);
-    let pool = Pool::new(&state.config, &shared.environment, &shared.client, None)
-        .map_err(RouterCallsError::Videos)?;
-    Ok(VideoClient {
-        pool,
-        clock: Box::new(SessionClock::start()),
-        ids: Box::new(SessionIds),
-        catalog,
-        redactor: Arc::clone(&state.redactor),
-        timeout_seconds: sections.routing_timeouts.global.seconds,
-        python_router: false,
-        drop_params: sections.drop_params.policy.global_drop_params,
-        settings: sections.resource_sdk_settings.clone(),
-    })
 }
 
 pub(super) fn call_source(executor: &Arc<ChatExecutor>) -> CallSource {

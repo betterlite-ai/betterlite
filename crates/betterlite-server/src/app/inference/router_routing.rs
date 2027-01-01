@@ -13,6 +13,7 @@ mod tests;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
@@ -115,6 +116,7 @@ pub fn calls_routing(
     route_type: &'static str,
     router: Arc<RouterHandle>,
     calls: &RouterCalls,
+    caller: Option<Arc<UserAPIKeyAuth>>,
 ) -> Arc<dyn MessagesRouting> {
     let Some(call_type) = table_call_type(route_type) else {
         return router_routing(route_type, router, Arc::clone(&calls.generic));
@@ -124,6 +126,7 @@ pub fn calls_routing(
     let target = RouterTarget::Table {
         call_type,
         call_types,
+        caller,
     };
     Arc::new(RouterRouting {
         route_type,

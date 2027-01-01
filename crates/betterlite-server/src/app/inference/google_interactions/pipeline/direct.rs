@@ -10,7 +10,6 @@ use crate::api::interaction_routes::processing::Operation;
 use crate::app::inference::google_interactions::SharedCalls;
 use crate::app::inference::google_interactions::stream::Answer;
 use crate::app::inference::router_routing::failure::class_failure;
-use crate::app::spend::budget::InteractionRelease;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::shared_stream::call::SharedSource;
@@ -19,7 +18,6 @@ use crate::shared_stream::call::SharedSource;
 pub(super) struct InteractionDirect {
     pub(super) operation: Operation,
     pub(super) calls: SharedCalls,
-    pub(super) release: InteractionRelease,
     pub(super) caller: Arc<UserAPIKeyAuth>,
     // taken by the one attempt that reaches the SDK function
     pub(super) logging: Arc<Mutex<Option<LoggingState>>>,
@@ -48,7 +46,6 @@ impl MessagesDispatch for InteractionDirect {
                 self.operation,
                 data,
                 logging,
-                self.release.clone(),
                 Some(Arc::clone(&self.caller)),
             )
             .await
