@@ -8,29 +8,23 @@ use std::time::Duration;
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
-use crate::app::callbacks::telemetry::{self, LangfuseStreamAssembler, ManagementTelemetry};
+use crate::app::callbacks::telemetry::TelemetryError;
+use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
 use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
-use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::generic_api_logger::compat_callbacks::{self, CompatibleCallbacks};
+use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
-use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
-use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
-use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
-use betterlite_logging::registry::catalog::otel::{self, attributes::AttributeSettings};
-use betterlite_logging::registry::catalog::{
-    CatalogError, CatalogInputs, CatalogSources, LoggerCatalog,
-};
+use betterlite_logging::registry::catalog::{CatalogInputs, CatalogSources, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
-use chrono::{Local, Utc};
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -59,10 +53,14 @@ struct ServerLoggers {
     _shutdown: DropGuard,
 }
 
+// ServerState construction is infallible. The server checks this result before resolving callbacks.
+type BuiltRuntime = Result<Option<Arc<LoggerRuntime>>, Arc<TelemetryError>>;
+type LegacyLogger = Option<Arc<dyn CallbackLogger>>;
 pub struct Slot {
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
+    pub(crate) legacy_logger: LegacyLogger,
     pub(crate) otel_v2_enabled: bool,
-    pub(crate) runtime: Result<Option<Arc<LoggerRuntime>>, Arc<RuntimeError>>,
+    pub(crate) runtime: BuiltRuntime,
     pub(crate) catalog: Arc<LoggerCatalog>,
     // the two dynamic limiter builds, which hooks::hook_for and this resolver share
     pub(crate) limiters: Arc<LimiterHandlers>,
@@ -108,40 +106,11 @@ impl LoggerResolver for Slot {
                 name: name.to_owned(),
             });
         }
+        if name == "otel" && self.management.is_some() {
+            return Ok(self.existing(name));
+        }
         self.catalog.resolve_logger(name)
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RuntimeError {
-    #[error("cannot configure the OpenTelemetry clients: {0}")]
-    Clients(#[from] CatalogError),
-    #[error("cannot configure the OpenTelemetry runtime: {0}")]
-    Runtime(#[from] ProxyRuntimeError),
-}
-
-fn configured_runtime(
-    inputs: &CatalogInputs,
-    enabled: bool,
-) -> Result<Option<Arc<LoggerRuntime>>, RuntimeError> {
-    if !enabled || !telemetry::otel_listed(&inputs.config) {
-        return Ok(None);
-    }
-    let settings = &inputs.config.sections.otel_settings;
-    let runtime = build_proxy_runtime(ProxyRuntimeInputs {
-        config: &inputs.config,
-        environment: Arc::clone(&inputs.env),
-        http_clients: otel::otlp_http_clients(inputs)?,
-        callback_settings: Arc::new(AttributeSettings::from_settings(settings)),
-        configured_exclusions: settings.configured_excluded_services.clone(),
-        assembler: Arc::new(LangfuseStreamAssembler {
-            now: || Utc::now().timestamp(),
-            ids: UuidV4,
-        }),
-        utc_offset: *Local::now().offset(),
-        sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
-    })?;
-    Ok(Some(runtime))
 }
 
 impl Slot {
@@ -160,7 +129,13 @@ impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let otel_v2_enabled = telemetry::otel_v2_enabled(&shared.environment);
-        let management = telemetry::management(config, shared, otel_v2_enabled);
+        let management = telemetry::management_transport(
+            config,
+            &shared.environment,
+            &shared.client.policy,
+            otel_v2_enabled,
+        )
+        .map_err(Arc::new);
         let shutdown = CancellationToken::new();
         let sources = CatalogSources {
             privacy: live_privacy(config, shared),
@@ -174,16 +149,14 @@ impl Slot {
                 aws: Arc::new(shared.aws_credentials.clone()),
             },
         };
-        let runtime = configured_runtime(&sources.inputs, otel_v2_enabled).map_err(Arc::new);
-        let mut catalog = LoggerCatalog::new(sources).with_zerobus(shared.live_secrets.clone());
-        if let Ok(Some(active)) = &runtime {
-            catalog = catalog.with_runtime(Arc::clone(active));
-        }
+        let transport = management.as_ref().ok().and_then(Option::as_deref);
+        let (catalog, runtime, legacy) = catalog(sources, shared, transport, otel_v2_enabled);
         Self {
-            management,
+            runtime: management.as_ref().map_err(Arc::clone).and(runtime),
+            management: management.ok().flatten(),
+            legacy_logger: legacy,
             otel_v2_enabled,
-            runtime,
-            catalog: Arc::new(catalog),
+            catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
             server: Arc::new(ServerLoggers {
                 callbacks: CallbackLoggers::new(config, shared),
@@ -200,6 +173,7 @@ impl Slot {
     pub fn resolver(&self) -> Arc<dyn LoggerResolver> {
         Arc::new(Self {
             management: self.management.as_ref().map(Arc::clone),
+            legacy_logger: self.legacy_logger.as_ref().map(Arc::clone),
             otel_v2_enabled: self.otel_v2_enabled,
             runtime: self.runtime.clone(),
             catalog: Arc::clone(&self.catalog),
@@ -214,17 +188,18 @@ impl Slot {
         if self.server.generic_only.contains(name) {
             return None;
         }
+        if let ("otel", Some(logger)) = (name, &self.legacy_logger) {
+            return Some(Arc::clone(logger));
+        }
         self.catalog.existing(name)
     }
 
     // B8655's one PrometheusHooks, so the guardrail metrics and B111 record through the collectors every caller shares
     #[must_use]
     pub fn prometheus(&self) -> Option<Arc<PrometheusHooks>> {
-        match self
-            .server
-            .callbacks
-            .resolve("prometheus", &BTreeMap::new())?
-        {
+        let callbacks = &self.server.callbacks;
+        let callback = callbacks.resolve("prometheus", &BTreeMap::new());
+        match callback? {
             ResolvedLogger::Prometheus(hooks) => Some(hooks),
             ResolvedLogger::Datadog(_)
             | ResolvedLogger::NewRelicMetrics(_)
@@ -269,4 +244,24 @@ fn track_shutdown(shared: &Shared, token: CancellationToken) -> DropGuard {
     };
     let _task = shared.http.tracker.spawn_on(waiter, &handle);
     token.drop_guard()
+}
+
+fn catalog(
+    sources: CatalogSources,
+    shared: &Shared,
+    management: Option<&ManagementTelemetry>,
+    enabled: bool,
+) -> (Arc<LoggerCatalog>, BuiltRuntime, LegacyLogger) {
+    let legacy_logger = management.map(|transport| -> Arc<dyn CallbackLogger> {
+        let lifecycle = Arc::clone(&transport.lifecycle);
+        let privacy = Arc::clone(&sources.privacy);
+        Arc::new(LegacyOtelLogger::new(lifecycle, privacy))
+    });
+    let exporters = shared.trace_exporters.clone();
+    let runtime = telemetry::build(&sources.inputs, enabled, exporters).map_err(Arc::new);
+    let mut catalog = LoggerCatalog::new(sources).with_zerobus(shared.live_secrets.clone());
+    if let Ok(Some(active)) = &runtime {
+        catalog = catalog.with_runtime(Arc::clone(active));
+    }
+    (Arc::new(catalog), runtime, legacy_logger)
 }

@@ -118,6 +118,7 @@ impl StartupOutputs {
     #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn in_memory(model_cost: &Arc<CatalogStore>) -> Result<Self, InMemoryError> {
         memory_values(model_cost).map(|values| Self {
+            trace_receiver: None,
             db: None,
             db_reconnect: None,
             routed_db: None,

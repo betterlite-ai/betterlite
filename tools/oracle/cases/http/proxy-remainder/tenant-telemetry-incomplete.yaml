@@ -1,0 +1,55 @@
+name: tenant-telemetry-incomplete
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: tracing-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [otel]
+    allow_dynamic_callback_disabling: false
+    provider_url_destination_allowed_hosts: [tenant.example]
+  callback_settings:
+    otel:
+      exporter: console
+env:
+  LITELLM_OTEL_V2: "true"
+  OTEL_EXPORTER: console
+database:
+  seed:
+    users: [{user_id: tracing-owner}]
+    keys:
+      - token: sk-tracing-tenant
+        user_id: tracing-owner
+        role: internal_user
+        metadata:
+          logging:
+            - callback_name: langfuse_otel
+              callback_vars:
+                langfuse_public_key: pk-tenant
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-tracing-tenant
+  body:
+    model: tracing-chat
+    messages: [{role: user, content: hi}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-tracing
+      object: chat.completion
+      created: 1700000003
+      model: gpt-4o
+      choices: [{index: 0, message: {role: assistant, content: Hello}, finish_reason: stop}]
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []
