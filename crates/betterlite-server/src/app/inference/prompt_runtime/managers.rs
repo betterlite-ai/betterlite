@@ -1,22 +1,21 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::generic_prompt_api::initializer::prompt_initializer as generic_initializer;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_prompts::bitbucket::initializer::prompt_initializer as bitbucket_initializer;
-use betterlite_prompts::dotprompt_compilation::global::GlobalPromptDirectory;
-use betterlite_prompts::dotprompt_compilation::init::factory::prompt_initializer as dotprompt_initializer;
 use betterlite_prompts::gitlab_prompt_compiler::init::factory::prompt_initializer as gitlab_initializer;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::initializers::{
     PromptBackend, prompt_initializer,
 };
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_prompts::registry::prompt_registry_helpers::registry_key_for_prompt;
-use sha2::digest::Output;
-use sha2::{Digest as _, Sha256};
+use secrecy::ExposeSecret as _;
+use subtle::ConstantTimeEq as _;
 use tokio::sync::{OnceCell, RwLock};
 
+use super::directory::registered_dotprompt;
 use super::error::PromptRuntimeError;
 use super::transport::GenericPromptTransport;
 use crate::app::callbacks::catalog::prompt_factory::FactoryManager;
@@ -25,11 +24,40 @@ use crate::app::callbacks::catalog::prompt_factory::widened::Widened;
 
 type SpecKey = (String, Option<i64>);
 type ManagerSlot = Arc<OnceCell<FactoryManager>>;
-type CachedManagers = BTreeMap<SpecKey, (Output<Sha256>, ManagerSlot)>;
+type CachedManagers = BTreeMap<SpecKey, (PromptSpec, ManagerSlot)>;
 
-// LiteLLM keeps one live manager per registered prompt; a create, update, patch or poll that changes its params gets a new one
+// A DB registration carries both the creation time and the revision returned by the last write.
+// Config registrations have no timestamps. Compare their typed fields without serializing secrets.
+fn same_registration(a: &PromptSpec, b: &PromptSpec) -> bool {
+    let (left, right) = (&a.litellm_params, &b.litellm_params);
+    let same_credentials = match (&left.api_key, &right.api_key) {
+        (None, None) => true,
+        (Some(old), Some(new)) => bool::from(
+            old.expose_secret()
+                .as_bytes()
+                .ct_eq(new.expose_secret().as_bytes()),
+        ),
+        (None, Some(_)) | (Some(_), None) => false,
+    };
+    same_credentials
+        && a.created_at == b.created_at
+        && a.updated_at == b.updated_at
+        && a.created_by == b.created_by
+        && a.prompt_info == b.prompt_info
+        && left.prompt_integration == right.prompt_integration
+        && left.prompt_id == right.prompt_id
+        && left.extra == right.extra
+        && left.dotprompt_content == right.dotprompt_content
+        && left.provider_specific_query_params == right.provider_specific_query_params
+        && left.api_base == right.api_base
+        && left.ignore_optional_params == right.ignore_optional_params
+        && left.ignore_model == right.ignore_model
+}
+
+// LiteLLM keeps one live manager per registered prompt; old slots live until the last in-flight call finishes
 pub struct SpecManagers {
     pub http: ProxiedClient,
+    pub directory: Option<String>,
     pub built: Mutex<CachedManagers>,
 }
 
@@ -39,42 +67,35 @@ impl SpecManagers {
         spec: &PromptSpec,
         registry: &RwLock<InMemoryPromptRegistry>,
     ) -> Result<FactoryManager, PromptRuntimeError> {
-        let key = (registry_key_for_prompt(spec), spec.version);
-        // the params carry the api key, so only their digest is kept
-        let stamp = Sha256::digest(serde_json::to_vec(&spec.litellm_params)?);
-        let slot = self.slot(key, stamp, registry);
+        let slot = self.slot(spec, registry);
         let manager = slot.get_or_try_init(|| self.build(spec)).await?;
         Ok(Arc::clone(manager))
     }
 
-    fn slot(
-        &self,
-        key: SpecKey,
-        stamp: Output<Sha256>,
-        registry: &RwLock<InMemoryPromptRegistry>,
-    ) -> ManagerSlot {
+    fn slot(&self, spec: &PromptSpec, registry: &RwLock<InMemoryPromptRegistry>) -> ManagerSlot {
+        let key = (registry_key_for_prompt(spec), spec.version);
         let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((known, slot)) = built.get(&key)
-            && *known == stamp
+            && same_registration(known, spec)
         {
             return Arc::clone(slot);
         }
-        // Retire removed credentials on a miss. Never block a management write or hold either lock during initialization.
-        if let Ok(live) = registry.try_read() {
-            Self::forget_removed(&mut built, &live);
-        }
         let slot = Arc::new(OnceCell::new());
-        built.insert(key, (stamp, Arc::clone(&slot)));
+        if let Ok(live) = registry.try_read() {
+            built.retain(|(name, version), _| {
+                live.in_memory_prompts
+                    .get(name)
+                    .is_some_and(|entry| entry.version == *version)
+            });
+            // An earlier snapshot may still compile after a write. Never let it displace the newer registration.
+            if let Some(current) = live.in_memory_prompts.get(&key.0)
+                && !same_registration(current, spec)
+            {
+                return slot;
+            }
+        }
+        built.insert(key, (spec.clone(), Arc::clone(&slot)));
         slot
-    }
-
-    fn forget_removed(built: &mut CachedManagers, registry: &InMemoryPromptRegistry) {
-        let live: BTreeSet<SpecKey> = registry
-            .in_memory_prompts
-            .values()
-            .map(|spec| (registry_key_for_prompt(spec), spec.version))
-            .collect();
-        built.retain(|key, _| live.contains(key));
     }
 
     async fn build(&self, spec: &PromptSpec) -> Result<FactoryManager, PromptRuntimeError> {
@@ -83,9 +104,8 @@ impl SpecManagers {
         let backend = prompt_initializer(integration)
             .ok_or_else(|| PromptRuntimeError::UnknownIntegration(integration.to_owned()))?;
         let manager: FactoryManager = match backend {
-            // GlobalPromptDirectory's cell is crate-private, and a registered prompt names its own file or data
             PromptBackend::DotPrompt => Arc::new(Widened {
-                backend: dotprompt_initializer(params, spec, &GlobalPromptDirectory::default())?,
+                backend: registered_dotprompt(self.directory.as_deref(), spec)?,
             }),
             PromptBackend::Bitbucket => Arc::new(Widened {
                 backend: bitbucket_initializer(params, spec, self.http.clone())?,

@@ -1,4 +1,5 @@
 pub(crate) mod chat;
+mod directory;
 pub mod error;
 pub mod managers;
 pub(crate) mod pre_call;
@@ -10,6 +11,7 @@ mod tests;
 pub mod transport;
 
 use std::collections::BTreeMap;
+use std::slice;
 use std::sync::{Arc, Mutex, PoisonError, RwLock as CallbackLock, Weak};
 
 use betterlite_core::api::prompt_hook_dispatch::PromptHookDispatch;
@@ -18,16 +20,16 @@ use betterlite_core::api::prompt_hook_dispatch::hook_call::{
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_prompts::orchestration::prompt_orchestration::{
-    ChatCompletionPrompt, PromptOrchestrationError,
-};
+use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use tokio::sync::RwLock;
 
+use self::error::PromptRuntimeError;
 use self::managers::SpecManagers;
 use crate::app::callbacks::catalog::prompt_factory::error::PromptFactoryError;
 use crate::app::callbacks::catalog::prompt_factory::{FactoryManager, PromptLoggerFactory};
@@ -62,32 +64,90 @@ impl PromptRuntime {
                 redactor: Arc::clone(&state.redactor),
                 managers: SpecManagers {
                     http: state.shared.http.clone(),
+                    directory: state
+                        .config
+                        .sections
+                        .prompt_runtime
+                        .global_prompt_directory
+                        .clone(),
                     built: Mutex::new(BTreeMap::new()),
                 },
             })
         })
     }
 
-    fn configured(&self) -> Vec<FactoryManager> {
+    async fn configured(&self) -> Result<Vec<FactoryManager>, PromptRuntimeError> {
         let Some(callbacks) = self.callbacks.upgrade() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let names: Vec<_> = callbacks
+        let entries = callbacks
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .list_identities(CallbackList::Callbacks)
+            .to_vec();
+        let mut managers = Vec::new();
+        for entry in entries {
+            let manager = if entry.class_name == "CustomPromptManagement" {
+                self.registered(&entry).await?
+            } else {
+                self.factory
+                    .configured(slice::from_ref(&entry.class_name))
+                    .pop()
+            };
+            if let Some(found) = manager
+                && !managers.iter().any(|known| Arc::ptr_eq(known, &found))
+            {
+                managers.push(found);
+            }
+        }
+        Ok(managers)
+    }
+
+    async fn registered(
+        &self,
+        entry: &CallbackIdentity,
+    ) -> Result<Option<FactoryManager>, PromptRuntimeError> {
+        let id = entry.attributes.get("prompt_id");
+        let model = entry.attributes.get("prompt_template_model");
+        let live = self.registry.read().await;
+        let snapshot = live
+            .prompt_id_to_custom_prompt
             .iter()
-            .map(|entry| entry.class_name.clone())
-            .collect();
-        self.factory.configured(&names)
+            .find_map(|(key, callback)| {
+                if callback.prompt_id.clone().map(Attribute::Text).as_ref() == id
+                    && callback
+                        .prompt_template_model
+                        .clone()
+                        .map(Attribute::Text)
+                        .as_ref()
+                        == model
+                {
+                    Some((live.in_memory_prompts.get(key)?.clone(), callback.clone()))
+                } else {
+                    None
+                }
+            });
+        drop(live);
+        let Some((spec, callback)) = snapshot else {
+            return Ok(None);
+        };
+        self.explicit_manager(&spec, &callback).await.map(Some)
     }
 
     async fn dispatch(
         &self,
         logging: &mut LoggingState,
         request: Hook<'_>,
-    ) -> Result<ChatCompletionPrompt, PromptOrchestrationError<PromptFactoryError>> {
-        let mut managers = self.configured();
+    ) -> Result<ChatCompletionPrompt, PromptRuntimeError> {
+        let input = match &request {
+            Hook::Async(hook) => &hook.call,
+            Hook::Blocking(call) => call,
+        };
+        let mut managers = if input.manager.is_some() {
+            Vec::new()
+        } else {
+            self.configured().await?
+        };
         let mut callbacks = managers.clone();
         let stores = self.vector_stores.store_snapshot();
         let mut dispatch = PromptHookDispatch::new(
@@ -101,6 +161,7 @@ impl PromptRuntime {
             Hook::Async(call) => async_completion_prompt(&mut dispatch, call).await,
             Hook::Blocking(call) => get_chat_completion_prompt(&mut dispatch, call).await,
         }
+        .map_err(PromptRuntimeError::from)
     }
 }
 

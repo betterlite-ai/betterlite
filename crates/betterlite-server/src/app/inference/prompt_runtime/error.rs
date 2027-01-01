@@ -26,8 +26,6 @@ pub enum PromptRuntimeError {
     GitLab(#[from] GitLabInitializerError),
     #[error("could not initialize the generic prompt manager")]
     Generic(#[from] GenericPromptInitializerError),
-    #[error("the prompt's params could not be fingerprinted: {0}")]
-    Fingerprint(#[from] serde_json::Error),
     #[error("prompt_variables must be an object")]
     Variables,
     #[error("invalid prompt arguments")]
@@ -43,7 +41,6 @@ impl PromptRuntimeError {
     pub(crate) fn status(&self) -> u16 {
         match self {
             Self::Logging(_)
-            | Self::Fingerprint(_)
             | Self::UnknownIntegration(_)
             | Self::Dotprompt(_)
             | Self::BitBucket(_)

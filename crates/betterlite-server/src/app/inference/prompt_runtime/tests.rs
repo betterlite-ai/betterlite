@@ -109,7 +109,10 @@ async fn startup_installs_registry_before_the_first_request() {
     let state = started_state(&config).await;
     app::start(&state).await.unwrap();
     let runtime = state.callback_loggers.prompts.get().unwrap();
-    assert_eq!(runtime.configured()[0].integration_name(), "dotprompt");
+    assert_eq!(
+        runtime.configured().await.unwrap()[0].integration_name(),
+        "dotprompt"
+    );
     register(&state, &greeting("Hi")).await;
     // A management write in flight must delay lookup, never bypass it.
     let writer = state.shared.prompts.write().await;
@@ -146,7 +149,7 @@ async fn directory_reaches_factory() {
     let state = configured(&source);
     let runtime = PromptRuntime::for_server(&state);
     add_callback(&state, "dotprompt");
-    let managers = runtime.configured();
+    let managers = runtime.configured().await.unwrap();
     let [manager] = managers.as_slice() else {
         panic!("dotprompt builds one manager");
     };
@@ -180,7 +183,10 @@ async fn directory_reaches_factory() {
 async fn an_unset_directory_reads_no_files() {
     let state = configured("litellm_settings:\n  callbacks: [dotprompt]\n");
     add_callback(&state, "dotprompt");
-    let managers = PromptRuntime::for_server(&state).configured();
+    let managers = PromptRuntime::for_server(&state)
+        .configured()
+        .await
+        .unwrap();
     let [manager] = managers.as_slice() else {
         panic!("dotprompt builds one manager");
     };
@@ -271,7 +277,7 @@ async fn callbacks_keep_their_configured_order(
     add_callback(&state, expected[0]);
     add_callback(&state, "unrelated");
     add_callback(&state, expected[1]);
-    let managers = runtime.configured();
+    let managers = runtime.configured().await.unwrap();
     let names: Vec<&str> = managers
         .iter()
         .map(|manager| manager.integration_name())
@@ -284,7 +290,7 @@ async fn callbacks_keep_their_configured_order(
         .unwrap()
         .remove_class_from_list(expected[0], CallbackList::Callbacks);
     assert_eq!(removed, 1);
-    let again = runtime.configured();
+    let again = runtime.configured().await.unwrap();
     assert_eq!(again.len(), 1);
     assert!(Arc::ptr_eq(&managers[1], &again[0]));
 }
@@ -571,23 +577,33 @@ async fn router_failure_keeps_the_cause_and_redacts_the_prompt() {
     use betterlite_router::prompt_dispatch::ports::CompilePromptCall;
     use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
     use std::error::Error as _;
-    let state = configured(NO_PROMPTS);
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("private-prompt.prompt"),
+        "---\ninput:\n  schema:\n    age: integer\n---\nUser: {{age}}",
+    )
+    .unwrap();
+    let state = configured(&format!(
+        "litellm_settings:\n  global_prompt_directory: '{}'\n",
+        directory.path().display()
+    ));
     add_callback(&state, "dotprompt");
     let runtime = PromptRuntime::for_server(&state);
     let params = JsonObject::new();
     let id = Json::Text("private-prompt".to_owned());
+    let variables = Json::Object(JsonObject::from([("age".to_owned(), Json::Bool(false))]));
     let request = CompilePromptCall {
         model: "openai/gpt-4",
         messages: &[],
         non_default_params: &params,
         prompt_id: Some(&id),
-        prompt_variables: None,
+        prompt_variables: Some(&variables),
         prompt_label: None,
         request: &params,
         injected_for_every_deployment: true,
     };
     let Err(failure) = PromptCompiler::compile(runtime.as_ref(), request, None).await else {
-        panic!("no directory was configured");
+        panic!("the prompt requires an integer");
     };
     let cause = failure
         .source()
@@ -759,7 +775,7 @@ async fn an_unscoped_sdk_call_keeps_its_inputs(#[case] asynchronous: bool) {
     assert_eq!(outcome.non_default_params, params);
 }
 
-async fn serve_prompt(listener: &TcpListener, state: &ServerState) {
+async fn serve_prompt(listener: &TcpListener, state: &ServerState, greeting: &str) {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
     let (mut connection, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new((&mut connection).take(4096));
@@ -774,7 +790,7 @@ async fn serve_prompt(listener: &TcpListener, state: &ServerState) {
     let registry = state.shared.prompts.try_write().unwrap();
     assert_eq!(registry.in_memory_prompts.len(), 1);
     drop(registry);
-    let body = r#"{"prompt_template":[{"role":"system","content":"Hello {name}"}],"prompt_template_model":"gpt-4","prompt_template_optional_params":{"temperature":0.2}}"#;
+    let body = r#"{"prompt_template":[{"role":"system","content":"Hello {name}"}],"prompt_template_model":"gpt-4","prompt_template_optional_params":{"temperature":0.2}}"#.replace("Hello",greeting);
     let reply = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -790,7 +806,7 @@ async fn remote_fetch_releases_registry_and_reuses_the_cached_template() {
     let runtime = PromptRuntime::for_server(&state);
     let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"greeting","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
     register(&state, &prompt).await;
-    let serve = serve_prompt(&listener, &state);
+    let serve = serve_prompt(&listener, &state, "Hello");
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#).unwrap();
     let mut log = logging_state();
     let call_type = HookCallType::Known(CallType::Acompletion);
@@ -832,3 +848,5 @@ async fn registered_file_uses_the_configured_directory() {
     let rendered = render(runtime, &mut log, &prompt, "Lin").await.unwrap();
     assert!(rendered.contains("Hello Lin"));
 }
+
+mod registrations;

@@ -29,8 +29,17 @@ const CUT_STREAM: &str = concat!(
 async fn callback_only_prompt_failure_runs_the_failure_and_header_hooks() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let config = "litellm_settings: {callbacks: [dotprompt]}\n";
-    let (app, state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, config).await;
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("age.prompt"),
+        "---\ninput:\n  schema:\n    age: integer\n---\nUser: Age {{age}}",
+    )
+    .unwrap();
+    let config = format!(
+        "litellm_settings:\n  global_prompt_directory: '{}'\n",
+        directory.path().display()
+    );
+    let (app, state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, &config).await;
     let identity = CallbackIdentity {
         class_name: "dotprompt".to_owned(),
         attributes: IndexMap::new(),
@@ -46,10 +55,10 @@ async fn callback_only_prompt_failure_runs_the_failure_and_header_hooks() {
     )]));
     let request = posted(
         "/v1/chat/completions",
-        r#"{"model":"routed","messages":[{"role":"user","content":"Hi"}],"prompt_id":"no-file"}"#,
+        r#"{"model":"routed","messages":[{"role":"user","content":"Hi"}],"prompt_id":"age","prompt_variables":{"age":"invalid"}}"#,
     );
     let exchange = exchanged(app, request, upstream).await;
-    assert!(!exchange.status.is_success());
+    assert_eq!(exchange.status, StatusCode::BAD_REQUEST);
     assert!(exchange.sent.is_empty());
     assert_eq!(exchange.headers["x-prompt-failed"], "yes");
     assert_eq!(test.hooks.calls().failures, 1);

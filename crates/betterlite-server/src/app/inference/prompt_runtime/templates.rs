@@ -83,7 +83,7 @@ impl PromptTemplates for PromptRuntime {
 }
 
 impl PromptRuntime {
-    async fn explicit_manager(
+    pub(super) async fn explicit_manager(
         &self,
         spec: &PromptSpec,
         callback: &PromptManagementClient,
