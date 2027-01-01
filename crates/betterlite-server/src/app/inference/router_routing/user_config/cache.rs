@@ -43,6 +43,12 @@ struct CachedTarget {
     cache: UserCache,
 }
 
+enum Entry<'caller> {
+    Call,
+    For(Option<&'caller UserAPIKeyAuth>),
+    Retry,
+}
+
 struct ReplayedStreams {
     inner: Arc<dyn StreamWrappers>,
 }
@@ -94,6 +100,24 @@ pub(super) fn cached_completion(
     }
 }
 
+impl CachedTarget {
+    async fn invoke(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        entry: Entry<'_>,
+    ) -> Result<CallOutcome, CallError> {
+        let operation = match entry {
+            Entry::Call => self.inner.call(request, logging),
+            Entry::For(caller) => self.inner.call_for(request, logging, caller),
+            Entry::Retry => self.inner.retry(request, logging),
+        };
+        operation
+            .with_context(Context::current_with_value(self.cache.clone()))
+            .await
+    }
+}
+
 #[async_trait]
 impl CallTarget for CachedTarget {
     fn name(&self) -> &str {
@@ -105,10 +129,7 @@ impl CallTarget for CachedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.inner
-            .call(request, logging)
-            .with_context(Context::current_with_value(self.cache.clone()))
-            .await
+        self.invoke(request, logging, Entry::Call).await
     }
 
     async fn call_for(
@@ -117,10 +138,7 @@ impl CallTarget for CachedTarget {
         logging: Option<&LoggingHandle>,
         caller: Option<&UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
-        self.inner
-            .call_for(request, logging, caller)
-            .with_context(Context::current_with_value(self.cache.clone()))
-            .await
+        self.invoke(request, logging, Entry::For(caller)).await
     }
 
     async fn retry(
@@ -128,10 +146,7 @@ impl CallTarget for CachedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.inner
-            .retry(request, logging)
-            .with_context(Context::current_with_value(self.cache.clone()))
-            .await
+        self.invoke(request, logging, Entry::Retry).await
     }
 }
 
