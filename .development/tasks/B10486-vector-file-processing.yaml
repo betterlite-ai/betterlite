@@ -64,6 +64,10 @@ description: >-
   written once per call.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/vector_files/executors.rs"
+    - "crates/betterlite-server/src/app/inference/vector_files/calls/destination.rs"
+    - "crates/betterlite-server/src/app/inference/pre_call.rs"
+    - "crates/betterlite-server/src/app/inference/json_tail.rs"
     - crates/betterlite-server/src/app/inference/vector_files.rs
     - crates/betterlite-server/src/app/inference/vector_files/pipeline.rs
     - crates/betterlite-server/src/app/inference/vector_files/pipeline/**
