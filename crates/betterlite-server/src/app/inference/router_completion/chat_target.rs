@@ -93,8 +93,8 @@ impl LoggedTarget {
                 .failed(handle, &error.class, headers, started)
                 .await;
         }
-        if let Some(opened) = &own {
-            opened.served(&outcome);
+        if let (Some(opened), Ok(reply)) = (&own, &outcome) {
+            opened.served(reply);
         }
         outcome
     }

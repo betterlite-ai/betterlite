@@ -6,12 +6,13 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_router::least_busy::identity::request_count_key;
 use betterlite_router::router_core::services::RouteServices as _;
+use betterlite_sdk::router_completion::types::AsyncAnswer;
 use futures_util::future::join;
 use rstest::rstest;
 use tokio::time::sleep;
 
 use super::strategy_seeded_picks::{LATENCY_CALLS, answer, called, two_deployments};
-use super::{chat_request, install_router};
+use super::{CHUNK_JSON, chat_request, chunk_content, install_router, stream_request};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::tests::booted_proxy::{
     ANSWER, Answer, CHAT, POLL, POLLS, Proxy, answering, boot, chat, header_text, key, open, read,
@@ -108,6 +109,30 @@ async fn strategy_logged_least_busy_releases_a_call_without_a_logging_handle(
     let completion = router_completion(&proxy.state).unwrap().completion;
     let outcome = completion.acompletion(chat_request(), None, None).await;
     assert_eq!(outcome.is_ok(), served);
+    counts_settle(&proxy, &[Some(0_i64), None]).await;
+    assert!(called(first));
+    assert!(!called(second));
+    stop(&proxy).await;
+}
+
+#[tokio::test]
+async fn strategy_logged_least_busy_releases_a_stream_without_a_logging_handle() {
+    let events = format!("data: {CHUNK_JSON}\n\ndata: [DONE]\n\n");
+    let upstream = reply("200 OK", &[("content-type", "text/event-stream")], &events);
+    let first = serve(upstream, Duration::ZERO).unwrap();
+    let second = serve(answer(), Duration::ZERO).unwrap();
+    let proxy = booted("least-busy", "logged", first.address, second.address).await;
+    let completion = router_completion(&proxy.state).unwrap().completion;
+    let outcome = completion
+        .acompletion(stream_request(), None, None)
+        .await
+        .unwrap();
+    let AsyncAnswer::Stream(mut stream) = outcome else {
+        panic!("the completion returned a plain response");
+    };
+    let chunk = stream.next_chunk().await.unwrap().unwrap();
+    assert_eq!(chunk_content(&chunk).as_deref(), Some("hi"));
+    stream.close().await;
     counts_settle(&proxy, &[Some(0_i64), None]).await;
     assert!(called(first));
     assert!(!called(second));
