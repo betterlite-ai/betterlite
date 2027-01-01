@@ -162,6 +162,7 @@ vector_router_calls!(
     create => VectorStoreCreate;
     retrieve => VectorStoreRetrieve,
     list => VectorStoreList,
+    update => VectorStoreUpdate,
     delete => VectorStoreDelete,
 );
 
