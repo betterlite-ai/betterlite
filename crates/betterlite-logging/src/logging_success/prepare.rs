@@ -6,7 +6,7 @@ use futures_util::FutureExt as _;
 
 use super::handler::SuccessHandler;
 use super::payload_state::set_standard_logging_object;
-use super::recognized::is_recognized_call_type;
+use super::recognized::{DELETE_CALL_TYPES, is_recognized_call_type};
 use super::response_cost::{apply_async, seed_missing_cost};
 use super::types::{SuccessRequest, SuccessResult};
 use crate::callback_logger::event::GuardrailRequestSnapshot;
@@ -124,10 +124,7 @@ pub(super) fn store_payload(state: &mut LoggingState, payload: Option<&StandardL
 // LiteLLM builds nothing for a missing result or a DeleteResponseResult, a model it neither recognizes nor takes for a dict, and logs a plain dict or list no call type recognizes
 fn recognizes_service_call(state: &LoggingState, result: &SuccessResult) -> bool {
     if matches!(result, SuccessResult::Other(Json::Null))
-        || matches!(
-            state.call_type.as_str(),
-            "delete_responses" | "adelete_responses"
-        )
+        || DELETE_CALL_TYPES.contains(&state.call_type.as_str())
     {
         return false;
     }

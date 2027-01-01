@@ -14,6 +14,7 @@ use super::logging_hooks::{run_async_logging_hooks, run_sync_logging_hooks};
 use super::payload_state::{STANDARD_LOGGING_OBJECT, standard_logging_object};
 use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock, SuccessCost};
 use super::prepare::{Prepared, store_payload};
+use super::recognized::DELETE_CALL_TYPES;
 use super::redaction::redacted_payload;
 use super::request_redaction::redact_payload;
 use super::response_cost::stream::price_assembled;
@@ -158,7 +159,8 @@ fn callback_event(
     logger: &Arc<dyn CallbackLogger>,
     mode: SuccessMode,
 ) -> Option<Arc<LoggerEvent>> {
-    let stored = event_payload(handler, state, plan)?;
+    let reads_details = mode == SuccessMode::Async && logger.reads_call_details();
+    let stored = event_payload(handler, state, plan, reads_details)?;
     let payload = match mode {
         SuccessMode::Sync => stored,
         SuccessMode::Async => match redacted_payload(
@@ -252,9 +254,12 @@ fn event_payload(
     handler: &SuccessHandler<'_>,
     state: &LoggingState,
     plan: &DeliveryPlan,
+    reads_details: bool,
 ) -> Option<StandardLoggingPayload> {
     match standard_logging_object(state) {
         Ok(Some(payload)) => Some(payload),
+        // a delete stores none, so only a logger that reads the call details gets its result, as LiteLLM's kwargs
+        Ok(None) if !reads_details && DELETE_CALL_TYPES.contains(&state.call_type.as_str()) => None,
         Ok(None) => {
             let mut built = handler.payload_builder.build(
                 state,

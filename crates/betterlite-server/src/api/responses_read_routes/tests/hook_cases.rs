@@ -338,14 +338,14 @@ async fn read_hooks_get_answers_while_a_slow_success_logger_runs() {
     let rig = routed_rig(FakeReply::Get, None);
     let slow = Arc::new(SlowLogger::default());
     record_successes(&rig.server, &slow);
-    let answered = tokio::time::timeout(Duration::from_millis(1000), get(&rig)).await;
-    // an elapsed timeout means the read waited on the success logger
-    let answer = answered.unwrap();
+    let answer = get(&rig).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
         answer.header("x-litellm-model-name").as_deref(),
         Some("openai/gpt-4o-mini")
     );
+    // the logger still sleeps, so the answer never waited on the logging state it holds
+    assert_eq!(slow.delivered.load(Ordering::Acquire), 0);
     drain_tasks(&rig.server).await;
     assert_eq!(slow.delivered.load(Ordering::Acquire), 1);
 }
@@ -395,6 +395,27 @@ async fn read_hooks_delete_hands_callbacks_its_result_without_a_standard_payload
     };
     assert_eq!(result.get("deleted"), Some(&Json::Bool(true)));
     assert!(!call.call_details.contains_key("standard_logging_object"));
+}
+
+#[rstest]
+#[case::delete(FakeReply::Delete, Method::DELETE, 0)]
+#[case::cancel(FakeReply::Cancel, Method::POST, 1)]
+#[tokio::test]
+async fn read_hooks_payload_loggers_get_no_event_for_a_delete(
+    #[case] reply: FakeReply,
+    #[case] method: Method,
+    #[case] logged: usize,
+) {
+    let rig = rig(reply, no_cache_store());
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&rig.server, &seen);
+    let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
+    let suffix = if method == Method::POST { "/cancel" } else { "" };
+    let answer = read(&rig, method, &format!("/v1/responses/{managed}{suffix}")).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    drain_tasks(&rig.server).await;
+    // a logger that reads only the standard payload finds none for a delete, as LiteLLM's kwargs carry none
+    assert_eq!(seen.logged().len(), logged);
 }
 
 #[tokio::test]
