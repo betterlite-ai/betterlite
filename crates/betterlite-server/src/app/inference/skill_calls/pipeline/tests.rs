@@ -7,18 +7,23 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
+use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
+use crate::routes::claude_skill_read::routes;
 use crate::routes::tests::{executor_and_shared, router};
 use crate::state::ServerState;
 
@@ -37,6 +42,7 @@ const FILES: &str = concat!(
 struct Harness {
     app: Router,
     recorded: TestProxyLogging,
+    state: Arc<ServerState>,
 }
 
 // claude-account-1 is a deployment with its own key on mock A, and the anthropic credentials are mock B's with sk-direct
@@ -72,8 +78,9 @@ fn harness(direct: &Serving, account: &str, retries: u32) -> Harness {
             .unwrap()
     );
     Harness {
-        app: router(state, Router::new(), Router::new()),
+        app: router(Arc::clone(&state), Router::new(), Router::new()),
         recorded,
+        state,
     }
 }
 
@@ -332,6 +339,51 @@ async fn an_unregistered_agent_model_answers_bad_request_and_reaches_no_mock() {
     let request = call("GET", "/v1/skills?model=a2a/missing", ("x-none", "1"), "");
     let (status, _, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    untouched(direct).await;
+    untouched(routed).await;
+}
+
+// a key that is no proxy admin and may use the agent with id allowed
+const GRANTS: &str = r#"{"user_id":"alice","object_permission":{"object_permission_id":"perm","agents":["allowed"]}}"#;
+
+#[rstest]
+#[case::allowed("allowed", StatusCode::OK)]
+#[case::forbidden("denied", StatusCode::FORBIDDEN)]
+#[tokio::test]
+async fn an_agent_list_reaches_the_agent_url_only_for_a_key_that_may_use_it(
+    #[case] agent_id: &str,
+    #[case] expected: StatusCode,
+) {
+    let direct = mock("200 OK", LIST);
+    let routed = mock("200 OK", LIST);
+    let agent = mock("200 OK", LIST);
+    let harness = harness(&direct, &account(&routed), 0);
+    let row = format!(
+        r#"{{"agent_id":"{agent_id}","agent_name":"support","agent_card_params":{{"url":"http://{}/agent"}}}}"#,
+        agent.address
+    );
+    let registry = &harness.state.shared.agents.registry;
+    registry.register_agent(serde_json::from_str::<AgentResponse>(&row).unwrap());
+    let mut request = call("GET", "/v1/skills?model=a2a/support", ("x-none", "1"), "");
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(GRANTS).unwrap()));
+    request.extensions_mut().insert(key.unwrap());
+    let (status, _, text) = send(&routes(&harness.state), request).await;
+    assert_eq!(status, expected, "{text}");
+    if expected == StatusCode::OK {
+        let sent = finished(agent).await.unwrap();
+        assert!(
+            sent.line.starts_with("GET /agent/v1/skills"),
+            "{}",
+            sent.line
+        );
+        assert!(
+            sent.head
+                .to_ascii_lowercase()
+                .contains("x-api-key: sk-direct")
+        );
+    } else {
+        untouched(agent).await;
+    }
     untouched(direct).await;
     untouched(routed).await;
 }

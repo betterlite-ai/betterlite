@@ -147,3 +147,30 @@ async fn ocr_executor_passes_the_explicit_provider_for_an_unprefixed_model() {
     executor.call(call).await.unwrap();
     assert!(finished(mock).await.line.starts_with("POST /v2/parse "));
 }
+
+#[tokio::test]
+async fn ocr_executor_maps_an_unprefixed_model_failure_as_the_default_mistral_provider() {
+    let failing = reply(
+        "500 Internal Server Error",
+        &[("content-type", "application/json")],
+        r#"{"error":"down"}"#,
+    );
+    let mock = serve(failing, Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", mock.address);
+    let calls = router_calls(&state()).unwrap();
+    let executor = calls.call_types.executors.executor("aocr").unwrap();
+    let inline = document(&[
+        ("type", "document_url"),
+        ("document_url", "https://example.org/a.pdf"),
+    ]);
+    let credentials = [("api_key", "sk-picked"), ("api_base", base.as_str())];
+    let mut call = request(inline, &credentials);
+    let unprefixed = Json::Text("mistral-ocr-latest".to_owned());
+    call.args.insert("model".to_owned(), unprefixed);
+    let Err(error) = executor.call(call).await else {
+        panic!("the provider's 500 fails the call");
+    };
+    let metadata = error.class().metadata();
+    assert_eq!(metadata.provider.as_deref(), Some("mistral"), "{error}");
+    assert!(finished(mock).await.line.starts_with("POST /v1/ocr "));
+}
