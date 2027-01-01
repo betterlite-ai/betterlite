@@ -645,11 +645,11 @@ async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
     let seam = proxy_seam(&state).unwrap();
     let leg: Arc<dyn CallTarget> = Arc::new(target(&state));
     let summary = Arc::new(RouterSummary::default());
-    let (built, _services) = parts(&state, &seam, Arc::clone(&leg), leg, &summary).unwrap();
+    let built = parts(&state, &seam, Arc::clone(&leg), leg, &summary).unwrap();
     let calls = chat_calls(&state).unwrap();
     // Drop just the assembled metadata port, leaving every other counter owner alive.
     let owners = Arc::strong_count(&calls.counter);
-    drop(built.metadata);
+    drop(built.completion.metadata);
     assert_eq!(
         owners.checked_sub(1),
         Some(Arc::strong_count(&calls.counter))
