@@ -122,11 +122,11 @@ impl ProviderCall<'_> {
     fn settings(&mut self) -> Result<Option<Settings>, GenericError> {
         let args = &self.request.args;
         let facts = request_facts(args);
-        let Some(router) = self.server.shared.router.get() else {
-            return Ok(startup_settings(&self.server, &self.row));
-        };
         let Some(id) = facts.deployment_id else {
             return Ok(None);
+        };
+        let Some(router) = self.server.shared.router.get() else {
+            return Ok(startup_settings(&self.server, &self.row));
         };
         let snapshot = router.catalog_snapshot();
         let indexes = router.indexes_snapshot();
