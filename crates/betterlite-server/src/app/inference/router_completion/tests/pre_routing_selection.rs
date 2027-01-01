@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ptr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -12,6 +13,9 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::complexity_placement_gates::eligibility::{
+    EligibilityProbe, GroupEligibility,
+};
 use betterlite_router::cooldown_policy::failed_call::requested_model_group;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -161,6 +165,26 @@ fn answers(replies: &[(&str, &str)]) -> Vec<Vec<u8>> {
         .iter()
         .map(|(status, body)| reply(status, &[JSON_TYPE], body))
         .collect()
+}
+
+#[tokio::test]
+async fn pre_routing_preview_shares_the_completion_health_probe() {
+    let state = tiered(NOWHERE, "").await;
+    let built = router_completion(&state).unwrap();
+    assert!(ptr::addr_eq(
+        Arc::as_ptr(&built.eligibility),
+        Arc::as_ptr(&built.completion.parts.routing),
+    ));
+    let health: &dyn GroupEligibility = built.eligibility.as_ref();
+    let mut request = json_request(r#"{"model":"fast"}"#);
+    let probe = EligibilityProbe {
+        model_group: "fast",
+        messages: None,
+        input: None,
+        request_kwargs: &mut request,
+        health_check_probe: true,
+    };
+    assert!(health.can_serve(probe).await.unwrap());
 }
 
 #[tokio::test]
