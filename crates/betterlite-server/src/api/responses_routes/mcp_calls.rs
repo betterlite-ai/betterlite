@@ -43,7 +43,7 @@ impl GatewayCreate for Provider {
             "stream".to_owned() => request.stream.map_or(Json::Null, Json::Bool),
         };
         let log = state(&self.server, &data, (area.now)(), area.id)?;
-        Ok(Box::pin(Dispatched::new(self.mcp_round(), log).execute(request)).await?)
+        Ok(Box::pin(Dispatched::new(self.mcp_round(), log, None).execute(request)).await?)
     }
 }
 #[async_trait]
