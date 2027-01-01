@@ -2,7 +2,7 @@ use betterlite_bedrock::aws_endpoints::live_reads::{AttemptKeys, AwsEnvironment}
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::collections::VecDeque;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -65,6 +65,8 @@ pub(crate) struct StreamRoute<'runtime> {
     pub(crate) runtimes: Runtimes<'runtime>,
     // the selected Bedrock attempt's keys, which reach the signer on the call's deployment and never in the request
     pub(crate) aws_keys: Option<&'runtime AttemptKeys>,
+    // where a caller asked to see each merged request this route hands its provider
+    pub(crate) handoff: Option<&'runtime Mutex<Vec<ChatRequest>>>,
 }
 
 // the credentials stage keeps these keys and fills every live read around them
@@ -98,6 +100,12 @@ fn provider_handoff(
     }
     // names only, since a passthrough value can be a caller's secret
     tracing::debug!(params = ?chat.passthrough.keys().collect::<Vec<_>>(), "stream handed to its provider");
+    if let Some(handed) = route.handoff {
+        handed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(chat.clone());
+    }
     (inputs, chat)
 }
 
@@ -217,7 +225,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:system_messages_first(&calls.state.shared.config_sync.runtime_overrides,calls.state.config.sections.openai_chat_content.openai_system_messages_first)},aws_keys:None};
+    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:system_messages_first(&calls.state.shared.config_sync.runtime_overrides,calls.state.config.sections.openai_chat_content.openai_system_messages_first)},aws_keys:None,handoff:None};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await

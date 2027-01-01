@@ -55,6 +55,7 @@ pub(crate) struct ChatCalls {
     pub(crate) owns_bedrock: bool,
     pub(crate) bedrock_key: Option<String>,
     pub(crate) bedrock_keys: Option<AttemptKeys>,
+    pub(crate) handoff: Option<Arc<Mutex<Vec<ChatRequest>>>>,
     pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
@@ -85,6 +86,7 @@ impl ChatCalls {
             owns_bedrock: Arc::ptr_eq(&state.executor, &executor),
             bedrock_key: None,
             bedrock_keys: None,
+            handoff: None,
             executor,
             counter: Arc::new(counter),
             anthropic: state.anthropic_runtime.runtime.clone()?,
@@ -180,16 +182,14 @@ impl ChatCall for ChatCalls {
             return Ok(answered);
         }
         let started = Instant::now();
+        #[rustfmt::skip]
+        let route = StreamRoute { usage: StreamUsage::Chat, runtimes: self.runtimes(call.logging), aws_keys: self.bedrock_keys.as_ref(), handoff: self.handoff.as_deref() };
         let (result, upstream_headers) = provider_stream(
             &self.executor,
             &call.deployment,
             call.request,
             control,
-            StreamRoute {
-                usage: StreamUsage::Chat,
-                runtimes: self.runtimes(call.logging),
-                aws_keys: self.bedrock_keys.as_ref(),
-            },
+            route,
         )
         .await
         .map_err(chat_failure)?;

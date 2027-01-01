@@ -155,6 +155,7 @@ async fn streamed_answer(
         usage: StreamUsage::Text,
         runtimes,
         aws_keys: None,
+        handoff: None,
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;

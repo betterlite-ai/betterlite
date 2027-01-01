@@ -288,6 +288,7 @@ fn isolated(
         owns_bedrock: shared.owns_bedrock,
         bedrock_key,
         bedrock_keys,
+        handoff: shared.handoff.clone(),
         regional: Arc::clone(&shared.regional),
         self_hosted: Arc::clone(&shared.self_hosted),
         subscription: Arc::clone(&shared.subscription),

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use betterlite_bedrock::aws_settings::sources::Credentials;
@@ -8,7 +9,9 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
 use chrono::NaiveDateTime;
 use secrecy::SecretString;
@@ -16,14 +19,25 @@ use tracing::Level;
 
 use super::provenance::named_request;
 use super::selection::assert_bedrock_stream;
+use super::target;
 use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::completion_target::Client;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::app::inference::router_completion::{
+    assemble_with_targets, proxy_seam, router_completion,
+};
 use crate::health_readiness::tests::support::capture_logs;
+use crate::routes::chat::streaming::ChatCalls;
+use crate::state::ServerState;
 
 const EVENTS: &str =
     "data: {\"choices\":[{\"delta\":{\"content\":\"bedrock-stream\"}}]}\n\ndata: [DONE]\n\n";
 const HANDOFF: &str = "stream handed to its provider";
+const AWS_KEYS: [&str; 3] = [
+    "aws_access_key_id",
+    "aws_secret_access_key",
+    "aws_session_token",
+];
 // group, access key ID, secret access key, session token
 const ROWS: [(&str, &str, &str, &str); 2] = [
     ("first", "first-access", "first-secret", "first-token"),
@@ -129,11 +143,7 @@ async fn logged_attempt(router: &RouterCompletion, group: &str) -> String {
         panic!("the attempt was not recorded on the logging state");
     };
     assert_eq!(info.get("id"), Some(&Json::Text("shared".to_owned())));
-    for name in [
-        "aws_access_key_id",
-        "aws_secret_access_key",
-        "aws_session_token",
-    ] {
+    for name in AWS_KEYS {
         assert!(!attempt.optional_params.contains_key(name), "{name}");
         assert!(!attempt.litellm_params.contains_key(name), "{name}");
     }
@@ -185,6 +195,37 @@ fn handoff_count(logs: &str) -> usize {
         assert!(!params.contains("aws_"), "{line}");
     }
     lines.len()
+}
+
+// The router whose chat calls keep each merged request a stream hands its provider.
+fn recording_router(
+    state: &Arc<ServerState>,
+    handed: &Arc<Mutex<Vec<ChatRequest>>>,
+) -> RouterCompletion {
+    let mut calls = ChatCalls::new(&state.config, Arc::clone(&state.executor), state).unwrap();
+    calls.handoff = Some(Arc::clone(handed));
+    let mut chat = target(state);
+    chat.picker.client = Arc::new(Client::over_calls(state, Arc::new(calls)));
+    let leg: Arc<dyn CallTarget> = Arc::new(chat);
+    let seam = proxy_seam(state).unwrap();
+    assemble_with_targets(state, &seam, Arc::clone(&leg), leg)
+        .unwrap()
+        .assembled
+        .completion
+}
+
+// Each merged request handed over in full, after checking no AWS key rode in its passthrough.
+fn handed_texts(handed: &Mutex<Vec<ChatRequest>>) -> Vec<String> {
+    let requests = handed.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let mut texts = Vec::new();
+    for request in &requests {
+        for name in AWS_KEYS {
+            assert!(!request.passthrough.contains_key(name), "{name}");
+        }
+        texts.push(serde_json::to_string(request).unwrap());
+    }
+    texts
 }
 
 #[tokio::test]
@@ -260,7 +301,8 @@ async fn keeps_credentials_private() {
     let upstream = serve_each(answers).unwrap();
     let state = state_from(&shared_id_rows(upstream.address), &BTreeMap::new());
     assert!(install_router(&state, false));
-    let router = router_completion(&state).unwrap().completion;
+    let handed = Arc::new(Mutex::new(Vec::new()));
+    let router = recording_router(&state, &handed);
     let (logs, _guard) = capture_logs(Level::DEBUG);
     let [first_row, second_row] = ROWS;
     let first = logged_attempt(&router, first_row.0).await;
@@ -270,7 +312,8 @@ async fn keeps_credentials_private() {
     assert_eq!(handoff_count(&captured), 2);
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.len(), 2);
-    let texts = exposed_texts(vec![first, second], captured, &sent);
+    let mut texts = exposed_texts(vec![first, second], captured, &sent);
+    texts.extend(handed_texts(&handed));
     assert_row_private(&texts, &sent, first_row);
     assert_row_private(&texts, &sent, second_row);
 }
