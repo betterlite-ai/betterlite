@@ -31,7 +31,7 @@ use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::arguments::{EmbedContentArguments, MultimodalArguments, TextArguments};
-use super::calls::prepare_current;
+use super::calls::prepare as live_prepare;
 use super::{
     EmbedContentOutcome, MultimodalOutcome, TextOutcome, VertexEmbeddingError,
     VertexEmbeddingHandlers, VertexEmbeddingInput, VertexEmbeddingPrepareError,
@@ -116,16 +116,16 @@ fn vertex_embedding_binding_follows_a_swapped_cost_map() {
             EmbeddingInput::Text("hi".to_owned()),
             "{}",
         );
-        prepare_current(input, defaults, &source).unwrap()
+        live_prepare(input, defaults, &source).unwrap()
     };
-    let (before, original) = select();
-    assert_eq!(labelled(&before).0, "text");
+    let before = select();
+    assert_eq!(labelled(&before.request).0, "text");
     let new_catalog = Arc::new(embed_content_catalog());
     store.store(Arc::new(CatalogSnapshot::from(Arc::clone(&new_catalog))));
-    let (after, current) = select();
-    assert_eq!(labelled(&after).0, "embed_content");
-    assert!(Arc::ptr_eq(&current, &new_catalog));
-    assert!(!Arc::ptr_eq(&original, &current));
+    let after = select();
+    assert_eq!(labelled(&after.request).0, "embed_content");
+    assert!(Arc::ptr_eq(&after.catalog, &new_catalog));
+    assert!(!Arc::ptr_eq(&before.catalog, &after.catalog));
 }
 
 fn assert_text_arguments() {
