@@ -1,12 +1,3 @@
-# Two forms on the alerting tab write general_settings through POST /config/update. The Slack form sends
-# alert_to_webhook_url with every alert key it lists, blank inputs as empty strings, and alert_types as the switch
-# state it loaded from GET /get/config/callbacks with the admin's toggles applied. While Slack is not a destination
-# the read has no slack entry, so the page never loads alert_types and the body holds only the webhook map; the
-# update then stores alerting = ["slack"], or appends "slack" to a stored list without it. The email form sends
-# general_settings.alerting = ["email"], which replaces the whole destination list, plus only the environment
-# fields the admin changed: an untouched SMTP_PASSWORD shows its mask and stays out of the body, so the stored
-# secret survives an edit of another field. The GETs after each save are acceptance readbacks; the save handlers
-# only show a toast. The webhook URLs point at the local upstream, captured through EMAIL_LOGO_URL.
 name: ui-logging-settings-slack-webhook-and-email-masked-edit
 config: |
   general_settings: {master_key: oracle-master, store_model_in_db: true}
@@ -66,7 +57,7 @@ steps:
           rust: Config updated successfully
           why: the save merges the sent general_settings keys into the stored row
           link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
-  # the webhook map alone made slack the stored destination list, so the reloaded page shows the Slack alert table
+  # acceptance readback, since the Slack and email save handlers only show a toast: the webhook map made slack a destination
   - request: *callbacks
     compare:
       headers: [content-type]

@@ -1,7 +1,3 @@
-# The Fallbacks editor keeps the router_settings copy it read and resends it whole on every change. The add modal
-# appends its new groups to the fallbacks the page holds, the edit modal swaps the fallback list of one primary in
-# place, and a delete drops only the entry whose primary it names. The GETs between the saves are acceptance
-# readbacks; the page itself only reads on mount.
 name: ui-logging-settings-fallback-append-edit-and-delete-one
 config: |
   general_settings: {master_key: oracle-master, store_model_in_db: true}
@@ -60,6 +56,7 @@ steps:
           rust: Config updated successfully
           why: the router settings merge into the stored row and the router is updated from it
           link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
+  # acceptance readback: after a successful save the page keeps its own copy and reads the router again only on a failure
   - request: *callbacks
     compare:
       headers: [content-type]
