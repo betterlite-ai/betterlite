@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as SentRequest;
 use betterlite_http_fixture::server::serve;
@@ -17,7 +18,7 @@ use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::Assistants as _;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 use betterlite_sdk::router_single_calls::BatchAnswers;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -168,7 +169,10 @@ fn endpoint_batches() {
         batch_json(single).unwrap(),
         Json::List(vec![Json::Bool(true)])
     );
-    let failure = Err(GenericError::UnknownCallType("missing".to_owned()));
+    let context = serde_json::from_str(r#"{"message":"missing","body_type":"ValueError"}"#);
+    let failure = Err(RouterError::from(ErrorClass::Unclassified(Box::new(
+        context.unwrap(),
+    ))));
     let grouped = BatchAnswers::Grouped(vec![vec![failure], vec![body()]]);
     let Json::List(groups) = batch_json(grouped).unwrap() else {
         panic!("expected groups")
