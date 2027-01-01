@@ -3,6 +3,11 @@ use super::{
     RequestMap, SdkHooks, converted,
 };
 use crate::app::inference::completion_target::targets::Attempt;
+use crate::app::inference::provider_chat_step::{
+    ProviderFollowup,
+    attempt::{ProviderAttempt, transport_only_base},
+    run_provider_hooks,
+};
 use crate::app::inference::router_completion::chat_target::sdk;
 use async_trait::async_trait;
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
@@ -44,7 +49,18 @@ pub(crate) struct GatewayContinuation {
 }
 impl GatewayContinuation {
     pub(crate) async fn pre_call(&self, request: &RequestMap) -> Result<RequestMap, CallError> {
-        let modified = pre_call_deployment_hook(&self.hooks.deployment, request, CALL).await?;
+        let mut arguments = Cow::Borrowed(request);
+        if transport_only_base(&self.deployment, request) {
+            arguments.to_mut().shift_remove("api_base");
+        }
+        self.apply_hooks(arguments).await
+    }
+    async fn apply_hooks(&self, request: Cow<'_, RequestMap>) -> Result<RequestMap, CallError> {
+        let modified = if self.hooks.deployment.is_empty() {
+            request.into_owned()
+        } else {
+            pre_call_deployment_hook(&self.hooks.deployment, &request, CALL).await?
+        };
         if let Some(Json::Bool(stream)) = modified.get("stream") {
             self.sync_stream(*stream);
         }
@@ -57,21 +73,43 @@ impl GatewayContinuation {
         }
     }
     pub(crate) async fn send(&self, request: RequestMap, attempt: Attempt) -> ChatAnswer {
+        let fake = GatewayFakeStream::default();
+        let result = self.dispatch(&request, attempt, &fake).await;
+        self.settle(&request, result, &fake).await
+    }
+    async fn dispatch(
+        &self,
+        request: &RequestMap,
+        attempt: Attempt,
+        fake: &GatewayFakeStream,
+    ) -> ChatAnswer {
         let mut deployment = self.deployment.clone();
-        apply_model(&mut deployment, &request);
+        apply_model(&mut deployment, request);
         let mut dispatch = request.clone();
         let info = dispatch.entry("model_info".to_owned());
         info.or_insert_with(|| model_info(&deployment));
+        let provider = Box::pin(ProviderAttempt::new(
+            &mut deployment,
+            &mut dispatch,
+            &self.target.client.calls,
+            self.target.rows.defaults.request_timeout,
+        ))
+        .await
+        .map(Arc::new)
+        .map_err(|error| error.classify(&deployment.litellm_model))?;
+        let context = Context::current_with_value(Arc::clone(&provider));
         let log = self.logging.as_ref().zip(self.clock.clone());
         let sending = sdk::dispatch(&self.target, dispatch, log, attempt, deployment);
-        let context = Context::current_with_value(ProviderModel);
         let sent = sending.with_context(context).await;
-        self.settle(&request, sent).await
+        self.completion(request, sent, fake, &provider).await
     }
-    pub(super) async fn settle(&self, request: &RequestMap, sent: ChatAnswer) -> ChatAnswer {
+    async fn settle(
+        &self,
+        request: &RequestMap,
+        result: ChatAnswer,
+        fake: &GatewayFakeStream,
+    ) -> ChatAnswer {
         let hooks = &self.hooks.deployment;
-        let fake = GatewayFakeStream::default();
-        let result = self.completion(request, sent, &fake).await;
         if let Err(error) = &result {
             failure_deployment_hook(hooks, request, &error.class, CALL).await;
         }
@@ -92,6 +130,7 @@ impl GatewayContinuation {
         request: &RequestMap,
         outcome: ChatAnswer,
         fake: &GatewayFakeStream,
+        provider: &ProviderAttempt,
     ) -> ChatAnswer {
         let Ok(CallOutcome::Response(body)) = &outcome else {
             return outcome;
@@ -113,16 +152,45 @@ impl GatewayContinuation {
             custom_llm_provider: Provider::slug(&self.deployment),
             stream: matches!(request.get("stream"), Some(Json::Bool(true))),
         };
+        // OpenAIChatCompletion runs its provider hooks inside acompletion, so main.py's loop sees their answer
+        let followup = ProviderFollowup {
+            gateway: self,
+            request: &kwargs,
+        };
+        let provided = run_provider_hooks(&call, provider, &self.hooks.agentic, &followup).await;
+        let result = provided.map_err(|error| error.classify(call.model))?;
+        self.main_loop(call, outcome, fake, result).await
+    }
+    async fn main_loop(
+        &self,
+        call: ChatLoopCall<'_>,
+        outcome: ChatAnswer,
+        fake: &GatewayFakeStream,
+        provided: Option<ChatLoopResult>,
+    ) -> ChatAnswer {
+        let mut input = call;
+        let replaced;
+        let kept = match provided {
+            None => outcome,
+            Some(ChatLoopResult::Response(raw)) => {
+                replaced = raw;
+                input.response = &replaced;
+                Ok(CallOutcome::Response(converted(&replaced)?))
+            }
+            Some(ChatLoopResult::Stream(items)) => {
+                return Ok(chunks(converted(items.collect::<Vec<_>>().await)?, false));
+            }
+        };
         let ports = LoopPorts {
             continuation: self,
             fake_stream: fake,
         };
-        let running = maybe_run_chat_agentic_loop(&call, &self.hooks.agentic, &ports);
+        let running = maybe_run_chat_agentic_loop(&input, &self.hooks.agentic, &ports);
         let result = running
             .await
             .map_err(|error| plain_error(&error.to_string()))?;
         match result {
-            None => outcome,
+            None => kept,
             Some(ChatLoopResult::Response(raw)) => Ok(CallOutcome::Response(converted(raw)?)),
             Some(ChatLoopResult::Stream(items)) => {
                 Ok(chunks(converted(items.collect::<Vec<_>>().await)?, false))
@@ -194,7 +262,7 @@ impl ChatContinuation for GatewayContinuation {
         let mut data: RequestMap = converted(fields)?;
         data.insert("messages".to_owned(), converted(messages)?);
         data.insert("model".to_owned(), Json::Text(model.to_owned()));
-        let request = self.pre_call(&data).await?;
+        let request = self.apply_hooks(Cow::Owned(data)).await?;
         match Box::pin(self.send(request, Attempt::Call)).await? {
             CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
                 Ok(ChatLoopResult::Response(converted(body)?))
@@ -223,11 +291,10 @@ impl FakeStreamPort for GatewayFakeStream {
     }
 }
 
-struct ProviderModel;
 pub(crate) fn provider_request(request: &ChatRequest) -> Cow<'_, ChatRequest> {
     let mut body = Cow::Borrowed(request);
-    if Context::current().get::<ProviderModel>().is_some() {
-        body.to_mut().model = None;
+    if let Some(attempt) = Context::current().get::<Arc<ProviderAttempt>>() {
+        attempt.prepare(body.to_mut());
     }
     body
 }

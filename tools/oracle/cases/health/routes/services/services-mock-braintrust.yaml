@@ -1,0 +1,17 @@
+# braintrust takes the mock branch even when it is not a success callback, and the mock response reaches no provider.
+name: health-routes-services-mock-braintrust
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: "/health/services?service=braintrust"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

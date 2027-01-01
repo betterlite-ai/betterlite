@@ -155,7 +155,12 @@ impl Registrations {
                 self.configured.extend(specs);
                 self.names = names;
             }
-            ToolChange::Stage(specs) => self.configured.extend(specs),
+            ToolChange::Stage(specs) => {
+                for (id, spec) in specs {
+                    self.configured
+                        .insert_before(self.configured.len(), id, spec);
+                }
+            }
             ToolChange::Names(names) => self.names = names,
             ToolChange::Reload(staged, names) => {
                 self.database = staged;
@@ -185,10 +190,9 @@ impl Registrations {
     fn visible(&self) -> Visible {
         let mut visible = Visible::default();
         let resolved = self.names.resolve(&mut visible.known);
-        for id in self.names.config.keys() {
+        for (id, tools) in &self.configured {
             if !self.names.database.contains_key(id)
                 && let Some(&label) = resolved.get(id)
-                && let Some(tools) = self.configured.get(id)
             {
                 visible.include(tools, &Source::Config(id.clone()), label);
             }

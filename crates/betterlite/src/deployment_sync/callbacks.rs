@@ -9,7 +9,9 @@ use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 
 use super::error::DeploymentSyncError;
 use crate::background_jobs::bodies::finops::setup::VantageRegistration;
-use crate::background_jobs::bodies::finops::setup::admission::{Marks, Pending, pointfive_key};
+use crate::background_jobs::bodies::finops::setup::admission::{
+    Marks, Pending, pointfive_key, yaml_webhook,
+};
 use crate::lifespan::ports::Env;
 
 // _DB_CONFIG_CALLBACK_EVENT_TYPES: the three litellm_settings keys and the events each one feeds
@@ -231,7 +233,11 @@ impl CallbackState {
                 let named = (callback.as_str(), event);
                 pending.attempt(vantage, self.lists.as_ref(), named, marks);
             }
-        } else {
+        } else if self
+            .vantage
+            .as_ref()
+            .is_none_or(|startup| !yaml_webhook(startup, *setting, callback))
+        {
             self.lists.add_name(setting.existing_list(), callback);
         }
         let after = self.lists.entries();
