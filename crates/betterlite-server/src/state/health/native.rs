@@ -36,12 +36,12 @@ use betterlite_server_ops::health_native_backend::wiring::{
 use chrono::Utc;
 use uuid::Uuid;
 
+use crate::app::health::probes::DirectProbes;
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
 use crate::app::pass_through::routes::deps::runtime::ServicePrices;
 use crate::health_status_routes::state::{CycleCatalog, LiveHealth};
 use crate::state::ServerState;
 
-mod deferred;
 mod images;
 mod ocr;
 mod realtime;
@@ -64,7 +64,9 @@ pub(super) enum BuildError {
 #[error("the {0} mode has no available direct health probe")]
 struct Unavailable(&'static str);
 
-fn unclassified<Source: Error + Send + Sync + 'static>(source: Source) -> HealthProbeError {
+pub(crate) fn unclassified<Source: Error + Send + Sync + 'static>(
+    source: Source,
+) -> HealthProbeError {
     let message = source.to_string();
     HealthProbeError::Backend {
         class: plain_error(&message),
@@ -135,11 +137,12 @@ fn backend(
         tracing::warn!(%error, "health probe pricing unavailable");
         BuildError::Prices
     })?;
+    let direct = Arc::new(DirectProbes(Arc::downgrade(server)));
     let probes = Arc::new(sdk::SdkProbes(Arc::downgrade(server)));
     Ok(NativeHealthBackend {
         chat: Arc::clone(&completion.completion.parts.async_target),
-        completion: Arc::new(deferred::UnavailableProbe),
-        embedding: Arc::new(deferred::UnavailableProbe),
+        completion: Arc::<DirectProbes>::clone(&direct),
+        embedding: direct,
         audio_speech: Arc::<sdk::SdkProbes>::clone(&probes),
         audio_transcription: Arc::<sdk::SdkProbes>::clone(&probes),
         image_generation: Arc::<sdk::SdkProbes>::clone(&probes),

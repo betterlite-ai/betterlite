@@ -18,6 +18,7 @@ use crate::routes::with_request_timeout;
 use crate::server::shared_state::SharedStateError;
 use crate::state::ServerState;
 
+pub(crate) mod probes;
 mod tests;
 
 #[cfg_attr(test, mutants::skip)]

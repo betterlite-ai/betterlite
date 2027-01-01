@@ -19,7 +19,7 @@ use crate::state::shared::Shared;
 
 mod connection;
 pub(crate) mod lookup;
-mod native;
+pub(crate) mod native;
 mod readiness;
 mod services;
 mod shared_status;
