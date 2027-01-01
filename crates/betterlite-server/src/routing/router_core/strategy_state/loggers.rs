@@ -182,12 +182,6 @@ pub fn model_group(event: &LoggerEvent) -> Option<&str> {
     }
 }
 
-// litellm_params.model_info.id, which the router copies into the metadata, so a payload that excludes model_id still names the deployment
-#[must_use]
-pub fn deployment_id(event: &LoggerEvent) -> Option<&str> {
-    model_info_id(&event.litellm_metadata).or(event.payload.model_id.as_deref())
-}
-
 // the two litellm_params keys the usage selector reads: the logged metadata and model_info.id
 #[must_use]
 pub fn litellm_params(event: &LoggerEvent) -> JsonMap {
@@ -196,7 +190,8 @@ pub fn litellm_params(event: &LoggerEvent) -> JsonMap {
         "metadata".to_owned(),
         Json::Object((*event.litellm_metadata).clone()),
     );
-    if let Some(id) = deployment_id(event) {
+    // the router copies model_info into the metadata, so a payload that excludes model_id still names the deployment
+    if let Some(id) = model_info_id(&event.litellm_metadata).or(event.payload.model_id.as_deref()) {
         let model_info = IndexMap::from([("id".to_owned(), Json::Text(id.to_owned()))]);
         params.insert("model_info".to_owned(), Json::Object(model_info));
     }

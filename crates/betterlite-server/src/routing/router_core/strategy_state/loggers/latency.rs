@@ -9,8 +9,9 @@ use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::latency_observations::event::{
     Channel, FailureEvent, RequestChannels, SuccessEvent, TokenUsage,
 };
+use betterlite_router::router_observations::logged::model_info_id;
 
-use super::{CHAT_CALL_TYPES, LATENCY_NAME, deployment_id, model_group};
+use super::{CHAT_CALL_TYPES, LATENCY_NAME, model_group};
 
 // the class name of the exception async_log_failure_event penalizes, litellm.Timeout
 const TIMEOUT_CLASS: &str = "Timeout";
@@ -36,7 +37,7 @@ fn success(event: &LoggerEvent) -> SuccessEvent<'_> {
     SuccessEvent {
         call_type: Some(payload.call_type.as_str()),
         channels: channels(event),
-        deployment_id: deployment_id(event),
+        deployment_id: model_info_id(&event.litellm_metadata).or(payload.model_id.as_deref()),
         stream: event.stream,
         start_time: payload.start_time,
         end_time: payload.end_time,
@@ -88,7 +89,7 @@ impl CallbackLogger for LatencyLogger {
         let timed_out = FailureEvent {
             call_type: Some(payload.call_type.as_str()),
             channels: channels(&event),
-            deployment_id: deployment_id(&event),
+            deployment_id: model_info_id(&event.litellm_metadata).or(payload.model_id.as_deref()),
             failure,
         };
         if let Err(error) = self.observations.record_failure(&timed_out) {

@@ -42,9 +42,30 @@ fn in_flight(proxy: &Proxy) -> Vec<Option<i64>> {
     service.local_count_values(&keys).unwrap()
 }
 
+// waits until the leading in-flight counts read as expected, since the outcome hooks run after the reply
+async fn counts_settle(proxy: &Proxy, expected: &[Option<i64>]) {
+    for _poll in 0..POLLS {
+        if in_flight(proxy).starts_with(expected) {
+            return;
+        }
+        sleep(POLL).await;
+    }
+    assert_eq!(in_flight(proxy)[..expected.len()], *expected);
+}
+
 fn picked(answer: &Answer) -> &str {
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
     header_text(answer, MODEL_ID).unwrap()
+}
+
+// the deployment each of the given number of calls answered from, one after another
+async fn picks(proxy: &Proxy, calls: usize) -> Vec<String> {
+    let mut deployments = Vec::new();
+    for _call in 0..calls {
+        let routed = chat(proxy, BODY).await;
+        deployments.push(picked(&routed).to_owned());
+    }
+    deployments
 }
 
 // the first call's pre-call counts it while its upstream holds the answer, so the second goes to the idle deployment, and both outcomes release their counts
@@ -55,25 +76,13 @@ async fn strategy_logged_least_busy_sends_the_next_call_to_the_idle_deployment()
     let proxy = booted("least-busy", "logged", first.address, second.address).await;
     let held = async { read(open(proxy.router.clone(), CHAT, BODY).await).await };
     let next = async {
-        for _poll in 0..POLLS {
-            if in_flight(&proxy)[0] == Some(1_i64) {
-                break;
-            }
-            sleep(POLL).await;
-        }
-        assert_eq!(in_flight(&proxy)[0], Some(1_i64));
+        counts_settle(&proxy, &[Some(1_i64)]).await;
         chat(&proxy, BODY).await
     };
     let (first_answer, next_answer) = join(held, next).await;
     assert_eq!(picked(&first_answer), "dep-first-logged");
     assert_eq!(picked(&next_answer), "dep-second-logged");
-    for _poll in 0..POLLS {
-        if in_flight(&proxy) == vec![Some(0_i64), Some(0_i64)] {
-            break;
-        }
-        sleep(POLL).await;
-    }
-    assert_eq!(in_flight(&proxy), vec![Some(0_i64), Some(0_i64)]);
+    counts_settle(&proxy, &[Some(0_i64), Some(0_i64)]).await;
     assert!(called(first));
     assert!(called(second));
     stop(&proxy).await;
@@ -108,10 +117,10 @@ async fn strategy_logged_latency_sends_every_call_to_the_fastest_deployment() {
     let proxy = booted("latency-based-routing", "timed", slow.address, fast.address).await;
     sampled_after_call(&proxy, 1).await;
     sampled_after_call(&proxy, 2).await;
-    for _call in 0..LATENCY_CALLS {
-        let routed = chat(&proxy, BODY).await;
-        assert_eq!(picked(&routed), "dep-second-timed");
-    }
+    assert_eq!(
+        picks(&proxy, LATENCY_CALLS).await,
+        vec!["dep-second-timed".to_owned(); LATENCY_CALLS]
+    );
     assert!(called(slow));
     assert_eq!(fast.finish().unwrap().len(), answers);
     stop(&proxy).await;

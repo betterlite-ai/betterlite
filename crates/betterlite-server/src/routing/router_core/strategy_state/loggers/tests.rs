@@ -359,7 +359,7 @@ async fn usage_success_counts_the_tokens_and_the_request(#[case] sync: bool) {
 #[case::null_usage(r#"{"usage": null}"#, (None, None))]
 #[case::no_total(r#"{"usage": {"prompt_tokens": 2}}"#, (None, None))]
 #[tokio::test]
-async fn usage_success_reads_the_replys_usage(
+async fn usage_success_reads_the_reply_usage(
     #[case] response: &str,
     #[case] expected: (Option<i64>, Option<i64>),
 ) {

@@ -10,13 +10,13 @@ use betterlite_models::decisions::Json;
 use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::least_busy::error::LeastBusyWarning;
 use betterlite_router::least_busy::identity::{AttemptFacts, deployment_ref, request_count_key};
-use betterlite_router::router_observations::logged::request_facts;
+use betterlite_router::router_observations::logged::{model_info_id, request_facts};
 use betterlite_router::routing_value_store::RouteKey;
 use indexmap::IndexMap;
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
-use super::{LEAST_BUSY_NAME, deployment_id, model_group};
+use super::{LEAST_BUSY_NAME, model_group};
 use crate::state::ServerState;
 
 // LeastBusyLoggingHandler keeps no guard: pre-call adds one under the attempt's key, and success or failure takes it back
@@ -91,7 +91,7 @@ fn unwritten(warning: &LeastBusyWarning) {
 fn logged_facts(event: &LoggerEvent) -> AttemptFacts<'_> {
     AttemptFacts {
         model_group: model_group(event),
-        deployment_id: deployment_id(event),
+        deployment_id: model_info_id(&event.litellm_metadata).or(event.payload.model_id.as_deref()),
         call_type: Some(event.payload.call_type.as_str()),
     }
 }

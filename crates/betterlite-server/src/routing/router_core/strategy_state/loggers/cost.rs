@@ -6,11 +6,12 @@ use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_router::cost_routing::service::{CostRouter, SuccessEvent};
 use betterlite_router::cost_routing::window::WindowCounters;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
-use super::{CHAT_CALL_TYPES, COST_NAME, deployment_id, model_group};
+use super::{CHAT_CALL_TYPES, COST_NAME, model_group};
 
 // LowestCostLoggingHandler: each success counts one request and the chat reply's tokens in the group's minute
 pub struct CostLogger {
@@ -26,7 +27,7 @@ fn logged(event: &LoggerEvent) -> SuccessEvent<'_> {
     SuccessEvent {
         call_type: Some(payload.call_type.as_str()),
         model_group: model_group(event),
-        deployment_id: deployment_id(event),
+        deployment_id: model_info_id(&event.litellm_metadata).or(payload.model_id.as_deref()),
         total_tokens: if chat { payload.total_tokens } else { 0 },
     }
 }
