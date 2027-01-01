@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use tracing::Level;
@@ -15,6 +16,7 @@ use crate::callback_logger::event::LoggerEvent;
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::fields::timestamps::Moment;
+use crate::logging_privacy::PrivacySource;
 use crate::newrelic_agent::NewRelicAgentError;
 use crate::newrelic_agent::agent::{NewRelicAgent, NewRelicApplication};
 use crate::newrelic_agent::backoff::MetricBackoff;
@@ -350,6 +352,7 @@ impl UuidSource for SequenceIds {
 pub(super) struct Fixture {
     pub application: Arc<FakeApplication>,
     pub agent_kind: AgentKind,
+    pub privacy: Arc<dyn PrivacySource>,
     pub register_error: Option<String>,
     pub environment: BTreeMap<String, String>,
     pub init: NewRelicInit,
@@ -366,6 +369,7 @@ impl Default for Fixture {
         Self {
             application: FakeApplication::new(true),
             agent_kind: AgentKind::Installed,
+            privacy: Arc::new(Settings::default()),
             register_error: None,
             environment: environment(&[
                 ("NEW_RELIC_LICENSE_KEY", "license-key"),
@@ -437,6 +441,7 @@ impl Fixture {
         let counter: Arc<dyn CallbackFailureCounter + Send + Sync> = source_counter;
         let deps = NewRelicDeps {
             agent,
+            privacy: Arc::clone(&self.privacy),
             environment: Arc::new(self.environment.clone()),
             clock: shared_clock,
             ids,
