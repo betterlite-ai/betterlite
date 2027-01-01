@@ -625,3 +625,31 @@ fn update_call_logging_decodes_a_nested_encoded_id_twice() {
         Some(&Json::Text(String::from("resp_a")))
     );
 }
+
+// the caller's metadata stays its own dictionary beside the router's litellm_metadata, and no top-level model_info is written
+#[test]
+fn update_call_logging_keeps_the_callers_metadata_beside_the_routers() {
+    let settings = credentials();
+    let config = openai_config(&settings);
+    let source = Source::new(Wire::returning(200, DELETED));
+    let service = writing(&config, &source, configured(&[]));
+    let mut call = configured_call(LifecycleOperation::Delete, "resp_a");
+    call.custom_llm_provider = Some(String::from("openai"));
+    call.params.metadata = Some(serde_json::from_str(r#"{"tag":"caller"}"#).unwrap());
+    let router = r#"{"model_group":"dep-b","model_info":{"id":"dep-b"}}"#;
+    call.params.litellm_metadata = Some(serde_json::from_str(router).unwrap());
+    let mut state = logging_state("gpt-5", "call-1");
+    service
+        .update_call_logging(&call, &mut state)
+        .expect("openai is supported");
+    let Some(Json::Object(caller)) = state.litellm_params.get("metadata") else {
+        panic!("the caller's metadata is missing");
+    };
+    assert!(caller.contains_key("tag"));
+    assert!(!caller.contains_key("model_group"));
+    let Some(Json::Object(routed)) = state.litellm_params.get("litellm_metadata") else {
+        panic!("the router's metadata is missing");
+    };
+    assert!(routed.contains_key("model_info"));
+    assert!(!state.litellm_params.contains_key("model_info"));
+}

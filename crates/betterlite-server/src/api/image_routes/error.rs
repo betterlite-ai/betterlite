@@ -128,12 +128,12 @@ pub(super) async fn failed(
     state: &ImageState,
     server: &ServerState,
     calls: &RouterCalls,
-    answer: Answer<'_>,
+    mut answer: Answer<'_>,
     failure: RouteCallError,
 ) -> Response {
     let incoming = answer.incoming;
     let call_id = &incoming.call_id;
-    if let Some(logging) = answer.logging.clone() {
+    if let Some(logging) = answer.logging.take() {
         let caught = LlmApiFailure::from(failure);
         return exits::logged_failure(state, server, calls, answer, (&logging, caught)).await;
     }

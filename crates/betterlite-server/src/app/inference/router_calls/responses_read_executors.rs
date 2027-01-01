@@ -1,3 +1,4 @@
+pub(super) mod handoff;
 mod moderation;
 pub(crate) mod route;
 
@@ -193,7 +194,6 @@ impl GenericCallExecutor for ReadExecutor {
         let start = self.parts.runtime.now();
         let deployment = self.parts.deployment(&request.args)?;
         let data = converted::<_, JsonMap>(&request.args).map_err(GenericError::from)?;
-        // the provider call runs on its own state; the read's update reaches the request's object through the handle before it
         let mut logging = self.parts.logging(&request)?;
         let provider = ProviderRequest {
             operation: self.operation,
@@ -209,6 +209,9 @@ impl GenericCallExecutor for ReadExecutor {
             },
         };
         let reply = self.reads.call(provider, &deployment).await;
+        if let Some(handle) = &request.logging {
+            handoff::carry_call_details(handle, &mut logging);
+        }
         let (body, additional_headers) = reply.map_err(|failure| failed(*failure))?;
         let converted_body = match body {
             ProviderBody::Response(response) => converted(&*response),

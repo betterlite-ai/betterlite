@@ -19,10 +19,10 @@ pub(in crate::api::image_routes) async fn refused(
     state: &ImageState,
     server: &ServerState,
     calls: &RouterCalls,
-    answer: Answer<'_>,
+    mut answer: Answer<'_>,
     refusal: ImageRouteFailure,
 ) -> Response {
-    let Some(logging) = answer.logging.clone() else {
+    let Some(logging) = answer.logging.take() else {
         let call_id = &answer.incoming.call_id;
         return failure_response(state, &answer.data, &refusal, call_id).await;
     };

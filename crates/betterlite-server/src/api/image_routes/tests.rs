@@ -48,6 +48,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -288,6 +289,13 @@ enum HookBehavior {
     Keep,
     Mutate,
     FailPostSuccess,
+    Hold(Arc<Held>),
+}
+
+// a post-success hook that signals it was reached and then waits to be released
+struct Held {
+    entered: Notify,
+    release: Notify,
 }
 
 struct RecordingHooks {
@@ -324,6 +332,11 @@ impl ImageHooks for RecordingHooks {
                     fields.insert(String::from("mutated"), Json::Bool(true));
                     return Ok(Json::Object(fields));
                 }
+                Ok(body)
+            }
+            HookBehavior::Hold(held) => {
+                held.entered.notify_one();
+                held.release.notified().await;
                 Ok(body)
             }
             HookBehavior::FailPostSuccess => Err(ImageRouteFailure::plain(

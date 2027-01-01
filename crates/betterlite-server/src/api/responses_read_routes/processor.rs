@@ -33,6 +33,7 @@ use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
 use crate::api::responses_read_routes::error::{denial_response, pre_call_failure};
+use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
@@ -239,6 +240,12 @@ impl ServerProcessor {
             .await
             .response(sections.error_body_call_id.include_call_id_in_error_body)
     }
+}
+
+// the caller's own metadata dictionary, which the logging object keeps apart from the router's litellm_metadata
+pub(super) fn caller_metadata(data: &JsonMap) -> Option<IndexMap<String, Json>> {
+    let value = data.get("metadata").filter(|found| found.is_object());
+    value.and_then(|found| converted(found).ok())
 }
 
 pub(super) fn text(data: &JsonMap, name: &str) -> Option<String> {

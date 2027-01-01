@@ -39,6 +39,7 @@ pub struct ResponsesLifecycle<Executor> {
     pub redactor: Redactor,
 }
 
+#[derive(Clone, Copy)]
 pub enum ReadLog<'call> {
     Retrieve(&'call ResponsesRetrieveCall),
     InputItems(&'call ResponsesInputItemsCall),

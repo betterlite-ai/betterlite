@@ -25,6 +25,8 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRunt
 use rstest::rstest;
 
 use super::{JSON_HEADERS, installed, json_request};
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_calls::responses_read_executors::handoff::carry_call_details;
 use crate::app::inference::router_calls::responses_read_executors::route::route_request;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -360,4 +362,36 @@ async fn read_executors_routed_read_stamps_the_supplied_logging() {
         sent.line
     );
     assert!(sent.head.contains("deployment-key"), "{}", sent.head);
+}
+
+fn attempt_details(args: &str, started: &str) -> LoggingState {
+    let mut attempt = supplied_logging("attempt");
+    attempt.model_call_details.extend([
+        (String::from("additional_args"), Json::Text(args.to_owned())),
+        (
+            String::from("first_api_call_start_time"),
+            Json::Text(started.to_owned()),
+        ),
+    ]);
+    attempt
+}
+
+// llm_http_handler's pre_call rewrites additional_args on every attempt and sets the first start time once
+#[test]
+fn read_executors_call_details_reach_the_request_object_and_keep_the_first_start() {
+    let handle = logging(0.0);
+    let mut first = attempt_details("one", "t1");
+    carry_call_details(&handle, &mut first);
+    let mut second = attempt_details("two", "t2");
+    carry_call_details(&handle, &mut second);
+    let held = handle.state.lock().unwrap();
+    assert_eq!(
+        held.model_call_details.get("additional_args"),
+        Some(&Json::Text(String::from("two")))
+    );
+    assert_eq!(
+        held.model_call_details.get("first_api_call_start_time"),
+        Some(&Json::Text(String::from("t1")))
+    );
+    assert!(second.model_call_details.is_empty());
 }

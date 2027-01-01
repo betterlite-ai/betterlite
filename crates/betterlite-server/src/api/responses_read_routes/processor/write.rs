@@ -20,7 +20,7 @@ use std::sync::PoisonError;
 use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
-    ServerProcessor, extra_headers, provider_label, text,
+    ServerProcessor, caller_metadata, extra_headers, provider_label, text,
 };
 use crate::api::vector_search_routes::router_port::text_headers;
 
@@ -45,7 +45,8 @@ pub(super) async fn write(
         request_timeout: calls.request_timeout,
     };
     let mut call = write_call(&request.data, deployment, operation);
-    call.params.litellm_metadata = request.litellm_metadata.clone().map(Json::Object);
+    call.params.metadata = caller_metadata(&request.data).map(Json::Object);
+    call.params.litellm_metadata = request.litellm_metadata.map(Json::Object);
     if let Some(handle) = request.handle {
         // one lock for the synchronous update only, never across the provider await
         let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);

@@ -24,7 +24,7 @@ use std::sync::PoisonError;
 use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
-    ProxiedSource, ServerProcessor, extra_headers, provider_label, text,
+    ProxiedSource, ServerProcessor, caller_metadata, extra_headers, provider_label, text,
 };
 
 type ReadLifecycle =
@@ -153,7 +153,7 @@ fn read_identity(request: &ProviderRequest<'_>, deployment: &ChatDeployment) -> 
         api_key: None,
         ssl_verify: None,
         litellm_call_id: text(data, "litellm_call_id"),
-        metadata: None,
+        metadata: caller_metadata(data),
         litellm_metadata: request.litellm_metadata.clone(),
     }
 }
