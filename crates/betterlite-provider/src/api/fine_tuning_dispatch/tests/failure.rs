@@ -15,7 +15,7 @@ use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
 use rstest::rstest;
 use url::Url;
 
-use super::super::error::FineTuningDispatchError;
+use super::super::error::{FineTuningDispatchError, ResponseOrigin};
 use super::super::failure::{
     FailureView, RaisedClass, TuningFailure, class_for, dispatch_view, failure_view,
 };
@@ -63,6 +63,8 @@ fn a_provider_status_keeps_the_class_and_the_body() {
     .unwrap();
     let headers = BTreeMap::from([("retry-after".to_owned(), "1".to_owned())]);
     let raised = raised_class(dispatch_view(&FineTuningDispatchError::Provider {
+        origin: ResponseOrigin::Sdk,
+        wire: Box::default(),
         status: 429,
         body: body.clone(),
         headers: headers.clone(),
@@ -80,6 +82,8 @@ fn a_provider_status_keeps_the_class_and_the_body() {
 #[test]
 fn a_body_without_a_message_keeps_an_empty_one() {
     let raised = raised_class(dispatch_view(&FineTuningDispatchError::Provider {
+        origin: ResponseOrigin::Sdk,
+        wire: Box::default(),
         status: 500,
         body: Json::Text("oops".to_owned()),
         headers: BTreeMap::new(),
@@ -243,6 +247,8 @@ fn a_dispatched_failure_keeps_the_wire_class() {
     assert!(read.message.contains("AZURE_OPENAI_API_KEY"));
     let cancel = raised_class(failure_view(&TuningFailure::Cancel(
         FineTuningCancelError::Dispatch(FineTuningDispatchError::Provider {
+            origin: ResponseOrigin::Sdk,
+            wire: Box::default(),
             status: 404,
             body: Json::Text(String::new()),
             headers: BTreeMap::new(),
