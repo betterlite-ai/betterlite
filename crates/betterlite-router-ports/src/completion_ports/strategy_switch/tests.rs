@@ -79,13 +79,13 @@ fn applied(router: &ProxyRouter, strategy: RoutingStrategy, args: Option<Selecto
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(settings);
 }
 
-fn latency(buffer: f64, ttft_percentile: Option<f64>) -> Option<SelectorArgs> {
-    Some(SelectorArgs::Latency(LatencyArgs {
+fn latency(buffer: f64, ttft_percentile: Option<f64>) -> SelectorArgs {
+    SelectorArgs::Latency(LatencyArgs {
         ttl_seconds: 3600.0_f64,
         lowest_latency_buffer: buffer,
         max_latency_list_size: 10_u32,
         ttft_percentile,
-    }))
+    })
 }
 
 fn grouped(router: &ProxyRouter, strategy: RoutingStrategy) {
@@ -129,7 +129,7 @@ async fn strategy_switch_reinits_the_adapter_dispatch_once_across_two_calls() {
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.0_f64, None),
+        Some(latency(0.0_f64, None)),
     );
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
@@ -154,21 +154,21 @@ fn strategy_switch_args_alone_rebuild_the_default_selector_and_keep_it_for_inval
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.0_f64, None),
+        Some(latency(0.0_f64, None)),
     );
     settle(&config, &router).unwrap();
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.5_f64, None),
+        Some(latency(0.5_f64, None)),
     );
     let rebuilt = settle(&config, &router).unwrap();
-    assert_eq!(rebuilt.args, latency(0.5_f64, None));
+    assert_eq!(rebuilt.args, Some(latency(0.5_f64, None)));
     let seen = changes(&recorded);
     assert_eq!(seen.len(), 2);
     let (first, second) = (seen[0].selector.unwrap(), seen[1].selector.unwrap());
     assert_ne!(first.id, second.id);
-    assert_eq!(second.args, latency(0.5_f64, None).unwrap());
+    assert_eq!(second.args, latency(0.5_f64, None));
     // the args path leaves the group selectors registered as they were
     let group_selector = |state: &SelectorState| {
         state
@@ -182,10 +182,10 @@ fn strategy_switch_args_alone_rebuild_the_default_selector_and_keep_it_for_inval
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.5_f64, Some(1.5_f64)),
+        Some(latency(0.5_f64, Some(1.5_f64))),
     );
     let kept = settle(&config, &router).unwrap();
-    assert_eq!(kept.args, latency(0.5_f64, None));
+    assert_eq!(kept.args, Some(latency(0.5_f64, None)));
     assert_eq!(changes(&recorded).len(), 2);
 }
 
@@ -223,7 +223,7 @@ fn strategy_switch_a_new_strategy_rebuilds_the_group_selectors_too() {
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.0_f64, None),
+        Some(latency(0.0_f64, None)),
     );
     settle(&config, &router).unwrap();
     let seen = changes(&recorded);
@@ -248,14 +248,14 @@ fn strategy_switch_a_rebuilt_router_with_the_same_applied_values_triggers_nothin
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.0_f64, None),
+        Some(latency(0.0_f64, None)),
     );
     settle(&config, &router).unwrap();
     let rebuilt = two_deployments();
     applied(
         &rebuilt,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.0_f64, None),
+        Some(latency(0.0_f64, None)),
     );
     let settled = settle(&config, &rebuilt).unwrap();
     // a rebuilt router reads no applied value until the sync publishes again, and keeps the strategy
@@ -263,7 +263,7 @@ fn strategy_switch_a_rebuilt_router_with_the_same_applied_values_triggers_nothin
     assert_eq!(changes(&recorded).len(), 1);
     let expected = Settled {
         strategy: RoutingStrategy::LatencyBasedRouting,
-        args: latency(0.0_f64, None),
+        args: Some(latency(0.0_f64, None)),
     };
     assert_eq!(settled, expected);
     assert_eq!(unpublished, expected);
@@ -276,7 +276,7 @@ fn strategy_switch_two_concurrent_calls_apply_one_change_once() {
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.0_f64, None),
+        Some(latency(0.0_f64, None)),
     );
     thread::scope(|scope| {
         let first = scope.spawn(|| settle(&config, &router).unwrap());
@@ -293,7 +293,7 @@ fn strategy_switch_an_init_that_fails_keeps_the_previous_strategy() {
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.0_f64, Some(0.0_f64)),
+        Some(latency(0.0_f64, Some(0.0_f64))),
     );
     let settled = settle(&config, &router).unwrap();
     assert_eq!(settled.strategy, RoutingStrategy::SimpleShuffle);
@@ -307,7 +307,7 @@ fn strategy_switch_lar1_leaves_the_previous_selector_registered() {
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.0_f64, None),
+        Some(latency(0.0_f64, None)),
     );
     settle(&config, &router).unwrap();
     applied(&router, RoutingStrategy::Lar1, None);
@@ -333,11 +333,11 @@ fn strategy_switch_without_a_kept_dispatch_routes_on_the_applied_value() {
     applied(
         &router,
         RoutingStrategy::LatencyBasedRouting,
-        latency(0.5_f64, None),
+        Some(latency(0.5_f64, None)),
     );
     let settled = settle(&config, &router).unwrap();
     assert_eq!(settled.strategy, RoutingStrategy::LatencyBasedRouting);
-    assert_eq!(settled.args, latency(0.5_f64, None));
+    assert_eq!(settled.args, Some(latency(0.5_f64, None)));
 }
 
 struct Measured(Arc<LatencyObservations>);

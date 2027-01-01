@@ -9,11 +9,13 @@ use betterlite_router::cost_routing::service::CostRouter;
 use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::latency_observations::LatencyObservations;
+use betterlite_router::latency_observations::settings::Settings;
 use betterlite_router::router_observations::logged::deployment_usage;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
+use betterlite_router::strategy_dispatch::args::LatencyArgs;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 use betterlite_router::usage_v2_accounting::deployment::DeploymentFacts;
@@ -89,6 +91,40 @@ impl StrategyState {
             checks.push(Arc::<UsageV2PreCall>::clone(check));
         }
         checks
+    }
+
+    // the latency service startup built, else the one a switch built after it
+    #[must_use]
+    pub fn latency_service(&self) -> Option<&LatencyObservations> {
+        self.latency
+            .as_deref()
+            .or_else(|| self.switched_latency.get().map(Arc::as_ref))
+    }
+
+    // LowestLatencyLoggingHandler(router_cache, routing_args): the samples outlive the selector, so a later one reads them
+    fn build_latency(&self, arguments: LatencyArgs) {
+        if self.latency_service().is_some() {
+            return;
+        }
+        let settings = Settings {
+            ttl_seconds: arguments.ttl_seconds,
+            lowest_latency_buffer: arguments.lowest_latency_buffer,
+            max_latency_list_size: i64::from(arguments.max_latency_list_size),
+            ttft_percentile: arguments.ttft_percentile,
+        };
+        match LatencyObservations::new(settings, wall_clock()) {
+            // only an empty cell takes it, so a concurrent switch that built one first keeps its own
+            Ok(service) => {
+                if self.switched_latency.set(Arc::new(service)).is_err() {
+                    tracing::debug!(
+                        "a concurrent switch built the latency routing samples cache first"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "the latency routing samples cache cannot be built");
+            }
+        }
     }
 }
 

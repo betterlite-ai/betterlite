@@ -339,12 +339,12 @@ fn applied_flags_reject_invalid_values(#[case] key: &str, #[case] value: JsonVal
     assert!(matches!(error, RouterSettingsError::Target { name, .. } if name == key));
 }
 
-fn applied(strategy: RoutingStrategy, args: Option<SelectorArgs>) -> Option<AppliedStrategy> {
-    Some(AppliedStrategy { strategy, args })
+fn applied(strategy: RoutingStrategy, args: Option<SelectorArgs>) -> AppliedStrategy {
+    AppliedStrategy { strategy, args }
 }
 
-fn usage(ttl_seconds: i64) -> Option<SelectorArgs> {
-    Some(SelectorArgs::Usage(UsageArgs { ttl_seconds }))
+fn usage(ttl_seconds: i64) -> SelectorArgs {
+    SelectorArgs::Usage(UsageArgs { ttl_seconds })
 }
 
 fn ttl(seconds: JsonValue) -> JsonValue {
@@ -365,36 +365,36 @@ fn latency_args() -> JsonValue {
 #[case::null(vec![("routing_strategy", JsonValue::Null)], None)]
 #[case::shuffle_ignores_args(
     vec![("routing_strategy", json!("simple-shuffle")), ("routing_strategy_args", ttl(json!(5_i64)))],
-    applied(RoutingStrategy::SimpleShuffle, None)
+    Some(applied(RoutingStrategy::SimpleShuffle, None))
 )]
-#[case::least_busy(vec![("routing_strategy", json!("least-busy"))], applied(RoutingStrategy::LeastBusy, None))]
+#[case::least_busy(vec![("routing_strategy", json!("least-busy"))], Some(applied(RoutingStrategy::LeastBusy, None)))]
 #[case::usage_default(
     vec![("routing_strategy", json!("usage-based-routing"))],
-    applied(RoutingStrategy::UsageBasedRouting, None)
+    Some(applied(RoutingStrategy::UsageBasedRouting, None))
 )]
 #[case::usage_ttl(
     vec![("routing_strategy", json!("usage-based-routing")), ("routing_strategy_args", ttl(json!(30_i64)))],
-    applied(RoutingStrategy::UsageBasedRouting, usage(30_i64))
+    Some(applied(RoutingStrategy::UsageBasedRouting, Some(usage(30_i64))))
 )]
 #[case::usage_v2_default(
     vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", JsonValue::Null)],
-    applied(RoutingStrategy::UsageBasedRoutingV2, usage(60_i64))
+    Some(applied(RoutingStrategy::UsageBasedRoutingV2, Some(usage(60_i64))))
 )]
 #[case::usage_v2_ttl(
     vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", ttl(json!(30_i64)))],
-    applied(RoutingStrategy::UsageBasedRoutingV2, usage(30_i64))
+    Some(applied(RoutingStrategy::UsageBasedRoutingV2, Some(usage(30_i64))))
 )]
 #[case::usage_v2_past_i64(
     vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", ttl(json!(u64::MAX)))],
-    applied(RoutingStrategy::UsageBasedRoutingV2, usage(i64::MAX))
+    Some(applied(RoutingStrategy::UsageBasedRoutingV2, Some(usage(i64::MAX))))
 )]
 #[case::latency_default(
     vec![("routing_strategy", json!("latency-based-routing"))],
-    applied(RoutingStrategy::LatencyBasedRouting, Some(SelectorArgs::Latency(LatencyArgs::default())))
+    Some(applied(RoutingStrategy::LatencyBasedRouting, Some(SelectorArgs::Latency(LatencyArgs::default()))))
 )]
 #[case::latency_args(
     vec![("routing_strategy", json!("latency-based-routing")), ("routing_strategy_args", latency_args())],
-    applied(
+    Some(applied(
         RoutingStrategy::LatencyBasedRouting,
         Some(SelectorArgs::Latency(LatencyArgs {
             ttl_seconds: 1.5_f64,
@@ -402,7 +402,7 @@ fn latency_args() -> JsonValue {
             max_latency_list_size: 5_u32,
             ttft_percentile: Some(0.5_f64),
         }))
-    )
+    ))
 )]
 fn applied_strategy_reads_the_stored_strategy_and_its_args(
     #[case] stored: Vec<(&str, JsonValue)>,
@@ -423,7 +423,7 @@ fn applied_strategy_reads_the_stored_strategy_and_its_args(
 )]
 #[case::list_size_past_u32(
     json!("latency-based-routing"),
-    object(vec![("max_latency_list_size", json!(4_294_967_296_i64))]),
+    object(vec![("max_latency_list_size", json!(0x1_0000_0000_i64))]),
     "routing_strategy_args.max_latency_list_size"
 )]
 fn applied_strategy_names_a_strategy_that_does_not_parse(
