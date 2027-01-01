@@ -1,14 +1,10 @@
-use std::collections::BTreeMap;
-use std::time::Duration;
-use std::{mem, sync::Arc};
+use std::{collections::BTreeMap, mem, sync::Arc, time::Duration};
 
 use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, bypass::endpoint::httpx_proxy_error};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap};
-use reqwest::redirect::Policy;
-use reqwest::retry::never;
-use reqwest::{Client, ClientBuilder, Request, Response, Url};
+use reqwest::{Client, ClientBuilder, Request, Response, Url, redirect::Policy, retry::never};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -212,7 +208,17 @@ impl ProxiedClient {
         follow: Follow,
         cookies: Option<RedirectCookies>,
     ) -> Result<StreamResponse, TransportError> {
-        let response = handoff::send(self, built, follow, cookies).await?;
+        handoff::notify(self, &built);
+        let response = match (self.network_mock, follow) {
+            (true, _) => mock::respond(&built).map_err(TransportError::Mock)?,
+            // boxed so the hop state machine does not ride inside every caller's future
+            (false, Follow::Redirects) => Box::pin(redirect::follow(self, built, cookies)).await?,
+            (false, Follow::Never) => self
+                .client
+                .execute(built)
+                .await
+                .map_err(TransportError::sending)?,
+        };
         check_headers(response.headers(), self.limits.header_bytes)?;
         Ok(StreamResponse { response, lease })
     }
