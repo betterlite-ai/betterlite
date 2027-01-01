@@ -182,8 +182,7 @@ pub fn management_transport(
         redactor: None,
         log_client_error_tracebacks: false,
     };
-    let providers = GlobalProviders::default();
-    let lifecycle = build_lifecycle(config, environment, policy, &providers)?;
+    let (lifecycle, providers) = build_lifecycle(config, environment, policy)?;
     Ok(Some(Arc::new(ManagementTelemetry {
         lifecycle: Arc::new(lifecycle),
         error_info,
@@ -205,17 +204,17 @@ fn build_lifecycle(
     config: &Config,
     environment: &BTreeMap<String, String>,
     policy: &Arc<ProxyPolicy>,
-    globals: &GlobalProviders,
-) -> Result<LegacyLifecycle, TelemetryError> {
+) -> Result<(LegacyLifecycle, GlobalProviders), TelemetryError> {
     let mut otel_config = OpenTelemetryConfig::from_env(environment);
     otel_config.normalize(environment);
     otel_config.attributes = attributes::value(config.sections.otel_settings.attributes.as_ref());
+    let globals = GlobalProviders::default();
     let proxy = ProxyRegistry::default();
     let otel_environment = LegacyOtelEnvironment {
         env: environment,
         clients: http_clients(config, environment, policy)?,
         shared_exporter: InMemorySpanExporter::default(),
-        globals,
+        globals: &globals,
         proxy: Some(&proxy),
     };
     let init = LegacyOtelInit {
@@ -226,7 +225,8 @@ fn build_lifecycle(
         max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
     };
     let otel = init_legacy_otel(init, &otel_environment).map_err(TelemetryError::Init)?;
-    signals::lifecycle(otel, config, environment).map_err(TelemetryError::Metrics)
+    let lifecycle = signals::lifecycle(otel, config, environment)?;
+    Ok((lifecycle, globals))
 }
 
 fn http_clients(
@@ -277,10 +277,7 @@ pub(crate) fn build(
         utc_offset: *Local::now().offset(),
         sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
     })?;
-    // A caller can supply its own exporter factories before the catalog shares the runtime.
-    if let Some(factories) = exporters
-        && let Some(active) = Arc::get_mut(&mut runtime)
-    {
+    if let (Some(factories), Some(active)) = (exporters, Arc::get_mut(&mut runtime)) {
         active.factories = factories;
     }
     Ok(runtime)

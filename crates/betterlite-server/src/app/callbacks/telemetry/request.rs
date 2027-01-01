@@ -82,25 +82,23 @@ fn controls(headers: &HeaderMap) -> BTreeMap<&'static str, String> {
 
 fn observe(response: Response, state: &RequestState, live: Context) -> Response {
     let status = response.status();
-    let code = status.as_u16();
     match state.rejection.get() {
-        Some(failure) => failure.record(&live, code),
+        Some(failure) => failure.record(&live, status.as_u16()),
         None if status.is_client_error() => {
             live.span().set_status(Status::error(status.to_string()))
         }
         None => (),
     }
-    set_response_status_code(state.legacy.get(), Some(i64::from(code)));
+    set_response_status_code(state.legacy.get(), Some(i64::from(status.as_u16())));
     let kind = response.headers().get("content-type");
     let streaming = kind.is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
     let observation = state.observation.get().map(Arc::clone);
-    let capture = status.is_success() && observation.is_some();
     response.map(|body| {
         Body::new(Observed {
             body,
             live,
             streaming,
-            capture: capture.then(Vec::new),
+            capture: (status.is_success() && observation.is_some()).then(Vec::new),
             observation,
         })
     })
@@ -159,12 +157,10 @@ fn relay(bytes: Vec<u8>, messages: bool) -> Vec<RelayedChunk> {
     if messages {
         return vec![RelayedChunk::Raw(bytes)];
     }
-    let Ok(text) = str::from_utf8(&bytes) else {
-        return Vec::new();
-    };
-    parsed_sse_events(text)
-        .iter()
-        .filter_map(|event| transcode(event).ok().map(RelayedChunk::Chat))
+    str::from_utf8(&bytes)
+        .into_iter()
+        .flat_map(parsed_sse_events)
+        .filter_map(|event| transcode(&event).ok().map(RelayedChunk::Chat))
         .collect()
 }
 
@@ -177,7 +173,6 @@ pub(super) fn capture_bytes(capture: &mut Option<Vec<u8>>, data: &[u8]) {
     }
 }
 
-// The observation copy is bounded independently of the relay.
 struct Observed {
     body: Body,
     observation: Option<Arc<Observation>>,

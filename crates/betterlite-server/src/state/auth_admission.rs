@@ -31,9 +31,8 @@ impl Slot {
             })),
             destinations: runtime.map(|runtime| -> Arc<dyn TenantDestinations> {
                 let decrypt = Decrypt(stored_cipher(config.general_settings.cipher.clone()));
-                Arc::new(LiveTenantDestinations::new(
-                    config, shared, runtime, decrypt,
-                ))
+                let adapter = LiveTenantDestinations::new(config, shared, runtime, decrypt);
+                Arc::new(adapter)
             }),
         }
     }

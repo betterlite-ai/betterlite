@@ -43,10 +43,8 @@ impl<S: ClickHouseStorage> ReceiverHandle for Receiver<S> {
         Arc::clone(&self.storage)
     }
     async fn start(&self) -> Result<(), Self::Error> {
-        self.storage
-            .ensure_schema(30, 90)
-            .await
-            .map_err(BackendError::Storage)
+        let schema = self.storage.ensure_schema(30, 90).await;
+        schema.map_err(BackendError::Storage)
     }
 }
 
