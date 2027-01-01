@@ -59,7 +59,7 @@ async fn loopback() -> (TcpListener, String) {
     (listener, format!("http://{address}"))
 }
 
-fn deployment(api_base: &str) -> Deployment {
+pub(super) fn deployment(api_base: &str) -> Deployment {
     let mut params = IndexMap::new();
     params.insert(
         String::from("model"),

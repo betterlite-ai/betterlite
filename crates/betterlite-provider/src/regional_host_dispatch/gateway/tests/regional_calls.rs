@@ -57,7 +57,7 @@ fn built_runtime() -> Arc<RegionalRuntime> {
     )
 }
 
-fn token_runtime() -> Arc<RegionalRuntime> {
+pub(super) fn token_runtime() -> Arc<RegionalRuntime> {
     let lookup = BTreeMap::from([(
         String::from("GIGACHAT_ACCESS_TOKEN"),
         String::from("route-token"),

@@ -8,7 +8,7 @@ use self::{selection::Picker, settings_target::Target};
 use super::convert::{ConvertError, NativeErrorPayload as Payload, VALUE_ERROR};
 use super::{endpoints::request::check_size, error::native, native::NativeRouter};
 use crate::completion::setup::runtime_config;
-use crate::user_secret_manager::session_lookup;
+use crate::user_secret_manager::{ptu_cost_flag, session_lookup};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -100,9 +100,12 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
     let env = shared.lookup.resolution(&cost_snapshot).environment;
     let session = &router.session;
     let client = Arc::new(session.client.clone());
-    let counter = runtime_counter(&runtime_config(), &client, &session.catalog);
+    let counter = runtime_counter(&runtime_config(), &client, &shared.lookup.model_cost);
     let live = Live {
-        config: RouterConstruction::read(&session_lookup(), env),
+        config: RouterConstruction::from_snapshot(
+            env.clone(),
+            ptu_cost_flag(&session_lookup(), env),
+        ),
         router: shared,
         counter: Arc::new(checked(counter)?),
         admission: Arc::new(Semaphore::new(4)),

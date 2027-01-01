@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 mod reply;
 use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
@@ -193,7 +194,7 @@ fn http(
     let settings = FalImageSettings::default();
     let mut supplied = chat
         .request
-        .supplied_headers()
+        .caller_headers()
         .map_err(supplied_error)?
         .unwrap_or_else(|| {
             deployment

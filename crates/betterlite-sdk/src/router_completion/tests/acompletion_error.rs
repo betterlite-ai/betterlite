@@ -134,6 +134,8 @@ async fn acompletion_error_selection_failure_is_not_stamped() {
         .expect("the selection fails");
     assert!(matches!(error.class, ErrorClass::Unclassified(_)));
     assert_eq!(error.to_string(), "no deployments are healthy");
+    assert_eq!(error.failed_deployment_id, None);
+    assert_eq!(error.sent_body, None);
     assert!(lock(&harness.stamps.stamped).is_empty());
     assert!(lock(&harness.router.counters).is_empty());
 }

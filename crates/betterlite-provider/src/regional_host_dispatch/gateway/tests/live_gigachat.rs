@@ -16,7 +16,8 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use rstest::rstest;
@@ -277,14 +278,19 @@ struct RotatingReader {
     counts: Mutex<BTreeMap<String, usize>>,
 }
 
-impl SyncSecretReader for RotatingReader {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = counts.entry(secret_name.to_owned()).or_default();
-        let index = *count;
-        *count = count.checked_add(1)?;
-        let values = self.values.get(secret_name)?;
-        values.get(index).or_else(|| values.last()).cloned()
+impl ManagerSecretReader for RotatingReader {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+            let count = counts.entry(secret_name.to_owned()).or_default();
+            let index = *count;
+            *count = count.checked_add(1)?;
+            let values = self.values.get(secret_name)?;
+            values.get(index).or_else(|| values.last()).cloned()
+        })
     }
 }
 

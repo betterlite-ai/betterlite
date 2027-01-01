@@ -107,8 +107,12 @@ impl GenericCallExecutor for CachedMessagesCall {
         }
         // the pre-call hooks run before the lookup, so the key is built from the kwargs they leave
         let sent = pre_called(&self.hooks, request).await?;
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| plain_error("the Messages server is gone"))?;
         let Some((server, mut attempt)) = self.begin(&sent).await else {
-            return settled(&self.hooks, self.executor.as_ref(), sent).await;
+            return settled(&state, &self.hooks, self.executor.as_ref(), sent).await;
         };
         if let Found::Hit { answer, cache_key } = attempt.found().await {
             match answer.shape {
@@ -127,7 +131,7 @@ impl GenericCallExecutor for CachedMessagesCall {
                 AnswerShape::Chunks(_) => {}
             }
         }
-        let outcome = settled(&self.hooks, self.executor.as_ref(), sent).await?;
+        let outcome = settled(&state, &self.hooks, self.executor.as_ref(), sent).await?;
         Ok(stored(outcome, attempt))
     }
 }

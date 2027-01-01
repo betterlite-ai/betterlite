@@ -432,3 +432,36 @@ mod live_platform;
 mod replies;
 mod requests;
 mod usage;
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use crate::prepared::PreparedRequest;
+    use betterlite_openai::text_completion_execution::http::headers::HeaderSecret;
+    let inputs = execution::deployment();
+    let mut operation = fixture::chat(&inputs.model);
+    let mut supplied = fixture::supplied(&operation);
+    supplied.merged.insert(
+        String::from("x-amz-meta-trace"),
+        HeaderSecret(SecretString::from("signed-trace")),
+    );
+    fixture::attach(&mut operation, supplied);
+    let prepared = BedrockChat::Runtime
+        .prepare(&operation, &inputs, &catalog())
+        .unwrap();
+    let PreparedRequest::BedrockChat(retained) = &prepared else {
+        panic!("expected Bedrock")
+    };
+    fixture::private(&retained.0.chat.request);
+    assert!(!retained.0.completion.optional.contains_key("extra_headers"));
+    fixture::clean(&serde_json::to_vec(&retained.0.completion.headers).unwrap());
+    assert!(!retained.0.completion.headers.contains_key("x-trace"));
+    let (_url, headers, body) = execution::signed_call(&inputs, prepared).await;
+    let signature = headers["authorization"].to_str().unwrap();
+    assert!(signature.contains("Credential=first-access/"));
+    assert!(signature.contains("x-amz-meta-trace"));
+    assert_eq!(headers["x-amz-meta-trace"], "signed-trace");
+    fixture::wire(&headers, &serde_json::to_vec(&body).unwrap());
+    execution::release_buffered_converse_plan().await;
+}

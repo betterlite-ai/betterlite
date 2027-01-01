@@ -1,5 +1,4 @@
 use betterlite_openai::openai_base_config::{Headers, Object as BaseObject};
-use http::header::AUTHORIZATION;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::Serialize;
 use url::Url;
@@ -7,6 +6,7 @@ use url::Url;
 use super::Common;
 use super::error::FamilyError;
 use super::{Call, Decode};
+use crate::prepared::body::headers::mark_sensitive;
 
 // every family builds one prepared call the same way; only its named target, headers and body differ
 pub(super) fn call<T>(
@@ -47,7 +47,6 @@ pub(super) fn text_headers(headers: BaseObject) -> Headers {
         .collect()
 }
 
-// the credential header is marked sensitive, so no Debug text of a prepared call prints it
 pub(super) fn http_headers(headers: &Headers) -> Result<HeaderMap, FamilyError> {
     let mut map = HeaderMap::new();
     for (name, text) in headers {
@@ -63,8 +62,6 @@ pub(super) fn http_headers(headers: &Headers) -> Result<HeaderMap, FamilyError> 
             })?;
         map.insert(header_name, header_value);
     }
-    if let Some(value) = map.get_mut(AUTHORIZATION) {
-        value.set_sensitive(true);
-    }
+    mark_sensitive(&mut map);
     Ok(map)
 }

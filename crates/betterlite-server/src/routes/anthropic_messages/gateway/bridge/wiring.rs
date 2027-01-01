@@ -18,7 +18,7 @@ use betterlite_vertex::credential_sources::sdk::{
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::super::host::GatewayHost;
+use super::super::host::GatewayHosts;
 use super::super::port::NativeRequest;
 use super::super::port::stream::StreamServices;
 use super::super::standins::SummaryTarget;
@@ -115,24 +115,20 @@ impl GatewayParts {
         self
     }
 
-    pub(super) fn bridge_logging(&self) -> Option<&BridgeLogging> {
-        self.polyfill
-            .as_ref()
-            .ok()
-            .and_then(|polyfill| polyfill.logging.as_ref())
-    }
-
-    pub(in super::super) fn native_request(
+    pub(in super::super) fn native_request<Hosts: Borrow<GatewayHosts>>(
         &self,
-        host: Arc<GatewayHost>,
+        hosts: Hosts,
         logging: Option<Arc<Mutex<LoggingState>>>,
         superseded: Arc<AtomicBool>,
     ) -> NativeRequest {
         let streams = self
-            .bridge_logging()
+            .polyfill
+            .as_ref()
+            .ok()
+            .and_then(|polyfill| polyfill.logging.as_ref())
             .map(|wiring| Arc::clone(&wiring.streams));
         NativeRequest {
-            host,
+            host: hosts.borrow().current(),
             logging,
             shared: Weak::clone(&self.shared),
             superseded,

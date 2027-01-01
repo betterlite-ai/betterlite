@@ -1,7 +1,12 @@
 pub mod agents;
+pub(crate) mod audio;
+pub mod batch;
 pub mod completion;
 pub mod failure;
+pub(crate) mod images;
 pub(crate) mod realtime;
+pub(crate) mod responses;
+pub(crate) mod single;
 mod target;
 mod tests;
 
@@ -24,9 +29,10 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure, stream_failure};
+use self::failure::{class_failure, stream_failure};
 use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
+use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
@@ -43,7 +49,8 @@ const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
 // the route types route_request hands the router's call type table, each under the call type router.py registers for it
-const TABLE_CALL_TYPES: [(&str, &str); 8] = [
+const TABLE_CALL_TYPES: [(&str, &str); 15] = [
+    ("aresponses", "aresponses"),
     ("aget_responses", "aget_responses"),
     ("adelete_responses", "adelete_responses"),
     ("acancel_responses", "acancel_responses"),
@@ -58,6 +65,12 @@ const TABLE_CALL_TYPES: [(&str, &str); 8] = [
         "acreate_realtime_transcription_session",
         "acreate_realtime_transcription_session",
     ),
+    ("avector_store_file_create", "avector_store_file_create"),
+    ("avector_store_file_list", "avector_store_file_list"),
+    ("avector_store_file_retrieve", "avector_store_file_retrieve"),
+    ("avector_store_file_content", "avector_store_file_content"),
+    ("avector_store_file_update", "avector_store_file_update"),
+    ("avector_store_file_delete", "avector_store_file_delete"),
 ];
 
 #[must_use]
@@ -74,6 +87,7 @@ struct RouterRouting {
     target: RouterTarget,
     completion: Option<CompletionCall>,
     agents: Option<AgentRoute>,
+    single: Option<Arc<single::Single>>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -89,6 +103,7 @@ pub fn router_routing(
         target: RouterTarget::Generic(generic),
         completion: None,
         agents: None,
+        single: None,
     })
 }
 
@@ -114,6 +129,7 @@ pub fn calls_routing(
         target,
         completion: None,
         agents: None,
+        single: None,
     })
 }
 
@@ -196,6 +212,9 @@ impl MessagesRouting for RouterRouting {
         specific_deployment: bool,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
+        if let Some(single) = &self.single {
+            return single.call(data, specific_deployment).await;
+        }
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         if let ("acompletion", Some(call)) = (self.route_type, &self.completion) {
             return call.route(request, specific_deployment, logging).await;
@@ -209,10 +228,12 @@ impl MessagesRouting for RouterRouting {
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: None,
+            caller: match (&self.agents, self.route_type) {
+                (Some(agents), GENERATE | EDIT) => agents.key.clone().map(Arc::new),
+                _ => None,
+            },
         };
-        let outcome = self.dispatch(request, &scope).await;
-        routed(outcome.map_err(generic_failure)?)
+        self.dispatch(request, &scope).await
     }
 
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
@@ -265,7 +286,7 @@ pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
 }
 
 // The router stream's chunks as raw bytes; a failed read ends the stream with its text
-fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
+pub(crate) fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
     stream::unfold(Some(reader), |state| async move {
         let mut current = state?;
         match current.next_chunk().await {

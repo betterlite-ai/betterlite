@@ -5,6 +5,7 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::ovhcloud_chat::request::complete_url as ovhcloud_complete_url;
 use betterlite_openai::small_chat_hosts::moonshot;
 use betterlite_openai::small_chat_hosts::novita::NovitaConfig;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::ExposeSecret as _;
 use url::Url;
@@ -16,7 +17,7 @@ use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestK
 use crate::prepared::PreparedRequest;
 use crate::prepared::body::{
     drop_nested_paths,
-    headers::{mark_sensitive, sdk_accept, supplied_error},
+    headers::{insert_compatible, mark_sensitive, sdk_accept, supplied_error},
     stream_options::sdk_stream_options,
 };
 use crate::prepared::deployment::Deployment;
@@ -89,12 +90,15 @@ pub(super) fn prepare<'chat>(
             provider: <&'static str>::from(provider),
         },
     };
+    let protected = chat.request.text_headers.as_deref().filter(|text| {
+        supplied.is_none() && provider != ProviderId::Maritalk && !text.merged.is_empty()
+    });
     let explicit = match supplied {
         Some(headers) => Some(headers),
         None => chat.request.supplied_headers().map_err(supplied_error)?,
     };
-    let headers = context_headers(&context, explicit);
-    let request = build(&context, headers.clone(), stream)?;
+    let headers = context_headers(&context, explicit, protected);
+    let request = build(&context, headers.clone(), stream, protected)?;
     Ok(Prepared {
         messages: &chat.request.messages,
         deployment: effective,
@@ -107,6 +111,7 @@ fn build(
     context: &Context<'_>,
     fields: Headers,
     stream: bool,
+    protected: Option<&TextHeaders>,
 ) -> Result<PreparedRequest, OperationError> {
     let mut mapped = mapped_parameters(context)?;
     let url = complete_url(context)?;
@@ -115,6 +120,10 @@ fn build(
         sdk_stream_options(context.deployment, url.as_str(), &mut mapped.optional)?;
     }
     let mut headers = headers(context, fields)?;
+    if let Some(text) = protected {
+        let keyed = context.deployment.api_key.is_some();
+        insert_compatible(text, &mut headers, context.provider, keyed)?;
+    }
     mark_sensitive(&mut headers);
     let mut body = bodies::transform(context, &mapped.optional, mapped.call_drop)?;
     if stream || NATIVE_CHAT.contains(&context.provider) {
@@ -191,7 +200,14 @@ fn headers(context: &Context<'_>, mut headers: Headers) -> Result<http::HeaderMa
     sensitive(&headers)
 }
 
-fn context_headers(context: &Context<'_>, explicit: Option<Headers>) -> Headers {
+fn context_headers(
+    context: &Context<'_>,
+    explicit: Option<Headers>,
+    protected: Option<&TextHeaders>,
+) -> Headers {
+    if let Some(text) = protected {
+        return TextHeaders::public_values(&text.merged);
+    }
     if context.provider == ProviderId::Maritalk {
         return Headers::new();
     }

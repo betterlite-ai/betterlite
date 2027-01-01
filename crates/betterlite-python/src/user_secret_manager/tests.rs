@@ -5,6 +5,7 @@ use std::error::Error as _;
 use std::ffi::CStr;
 use std::sync::Arc;
 
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretManager as _, CustomSecretOperation, CustomValue,
 };
@@ -23,7 +24,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::clients::PythonClient;
 use super::custom::PythonCustomManager;
 use super::error::UserManagerError;
-use super::{ManagerInputs, manager_state, parse_system, session_lookup, session_secrets};
+use super::{
+    ManagerInputs, manager_state, parse_system, ptu_cost_flag, session_lookup, session_secrets,
+};
 
 const FAKES: &CStr = c"import enum
 import json
@@ -333,6 +336,33 @@ async fn user_manager_literal_true_is_a_bool() {
 }
 
 #[rstest]
+#[case::manager_true_env_unset(Answer::Text("True"), None, true)]
+#[case::manager_false_over_env_true(Answer::Text("False"), Some("true"), false)]
+#[case::manager_none_env_true(Answer::Nothing, Some("true"), true)]
+#[case::manager_raises_env_unset(Answer::Raises("gone"), None, false)]
+#[tokio::test]
+async fn user_manager_ptu_flag_reads_the_client_while_the_caller_holds_the_gil(
+    #[case] answer: Answer,
+    #[case] env_value: Option<&str>,
+    #[case] expected: bool,
+) {
+    let fixture = fixture(Manager { answer, ..VAULT });
+    let mut variables = environment();
+    if let Some(value) = env_value {
+        variables.insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), value.to_owned());
+    }
+    let flag = Python::attach(|_py| ptu_cost_flag(&fixture.secrets.lookup, &variables));
+    assert_eq!(flag, expected);
+    assert_eq!(
+        calls(&fixture.client),
+        [call(&[
+            Some("sync_read_secret"),
+            Some(PTU_COST_ATTRIBUTION_ENV_VAR)
+        ])]
+    );
+}
+
+#[rstest]
 #[case::no_system(None, "{}")]
 #[case::name_left_out(None, r#"{"hosted_keys":["OTHER"]}"#)]
 #[case::other_system(Some("google_kms"), "{}")]
@@ -542,19 +572,17 @@ async fn user_manager_no_client_reads_the_environment() {
 #[rstest]
 #[case::answers_bytes(Answer::Bytes(b"sk-from-manager"), "bytes")]
 #[case::raises(Answer::Raises("NAME is not in the vault"), "NAME is not in the vault")]
-fn user_manager_errors_name_the_failure_and_never_the_value(
+#[tokio::test]
+async fn user_manager_errors_name_the_failure_and_never_the_value(
     #[case] answer: Answer,
     #[case] named: &str,
 ) {
     Python::initialize();
-    let error = Python::attach(|py| {
-        let client = client_object(&fakes(py), "SecretClient", answer);
-        let reader = PythonClient {
-            object: client.unbind(),
-            kms_resource_name: None,
-        };
-        reader.get_secret("NAME").unwrap_err()
+    let reader = Python::attach(|py| PythonClient {
+        object: Arc::new(client_object(&fakes(py), "SecretClient", answer).unbind()),
+        kms_resource_name: None,
     });
+    let error = reader.get_secret("NAME").await.unwrap_err();
     let source = error.source().unwrap().to_string();
     assert!(source.contains(named), "{source}");
     assert!(!source.contains("sk-from-manager"), "{source}");
@@ -564,7 +592,7 @@ fn user_manager_errors_name_the_failure_and_never_the_value(
 fn user_manager_kms_resource_name_is_empty_when_unset() {
     Python::initialize();
     let reader = Python::attach(|py| PythonClient {
-        object: py.None(),
+        object: Arc::new(py.None()),
         kms_resource_name: None,
     });
     assert_eq!(reader.resource_name(), "");

@@ -5,11 +5,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::future::ready;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use betterlite_models::decisions::Json;
 use betterlite_openai::batches::records::{BatchObjectKind, BatchStatus};
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -42,16 +44,18 @@ const JOB_ARN: &str = "arn:aws:bedrock:us-west-2:1:model-invocation-job/job";
 struct NoOidc;
 
 impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "the fixture has no OIDC transport".to_owned(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            Err(OidcHttpError::Request {
+                message: "the fixture has no OIDC transport".to_owned(),
+            })
         })
     }
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -137,12 +141,16 @@ impl Sources {
     }
 }
 
-fn build(input: &CreateBatchInput<'_>) -> BedrockCreateRequest {
-    build_create_request(input).expect("the Bedrock request builds")
+async fn build(input: &CreateBatchInput<'_>) -> BedrockCreateRequest {
+    build_create_request(input)
+        .await
+        .expect("the Bedrock request builds")
 }
 
-fn build_error(input: &CreateBatchInput<'_>) -> BatchCreateError {
-    build_create_request(input).expect_err("the Bedrock request is rejected")
+async fn build_error(input: &CreateBatchInput<'_>) -> BatchCreateError {
+    build_create_request(input)
+        .await
+        .expect_err("the Bedrock request is rejected")
 }
 
 fn sign(input: CreateBatchInput<'_>) -> SignedBatchRequest {
@@ -175,55 +183,75 @@ fn json_of(text: &str) -> Json {
     serde_json::from_str(text).expect("the fixture is valid JSON")
 }
 
+// the request builds read the secret lookup and await it; the signing scenarios block on their own runtime
+enum Scenario {
+    Sync(fn()),
+    Async(Pin<Box<dyn Future<Output = ()>>>),
+}
+
 #[rstest]
-#[case::batch_role_required(batch_role_required)]
-#[case::output_bucket_fallback(output_bucket_fallback)]
-#[case::tags_validation(tags_validation)]
-#[case::input_24h_window(input_24h_window)]
-#[case::create_status_mapping(create_status_mapping)]
-#[case::metadata_sanitization(metadata_sanitization)]
-#[case::generated_job_name(generated_job_name)]
-#[case::owner_and_kms(owner_and_kms)]
-#[case::create_signed_request(create_signed_request)]
-#[case::create_reply_defaults(create_reply_defaults)]
-#[case::titan_batch_token_usage(titan_batch_token_usage)]
-fn batch_create_cases(#[case] scenario: fn()) {
-    scenario();
+#[case::batch_role_required(Scenario::Async(Box::pin(batch_role_required())))]
+#[case::output_bucket_fallback(Scenario::Async(Box::pin(output_bucket_fallback())))]
+#[case::tags_validation(Scenario::Async(Box::pin(tags_validation())))]
+#[case::input_24h_window(Scenario::Async(Box::pin(input_24h_window())))]
+#[case::create_status_mapping(Scenario::Sync(create_status_mapping))]
+#[case::metadata_sanitization(Scenario::Sync(metadata_sanitization))]
+#[case::generated_job_name(Scenario::Async(Box::pin(generated_job_name())))]
+#[case::owner_and_kms(Scenario::Async(Box::pin(owner_and_kms())))]
+#[case::create_signed_request(Scenario::Sync(create_signed_request))]
+#[case::create_reply_defaults(Scenario::Sync(create_reply_defaults))]
+#[case::titan_batch_token_usage(Scenario::Sync(titan_batch_token_usage))]
+fn batch_create_cases(#[case] scenario: Scenario) {
+    match scenario {
+        Scenario::Sync(run) => run(),
+        Scenario::Async(run) => runtime().block_on(run),
+    }
 }
 
-fn batch_role_required() {
-    missing_input_file_ids_are_rejected();
-    role_arn_precedence();
+async fn batch_role_required() {
+    missing_input_file_ids_are_rejected().await;
+    role_arn_precedence().await;
+    let role_only = Sources::new(
+        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/batch"}"#,
+        "{}",
+        &[],
+    );
+    assert!(matches!(
+        build_error(&role_only.input("", Some("s3://bucket/key"))).await,
+        BatchCreateError::ModelRequired
+    ));
 }
 
-fn missing_input_file_ids_are_rejected() {
+async fn missing_input_file_ids_are_rejected() {
     let sources = Sources::new("{}", "{}", &[]);
     assert!(matches!(
-        build_error(&sources.input("m", None)),
+        build_error(&sources.input("m", None)).await,
         BatchCreateError::InputFileIdRequired
     ));
     assert!(matches!(
-        build_error(&sources.input("m", Some(""))),
+        build_error(&sources.input("m", Some(""))).await,
         BatchCreateError::InputFileIdRequired
     ));
     assert!(matches!(
-        build_error(&sources.input("m", Some("not-s3"))),
+        build_error(&sources.input("m", Some("not-s3"))).await,
         BatchCreateError::S3(_)
     ));
     assert!(matches!(
-        build_error(&sources.input("m", Some("s3://bucket/key"))),
+        build_error(&sources.input("m", Some("s3://bucket/key"))).await,
         BatchCreateError::RoleArnRequired
     ));
 }
 
-fn role_arn_precedence() {
+async fn role_arn_precedence() {
     let optional_role = Sources::new(
         "{}",
         r#"{"aws_batch_role_arn": "arn:aws:iam::2:role/request"}"#,
         &[("AWS_BATCH_ROLE_ARN", "arn:aws:iam::3:role/environment")],
     );
     assert_eq!(
-        build(&optional_role.input("m", Some("s3://bucket/key"))).role_arn,
+        build(&optional_role.input("m", Some("s3://bucket/key")))
+            .await
+            .role_arn,
         "arn:aws:iam::2:role/request"
     );
 
@@ -233,7 +261,9 @@ fn role_arn_precedence() {
         &[("AWS_BATCH_ROLE_ARN", "arn:aws:iam::3:role/environment")],
     );
     assert_eq!(
-        build(&empty_deployment.input("m", Some("s3://bucket/key"))).role_arn,
+        build(&empty_deployment.input("m", Some("s3://bucket/key")))
+            .await
+            .role_arn,
         "arn:aws:iam::3:role/environment"
     );
 
@@ -243,124 +273,82 @@ fn role_arn_precedence() {
         &[("AWS_BATCH_ROLE_ARN", "")],
     );
     assert!(matches!(
-        build_error(&empty_environment.input("m", Some("s3://bucket/key"))),
+        build_error(&empty_environment.input("m", Some("s3://bucket/key"))).await,
         BatchCreateError::RoleArnRequired
     ));
-
-    let role_only = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/batch"}"#,
-        "{}",
-        &[],
-    );
-    assert!(matches!(
-        build_error(&role_only.input("", Some("s3://bucket/key"))),
-        BatchCreateError::ModelRequired
-    ));
 }
 
-fn output_bucket_fallback() {
-    output_bucket_precedence();
-    output_bucket_defaults();
+type BucketCase = (
+    String,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+);
+
+async fn output_bucket_fallback() {
+    let role = r#""aws_batch_role_arn": "arn:aws:iam::1:role/r""#;
+    let cases: [BucketCase; 6] = [
+        (
+            format!(r#"{{{role}, "s3_output_bucket_name": "out-bucket"}}"#),
+            "{}",
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
+            "out-bucket",
+        ),
+        (
+            format!(r#"{{{role}, "s3_output_bucket_name": ""}}"#),
+            "{}",
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
+            "env-bucket",
+        ),
+        (
+            format!("{{{role}}}"),
+            r#"{"s3_output_bucket_name": "request-bucket"}"#,
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
+            "env-bucket",
+        ),
+        (
+            format!("{{{role}}}"),
+            "{}",
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
+            "env-bucket",
+        ),
+        (
+            format!("{{{role}}}"),
+            "{}",
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "")],
+            "in-bucket",
+        ),
+        (format!("{{{role}}}"), "{}", &[], "in-bucket"),
+    ];
+    for (deployment, request, environment, bucket) in cases {
+        assert_output_bucket(&Sources::new(&deployment, request, environment), bucket).await;
+    }
 }
 
-fn output_bucket_precedence() {
-    let configured = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r", "s3_output_bucket_name": "out-bucket"}"#,
-        "{}",
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
-    );
-    assert_eq!(
-        build(&configured.input("m", Some("s3://in-bucket/in.jsonl")))
-            .output_data_config
-            .s3_output_data_config
-            .s3_uri,
-        "s3://out-bucket/litellm-batch-outputs/litellm-batch-00000000/"
-    );
-
-    let empty_deployment = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r", "s3_output_bucket_name": ""}"#,
-        "{}",
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
-    );
-    assert_eq!(
-        build(&empty_deployment.input("m", Some("s3://in-bucket/in.jsonl")))
-            .output_data_config
-            .s3_output_data_config
-            .s3_uri,
-        "s3://env-bucket/litellm-batch-outputs/litellm-batch-00000000/"
-    );
-
-    let request_only = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
-        r#"{"s3_output_bucket_name": "request-bucket"}"#,
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
-    );
-    assert_eq!(
-        build(&request_only.input("m", Some("s3://in-bucket/in.jsonl")))
-            .output_data_config
-            .s3_output_data_config
-            .s3_uri,
-        "s3://env-bucket/litellm-batch-outputs/litellm-batch-00000000/"
-    );
-}
-
-fn output_bucket_defaults() {
-    let from_environment = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
-        "{}",
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
-    );
-    assert_eq!(
-        build(&from_environment.input("m", Some("s3://in-bucket/in.jsonl")))
-            .output_data_config
-            .s3_output_data_config
-            .s3_uri,
-        "s3://env-bucket/litellm-batch-outputs/litellm-batch-00000000/"
-    );
-
-    let empty_environment = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
-        "{}",
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "")],
-    );
-    assert_eq!(
-        build(&empty_environment.input("m", Some("s3://in-bucket/in.jsonl")))
-            .output_data_config
-            .s3_output_data_config
-            .s3_uri,
-        "s3://in-bucket/litellm-batch-outputs/litellm-batch-00000000/"
-    );
-
-    let input_bucket = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
-        "{}",
-        &[],
-    );
-    let request = build(&input_bucket.input("m", Some("s3://in-bucket/in.jsonl")));
-    assert_eq!(
-        request.input_data_config.s3_input_data_config.s3_uri,
-        "s3://in-bucket/in.jsonl"
-    );
+async fn assert_output_bucket(sources: &Sources, bucket: &str) {
+    let file = "s3://in-bucket/in.jsonl";
+    let request = build(&sources.input("m", Some(file))).await;
+    assert_eq!(request.input_data_config.s3_input_data_config.s3_uri, file);
     assert_eq!(
         request.output_data_config.s3_output_data_config.s3_uri,
-        "s3://in-bucket/litellm-batch-outputs/litellm-batch-00000000/"
+        format!("s3://{bucket}/litellm-batch-outputs/litellm-batch-00000000/")
     );
 }
 
-fn tags_validation() {
-    tag_precedence();
-    tags_fall_back_and_override();
-    invalid_tags_are_rejected();
+async fn tags_validation() {
+    tag_precedence().await;
+    tags_fall_back_and_override().await;
+    invalid_tags_are_rejected().await;
 }
 
-fn tag_precedence() {
+async fn tag_precedence() {
     let optional = Sources::new(
         r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
         r#"{"bedrock_tags": [{"key": "env", "value": "prod"}]}"#,
         &[],
     );
     assert_eq!(
-        build(&optional.input("m", Some("s3://b/k"))).tags,
+        build(&optional.input("m", Some("s3://b/k"))).await.tags,
         Some(vec![BedrockTag {
             key: "env".to_owned(),
             value: "prod".to_owned(),
@@ -373,7 +361,7 @@ fn tag_precedence() {
         &[],
     );
     assert_eq!(
-        build(&both.input("m", Some("s3://b/k"))).tags,
+        build(&both.input("m", Some("s3://b/k"))).await.tags,
         Some(vec![BedrockTag {
             key: "team".to_owned(),
             value: "genai".to_owned(),
@@ -381,14 +369,16 @@ fn tag_precedence() {
     );
 }
 
-fn tags_fall_back_and_override() {
+async fn tags_fall_back_and_override() {
     let empty_override = Sources::new(
         r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r", "bedrock_tags": []}"#,
         r#"{"bedrock_tags": [{"key": "env", "value": "prod"}]}"#,
         &[],
     );
     assert_eq!(
-        build(&empty_override.input("m", Some("s3://b/k"))).tags,
+        build(&empty_override.input("m", Some("s3://b/k")))
+            .await
+            .tags,
         Some(Vec::new())
     );
 
@@ -399,6 +389,7 @@ fn tags_fall_back_and_override() {
     );
     assert_eq!(
         build(&null_falls_through.input("m", Some("s3://b/k")))
+            .await
             .tags
             .map(|tags| tags.len()),
         Some(1)
@@ -409,10 +400,13 @@ fn tags_fall_back_and_override() {
         r#"{"bedrock_tags": null}"#,
         &[],
     );
-    assert_eq!(build(&request_null.input("m", Some("s3://b/k"))).tags, None);
+    assert_eq!(
+        build(&request_null.input("m", Some("s3://b/k"))).await.tags,
+        None
+    );
 }
 
-fn invalid_tags_are_rejected() {
+async fn invalid_tags_are_rejected() {
     for invalid in [
         r#"["application=genai"]"#,
         r#"[{"key": "application"}]"#,
@@ -426,7 +420,7 @@ fn invalid_tags_are_rejected() {
             &format!(r#"{{"bedrock_tags": {invalid}}}"#),
             &[],
         );
-        let error = build_error(&sources.input("m", Some("s3://b/k")));
+        let error = build_error(&sources.input("m", Some("s3://b/k"))).await;
         assert!(
             matches!(error, BatchCreateError::InvalidTags { .. }),
             "{invalid} was accepted"
@@ -434,22 +428,22 @@ fn invalid_tags_are_rejected() {
     }
 }
 
-fn input_24h_window() {
+async fn input_24h_window() {
     let sources = Sources::new(
         r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
         "{}",
         &[],
     );
     let mut input = sources.input("m", Some("s3://b/k"));
-    assert_eq!(build(&input).timeout_duration_in_hours, None);
+    assert_eq!(build(&input).await.timeout_duration_in_hours, None);
     input.completion_window = Some("");
-    assert_eq!(build(&input).timeout_duration_in_hours, None);
+    assert_eq!(build(&input).await.timeout_duration_in_hours, None);
     input.completion_window = Some("48h");
-    assert_eq!(build(&input).timeout_duration_in_hours, None);
+    assert_eq!(build(&input).await.timeout_duration_in_hours, None);
     input.completion_window = Some("24H");
-    assert_eq!(build(&input).timeout_duration_in_hours, None);
+    assert_eq!(build(&input).await.timeout_duration_in_hours, None);
     input.completion_window = Some("24h");
-    assert_eq!(build(&input).timeout_duration_in_hours, Some(24));
+    assert_eq!(build(&input).await.timeout_duration_in_hours, Some(24));
 }
 
 fn create_status_mapping() {
@@ -561,38 +555,38 @@ fn metadata_shapes() {
     );
 }
 
-fn generated_job_name() {
+async fn generated_job_name() {
     let sources = Sources::new(
         r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
         "{}",
         &[],
     );
-    let request = build(&sources.input("bedrock/anthropic.claude", Some("s3://b/k")));
+    let request = build(&sources.input("bedrock/anthropic.claude", Some("s3://b/k"))).await;
     assert_eq!(request.job_name, "litellm-batch-00000000");
     assert_eq!(request.model_id, "bedrock/anthropic.claude");
 
     let mut input = sources.input("m", Some("s3://b/k"));
     input.job_prefix = Some("custom");
     input.unique_id = "1234567890abcdef";
-    assert_eq!(build(&input).job_name, "custom-batch-12345678");
+    assert_eq!(build(&input).await.job_name, "custom-batch-12345678");
 
     input.unique_id = "abc";
-    assert_eq!(build(&input).job_name, "custom-batch-abc");
+    assert_eq!(build(&input).await.job_name, "custom-batch-abc");
 }
 
-fn owner_and_kms() {
-    owner_precedence();
-    kms_is_output_only();
-    builder_omissions();
+async fn owner_and_kms() {
+    owner_precedence().await;
+    kms_is_output_only().await;
+    builder_omissions().await;
 }
 
-fn owner_precedence() {
+async fn owner_precedence() {
     let configured = Sources::new(
         r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r", "s3_bucket_owner": "111111111111", "s3_encryption_key_id": "kms-key"}"#,
         "{}",
         &[],
     );
-    let deployment_request = build(&configured.input("m", Some("s3://b/k")));
+    let deployment_request = build(&configured.input("m", Some("s3://b/k"))).await;
     assert_eq!(
         deployment_request
             .input_data_config
@@ -607,7 +601,7 @@ fn owner_precedence() {
         r#"{"s3_bucket_owner": "222222222222", "s3_encryption_key_id": "optional-key"}"#,
         &[],
     );
-    let optional_request = build(&optional.input("m", Some("s3://b/k")));
+    let optional_request = build(&optional.input("m", Some("s3://b/k"))).await;
     assert_eq!(
         optional_request
             .input_data_config
@@ -616,10 +610,10 @@ fn owner_precedence() {
             .as_deref(),
         Some("222222222222")
     );
-    empty_owner_falls_back();
+    empty_owner_falls_back().await;
 }
 
-fn empty_owner_falls_back() {
+async fn empty_owner_falls_back() {
     let empty = Sources::new(
         r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r", "s3_bucket_owner": "", "s3_encryption_key_id": ""}"#,
         "{}",
@@ -628,7 +622,7 @@ fn empty_owner_falls_back() {
             ("AWS_S3_ENCRYPTION_KEY_ID", "fallback-key"),
         ],
     );
-    let empty_request = build(&empty.input("m", Some("s3://b/k")));
+    let empty_request = build(&empty.input("m", Some("s3://b/k"))).await;
     assert_eq!(
         empty_request
             .input_data_config
@@ -639,7 +633,7 @@ fn empty_owner_falls_back() {
     );
 }
 
-fn kms_is_output_only() {
+async fn kms_is_output_only() {
     let environment = Sources::new(
         r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
         "{}",
@@ -648,7 +642,7 @@ fn kms_is_output_only() {
             ("AWS_S3_ENCRYPTION_KEY_ID", "env-key"),
         ],
     );
-    let request = build(&environment.input("m", Some("s3://b/k")));
+    let request = build(&environment.input("m", Some("s3://b/k"))).await;
     assert_eq!(
         request
             .output_data_config
@@ -670,13 +664,13 @@ fn kms_is_output_only() {
     assert!(!serialized.contains("s3EncryptionKeyId"));
 }
 
-fn builder_omissions() {
+async fn builder_omissions() {
     let unset = Sources::new(
         r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r", "s3_bucket_owner": ""}"#,
         "{}",
         &[],
     );
-    let request = build(&unset.input("m", Some("s3://b/k")));
+    let request = build(&unset.input("m", Some("s3://b/k"))).await;
     assert_eq!(
         request
             .input_data_config

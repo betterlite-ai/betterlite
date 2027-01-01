@@ -189,6 +189,7 @@ pub(super) fn decode(call: &Call, upstream: Upstream) -> Result<OperationResult,
         system_fingerprint: None,
         service_tier: None,
         usage,
+        hidden_params: None,
     };
     Ok(OperationResult::Chat(ChatCompletion::AiohttpOpenAi(
         Box::new(completion),

@@ -38,18 +38,19 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 
 use super::logging::PartnerLogging;
-use super::{HandlerCall, VertexPartnerResult};
+use super::{HandlerCall, ProductionHandlers, VertexPartnerResult};
 
-mod request;
+pub(crate) mod request;
 mod tests;
 
 pub(super) async fn execute(
     client: &ProxiedClient,
     call: &HandlerCall,
+    handlers: &ProductionHandlers,
 ) -> Result<VertexPartnerResult, VertexAiError> {
     let mut logging = PartnerLogging::new(&call.model)?;
     let env = logging.resources.environment();
-    let prepared = request::prepare(client, call).await?;
+    let prepared = request::prepare(client, call, handlers).await?;
     let settings = AnthropicSettings::default();
     let chat = chat_request(call, &settings, client, &prepared)?;
     let config = VertexClaudeConfig {
@@ -247,7 +248,7 @@ fn chat_request<'call>(
             .map_err(internal_error)?,
         optional_params: convert(&call.optional_params)?,
         litellm_params,
-        caller_headers: call.headers.clone().into_iter().collect(),
+        caller_headers: call.wire_headers(),
         api_base: &call.url,
         api_key: Some(&call.access_token),
         settings,

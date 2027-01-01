@@ -8,8 +8,10 @@ use crate::state::azure_runtime::{EmbeddingGrants, EmbeddingSources, Sdk};
 use axum::http::HeaderMap;
 use betterlite_azure::azure_arc_identity::{MetadataRequest, MetadataResponse};
 use betterlite_azure::azure_certificate::{assertion::RandomIds, credential::StdFiles};
+use betterlite_azure::azure_client_secret::SecretSnapshot;
 use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
 use betterlite_azure::azure_managed_identity::runtime::{FsTokenFiles, Scheduler};
+use betterlite_azure::azure_urls::AuthEnvironment;
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_bedrock::aws_endpoints::region::non_llm_region_name;
 use betterlite_bedrock::aws_endpoints::runtime::{self, BedrockEndpointType, RuntimeEndpointInput};
@@ -131,31 +133,52 @@ async fn foundry(server: &Arc<Server>, params: Row, end: Instant) -> Key {
     let live = Sources {
         server: Arc::clone(server),
         environment: server.shared.live_secrets.environment.lock().await.clone(),
+        values: SecretSnapshot::default(),
     };
-    let task = server.shared.http.tracker.spawn_blocking(move || {
+    let task = server.shared.http.tracker.spawn(async move {
         let _permit = permit;
-        acquire(&EmbeddingSources { live, grants, end }, params)
+        grant(live, grants, end, params).await
     });
     task.await.map_err(internal)?
 }
-fn acquire(source: &EmbeddingSources, mut params: Row) -> Key {
-    let state = &source.live.server;
-    let env = &source.live.environment;
-    let lookup = &state.shared.live_secrets.lookup;
-    let read = |name| {
-        let item = lookup.get_secret_str(env, name, None).map_err(internal)?;
-        Ok::<_, Error>(item.filter(|text| !text.expose_secret().is_empty()))
-    };
-    if let Some(key) = read(API_KEY_VAR)? {
+async fn grant(
+    mut live: Sources,
+    grants: Arc<EmbeddingGrants>,
+    end: Instant,
+    mut params: Row,
+) -> Key {
+    let secrets = &live.server.shared.live_secrets;
+    if let Some(key) = secrets.secret_str(API_KEY_VAR).await.map_err(internal)? {
         return Ok(key);
     }
     if params.azure_ad_token.is_none() {
-        params.azure_ad_token = read("AZURE_AD_TOKEN")?;
+        params.azure_ad_token = secrets
+            .secret_str("AZURE_AD_TOKEN")
+            .await
+            .map_err(internal)?;
     }
+    if live.server.azure_runtime.sources.is_none() {
+        let client = AuthEnvironment {
+            tenant_id: params.tenant_id.clone(),
+            client_id: params.client_id.clone(),
+            client_secret: params.client_secret.clone(),
+            azure_username: None,
+            azure_password: None,
+            azure_scope: None,
+        };
+        live.snapshot(&params, Some(&client)).await;
+    }
+    let tracker = live.server.shared.http.tracker.clone();
+    let task =
+        tracker.spawn_blocking(move || acquire(&EmbeddingSources { live, grants, end }, &params));
+    task.await.map_err(internal)?
+}
+fn acquire(source: &EmbeddingSources, params: &Row) -> Key {
+    let state = &source.live.server;
     let injected = state.azure_runtime.sources.as_deref();
     let settings = &state.config.sections.azure_credentials;
     get_azure_ad_token(&AzureCredentialRequest {
-        params: &params,
+        params,
         provider: None,
         sources: injected.unwrap_or(source),
         refresh_enabled: settings.enable_azure_ad_token_refresh,

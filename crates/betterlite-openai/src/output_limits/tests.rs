@@ -18,7 +18,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use http::{HeaderMap, HeaderValue};
@@ -336,7 +336,7 @@ async fn count_with_runtime_tokenizer() {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("proxy");
     let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).expect("client"));
     let tokens =
-        runtime_counter(&config, &client, &BundledCatalog::default().get()).expect("counter");
+        runtime_counter(&config, &client, &Arc::new(CatalogStore::bundled())).expect("counter");
     let counted = build_limit_response(
         &fields(&[
             ("model", json!("gpt-3.5-turbo")),

@@ -86,7 +86,6 @@ struct SharedValues {
     block_unpriced: bool,
 }
 
-// what Shared builds once over the lifespan's values
 struct Derived {
     aws_credentials: AwsCredentialChain,
     cache: Arc<DualCache<LocalMemoryOps>>,
@@ -171,6 +170,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
     add_proxy_callbacks(logging, Arc::<SemanticFilterSlot>::clone(&semantic_filter));
     Shared {
         model_cost: values.model_cost,
+        anthropic_catalogs: Arc::default(),
         http: values.client.clone(),
         client: values.client,
         aws_credentials: derived.aws_credentials,
@@ -229,8 +229,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cost_settings: derived.settings.cost_settings,
         setting_publisher: derived.settings.setting_publisher,
         audit: derived.audit,
-        // no lifespan step starts a trace receiver yet, so the trace routes answer 501
-        trace_receiver: None,
+        trace_receiver: values.startup.trace_receiver,
+        trace_exporters: None,
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),

@@ -1,0 +1,17 @@
+task: B10484
+deviations:
+  - what: >-
+      Vector store updates apply the same user_config checks as search and create. Client destinations,
+      credential file paths and os.environ/ references receive a 400 detail response before dispatch.
+    why: >-
+      A client-selected URL or file could expose proxy credentials. The per-request router can use
+      server-configured destinations and credentials supplied by the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+  - what: >-
+      Updates on a user router carry the authenticated caller into the configured fallback model
+      access and budget checks.
+    why: >-
+      A failed primary deployment could otherwise let a caller reach a restricted model or
+      bypass a spending limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7033-L7038
+kept_bugs: []

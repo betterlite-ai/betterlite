@@ -447,7 +447,7 @@ async fn reservation_leaves_the_ordinary_rows_fingerprint(#[case] index: usize) 
     litellm_params: {{model: bedrock/chat_completions/test, aws_region_name: us-east-1}}"
     );
     let state = state_from(&source, &ptu_environment(true));
-    install_reserved(&state, true);
+    install_reserved(&state, true).await;
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(catalog.models.len(), 2);
     let router = router_completion(&state).unwrap().completion;
@@ -499,7 +499,7 @@ async fn reserved_runtime(attributed: bool) -> JsonObject {
     litellm_params: {{model: bedrock/chat_completions/test, ssl_verify: false, cost_per_second: 0.25, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
 router_settings: {{num_retries: 0}}", upstream.address);
     let state = state_from(&source, &ptu_environment(attributed));
-    install_reserved(&state, attributed);
+    install_reserved(&state, attributed).await;
     let proxy = state.shared.router.get().unwrap();
     let catalog = proxy.catalog_snapshot();
     assert_eq!(catalog.models.len(), 2);
@@ -558,8 +558,9 @@ fn ptu_environment(attributed: bool) -> BTreeMap<String, String> {
 }
 
 // RouterParts keeps only id and access_groups, so the reservation's terms go back on as the database stores them.
-fn install_reserved(state: &ServerState, attributed: bool) {
-    let construction = RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
+async fn install_reserved(state: &ServerState, attributed: bool) {
+    let construction =
+        RouterConstruction::read(&state.shared.secrets, &state.shared.environment).await;
     assert_eq!(construction.ptu_cost_attribution, attributed);
     let mut parts = RouterParts::from_config(&state.config, false, construction);
     restore_chat_params(&mut parts, &state.config);

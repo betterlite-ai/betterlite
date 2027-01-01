@@ -9,10 +9,14 @@ pub const PTU_COST_ATTRIBUTION_ENV_VAR: &str = CORE_ENV_VAR;
 mod tests;
 
 // LiteLLM returns the default false when the secret read raises, so a lookup error leaves attribution off.
-#[must_use]
-pub fn load_ptu_cost_flag(lookup: &SecretLookup, environment: &BTreeMap<String, String>) -> bool {
+pub async fn load_ptu_cost_flag(
+    lookup: &SecretLookup,
+    environment: &BTreeMap<String, String>,
+) -> bool {
     matches!(
-        lookup.get_secret_bool(environment, PTU_COST_ATTRIBUTION_ENV_VAR, Some(false)),
+        lookup
+            .get_secret_bool(environment, PTU_COST_ATTRIBUTION_ENV_VAR, Some(false))
+            .await,
         Ok(Some(true))
     )
 }

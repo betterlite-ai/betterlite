@@ -1,3 +1,14 @@
+mod assembly;
+pub(crate) mod auth;
+mod boundary;
+#[cfg(any(test, feature = "testing"))]
+#[path = "telemetry/fixtures/receiver.rs"]
+pub mod fixtures;
+pub(crate) mod published;
+pub mod receiver;
+mod rejection;
+pub(crate) mod request;
+mod signals;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -5,6 +16,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::otel_settings::FeatureFlag;
 use betterlite_config::tls::Verification;
@@ -19,13 +31,20 @@ use betterlite_logging::clickhouse::clickhouse_logging::settings::{
 use betterlite_logging::otel::config::{
     OTelConfigError, OtlpHttpTls, Signal, resolve_otlp_http_tls,
 };
-use betterlite_logging::otel::legacy_exporters::error::LegacyExporterError;
-use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
+use betterlite_logging::otel::legacy_exporters::{
+    error::LegacyExporterError, tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS,
+};
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
     LegacyLifecycle, LegacyLifecycleOptions,
 };
+use betterlite_logging::otel::legacy_metrics::error::LegacyMetricsError;
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_logging::otel::plumbing::exporters::ExporterFactories;
 use betterlite_logging::otel::plumbing::exporters::HttpClients;
+use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
+use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
+use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_logging::otel::service::management::{
     ManagementPayload, async_management_failure_hook, async_management_success_hook,
 };
@@ -38,11 +57,13 @@ use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
 use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
 use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::otel::attributes;
+use betterlite_logging::registry::catalog::{CatalogError, CatalogInputs, otel::otlp_http_clients};
 use betterlite_server_ops::trace_lifecycle::spend_logger::ClickHouseSpendLoggers;
-use futures_util::FutureExt as _;
+use chrono::{Local, Utc};
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
 
+use self::auth::RequestState;
 use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::server::logging_start::live_privacy;
 use crate::state::shared::Shared;
@@ -62,6 +83,12 @@ pub fn spend_loggers(
 
 #[derive(Debug, Error)]
 pub enum TelemetryError {
+    #[error(transparent)]
+    Runtime(#[from] ProxyRuntimeError),
+    #[error(transparent)]
+    Metrics(#[from] LegacyMetricsError),
+    #[error(transparent)]
+    Clients(#[from] CatalogError),
     #[error("the management span normalizer could not be built: {0}")]
     Normalizer(#[source] NormalizeError),
     #[error("the legacy otel providers could not be built: {0}")]
@@ -76,53 +103,47 @@ pub enum TelemetryError {
 
 // B3858's legacy management hooks behind B865's transport port
 pub struct ManagementTelemetry {
-    lifecycle: Arc<LegacyLifecycle>,
+    pub(crate) lifecycle: Arc<LegacyLifecycle>,
     error_info: ErrorInformationConfig,
+    _providers: GlobalProviders,
 }
 
-// the two span hooks as one async pair, the shape the mcp routes' ManagementSpanHooks uses
-#[async_trait]
-trait ManagementHooks: Send + Sync {
-    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
-
-    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
+fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
+    explicit
+        .cloned()
+        .or_else(|| RequestState::current()?.legacy.get().cloned())
 }
 
-// the exporter build_lifecycle makes never leaves it, so a test cannot read the span these bodies emit
-#[async_trait]
-impl ManagementHooks for ManagementTelemetry {
-    #[cfg_attr(test, mutants::skip)]
-    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
-        async_management_success_hook(&self.lifecycle, payload, parent);
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
-        async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
-    }
-}
-
-// same exporter, and the port's error is Infallible, so every body here has the one observable shape
 #[async_trait]
 impl ManagementSpanTransport for ManagementTelemetry {
     type Error = Infallible;
 
-    #[cfg_attr(test, mutants::skip)]
     async fn success_hook(
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.success(payload, parent_otel_span).map(Ok).await
+        if let Some(parent) = management_parent(parent_otel_span) {
+            async_management_success_hook(&self.lifecycle, payload, Some(&parent));
+        }
+        Ok(())
     }
 
-    #[cfg_attr(test, mutants::skip)]
     async fn failure_hook(
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.failure(payload, parent_otel_span).map(Ok).await
+        let Some(live) = management_parent(parent_otel_span) else {
+            return Ok(());
+        };
+        let Self {
+            lifecycle,
+            error_info,
+            ..
+        } = self;
+        async_management_failure_hook(lifecycle, payload, Some(&live), error_info);
+        Ok(())
     }
 }
 
@@ -151,14 +172,15 @@ pub fn management_transport(
         redactor: None,
         log_client_error_tracebacks: false,
     };
-    let lifecycle = build_lifecycle(config, environment, policy)?;
+    let (lifecycle, providers) = build_lifecycle(config, environment, policy)?;
     Ok(Some(Arc::new(ManagementTelemetry {
         lifecycle: Arc::new(lifecycle),
         error_info,
+        _providers: providers,
     })))
 }
 
-fn otel_listed(config: &Config) -> bool {
+pub(crate) fn otel_listed(config: &Config) -> bool {
     let settings = &config.sections.callback_settings;
     settings
         .callbacks
@@ -172,7 +194,7 @@ fn build_lifecycle(
     config: &Config,
     environment: &BTreeMap<String, String>,
     policy: &Arc<ProxyPolicy>,
-) -> Result<LegacyLifecycle, TelemetryError> {
+) -> Result<(LegacyLifecycle, GlobalProviders), TelemetryError> {
     let mut otel_config = OpenTelemetryConfig::from_env(environment);
     otel_config.normalize(environment);
     otel_config.attributes = attributes::value(config.sections.otel_settings.attributes.as_ref());
@@ -193,10 +215,8 @@ fn build_lifecycle(
         max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
     };
     let otel = init_legacy_otel(init, &otel_environment).map_err(TelemetryError::Init)?;
-    Ok(LegacyLifecycle::from_otel(
-        otel,
-        LegacyLifecycleOptions::default(),
-    ))
+    let lifecycle = signals::lifecycle(otel, config, environment)?;
+    Ok((lifecycle, globals))
 }
 
 fn http_clients(
@@ -228,4 +248,37 @@ fn exporter_client(
     OtlpClient::with_tls(tls, policy)
         .map(Arc::new)
         .map_err(TelemetryError::Client)
+}
+
+pub(crate) struct LangfuseStreamAssembler<I> {
+    pub(crate) now: fn() -> i64,
+    pub(crate) ids: I,
+}
+
+pub(crate) fn build(
+    inputs: &CatalogInputs,
+    enabled: bool,
+    exporters: Option<Arc<ExporterFactories>>,
+) -> Result<Option<Arc<LoggerRuntime>>, TelemetryError> {
+    if !enabled {
+        return Ok(None);
+    }
+    let settings = &inputs.config.sections.otel_settings;
+    let mut runtime = build_proxy_runtime(ProxyRuntimeInputs {
+        config: &inputs.config,
+        environment: Arc::clone(&inputs.env),
+        http_clients: otlp_http_clients(inputs)?,
+        callback_settings: Arc::new(attributes::AttributeSettings::from_settings(settings)),
+        configured_exclusions: settings.configured_excluded_services.clone(),
+        assembler: Arc::new(LangfuseStreamAssembler {
+            now: || Utc::now().timestamp(),
+            ids: UuidV4,
+        }),
+        utc_offset: *Local::now().offset(),
+        sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
+    })?;
+    if let (Some(factories), Some(active)) = (exporters, Arc::get_mut(&mut runtime)) {
+        active.factories = factories;
+    }
+    Ok(Some(runtime))
 }

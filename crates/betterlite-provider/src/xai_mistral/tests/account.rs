@@ -66,7 +66,8 @@ fn oauth_chat(deployment: &Deployment) -> OperationRequest {
     Some("module")
 )]
 #[case::generic_only("litellm_settings:\n  api_key: generic\n", None)]
-fn chat_keys_skip_the_generic_key(#[case] yaml: &str, #[case] expected: Option<&str>) {
+#[tokio::test]
+async fn chat_keys_skip_the_generic_key(#[case] yaml: &str, #[case] expected: Option<&str>) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -77,7 +78,12 @@ fn chat_keys_skip_the_generic_key(#[case] yaml: &str, #[case] expected: Option<&
     deployment.api_key = None;
     let subscription = SubscriptionRuntime::new(&config, &client, Arc::default());
     deployment.subscription = Some(Arc::new(subscription));
-    let resolved = target::resolve(&deployment, "xai").unwrap();
+    let prepared = target::resolve(&deployment, "xai").unwrap();
+    assert!(prepared.api_key.is_none());
+    let secrets = environment_secrets(BTreeMap::new());
+    let resolved = target::resolve_live(&deployment, "xai", &secrets)
+        .await
+        .unwrap();
     let key = resolved.api_key.as_ref().map(SecretString::expose_secret);
     assert_eq!(key, expected);
 }

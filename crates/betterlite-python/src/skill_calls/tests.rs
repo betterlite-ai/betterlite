@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::ffi::CStr;
+use std::future::ready;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +9,6 @@ use indexmap::IndexMap;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
-use secrecy::SecretString;
 
 use betterlite_core::api::skills::get_delete::error::SkillAction;
 use betterlite_error::error::class_message;
@@ -20,7 +20,9 @@ use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::{
+    ManagerSecretReader, ReaderFuture,
+};
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_test_ports::refused_port::RefusedPort;
@@ -50,12 +52,12 @@ class Vault:
 
 ";
 
-// a manager whose read panics, so the lookup's blocking task fails
-struct Failing;
+// a manager that answers no name, as a failed Vault read does
+struct Unanswered;
 
-impl SyncSecretReader for Failing {
-    fn sync_read_secret(&self, _secret_name: &str) -> Option<SecretString> {
-        panic!("the reader stops")
+impl ManagerSecretReader for Unanswered {
+    fn read_secret<'call>(&'call self, _secret_name: &'call str) -> ReaderFuture<'call> {
+        Box::pin(ready(None))
     }
 }
 
@@ -311,10 +313,10 @@ fn manager_create_and_list_send_the_manager_key(
 }
 
 #[test]
-fn manager_lookup_failure_names_the_variables_and_no_value() {
+fn manager_without_an_answer_sends_the_environment_key() {
     Python::initialize();
     let state = ManagerState {
-        client: SecretManagerClient::Vault(Arc::new(Failing)),
+        client: SecretManagerClient::Vault(Arc::new(Unanswered)),
         settings: Some(SecretManagerSettings::default()),
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
@@ -322,12 +324,7 @@ fn manager_lookup_failure_names_the_variables_and_no_value() {
         writer: None,
     };
     let session = SkillCore::build(WITH_KEY, installed(state)).ok().unwrap();
-    let request = r#"{"skill_id": "s", "api_base": "http://127.0.0.1:9"}"#;
-    let failure = get_runtime()
-        .block_on(session.skill(SkillAction::Get, arguments(request)))
-        .err()
-        .unwrap();
-    let message = class_message(&failure.class);
-    assert!(message.contains(KEY), "{message}");
-    assert!(!message.contains(ENVIRONMENT_KEY), "{message}");
+    let request = sent_get(&session, "");
+    let key = header(&request, "x-api-key");
+    assert_eq!(key.as_deref(), Some(ENVIRONMENT_KEY));
 }

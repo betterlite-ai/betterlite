@@ -14,6 +14,18 @@ const REGION_ONLY: &[(&str, &str)] = &[("AZURE_SPEECH_REGION", "westus")];
 #[case::unknown_prefix(AZURE_ENV, "other/v1", "/other/v1", master_caller())]
 #[case::member_unknown_batch_like(AZURE_ENV, "speechtotextx/v1", "/speechtotextx/v1", member())]
 #[case::no_region(&[("AZURE_SPEECH_API_KEY", "azure-key")], "speech/v1", "/speech/v1", master_caller())]
+#[case::invalid_base(
+    &[("AZURE_SPEECH_API_BASE", "not a URL"), ("AZURE_SPEECH_REGION", "eastus")],
+    "speech/v1",
+    "/speech/v1",
+    master_caller()
+)]
+#[case::invalid_region(
+    &[("AZURE_SPEECH_REGION", "bad region")],
+    "speechtotext/jobs",
+    "/speechtotext/jobs",
+    member()
+)]
 #[case::empty_endpoint(AZURE_ENV, "", "/", member())]
 #[tokio::test]
 async fn an_unserved_path_is_refused_first(

@@ -15,6 +15,7 @@ use super::{
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
 
@@ -477,7 +478,7 @@ async fn token_lists_are_decoded_for_the_selected_adapter(
         EMBEDDING_ANSWER
     };
     let upstream = serve(reply("200 OK", &[], reply_body), Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(model, upstream.address, defaults).await;
+    let (app, _state, test) = routed_app(model, upstream.address, defaults).await;
     let body = format!(r#"{{"model":"{requested}","input":[[15339]]}}"#);
     let request = posted("/v1/embeddings", &body);
     let result = exchanged(app, request, upstream).await;

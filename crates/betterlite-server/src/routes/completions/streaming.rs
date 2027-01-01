@@ -1,4 +1,3 @@
-use betterlite_bedrock::aws_endpoints::live_reads::{AttemptKeys, AwsEnvironment};
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::collections::VecDeque;
 use std::io;
@@ -67,20 +66,6 @@ pub(crate) struct StreamRoute<'runtime> {
     pub(crate) attempt: Option<&'runtime CallAttempt>,
 }
 
-// the credentials stage keeps these keys and fills every live read around them
-fn attempt_environment(keys: Option<&AttemptKeys>) -> Option<AwsEnvironment> {
-    keys.map(|attempt| AwsEnvironment {
-        region_name: None,
-        region: None,
-        runtime_endpoint: None,
-        bearer_token: None,
-        mantle_region: None,
-        mantle_api_base: None,
-        mantle_api_key: None,
-        attempt_keys: Some(attempt.clone()),
-    })
-}
-
 // What a stream hands its provider: the call's deployment, which alone carries the attempt's keys, and the merged request
 fn provider_handoff(
     deployment: &ChatDeployment,
@@ -88,12 +73,8 @@ fn provider_handoff(
     route: StreamRoute<'_>,
     provider: &Provider,
 ) -> (Deployment, ChatRequest) {
-    let mut inputs = route.runtimes.inputs(deployment);
     let attempt = route.attempt;
-    let keys = attempt
-        .and_then(|kept| kept.bedrock.as_ref())
-        .map(|(_, signing)| signing);
-    inputs.aws_environment = attempt_environment(keys);
+    let inputs = route.runtimes.attempt_inputs(deployment, attempt);
     let mut chat = merged_request(deployment, request);
     // atext_completion names its route, which native Lemonade's text_completion flag reads
     if matches!(route.usage, StreamUsage::Text) && matches!(provider, Provider::SelfHosted(_)) {
@@ -164,12 +145,21 @@ pub(super) async fn render(
     if let Some(step) = &call.stepped {
         step.hooks.stream_headers(&step.data, &mut headers).await;
     }
+    frames(answer, headers, call.include_call_id, exits).await
+}
+
+pub(super) async fn frames(
+    answer: TextStreamResult,
+    headers: HeaderMap,
+    include: bool,
+    exits: Option<Arc<StreamExits>>,
+) -> Response {
     let chunks = ChunkFrames {
         body: answer.body,
         end: exits,
     };
     let pump = stream::unfold(Pump::new(chunks), next_frame::<_, io::Error>);
-    first_answer(pump.boxed(), &headers, call.include_call_id).await
+    first_answer(pump.boxed(), &headers, include).await
 }
 
 // The completions suite pumps a bare ChatChunks, so the trait keeps the plain form its wrapper-free reader needs.

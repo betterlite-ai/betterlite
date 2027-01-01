@@ -1,37 +1,48 @@
-use std::{collections::BTreeMap, io, ptr, sync::Arc};
+use std::{collections::BTreeMap, io, sync::Arc};
 
 pub(crate) use super::admission::create;
 use super::answer::{AnswerRequest, CalledRequest};
 use super::{blocked, hooked, processing, provider::Provider};
 use super::{chat::BridgedReply, failed::CreateExit, stream::StreamCall};
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot, route_exit};
-use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::{sdk_hooks::SdkHooks, success_logging::SuccessExit};
 use crate::app::mcp::transport::responses::Caller;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::sse_data_generator::types::StreamSource;
 use crate::{data_generator_select::AsyncDataGenerator, first_byte_sse::ProducedResponse};
 use axum::{http::HeaderMap, response::Response};
+use betterlite_config::sections::settings::JsonValue as WireValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::{operation::responses::ResponsesResult, routes::CallType};
+use betterlite_logging::logging_pre_post::masking::mask_api_base;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::spend_bodies::redaction::should_redact_message_logging;
+use betterlite_models::decisions::Json;
 use betterlite_models::{controls::json_value::JsonValue, model_registration::JsonObject};
+use betterlite_openai::request::is_credential_header;
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
+use indexmap::IndexMap;
 
-use crate::api::responses_read_routes::error::{denial_response, failure_response, internal};
-use crate::api::responses_read_routes::{processor::ProviderFailure, state::ResponsesReadState};
+use super::attempt::Attempts;
+use crate::api::responses_read_routes::error::{denial_response, internal};
+use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::app::inference::sdk_hooks::messages::status_class;
+use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::{PreCall, PreCallOutput};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::{call_hooks::RouteHooks, streaming::ChatCalls};
-use crate::{auth::auth_identity::AuthContext, routing::simple_shuffle::pick_deployment};
 use crate::{server::error::ChatCallsError, state::ServerState};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_tokenizer::count::Counter;
 
 pub(crate) struct CreateState {
@@ -66,18 +77,8 @@ pub(super) struct CreateCaller {
     pub(super) polled: bool,
 }
 
-impl CreateCaller {
-    fn mcp_caller(&self, source_key: Option<&UserAPIKeyAuth>) -> Option<Caller> {
-        source_key.map(|auth| Caller {
-            auth: Arc::new(auth.clone()),
-            address: self.address.clone(),
-        })
-    }
-}
-
 pub(super) struct Planned {
-    pub(super) create: ResponsesCreateCall,
-    pub(super) provider: Provider,
+    pub(super) caller: Option<Caller>,
     pub(super) exit: SuccessExit,
     pub(super) hooks: RouteHooks,
     pub(super) failure: CreateExit,
@@ -109,7 +110,7 @@ pub(super) async fn execute(
         Ok(exit) => exit,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
     };
-    let (planned, deployment) = match plan(state, &mut prepared.data, &caller, failure) {
+    let planned = match plan(state, &mut prepared.data, &caller, failure) {
         Ok(selected) => selected,
         Err(mut response) => {
             let target = response.headers_mut();
@@ -117,34 +118,27 @@ pub(super) async fn execute(
             return ProducedResponse::Plain(*response);
         }
     };
-    headers.api_base = Some(deployment.api_base.clone());
-    headers.model_id = Some(deployment.model_id.clone());
-    headers.timeout = Some(deployment.timeout_seconds);
     let request = AnswerRequest {
         context,
-        background: planned.create.background == Some(true),
+        background: prepared.data.get("background").and_then(WireValue::as_bool) == Some(true),
         client_model: caller.client_model.as_deref(),
         counter: caller.counter.as_ref(),
     };
-    let step = cache_step(&state.cache, &state.server).await;
-    let outcome = Box::pin(hooked::call(planned, prepared, step)).await;
-    Box::pin(complete(state, outcome, &mut headers, &request, deployment)).await
+    let outcome = Box::pin(hooked::call(planned, prepared, state)).await;
+    Box::pin(complete(state, outcome, &mut headers, &request)).await
 }
 
 async fn complete(
     state: &CreateState,
-    called: Result<(ResponsesResult, CalledRequest), Box<Response>>,
+    called: Result<(ResponsesResult, CalledRequest, Object), Box<Response>>,
     headers: &mut CustomHeadersInput,
     request: &AnswerRequest<'_>,
-    deployment: &ChatDeployment,
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
-        Ok((created, mut served)) => {
-            let rows = &state.server.executor.deployments;
-            let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
-            let data = &served.hooked.data;
-            let priced = Box::pin(processing::priced(&state.server, created, index, data)).await;
-            let produced = processing::answered(state, priced, headers, request, &mut served).await;
+        Ok((created, mut served, hidden)) => {
+            headers.hidden_params = hidden;
+            let produced =
+                processing::answered(state, created, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;
             (produced, served.headers)
@@ -161,14 +155,14 @@ async fn complete(
     response
 }
 
-fn plan<'state>(
-    state: &'state CreateState,
+fn plan(
+    state: &CreateState,
     data: &mut Object,
     caller: &CreateCaller,
     failure: Arc<FailureExit>,
-) -> Result<(Planned, &'state ChatDeployment), Box<Response>> {
+) -> Result<Planned, Box<Response>> {
     let context = caller.context.as_ref();
-    let (create, deployment) = prepare_call(state, data, context)?;
+    authorize(state, data, context)?;
     let server = &state.server;
     let source_key = context.and_then(|value| value.principal.source_key.0.as_ref());
     let exit =
@@ -176,21 +170,11 @@ fn plan<'state>(
     let key = default_management_auth(source_key)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let hooks = RouteHooks::for_key(server, key, &caller.headers, CallType::Aresponses);
-    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
-        .map_err(|error| Box::new(internal(&error.to_string())))?;
-    let provider = Provider {
-        caller: caller.mcp_caller(source_key),
-        auth: hooks.key.clone(),
-        server: Arc::clone(server),
-        deployment: deployment.clone(),
-        chat: state.chat.clone(),
-        tool_calls: request_tool_calls(server, source_key),
-        bridged: BridgedReply::default(),
-        sdk: Arc::new(sdk),
-    };
-    let planned = Planned {
-        create,
-        provider,
+    Ok(Planned {
+        caller: source_key.map(|auth| Caller {
+            auth: Arc::new(auth.clone()),
+            address: caller.address.clone(),
+        }),
         exit,
         hooks,
         failure: CreateExit {
@@ -198,33 +182,40 @@ fn plan<'state>(
             server: Arc::clone(server),
             polled: caller.polled,
         },
-    };
-    Ok((planned, deployment))
+    })
 }
 
-fn prepare_call<'state>(
-    state: &'state CreateState,
-    data: &mut Object,
-    context: Option<&AuthContext>,
-) -> Result<(ResponsesCreateCall, &'state ChatDeployment), Box<Response>> {
-    authorize(state, data, context)?;
-    let fields = transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
-    let call = projected(&fields)?;
-    let deployment = pick_deployment(&state.server.executor, &call.model).map_err(|_error| {
-        let failure = ProviderFailure::deployment(Some(&call.model));
-        Box::new(failure_response(&failure, None))
-    })?;
-    Ok((placed(call, deployment), deployment))
+pub(super) fn provider(
+    server: Arc<ServerState>,
+    deployment: ChatDeployment,
+    source_key: Option<&UserAPIKeyAuth>,
+    attempts: Option<&Attempts>,
+) -> Result<Provider, GenericError> {
+    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
+        .map_err(|error| plain_error(&error.to_string()))?;
+    Ok(Provider {
+        caller: attempts.and_then(|steps| steps.caller.clone()),
+        rejection: Arc::default(),
+        stream_headers: Arc::default(),
+        auth: default_management_auth(source_key)
+            .map_err(|error| plain_error(&error.to_string()))?,
+        chat: attempts.map_or_else(|| server.chat_calls(), |steps| steps.chat.clone()),
+        tool_calls: request_tool_calls(&server, source_key),
+        server,
+        deployment,
+        bridged: BridgedReply::default(),
+        sdk: Arc::new(sdk),
+    })
 }
 
 pub(super) fn projected(
     fields: &BTreeMap<String, JsonValue>,
-) -> Result<ResponsesCreateCall, Box<Response>> {
+) -> Result<ResponsesCreateCall, GenericError> {
     let projection = public_request(PublicSignature::Async, &[], fields)
-        .map_err(|error| Box::new(internal(&format!("{error:?}"))))?;
+        .map_err(|error| plain_error(&format!("{error:?}")))?;
     projection.create_call().map_err(|error| {
-        let failure = ProviderFailure::status(400, format!("{error:?}"));
-        Box::new(failure_response(&failure, None))
+        let message = format!("{error:?}");
+        GenericError::from(status_class(400, &message).unwrap_or_else(|| plain_error(&message)))
     })
 }
 
@@ -238,6 +229,36 @@ pub(super) fn placed(
     call.api_key.clone_from(&deployment.api_key);
     call.timeout = Some(deployment.timeout_seconds);
     call
+}
+
+pub(crate) fn redact_messages(state: &LoggingState, exit: &SuccessExit) -> bool {
+    should_redact_message_logging(
+        Some(&state.litellm_params),
+        Some(&state.callback_dynamic_params),
+        exit.handler.privacy.current().turn_off_message_logging,
+    )
+}
+
+pub(crate) fn retain_log_headers<Value>(headers: &mut IndexMap<String, Value>) {
+    headers.retain(|name, _| {
+        let lower = name.to_ascii_lowercase();
+        !is_credential_header(lower.trim_start_matches("llm_provider-"))
+    });
+}
+
+// Only the logged copy changes, since the route also uses the router's hidden params to serve the reply.
+pub(super) fn protect_hidden(hidden: &mut JsonObject, redact: bool) {
+    if let Some(Json::Text(base)) = hidden.get_mut("api_base") {
+        *base = mask_api_base(base);
+    }
+    for key in ["headers", "additional_headers"] {
+        if let Some(Json::Object(headers)) = hidden.get_mut(key) {
+            retain_log_headers(headers);
+        }
+    }
+    if redact {
+        hidden.shift_remove("original_response");
+    }
 }
 
 fn authorize(

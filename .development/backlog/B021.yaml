@@ -1,7 +1,7 @@
 id: B021
 milestone: M2 routing
 title: Compose automatic routing and its policy boundaries
-status: todo
+status: done
 depends_on: [B016, B362, B366, B336, B327, B338, B339, B080, B081, B301, B3124, B8610, B8399, B244, B192, B10634]
 file: tasks/B021-automatic-router-pipeline.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/litellm_core_utils/classifier_logging.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5028

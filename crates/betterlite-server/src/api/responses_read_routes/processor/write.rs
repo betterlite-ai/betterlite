@@ -2,7 +2,9 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_lifecycle_write::call::{
     LifecycleOperation, LifecycleWriteParams, ResponsesLifecycleWriteCall,
 };
-use betterlite_core::api::responses_lifecycle_write::error::LifecycleWriteError;
+use betterlite_core::api::responses_lifecycle_write::error::{
+    LifecycleWriteError, ResponsesLifecycleWriteError,
+};
 use betterlite_core::api::responses_lifecycle_write::service::ResponsesLifecycleWrite;
 use betterlite_core::api::responses_write_http::config::OpenAiResponsesConfig;
 use betterlite_core::api::responses_write_http::error::WriteError;
@@ -11,6 +13,7 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 
 use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
@@ -54,18 +57,20 @@ pub(super) async fn write(
                 (body, reply.additional_headers)
             }),
     };
-    body.map_err(|error| {
-        let headers =
-            if let LifecycleWriteError::Transport(WriteError::Provider(provider)) = &error.error {
-                Some(Box::new(text_headers(&provider.headers)))
-            } else {
-                None
-            };
-        Box::new(ProviderCallFailure {
-            class: error.error_class(redactor),
-            headers,
-        })
-    })
+    body.map_err(|error| Box::new(write_failure(&error, redactor)))
+}
+
+fn write_failure(error: &ResponsesLifecycleWriteError, redactor: &Redactor) -> ProviderCallFailure {
+    let headers =
+        if let LifecycleWriteError::Transport(WriteError::Provider(provider)) = &error.error {
+            Some(Box::new(text_headers(&provider.headers)))
+        } else {
+            None
+        };
+    ProviderCallFailure {
+        class: error.error_class(redactor),
+        headers,
+    }
 }
 
 fn lifecycle_operation(

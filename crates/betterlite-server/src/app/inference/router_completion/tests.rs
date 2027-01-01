@@ -5,10 +5,13 @@ mod budget_selection;
 pub(crate) mod check_loggers;
 mod compaction;
 pub(crate) mod cooldown_selection;
+mod fallback_cooldown_handoff;
+mod fallback_cooldown_walk;
 mod fallback_errors;
 mod runtime_settings;
 pub(crate) mod startup;
-mod strategy_seeded_picks;
+mod strategy_logged_picks;
+pub(crate) mod strategy_seeded_picks;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -55,7 +58,7 @@ const BASE_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n 
 const RICH_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 1\n  - model_name: chat\n    model_info:\n      id: dep-two\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 0\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 1\n  timeout: 30\n  stream_timeout: 20\n  enable_pre_call_checks: true\n  default_priority: 7\n  cooldown_time: 12.5\n  default_max_parallel_requests: 4\n  client_ttl: 60\n  max_fallbacks: 3\n  fallbacks: [{chat: [backup]}]\n  context_window_fallbacks: [{chat: [long]}]\n  content_policy_fallbacks: [{chat: [safe]}]\n  default_litellm_params:\n    timeout: 5\n    stream_timeout: 9\n    temperature: 0.7\n    api_key: os.environ/PARAM_KEY\n    nested:\n      retries: 2\n      tags: [a, b]\n  expose_router_debug_in_errors: os.environ/DEBUG_ERRORS\nlitellm_settings:\n  drop_params: true\n";
 const FALLBACK_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-chat\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n  - model_name: backup\n    model_info:\n      id: dep-backup\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  default_fallbacks: [backup]\n";
 const ANSWER_JSON: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
-const CHUNK_JSON: &str = r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#;
+pub(super) const CHUNK_JSON: &str = r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#;
 const CONTENT_FILTER_RESPONSE: &str = r#"{"choices":[{"finish_reason":"content_filter"}]}"#;
 const STOP_RESPONSE: &str = r#"{"choices":[{"finish_reason":"stop"}]}"#;
 
@@ -611,7 +614,8 @@ fn routing_config_wires_the_configured_inputs() {
     assert_eq!(config.strategy, RoutingStrategy::SimpleShuffle);
     assert!(config.enable_pre_call_checks);
     assert!(config.drop_params);
-    assert_eq!(config.checks.len(), 1);
+    assert_eq!(config.checks.len(), 2);
+    assert!(runtime.strategies.active_v2().is_none());
     assert_eq!(config.cooldown_time, Seconds(12.5_f64));
     assert_eq!(
         config.content_policy_fallbacks,
@@ -839,7 +843,7 @@ async fn master_key_state_keeps_unidentified_tool_calls_unshared() {
     assert_replayed_call(&count_for(&state, Some(&owner), &tool_request()).await);
 }
 
-fn routing_adapter(state: &Arc<ServerState>) -> RoutingAdapter {
+pub(crate) fn routing_adapter(state: &Arc<ServerState>) -> RoutingAdapter {
     let runtime = state.token_limits.as_ref().unwrap();
     let inputs = Inputs::load(state, &proxy_seam(state).unwrap()).unwrap();
     let config = inputs.routing_config(&state.config, runtime).unwrap();

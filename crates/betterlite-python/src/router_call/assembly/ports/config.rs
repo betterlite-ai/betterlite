@@ -115,7 +115,9 @@ pub(super) fn fallbacks_config(
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn routing_config(wiring: &Wiring) -> RoutingConfig {
     let plans = &wiring.plans;
+    let clock = Arc::clone(&wiring.clock);
     RoutingConfig {
+        clock: Box::new(move || clock.now().to_utc()),
         services: Arc::clone(&wiring.backing.services),
         limits: Arc::clone(&wiring.state.limits),
         params: Arc::clone(&wiring.state.params),

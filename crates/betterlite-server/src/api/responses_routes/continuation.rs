@@ -68,7 +68,7 @@ impl ContinuationExecutor for Continuation {
             CallType::Aresponses,
             Some(&self.call_id),
         )?;
-        let dispatched = Dispatched::new(self.provider.mcp_round(), state);
+        let dispatched = Dispatched::new(self.provider.mcp_round(), state, None);
         let answer = dispatched.execute(request).await?;
         match answer {
             Created::Responses(stamped) => Ok(transcode(&stamped.response)?),
