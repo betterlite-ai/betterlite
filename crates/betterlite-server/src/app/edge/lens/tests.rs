@@ -49,7 +49,7 @@ use betterlite_server_mcp::lens_inference::ports::{Clock as InferenceClock, Mode
 use betterlite_server_mcp::lens_inference::quote::{Deployment, DeploymentParams};
 use betterlite_server_mcp::lens_inference::request_body::{AnalysisBody, RequestIds};
 use chrono::Utc;
-use deadpool_postgres::{Manager, Pool};
+use deadpool_postgres::{Manager, Pool, PoolError};
 use futures_util::stream;
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
@@ -913,7 +913,7 @@ async fn lens_store_keys_answer_no_database_without_a_connected_store() {
 }
 
 #[tokio::test]
-async fn lens_pool_database_reports_a_failed_checkout_as_a_query_error() {
+async fn lens_pool_database_reports_a_failed_checkout_as_a_pool_error() {
     let mut settings = PostgresConfig::new();
     settings
         .host("127.0.0.1")
@@ -926,10 +926,19 @@ async fn lens_pool_database_reports_a_failed_checkout_as_a_query_error() {
         .unwrap();
     let database = PoolDatabase { pool };
     let queried = database.query_raw("SELECT 1", &[]).await;
-    assert!(matches!(queried, Err(DatabaseError::Query(_))));
+    assert!(matches!(
+        queried,
+        Err(DatabaseError::Pool(PoolError::Backend(_)))
+    ));
     let executed = database.execute_raw("SELECT 1", &[]).await;
-    assert!(matches!(executed, Err(DatabaseError::Query(_))));
+    assert!(matches!(
+        executed,
+        Err(DatabaseError::Pool(PoolError::Backend(_)))
+    ));
     database.pool.close();
-    let closed = database.query_raw("SELECT 1", &[]).await;
-    assert!(matches!(closed, Err(DatabaseError::Query(_))));
+    let closed = database.execute_raw("SELECT 1", &[]).await;
+    assert!(matches!(
+        closed,
+        Err(DatabaseError::Pool(PoolError::Closed))
+    ));
 }

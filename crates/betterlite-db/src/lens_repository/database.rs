@@ -26,6 +26,8 @@ pub enum DatabaseError {
     Query(#[source] tokio_postgres::Error),
     #[error("a result row carries no text data column")]
     Row(#[source] tokio_postgres::Error),
+    #[error("the database pool could not hand out a client")]
+    Pool(#[source] deadpool_postgres::PoolError),
 }
 
 pub trait Database: Send + Sync {

@@ -2,31 +2,11 @@ use betterlite_db::daily_spend_sql::bind::SqlBind;
 use betterlite_db::lens_repository::database::{
     Database, DatabaseError, ExecuteFuture, QueryFuture, WriterDatabase,
 };
-use deadpool_postgres::{HookError, Object, Pool, PoolError};
-use tokio_postgres::Error as PostgresError;
+use deadpool_postgres::Pool;
 
 // LiteLLM's WriterDatabase holds one Prisma client, so each Lens call checks a client out of the serving pool
 pub struct PoolDatabase {
     pub pool: Pool,
-}
-
-// the Lens database error only wraps driver errors, so a checkout failure without one is logged and reported as a timeout
-async fn session(pool: &Pool) -> Result<WriterDatabase<Object>, DatabaseError> {
-    match pool.get().await {
-        Ok(writer) => Ok(WriterDatabase { writer }),
-        Err(PoolError::Backend(source) | PoolError::PostCreateHook(HookError::Backend(source))) => {
-            Err(DatabaseError::Query(source))
-        }
-        Err(
-            failure @ (PoolError::Timeout(_)
-            | PoolError::Closed
-            | PoolError::NoRuntimeSpecified
-            | PoolError::PostCreateHook(HookError::Message(_))),
-        ) => {
-            tracing::error!(error = %failure, "the Lens repository could not check out a database client");
-            Err(DatabaseError::Query(PostgresError::__private_api_timeout()))
-        }
-    }
 }
 
 impl Database for PoolDatabase {
@@ -35,7 +15,10 @@ impl Database for PoolDatabase {
         query: &'database str,
         args: &'database [SqlBind],
     ) -> QueryFuture<'database> {
-        Box::pin(async move { session(&self.pool).await?.query_raw(query, args).await })
+        Box::pin(async move {
+            let writer = self.pool.get().await.map_err(DatabaseError::Pool)?;
+            WriterDatabase { writer }.query_raw(query, args).await
+        })
     }
 
     fn execute_raw<'database>(
@@ -43,6 +26,9 @@ impl Database for PoolDatabase {
         query: &'database str,
         args: &'database [SqlBind],
     ) -> ExecuteFuture<'database> {
-        Box::pin(async move { session(&self.pool).await?.execute_raw(query, args).await })
+        Box::pin(async move {
+            let writer = self.pool.get().await.map_err(DatabaseError::Pool)?;
+            WriterDatabase { writer }.execute_raw(query, args).await
+        })
     }
 }
