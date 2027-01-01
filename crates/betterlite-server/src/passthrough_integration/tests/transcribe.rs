@@ -1,6 +1,8 @@
+use std::future::poll_fn;
 use std::pin::pin;
 use std::str::from_utf8;
 use std::sync::Arc;
+use std::task::Poll;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -8,7 +10,6 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_transcribe::records::GetTranscriptionJobRequest;
-use futures_util::FutureExt as _;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
@@ -39,11 +40,8 @@ async fn admission(app: &App) {
     let rejected = app.router.clone().oneshot(request).await.unwrap();
     assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     let detail = to_bytes(rejected.into_body(), 4096).await.unwrap();
-    assert!(
-        from_utf8(&detail)
-            .unwrap()
-            .contains("input_cost_per_second")
-    );
+    let message = from_utf8(&detail).unwrap();
+    assert!(message.contains("input_cost_per_second"), "{message}");
     assert!(app.upstream.requests.is_empty());
     publish(&app.state.shared.model_cost, PRICE);
 }
@@ -83,11 +81,17 @@ pub(super) async fn billing(app: &mut App) {
         total: 0,
         cost: Decimal::new(576, 2),
     }];
-    app.tasks.close();
-    app.tasks.wait().await;
     let mut drain = pin!(app.shutdown(&expected));
-    assert!(drain.as_mut().now_or_never().is_none());
-    assert!(runtime.tasks.is_closed());
+    poll_fn(|context| {
+        assert!(drain.as_mut().poll(context).is_pending());
+        if runtime.tasks.is_closed() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    assert!(runtime.workers_stopped.get().is_some());
     assert!(!runtime.tasks.is_empty());
     pending
         .try_send(r#"{"TranscriptionJob":{"TranscriptionJobStatus":"COMPLETED"}}"#)

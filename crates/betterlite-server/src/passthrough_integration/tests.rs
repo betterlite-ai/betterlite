@@ -210,6 +210,7 @@ impl App {
     }
 
     async fn drain(&mut self) {
+        self.state.shared.shutdown.start_shutdown();
         self.tasks.close();
         self.tasks.wait().await;
         self.state
