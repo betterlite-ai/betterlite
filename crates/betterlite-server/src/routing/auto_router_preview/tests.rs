@@ -1,7 +1,8 @@
 #![cfg(test)]
 
+use super::route_probe;
 use betterlite_server_inference::auto_router_preview::decision::DecisionError as Error;
-use betterlite_server_inference::auto_router_preview::{route_probe, saved};
+use betterlite_server_inference::auto_router_preview::saved;
 use betterlite_server_inference::router_preview_validation::{self, error::PreviewError};
 use rstest::rstest;
 use std::{fs, path::PathBuf};

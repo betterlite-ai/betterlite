@@ -25,7 +25,6 @@ betterlite-openai = { path = "../../betterlite-openai" }
 betterlite-prompts = { path = "../../betterlite-prompts" }
 betterlite-server = { path = "..", features = ["testing"] }
 betterlite-server-base = { path = "../../betterlite-server-base" }
-betterlite-server-inference = { path = "../../betterlite-server-inference" }
 betterlite-server-management = { path = "../../betterlite-server-management" }
 betterlite-server-ops = { path = "../../betterlite-server-ops" }
 betterlite-server-passthrough = { path = "../../betterlite-server-passthrough", features = ["testing"] }

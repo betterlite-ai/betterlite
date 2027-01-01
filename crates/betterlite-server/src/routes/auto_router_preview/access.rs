@@ -1,4 +1,5 @@
 use super::{Arc, Error, PATH, PreviewError, ServerState, UserAPIKeyAuth};
+use crate::routing::auto_router_preview::policy;
 use crate::{
     auth::auth_admission::rule::AuthAdmissionRule,
     proxy_router::router::ProxyRouter,
@@ -13,31 +14,27 @@ use betterlite_auth::{
 };
 use betterlite_config::sections::budget_primitives::parse_throttle_pct;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_server_base::router_dependencies::{
     StrategyRouterDependencyRole::{Classifier, Embedding, Evaluation},
     dependencies::strategy_router_dependencies,
 };
-use betterlite_server_inference::{
-    auto_router_access::AutoRouterServices,
-    auto_router_preview::{Request, saved::resolve},
-    router_preview_validation::{
-        Access,
-        calls::{authorize_calls, authorize_member},
-    },
-};
-use betterlite_server_management::member_router_writes::dependencies::{
-    MemberCatalog, MemberRouterServices,
+use betterlite_server_inference::auto_router_access::AutoRouterServices;
+use betterlite_server_inference::auto_router_preview::{Request, saved::resolve};
+use betterlite_server_inference::router_preview_validation::{
+    Access,
+    calls::{authorize_calls, authorize_member},
 };
 use betterlite_server_management::member_router_writes::{
-    caller::MemberRouterCaller, error::MemberRouterError,
+    caller::MemberRouterCaller,
+    dependencies::{MemberCatalog, MemberRouterServices},
+    error::MemberRouterError,
 };
 
 pub(super) struct Source<'call> {
     pub state: &'call Arc<ServerState>,
-    pub router: &'call ProxyRouter,
     pub key: &'call UserAPIKeyAuth,
-    pub parts: &'call Parts,
+    pub parts: Parts,
 }
 
 impl Source<'_> {
@@ -45,7 +42,12 @@ impl Source<'_> {
         &self,
         request: &mut Request,
         access: Access,
+        router: &ProxyRouter,
     ) -> Result<UserAPIKeyAuth, Error> {
+        let body = &mut request.body;
+        let proxy = JsonObject::from([("body".to_owned(), Json::Null)]);
+        body.insert("metadata".to_owned(), Json::Object(JsonObject::new()));
+        body.insert("proxy_server_request".to_owned(), Json::Object(proxy));
         let ports = build(self.state).map_err(|_error| PreviewError::NoAccess)?;
         let shared = &ports.central.collaborators;
         let models = ModelAccessContext {
@@ -55,15 +57,15 @@ impl Source<'_> {
             compaction: None,
             max_recurse_depth: self.state.auth_model_patterns.max_recurse_depth,
         };
-        let indexes = self.router.indexes_snapshot();
+        let indexes = router.indexes_snapshot();
         let dependencies = MemberRouterServices {
             objects: None,
             admission: &shared.teams.admission(&models),
             catalog: MemberCatalog {
-                catalog: &self.router.catalog_snapshot(),
+                catalog: &router.catalog_snapshot(),
                 model_group_alias: &indexes.aliases,
                 routing_groups: &indexes.routing_groups,
-                inferred_provider: self.router.inferred.as_ref(),
+                inferred_provider: router.inferred.as_ref(),
             },
             lookup: Some(&ports.teams),
             cipher: &fresh_cipher(&self.state.config.general_settings.cipher),
@@ -94,6 +96,7 @@ impl Source<'_> {
         };
         let catalog = &services.dependencies.catalog;
         Box::pin(resolve(request, self.key, catalog, models, &deps)).await?;
+        policy(request)?;
         let config = request.fields();
         let mut actor = if let Access::Member(row) = access {
             let default = request.default_model.as_deref();
@@ -130,10 +133,8 @@ impl Source<'_> {
         request: &mut Request,
     ) -> Result<(), Error> {
         let models = strategy_router_dependencies(&request.parameters());
-        if !models
-            .iter()
-            .any(|m| matches!(m.role, Classifier | Embedding | Evaluation))
-        {
+        let mut roles = models.iter().map(|model| model.role);
+        if !roles.any(|role| matches!(role, Classifier | Embedding | Evaluation)) {
             return Ok(());
         }
         let installed = self.parts.extensions.get::<Arc<AuthAdmissionRule>>();

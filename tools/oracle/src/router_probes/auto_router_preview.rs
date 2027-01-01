@@ -1,8 +1,7 @@
 use crate::router_probes::{ProbeOutput, error::OperationError, random::InjectedRandom};
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_inference::{
-    auto_router_preview::route_probe, router_preview_validation::MAX_BYTES,
-};
+use betterlite_server::routing::auto_router_preview::route_probe;
+use betterlite_server_inference::router_preview_validation::MAX_BYTES;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

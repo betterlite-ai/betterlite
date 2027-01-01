@@ -1,23 +1,14 @@
 pub(crate) mod preview;
 
-use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use rand::Rng;
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::cache_cost_routing::{Config, Raw};
-use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_error::error::ErrorClass;
 use betterlite_logging::datadog_llm_obs::values::mapping_field;
-use betterlite_models::decisions::Json;
-use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::complexity::{
     ComplexityCall, ComplexityPorts, ResolveItem, decide, placement,
 };
-use betterlite_router::cache_cost_routing::{
-    CacheAwareChoice, CachedModelChooser, ChooseCached, PreRoutingResponse,
-};
+use betterlite_router::cache_cost_routing::{CacheAwareChoice, CachedModelChooser, ChooseCached};
 use betterlite_router::complexity_pipeline::turn::{PendingCompaction, Semantic};
 use betterlite_router::complexity_pipeline::{Observations, PipelineError};
 use betterlite_router::complexity_placement_gates::eligibility::{
@@ -28,9 +19,6 @@ use betterlite_router::complexity_sessions::ports::SessionRequest;
 use betterlite_router::context_placement::ContextPlacement;
 use betterlite_router::context_placement::facts::CatalogModelInfo;
 use betterlite_router::context_placement::request::OutOfBand;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::verdict;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
 use futures_util::FutureExt as _;
@@ -38,7 +26,9 @@ use futures_util::FutureExt as _;
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
 use super::messages::ClassificationError;
 use super::{
-    Attempt, ServerHook, Surface, caller_request, failure, internal, messages, resources, trusted,
+    Arc, Attempt, ComplexityStrategy, DeploymentSpec, ErrorClass, HookCall, Json, JsonMap,
+    PreRoutingResponse, Rng, ServerHook, Surface, UserAPIKeyAuth, async_trait, caller_request,
+    failure, internal, messages, resources, transcode, trusted,
 };
 use crate::routing::cache_alternatives::CacheAlternatives;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
@@ -87,7 +77,9 @@ pub(super) async fn route(
     };
     let mut tier = placement(strategy, &context, claims);
     let dry = attempt.preview;
-    if dry.is_some_and(|p| p.default_model.is_none() && !p.config.contains_key("default_model")) {
+    if dry.is_some_and(|draft| {
+        draft.default_model.is_none() && !draft.config.contains_key("default_model")
+    }) {
         tier.default_model = None;
     }
     let config = cache_settings(attempt, marker)?;

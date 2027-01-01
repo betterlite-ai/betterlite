@@ -1,4 +1,4 @@
-use super::{Json, JsonObject, PreviewError, Request, transcode};
+use super::{JsonObject, PreviewError, Request, transcode};
 use betterlite_auth::{
     central_auth_checks::error::CentralChecksError, resolved_key::auth::UserAPIKeyAuth,
 };
@@ -17,10 +17,8 @@ use betterlite_error::{
     error::{ErrorClass, class_message},
     proxy_error_types::common::CommonProxyErrors,
 };
+use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::tier_definitions::error::TierDefinitionsError;
-use betterlite_router::{
-    cache_cost_routing::PreRoutingResponse, strategy_registration::error::RegistrationError,
-};
 use betterlite_server_management::model_management::error::DependencyError;
 use serde::Serialize;
 
@@ -38,15 +36,17 @@ pub enum DecisionError {
     #[error(transparent)]
     Central(#[from] CentralChecksError),
     #[error("Invalid classifier settings")]
-    Section(#[source] Box<ConfigError>, bool),
+    Section(#[source] Box<ConfigError>),
+    #[error("Invalid classifier policy")]
+    Policy(#[source] Box<RegistrationError>),
+    #[error("Invalid router field {0}")]
+    Field(String, &'static str),
     #[error("Invalid router field")]
     Decode(#[from] serde_path_to_error::Error<serde_json::Error>),
     #[error("Invalid tier_model_configs")]
     Tier(#[source] ResponseRewriteError),
     #[error(transparent)]
     Defaults(#[from] TierDefinitionsError),
-    #[error("String should have at least 1 character")]
-    EmptyId,
     #[error("Saved auto router belongs to a different team")]
     Foreign,
     #[error("Saved deployment is not a complexity auto router")]
@@ -75,26 +75,10 @@ pub enum DecisionError {
     Listing(#[from] Box<DependencyError>),
 }
 
-pub async fn preview<Route, Run, Visible>(
-    request: &Request,
-    actor: &UserAPIKeyAuth,
-    route: Route,
-    visible: Visible,
-) -> Result<Response, DecisionError>
-where
-    Route: FnOnce(JsonObject) -> Run,
-    Run: Future<Output = Result<Option<PreRoutingResponse>, DecisionError>>,
-    Visible: Future<Output = Result<Vec<String>, DecisionError>>,
-{
+pub fn kwargs(request: &Request, actor: &UserAPIKeyAuth) -> Result<JsonObject, DecisionError> {
     let principal: PrincipalFacts = transcode(actor).map_err(DecisionError::Actor)?;
     let mut kwargs = request.body.clone();
     let _stripped = add_principal_metadata(&mut kwargs, MetadataField::Metadata, &principal)?;
     refresh_body(&mut kwargs, None, false);
-    let response = route(kwargs).await?.ok_or(DecisionError::NoDecision)?;
-    let decision = response.routing_decision.ok_or(DecisionError::NoDecision)?;
-    Ok(Response {
-        routed_model_configured: visible.await?.contains(&response.model),
-        routed_model: response.model,
-        routing_decision: decision,
-    })
+    Ok(kwargs)
 }

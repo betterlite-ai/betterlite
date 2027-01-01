@@ -1,15 +1,9 @@
+use super::super::{LiveStrategies, Message, Mutex, RouterRouteEmbedder};
 use super::{
     Arc, DeploymentSpec, HookCall, Json, JsonMap, PreRoutingResponse, ServerHook, route, transcode,
 };
-use crate::{
-    app::inference::router_calls::route_embedder::RouterRouteEmbedder,
-    routing::strategy_registration::{
-        LiveStrategies,
-        catalog::{CatalogError, catalog_config},
-    },
-};
+use crate::routing::strategy_registration::catalog::{CatalogError, catalog_config};
 use arc_swap::ArcSwap;
-use betterlite_prompts::message_content::Message;
 use betterlite_router::{
     catalog_updates::catalog::DeploymentCatalog,
     complexity_placement_gates::vision::{CatalogVision, model_declares_vision_support},
@@ -23,7 +17,7 @@ use betterlite_router::{
 use betterlite_server_inference::auto_router_preview::{Request, decision::DecisionError as Error};
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, text};
 use rand::{make_rng, rngs::StdRng};
-use std::{collections::BTreeMap, sync::Mutex};
+use std::collections::BTreeMap;
 use tokio::sync::Semaphore;
 
 type Snapshot = Arc<Registries<RouterRouteEmbedder>>;
@@ -145,7 +139,6 @@ pub(crate) async fn preview(
         request: &HookRequest::default(),
     };
     let decision = route(&attempt, &entry.strategy, Some(&row), call);
-    Box::pin(decision)
-        .await
-        .map_err(|e| Error::Routing(Box::new(e)))
+    let response = Box::pin(decision).await;
+    response.map_err(|cause| Error::Routing(Box::new(cause)))
 }

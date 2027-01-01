@@ -1,23 +1,22 @@
 mod access;
 mod tests;
 
-use crate::{
-    app::inference::router_completion::router_completion,
-    auth::auth_identity::AuthContext,
-    error_body::{denial_response, unauthenticated},
-    routes::{
-        model_management::{available_models_for_user, error::RouteError},
-        with_request_timeout,
-    },
-    routing::automatic_router_pipeline::{ServerHook, complexity::preview::preview},
-    state::{ServerState, shared::shared_stores},
+use super::{
+    model_management::{available_models_for_user, error::RouteError},
+    with_request_timeout,
 };
+use crate::app::inference::router_completion::router_completion;
+use crate::auth::auth_identity::AuthContext;
+use crate::error_body::{denial_response, unauthenticated};
+use crate::routing::auto_router_preview::route_probe;
+use crate::routing::automatic_router_pipeline::{ServerHook, complexity::preview::preview};
+use crate::state::{ServerState, shared::shared_stores};
 use axum::{
     Json, Router,
     body::to_bytes,
     extract::{Extension, Request, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{IntoResponse as _, Response},
     routing::post,
 };
 use betterlite_auth::{
@@ -29,21 +28,14 @@ use betterlite_error::envelope::DetailBody;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_inference::{
-    auto_router_preview::{
-        decision::{self, DecisionError as Error},
-        route_probe,
-    },
+    auto_router_preview::decision::{self, DecisionError as Error},
     router_preview_validation::{MAX_BYTES, authorize, error::PreviewError},
 };
-use betterlite_server_management::{
-    member_router_writes::body::CONFIG_FIELD,
-    model_listing::ModelListingError,
-    model_management::error::DependencyError,
-    model_write_fields::{
-        error::{Detail, Rejection},
-        teams::{TeamRows, WriterTeamRows},
-    },
-};
+use betterlite_server_management::member_router_writes::body::CONFIG_FIELD;
+use betterlite_server_management::model_listing::ModelListingError;
+use betterlite_server_management::model_management::error::DependencyError;
+use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
+use betterlite_server_management::model_write_fields::teams::{TeamRows, WriterTeamRows};
 use betterlite_server_spend::cost_settings_routes::decode::{LocPart, ValidationIssue};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::Instant};
@@ -87,16 +79,10 @@ async fn run(
     let rows = teams.as_ref().map(|source| -> &dyn TeamRows { source });
     let access = authorize(&caller, request.team_id.as_deref(), rows).await?;
     let router = state.shared.router.get().ok_or(Error::Missing)?;
-    request.prepare();
-    let source = access::Source {
-        state,
-        router: &router,
-        key,
-        parts: &parts,
-    };
-    let actor = Box::pin(source.actor(&mut request, access)).await?;
-    let visible =
-        available_models_for_user(state, Arc::clone(&router), key, request.team_id.as_deref());
+
+    let source = access::Source { state, key, parts };
+    let actor = Box::pin(source.actor(&mut request, access, &router)).await?;
+
     let completion = router_completion(state).map_err(|_error| PreviewError::Unavailable)?;
     let hook = ServerHook {
         state,
@@ -109,8 +95,17 @@ async fn run(
         deadline: deadline(state)?,
         on_decision: None,
     };
-    let classify = |kwargs| preview(&hook, &request, kwargs, builds);
-    Box::pin(decision::preview(&request, &actor, classify, visible)).await
+    let kwargs = decision::kwargs(&request, &actor)?;
+    let operation = preview(&hook, &request, kwargs, builds);
+    let result = Box::pin(operation).await?.ok_or(Error::NoDecision)?;
+    let decision = result.routing_decision.ok_or(Error::NoDecision)?;
+    let team = request.team_id.as_deref();
+    let names = available_models_for_user(state, Some(router), key, team).await?;
+    Ok(decision::Response {
+        routed_model_configured: names.contains(&result.model),
+        routed_model: result.model,
+        routing_decision: decision,
+    })
 }
 
 fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
@@ -121,20 +116,13 @@ fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
 }
 
 fn failure(error: Error) -> Response {
+    let problem = || Detail::Error(error.to_string());
     let (status, detail) = match error {
-        Error::EmptyId => return issue("saved_model_id", false),
-        Error::Section(source, negative) => {
-            let (ConfigError::InvalidScalar { path, .. }
-            | ConfigError::MissingEnvironment { path, .. }
-            | ConfigError::InvalidFloat { path, .. }
-            | ConfigError::InvalidInteger { path, .. }) = &*source
-            else {
-                return issue(CONFIG_FIELD, false);
-            };
-            return issue(path, negative);
-        }
-        Error::Decode(source) => return issue(&source.path().to_string(), false),
-        Error::Tier(_) | Error::Defaults(_) => return issue("tier_model_configs", false),
+        Error::Field(path, kind) => return issue(&path, kind),
+        Error::Policy(_) => return issue(CONFIG_FIELD, "value_error"),
+        Error::Section(source) => return section(&source),
+        Error::Decode(source) => return issue(&source.path().to_string(), "value_error"),
+        Error::Tier(_) | Error::Defaults(_) => return issue("tier_model_configs", "value_error"),
         Error::Invalid(PreviewError::Body(issue)) => return issue.typed(&[]).into_response(),
         Error::Invalid(source) => return reject(source.rejection()),
         Error::Central(CentralChecksError::Failure(failure)) => {
@@ -143,10 +131,7 @@ fn failure(error: Error) -> Response {
         Error::Central(CentralChecksError::Proxy(source)) => return denial_response(&source),
         Error::Foreign => (StatusCode::FORBIDDEN, Detail::Message(error.to_string())),
         Error::WrongKind => (StatusCode::BAD_REQUEST, Detail::Message(error.to_string())),
-        Error::Missing => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Detail::Error(error.to_string()),
-        ),
+        Error::Missing => (StatusCode::INTERNAL_SERVER_ERROR, problem()),
         Error::Listing(source) => return listing_error(*source),
         Error::Worker(_) | Error::Actor(_) | Error::Metadata(_) => {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -155,7 +140,7 @@ fn failure(error: Error) -> Response {
         | Error::Config(_)
         | Error::Configuration(_)
         | Error::Messages(_)
-        | Error::Routing(_) => (StatusCode::BAD_REQUEST, Detail::Error(error.to_string())),
+        | Error::Routing(_) => (StatusCode::BAD_REQUEST, problem()),
     };
     reject(Rejection { status, detail })
 }
@@ -183,63 +168,62 @@ fn listing_error(source: DependencyError) -> Response {
     reject(Rejection { status, detail })
 }
 
-fn issue(path: &str, negative: bool) -> Response {
-    let name = path.split_once(CONFIG_FIELD).map_or(path, |(_, tail)| tail);
-    let mut loc = vec![LocPart::Field("body".to_owned())];
-    if name != "saved_model_id" {
-        loc.push(LocPart::Field(CONFIG_FIELD.to_owned()));
-    }
-    let key = name.trim_start_matches('.');
-    if !matches!(key, "classifier_llm_config" | "jev_classifier_config") {
-        let suffix = name.strip_suffix(".keywords").unwrap_or(name);
-        for part in suffix.split(['.', '[', ']']).filter(|s| !s.is_empty()) {
-            let field = |_| LocPart::Field(part.to_owned());
-            loc.push(part.parse().map_or_else(field, LocPart::Index));
-        }
-    }
-    let (kind, msg) = validation(name.rsplit('.').next().unwrap_or_default(), negative);
-    let detail = [ValidationIssue { kind, loc, msg }];
-    let body = Json(DetailBody { detail });
-    (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
-}
-
-fn validation(field: &str, negative: bool) -> (&'static str, &'static str) {
-    let minimum = "greater_than_equal";
-    match field {
-        "saved_model_id" => (
-            "string_too_short",
-            "String should have at least 1 character",
-        ),
-        "circuit_breaker_cooldown_seconds"
-        | "session_affinity_ttl_seconds"
-        | "classifier_plugin_timeout_ms"
-        | "classifier_context_per_turn_chars"
-        | "stall_escalation_window"
-        | "cache_aware_routing_timeout_ms"
-        | "timeout_seconds" => ("greater_than", "Input should be greater than 0"),
-        "max_images" | "max_output_tokens" | "timeout_ms" => {
-            (minimum, "Input should be greater than or equal to 1")
-        }
-        "stall_escalation_repeat_threshold" => {
-            (minimum, "Input should be greater than or equal to 2")
-        }
-        "match_threshold" if !negative => {
-            ("less_than_equal", "Input should be less than or equal to 1")
-        }
-        "match_threshold"
+fn section(source: &ConfigError) -> Response {
+    let (ConfigError::InvalidScalar { path, .. }
+    | ConfigError::InvalidFloat { path, .. }
+    | ConfigError::InvalidInteger { path, .. }) = source
+    else {
+        return issue(CONFIG_FIELD, "value_error");
+    };
+    let kind = match path.rsplit('.').next().unwrap_or_default() {
+        "model" => "missing",
+        "max_images"
+        | "timeout_ms"
+        | "stall_escalation_repeat_threshold"
         | "classifier_context_window_size"
         | "classifier_context_budget_chars"
         | "tier_distance_penalty"
-        | "cache_aware_routing_output_tokens"
-        | "threshold_step" => (minimum, "Input should be greater than or equal to 0"),
-        "keywords" => (
-            "value_error",
-            "Value error, keyword_tier_rules entries must contain at least one non-empty keyword",
-        ),
-        "model" => ("missing", "Field required"),
-        "classifier_llm_config" | "jev_classifier_config" => {
-            ("value_error", "Invalid classifier settings")
-        }
-        _ => ("value_error", "Invalid router field"),
+        | "cache_aware_routing_output_tokens" => "greater_than_equal",
+        "classifier_context_per_turn_chars"
+        | "stall_escalation_window"
+        | "session_affinity_ttl_seconds"
+        | "circuit_breaker_cooldown_seconds"
+        | "timeout_seconds"
+        | "cache_aware_routing_timeout_ms"
+        | "classifier_plugin_timeout_ms" => "greater_than",
+        _ => "value_error",
+    };
+    issue(path, kind)
+}
+
+fn issue(path: &str, kind: &'static str) -> Response {
+    let name = path.split_once(CONFIG_FIELD).map_or(path, |(_, tail)| tail);
+    let field = |name_part: &str| LocPart::Field(name_part.to_owned());
+    let mut loc = vec![field("body")];
+    if name != "saved_model_id" {
+        loc.push(field(CONFIG_FIELD));
     }
+    let parts = name.split(['.', '[', ']']);
+    for part in parts.filter(|item| !item.is_empty()) {
+        if matches!(part, "classifier_llm_config" | "jev_classifier_config") && name.ends_with(part)
+        {
+            break;
+        }
+        if part != "keywords" || kind != "value_error" {
+            loc.push(part.parse().map_or_else(|_| field(part), LocPart::Index));
+        }
+    }
+    let msg = match kind {
+        "string_too_short" => "String should have at least 1 character",
+        "too_short" => "List should have at least 1 item after validation, not 0",
+        "missing" => "Field required",
+        "greater_than" => "Input should be greater than 0",
+        "greater_than_equal" => "Input is below the allowed minimum",
+        "less_than_equal" => "Input exceeds the allowed maximum",
+        "extra_forbidden" => "Extra inputs are not permitted",
+        _ => "Invalid classifier settings",
+    };
+    let detail = [ValidationIssue { kind, loc, msg }];
+    let body = Json(DetailBody { detail });
+    (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
 }
