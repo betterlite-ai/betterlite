@@ -1,0 +1,22 @@
+# An os.environ/ reference nested inside the request's litellm_params is a 400 before any lookup or probe.
+name: health-routes-access-os-environ-reference-rejected-400
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+env: {ORACLE_CASE_GROUP: health-routes-access-os-environ-reference-rejected-400}
+database: {}
+request:
+  method: POST
+  path: /health/test_connection
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {mode: chat, litellm_params: {model: openai/gpt-4o-mini, metadata: {tags: [os.environ/OPENAI_API_KEY]}}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

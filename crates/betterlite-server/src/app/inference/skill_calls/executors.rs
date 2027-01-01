@@ -1,0 +1,197 @@
+mod tests;
+
+use std::mem;
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_redact::secret::Redactor;
+use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
+use betterlite_sdk::call_wrapper::ports::{CallTimes, IdSource as _, WrapperClock as _};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_container::stack::init;
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
+
+use super::pipeline::SkillOperation;
+use super::{Blobs, SkillArgs, SkillCalls, SkillFailure, SkillOutcome};
+use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::route_ports::router_metadata;
+use crate::app::inference::router_calls::CallExecutors;
+use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
+use crate::state::ServerState;
+
+const HIDDEN_PARAMS: &str = "_hidden_params";
+pub(crate) const BLOBS_KEY: &str = "_litellm_skill_blobs";
+
+const OPERATIONS: [(&str, SkillOperation); 4] = [
+    ("acreate_skill", SkillOperation::Create),
+    ("alist_skills", SkillOperation::List),
+    ("aget_skill", SkillOperation::Get),
+    ("adelete_skill", SkillOperation::Delete),
+];
+
+struct Parts {
+    calls: SkillCalls,
+    metadata: AttemptMetadata,
+    runtime: Runtime,
+    redactor: Arc<Redactor>,
+    uploads: Arc<UploadHandoff<Blobs>>,
+}
+
+struct SkillExecutor {
+    operation: SkillOperation,
+    parts: Arc<Parts>,
+}
+
+pub(crate) fn skill_executors(
+    state: &Arc<ServerState>,
+    uploads: &Arc<UploadHandoff<Blobs>>,
+) -> Result<CallExecutors, RouterCallsError> {
+    let parts = Arc::new(Parts {
+        calls: SkillCalls::new(state),
+        metadata: router_metadata(state)?,
+        runtime: Runtime {
+            start: Instant::now(),
+        },
+        redactor: Arc::clone(&state.redactor),
+        uploads: Arc::clone(uploads),
+    });
+    Ok(OPERATIONS
+        .into_iter()
+        .map(|(name, operation)| {
+            let executor: Arc<dyn GenericCallExecutor> = Arc::new(SkillExecutor {
+                operation,
+                parts: Arc::clone(&parts),
+            });
+            (name.to_owned(), executor)
+        })
+        .collect())
+}
+
+pub(crate) fn blank(
+    runtime: &Runtime,
+    redactor: &Redactor,
+    call_type: &str,
+    call_id: Option<&str>,
+) -> Result<LoggingState, GenericError> {
+    let logged = init(call_type, call_id, runtime, runtime);
+    let mut correlation = CorrelationContext::default();
+    let setup = CorrelationSetup {
+        context: &mut correlation,
+        settings: CorrelationSettings::default(),
+    };
+    LoggingState::new(
+        logged,
+        setup,
+        redactor,
+        || runtime.next_call_id(),
+        || runtime.monotonic(),
+    )
+    .map_err(|error| GenericError::from(plain_error(&error.to_string())))
+}
+
+pub(crate) fn swapped(
+    handle: &LoggingHandle,
+    state: LoggingState,
+) -> Result<LoggingState, GenericError> {
+    let mut held = handle
+        .state
+        .lock()
+        .map_err(|poisoned| GenericError::from(plain_error(&poisoned.to_string())))?;
+    Ok(mem::replace(&mut *held, state))
+}
+
+fn failed(failure: SkillFailure) -> GenericError {
+    let headers: ResponseHeaders = failure.headers.0.into_iter().collect();
+    let error = GenericError::from(failure.error.class);
+    if headers.0.is_empty() {
+        return error;
+    }
+    error.with_response_headers(headers)
+}
+
+fn hidden_params(args: &SkillArgs) -> HiddenParams {
+    let mut hidden = HiddenParams::new();
+    if let Some(id) = model_info_id(args) {
+        hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
+    }
+    if let Some(base) = args.get("api_base") {
+        hidden.insert("api_base".to_owned(), base.clone());
+    }
+    hidden
+}
+
+impl SkillExecutor {
+    fn blobs(&self, args: &mut SkillArgs) -> Result<Blobs, GenericError> {
+        let Some(Json::Text(key)) = args.shift_remove(BLOBS_KEY) else {
+            return Ok(Blobs::new());
+        };
+        let held = self.parts.uploads.get(&key)?;
+        Ok(Blobs::clone(&held))
+    }
+
+    async fn logged(
+        &self,
+        request: &GenericRequest,
+        args: SkillArgs,
+        blobs: Blobs,
+    ) -> Result<SkillOutcome, GenericError> {
+        let parts = &self.parts;
+        let call_id = request
+            .args
+            .get("litellm_call_id")
+            .and_then(Json::optional_str);
+        let mut logging = blank(&parts.runtime, &parts.redactor, &request.call_type, call_id)?;
+        if let Some(handle) = &request.logging {
+            logging = swapped(handle, logging)?;
+        }
+        let reply = parts
+            .calls
+            .call(self.operation, args, &mut logging, blobs)
+            .await;
+        if let Some(handle) = &request.logging {
+            let _placeholder = swapped(handle, logging)?;
+        }
+        Ok(reply)
+    }
+}
+
+#[async_trait]
+impl GenericCallExecutor for SkillExecutor {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let parts = &self.parts;
+        let start = parts.runtime.now();
+        let mut args = request.args.clone();
+        let blobs = self.blobs(&mut args)?;
+        let reply = self.logged(&request, args, blobs).await?;
+        let mut body = reply.map_err(failed)?;
+        if let Json::Object(fields) = &mut body {
+            let hidden = hidden_params(&request.args);
+            fields.insert(HIDDEN_PARAMS.to_owned(), Json::Object(hidden));
+        }
+        let update = MetadataUpdate {
+            logging: request.logging.as_ref(),
+            call_type: &request.call_type,
+            model: request.args.get("model").and_then(Json::optional_str),
+            request: &request.args,
+            times: CallTimes {
+                start,
+                end: parts.runtime.now(),
+            },
+            answer: None,
+        };
+        update_answer(&parts.metadata, &mut body, update).await;
+        Ok(GenericOutcome::Json(body))
+    }
+}

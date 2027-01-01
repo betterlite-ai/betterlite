@@ -1,0 +1,18 @@
+# A service outside the 22 names is the handler's 400, rendered as an auth_error with code 400.
+name: health-routes-services-unknown-name
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: "/health/services?service=unknown-service"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM prints the Python typing repr of the service Literal, betterlite writes its own list"}
