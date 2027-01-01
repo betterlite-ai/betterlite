@@ -107,14 +107,22 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
 }
 
 async fn admit_route(request: Request, next: Next, route: &str) -> Response {
-    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
+    // Key auth buffers the upload, including on the legacy card path omitted from the permission tables.
+    if let Some(path) = matched.filter(|path| agents::A2A_PATHS.contains(&path.as_str())) {
+        if !route_matches_pattern(&RouteValue::Text(route), path.as_str()) {
+            return RouteMatchError::Unrecognized.into_response();
+        }
+        // A2A signals dispatch after backend auth and push URL checks, so agent calls keep their own timeouts.
+        return Box::pin(admit_pass_through(Intake::Accepted, request, next, route)).await;
+    }
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
     if let Some(admission) = pass_through_admission(&request, route) {
         return Box::pin(admit_pass_through(admission, request, next, route)).await;
     }
+    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
