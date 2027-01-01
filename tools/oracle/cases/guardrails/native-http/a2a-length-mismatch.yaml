@@ -1,0 +1,121 @@
+# A default_on post_call generic guardrail on message/send scans every text location of a task result in order,
+# status.message parts first and then each artifact's parts; a reply with fewer replacement texts than locations
+# leaves the result unchanged, so the client gets the agent's task inside the JSON-RPC envelope with the caller's id,
+# on all three invocation routes.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L635-L650
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L121-L226
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L362-L444
+kind: http_scenario
+name: guardrails-native-http-a2a-length-mismatch
+config: |-
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: oracle-agent
+        description: Answers support questions
+        url: "{{upstream}}/agent"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: true}
+        skills: []
+  guardrails:
+    - guardrail_name: agent-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+env: {}
+steps:
+  - name: bare-agent-route
+    request:
+      method: POST
+      path: /a2a/oracle-agent
+      headers: &headers
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-a2a-mismatch
+        x-litellm-trace-id: oracle-trace-a2a-mismatch
+      body: &request
+        jsonrpc: "2.0"
+        id: req-1
+        method: message/send
+        params:
+          message:
+            kind: message
+            role: user
+            messageId: msg-1
+            contextId: ctx-1
+            parts: [{kind: data, data: {ticket: "7"}}]
+    upstream:
+      - &card
+        status: 200
+        headers: {content-type: application/json}
+        body:
+          protocolVersion: "0.3"
+          name: oracle-agent
+          description: Answers support questions
+          url: "{{upstream}}/agent"
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: true}
+          skills: []
+      - &task
+        status: 200
+        headers: {content-type: application/json}
+        body:
+          jsonrpc: "2.0"
+          id: upstream-1
+          result:
+            kind: task
+            id: task-1
+            contextId: ctx-1
+            status:
+              state: completed
+              message:
+                kind: message
+                role: agent
+                messageId: status-1
+                parts: [{kind: text, text: Ana Diaz was approved.}]
+            artifacts:
+              - artifactId: art-1
+                name: summary
+                parts:
+                  - {kind: text, text: Call Ana at 555-0100.}
+                  - {kind: data, data: {score: "9"}}
+              - artifactId: art-2
+                parts: [{kind: text, text: Her email is ana@example.com.}]
+      - &scan
+        status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["[NAME] was approved.", "Call [NAME] at [PHONE]."]}
+    compare: &compare
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-api-key, content-type]
+      ignore:
+        - {pointer: /upstream/1/body/id, why: the A2A client draws each JSON-RPC request id from a fresh uuid4}
+        - {pointer: /upstream/2/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+  - name: message-send-route
+    request:
+      method: POST
+      path: /a2a/oracle-agent/message/send
+      headers: *headers
+      body: *request
+    upstream: [*card, *task, *scan]
+    compare: *compare
+  - name: versioned-message-send-route
+    request:
+      method: POST
+      path: /v1/a2a/oracle-agent/message/send
+      headers: *headers
+      body: *request
+    upstream: [*card, *task, *scan]
+    compare: *compare

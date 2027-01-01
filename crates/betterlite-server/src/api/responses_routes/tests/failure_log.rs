@@ -5,26 +5,24 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use betterlite_openai::openai_base_config::Object;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::RESPONSE;
 use super::blocked_create_body_and_stream::{Block, services};
+use super::create_stream_failure_and_security::header_output;
+use super::{JSON_TYPE, RESPONSE, install, router_config};
 use crate::api::responses_routes::blocked::FailureReporter;
-use crate::api::responses_routes::failed::{CreateExit, FailedCreate};
-use crate::api::responses_routes::handler::{CreateState, create};
-use crate::app::inference::failure_logging::tests::{CALL_ID, exit, request_state};
-use crate::management_effects::wrapper::default_management_auth;
+use crate::api::responses_routes::handler::{CreateCaller, CreateState, create, execute};
+use crate::app::inference::failure_logging::tests::CALL_ID;
+use crate::first_byte_sse::ProducedResponse;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::failure_ports::tests::{SeenFailures, record_failures};
@@ -48,7 +46,9 @@ struct Exchange {
 }
 
 // the server over a config, with recording proxy hooks in its slot and a recording failure logger in its registry
-fn recorded_state(config: &Config) -> (Arc<ServerState>, TestProxyLogging, Arc<SeenFailures>) {
+pub(super) fn recorded_state(
+    config: &Config,
+) -> (Arc<ServerState>, TestProxyLogging, Arc<SeenFailures>) {
     let test = proxy_logging().unwrap();
     let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
     shared.proxy_logging = Arc::clone(&test.logging);
@@ -74,9 +74,10 @@ async fn exchange(upstream_reply: (&str, &str, &str), request: &str) -> Exchange
     )
     .unwrap();
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nrouter_settings: {{num_retries: 0}}\n", upstream.address
     )).unwrap();
     let (state, test, seen) = recorded_state(&config);
+    install(&state);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let response = app
         .oneshot(
@@ -234,35 +235,32 @@ async fn responses_failure_log_background_create_logs_once_and_runs_no_failure_h
     #[case] polled: bool,
     #[case] hook_calls: usize,
 ) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
+    let upstream = serve(
+        reply("500 Internal Server Error", &JSON_TYPE, UPSTREAM_ERROR),
+        Duration::ZERO,
+    )
     .unwrap();
+    let config = router_config(upstream.address, None, "num_retries: 0");
     let (server, test, seen) = recorded_state(&config);
-    let failure_exit = exit(&server, &test);
-    let logging = request_state(&failure_exit, "{}");
-    let route = CreateExit {
-        exit: Arc::new(failure_exit),
-        server,
+    install(&server);
+    let mut state = services(&config);
+    state.server = server;
+    let mut prepared = header_output();
+    prepared.data = serde_json::from_str(r#"{"model":"primary","input":"hi"}"#).unwrap();
+    prepared.logging.litellm_call_id = CALL_ID.to_owned();
+    let caller = CreateCaller {
+        address: None,
+        context: None,
+        client_model: None,
+        counter: None,
+        headers: HeaderMap::new(),
         polled,
     };
-    let key = default_management_auth(None).unwrap();
-    let data = Object::new();
-    let failed = FailedCreate {
-        logging: Some(&logging),
-        key: &key,
-        data: &data,
-        call_id: CALL_ID,
+    let ProducedResponse::Plain(response) = execute(&state, prepared, caller).await else {
+        panic!("expected a rejection")
     };
-    let error = DispatchError::Rejected {
-        status: 500,
-        error_type: String::new(),
-        param: None,
-        code: String::from("500"),
-        message: String::from("boom"),
-    };
-    let response = route.call_failed(error, failed).await;
+    upstream.finish().unwrap();
+    drain_tasks(&state.server).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
     assert_eq!(test.hooks.calls().failures, hook_calls);

@@ -2,6 +2,7 @@ pub mod agents;
 pub mod completion;
 pub mod failure;
 pub(crate) mod realtime;
+pub(crate) mod responses;
 pub mod table;
 mod target;
 mod tests;
@@ -250,7 +251,7 @@ pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
 }
 
 // The router stream's chunks as raw bytes; a failed read ends the stream with its text
-fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
+pub(crate) fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
     stream::unfold(Some(reader), |state| async move {
         let mut current = state?;
         match current.next_chunk().await {

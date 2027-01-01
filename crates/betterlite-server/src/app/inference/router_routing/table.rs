@@ -1,4 +1,5 @@
-pub(super) const TABLE_CALL_TYPES: [(&str, &str); 14] = [
+pub(super) const TABLE_CALL_TYPES: [(&str, &str); 15] = [
+    ("aresponses", "aresponses"),
     ("aget_responses", "aget_responses"),
     ("adelete_responses", "adelete_responses"),
     ("acancel_responses", "acancel_responses"),
