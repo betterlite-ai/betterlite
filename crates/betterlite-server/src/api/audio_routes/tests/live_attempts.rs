@@ -14,7 +14,7 @@ use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::support::{authenticated_request, config_with};
+use super::support::{authenticated_request, body_json, config_with};
 use crate::app::inference::router_completion::tests::install_router;
 use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
@@ -166,14 +166,24 @@ async fn live_attempt_boolean_base_sends_nothing(#[case] model: &str, #[case] ur
     let flag = ("OPENAI_BASE_URL".to_owned(), "True".to_owned());
     *reader.answers.lock().unwrap() = BTreeMap::from([flag]);
     let startup = ("OPENAI_API_BASE", fallback.as_str());
-    let (_, routes) = served(model, None, startup, &["OPENAI_BASE_URL"], &reader);
-    assert_ne!(status(&routes, uri).await, StatusCode::OK);
-    let sent = finished(mock).await;
-    assert!(
-        sent.iter()
-            .flatten()
-            .all(|request| !request.line.starts_with("POST"))
-    );
+    let (state, routes) = served(model, None, startup, &["OPENAI_BASE_URL"], &reader);
+    let key = ("OPENAI_API_KEY".to_owned(), "sk-live".to_owned());
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .extend([key]);
+    let response = routes
+        .clone()
+        .oneshot(authenticated_request(uri, AUTH))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::OK);
+    let body = body_json(response).await.to_string();
+    assert!(body.contains("OPENAI_BASE_URL"), "{body}");
+    assert!(matches!(finished(mock).await, Err(FixtureError::NoRequest)));
     assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_BASE_URL"]);
 }
 
@@ -193,30 +203,43 @@ async fn live_attempt_key_miss_reads_the_key_once(#[case] model: &str, #[case] u
     assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_API_KEY"]);
 }
 
-// a row that names no base sends to the live OPENAI_BASE_URL and reports that base, not the startup copy
+// a row that names no base sends to the live OPENAI_BASE_URL, while get_api_base reports the public host and never the live URL
 #[rstest]
 #[case::transcription("openai/whisper-1", TRANSCRIPTION)]
 #[case::speech("openai/tts-1", SPEECH)]
 #[tokio::test]
-async fn live_attempt_live_base_is_the_sent_and_reported_base(
-    #[case] model: &str,
-    #[case] uri: &str,
-) {
+async fn live_attempt_live_base_is_sent_but_not_reported(#[case] model: &str, #[case] uri: &str) {
     let mock = serve_each(vec![reply("200 OK", &JSON, TEXT)]).unwrap();
-    let base = format!("http://{}/v1", mock.address);
+    let base = format!("http://user:base-secret@{}/v1", mock.address);
     let reader = Arc::new(RecordingReader::default());
     let startup = ("OPENAI_BASE_URL", "http://startup.invalid/v1");
     let (state, routes) = served(model, None, startup, &[], &reader);
-    let live = &state.shared.live_secrets.environment;
-    live.lock()
+    let live = [
+        ("OPENAI_BASE_URL".to_owned(), base),
+        ("OPENAI_API_KEY".to_owned(), "sk-live".to_owned()),
+    ];
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
         .await
-        .insert("OPENAI_BASE_URL".to_owned(), base.clone());
-    let request = authenticated_request(uri, AUTH);
-    let response = routes.clone().oneshot(request).await.unwrap();
+        .extend(live);
+    let response = routes
+        .clone()
+        .oneshot(authenticated_request(uri, AUTH))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()["x-litellm-model-api-base"],
-        base.as_str()
+    let reported = response.headers()["x-litellm-model-api-base"]
+        .to_str()
+        .unwrap();
+    assert_eq!(reported, "https://api.openai.com");
+    let sent = finished(mock).await.unwrap();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].line.starts_with("POST /v1/audio/"),
+        "{}",
+        sent[0].line
     );
-    assert_eq!(finished(mock).await.unwrap().len(), 1);
 }

@@ -44,6 +44,8 @@ use crate::state::ServerState;
 pub(crate) const MEDIA_KEY: &str = "_litellm_audio_key";
 pub(crate) const SPEECH: &str = "aspeech";
 pub(crate) const TRANSCRIPTION: &str = "atranscription";
+// the base openai_chain::apply fills in when neither the row, litellm_settings nor the startup environment names one
+const SYNTHESIZED_BASE: &str = "https://api.openai.com/v1";
 
 pub(crate) struct AudioExecutor {
     state: Weak<ServerState>,
@@ -155,8 +157,9 @@ impl AudioExecutor {
                 deployment = self.pick(args).await?;
             }
         }
-        // the OpenAI transport reads OPENAI_BASE_URL and OPENAI_API_BASE itself unless the call names its own base
+        // the chain's own OpenAI default goes, so the transport reads OPENAI_BASE_URL and OPENAI_API_BASE first
         if matches!(deployment.provider, DeploymentProvider::OpenAi { .. })
+            && deployment.api_base == SYNTHESIZED_BASE
             && text_field(args, "api_base").is_none_or(str::is_empty)
         {
             deployment.api_base.clear();

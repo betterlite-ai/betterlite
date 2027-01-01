@@ -12,7 +12,7 @@ pub(crate) mod upstream;
 mod vertex;
 
 use self::cached::Lookup;
-use self::openai::{run_speech, serve_transcription};
+use self::openai::{declared, run_speech, serve_transcription};
 use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput, TranscriptionCallInput,
@@ -75,6 +75,16 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         AudioFailure::Other(audio.failure(error))
     }
 
+    // get_api_base reports the call's own base, or the public host for an OpenAI row without one
+    fn reported_base(&self, deployment: &ChatDeployment) -> String {
+        let (_, state) = self.executor.resources();
+        let Some(server) = state else {
+            return deployment.api_base.clone();
+        };
+        let (url, _) = declared(deployment, server, self.index, None);
+        url.map_or_else(|| String::from("https://api.openai.com"), str::to_owned)
+    }
+
     pub(crate) async fn speech(
         &self,
         deployment: &ChatDeployment,
@@ -122,7 +132,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             voice: call.named_voice()?,
             options: &call.options,
         };
-        let (response, used) = if voxtral {
+        let (response, api_base) = if voxtral {
             let (executor, state) = self.executor.resources();
             let server = state.ok_or_else(|| unsupported(deployment))?;
             let audio = Audio::bind(
@@ -133,19 +143,18 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
                 &server.shared.live_secrets,
             );
             let reply = audio.speak(request).await;
-            (
-                reply.map_err(|error| self.audio_failure(&audio, &error))?,
-                None,
-            )
+            let served = reply.map_err(|error| self.audio_failure(&audio, &error))?;
+            (served, deployment.api_base.clone())
         } else {
-            run_speech(self, request, deployment, self.index, call).await?
+            let served = run_speech(self, request, deployment, self.index, call).await?;
+            (served, self.reported_base(deployment))
         };
         Ok(ServedSpeech {
             response_cost: None,
             content_type: response.content_type,
             body: response.body,
             model_id: deployment.model_id.clone(),
-            api_base: used.unwrap_or_else(|| deployment.api_base.clone()),
+            api_base,
         })
     }
 
@@ -223,7 +232,9 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             return transcription::served(answer, deployment);
         }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            return serve_transcription(self, deployment, model, call, key).await;
+            let mut served = serve_transcription(self, deployment, model, call, key).await?;
+            served.api_base = self.reported_base(deployment);
+            return Ok(served);
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         let explicit = key.filter(|_| has_slug(&deployment.litellm_model, &["edenai"]));

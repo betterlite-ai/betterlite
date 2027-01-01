@@ -63,6 +63,53 @@ async fn audio_executors_use_startup_id() {
     assert!(sent.body.contains("hello"));
 }
 
+// a row outside the startup list drops the chain's OpenAI default, so the transport sends to the live OPENAI_BASE_URL
+#[tokio::test]
+async fn audio_executors_unindexed_row_sends_to_the_live_base() {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "audio/mpeg")], "ID3"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = installed(
+        "model_list:
+  - model_name: voice
+    model_info: {id: only}
+    litellm_params: {model: openai/tts-1, api_key: row-key}",
+    );
+    let live = format!("http://{}/v1", upstream.address);
+    let variable = "OPENAI_BASE_URL".to_owned();
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert(variable, live);
+    let seam = proxy_seam(&state).unwrap();
+    let (_, picker) = cache_executor(&state, &seam);
+    let (audio, _entries) = audio_executors(&state, &seam, picker).unwrap();
+    let request = GenericRequest {
+        call_type: "aspeech".to_owned(),
+        args: json_request(
+            r#"{"model_info":{"id":"only"},"model":"openai/tts-1","input":"hello","voice":"alloy","_betterlite_startup_index":null}"#,
+        ),
+        logging: None,
+        caller: None,
+    };
+    let GenericOutcome::Bytes(bytes) = audio.call(request).await.unwrap() else {
+        panic!("expected the speech bytes");
+    };
+    assert_eq!(bytes, b"ID3");
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.line.starts_with("POST /v1/audio/speech "),
+        "{}",
+        sent.line
+    );
+    assert!(sent.head.to_lowercase().contains("bearer row-key"));
+}
+
 #[tokio::test]
 async fn audio_executors_missing_upload() {
     let state = installed(EMBED_CONFIG);
