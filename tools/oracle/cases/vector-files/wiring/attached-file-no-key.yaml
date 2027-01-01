@@ -1,0 +1,21 @@
+kind: http_scenario
+name: attached-file-no-key
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}/v1"
+    OPENAI_API_KEY: sk-env
+env: {}
+steps:
+  - name: create-without-key
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/files
+      headers: {content-type: application/json, x-litellm-call-id: file-no-key}
+      body: {file_id: file_a}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]

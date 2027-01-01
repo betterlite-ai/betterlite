@@ -42,6 +42,11 @@ pub trait GenericAttempt: Send + Sync {
         None
     }
 
+    // the request's logging object, which the fallback walk's cooldown reads
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>;
 
     // LiteLLM's attempt shares its metadata dict with the fallback walk, so a failure hands the walk the hook's stamps

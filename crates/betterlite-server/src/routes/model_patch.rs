@@ -15,6 +15,7 @@ use betterlite_server_management::model_patch::request::{PatchRequest, decode};
 use betterlite_server_management::model_patch::response::{UpdatedRow, failure};
 
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::route_match::member_write::Submission;
 use crate::caller_identity::audit_identity;
 use crate::credentials::registry::CredentialRegistry;
 use crate::db_row_decrypt::credentials::credential_list;
@@ -104,7 +105,7 @@ async fn patch_model(
         Ok(request) => request,
         Err(issue) => return issue.into_response(),
     };
-    run(&state, &context, &model_id, &request).await
+    run(&state, &context, &model_id, &request, &body).await
 }
 
 // patch_model's first gate answers before any store is built, as it does in LiteLLM.
@@ -114,6 +115,7 @@ async fn run(
     context: &AuthContext,
     model_id: &str,
     request: &PatchRequest,
+    body: &[u8],
 ) -> Response {
     let Some(database) = state.database.as_ref() else {
         return failure(db_not_connected());
@@ -126,7 +128,13 @@ async fn run(
         Ok(identity) => identity,
         Err(error) => return failure(unexpected(&error)),
     };
-    let ports = Ports::new(state, database, identity);
+    let submission = context
+        .principal
+        .source_key
+        .0
+        .as_ref()
+        .map(|actor| Submission { actor, body });
+    let ports = Ports::new(state, database, identity, submission);
     match ports.patch(state, &caller, model_id, request).await {
         Ok(row) => UpdatedRow::from(row.dump).into_response(),
         Err(error) => failure(error),
