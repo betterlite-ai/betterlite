@@ -3,9 +3,15 @@ deviations:
   - what: LowestCostLoggingHandler's synchronous log_success_event hands its cost map write to the server's task tracker and returns, where LiteLLM writes the map before the hook returns, so a pick made in the same instant may not see that one request yet.
     why: The cost map lives in the routing state store, whose writes are async, and a synchronous hook cannot await them; the proxy's own calls log through the async hook, which awaits the write.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_cost.py#L22
-  - what: LeastBusyLoggingHandler's pre-call and synchronous success and failure hooks add to this worker's count at once and hand the shared (Redis) add to the server's task tracker, where LiteLLM's increment_cache writes both tiers before the hook returns.
-    why: betterlite-logging's log_pre_api_call is synchronous and the shared store is async; the task sets this split, and a failed shared write still only warns as LiteLLM's does.
+  - what: LeastBusyLoggingHandler's synchronous success and failure hooks take one off this worker's count at once and hand the shared (Redis) write to the server's task tracker, where LiteLLM's _increment writes both tiers before the hook returns. The pre-call and the async outcome hooks await both tiers, as LiteLLM's do.
+    why: The shared store is async and a synchronous hook cannot await it; the proxy's own calls release through the async hooks, and a failed shared write still only warns as LiteLLM's does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/least_busy.py#L183
+  - what: A routed attempt that runs without a logging handle, such as a router_completion call made with no logging, adds nothing to the least-busy in-flight count, where LiteLLM's Logging.pre_call counts every attempt.
+    why: Only an attempt with a logging handle reaches the success and failure hooks that take the count back, so counting the others would leave the deployment busy for the whole count TTL.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/least_busy.py#L122
+  - what: LowestLatencyLoggingHandler's failure hook tells a timeout from the logged payload's error_information.error_class, where LiteLLM checks isinstance(kwargs["exception"], litellm.Timeout), so a proxy whose standard_logging_payload_excluded_fields drops error_information adds no timeout penalty.
+    why: The logger event betterlite-logging hands a callback carries the redacted payload and no exception object; carrying the exception class on the event is a change to betterlite-logging, outside this task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_latency.py#L192
   - what: "The Python package's Router still refuses every routing_strategy but simple-shuffle with a ValueError that reads \"Invalid routing_strategy: '<name>'. Valid options: simple-shuffle, the one strategy the Python router serves\", where LiteLLM's Router accepts every strategy; the proxy now boots with all of them."
     why: "The Python router builds no selector services, so a stateful strategy there would pick by shuffle while claiming the strategy; the refusal moved from the deleted shared accept rule into the Python settings parser."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1446
