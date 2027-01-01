@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use axum::Router;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
-use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::{CallbackRegistry, Registration};
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
@@ -31,28 +31,28 @@ struct Listing {
     num_callbacks: usize,
 }
 
+fn register_callbacks(registry: &mut CallbackRegistry) {
+    let mut register = |name: &str, list| {
+        let identity = CallbackIdentity {
+            class_name: name.to_owned(),
+            attributes: IndexMap::new(),
+        };
+        let registration = registry.register(identity, CallbackSink::Tracing, list);
+        assert_eq!(registration, Registration::Registered);
+    };
+    register("test-input", CallbackList::Input);
+    register("test-failure", CallbackList::Failure);
+    register("test-success-first", CallbackList::Success);
+    register("test-success-second", CallbackList::Success);
+}
+
 #[rstest]
 #[case::settings("/settings")]
 #[case::callbacks("/active/callbacks")]
 #[tokio::test]
 async fn readiness_lists_registered_callbacks_in_the_sync_and_async_phases(#[case] path: &str) {
     let state = state_for(&config(BTreeMap::new()));
-    {
-        let mut registry = state.shared.callbacks.write().unwrap();
-        for (name, list) in [
-            ("test-input", CallbackList::Input),
-            ("test-failure", CallbackList::Failure),
-            ("test-success-first", CallbackList::Success),
-            ("test-success-second", CallbackList::Success),
-        ] {
-            let identity = CallbackIdentity {
-                class_name: name.to_owned(),
-                attributes: IndexMap::new(),
-            };
-            let registration = registry.register(identity, CallbackSink::Tracing, list);
-            assert_eq!(registration, Registration::Registered);
-        }
-    }
+    register_callbacks(&mut state.shared.callbacks.write().unwrap());
     let app = router(state, Router::new(), Router::new());
     let response = get_health(app, path).await;
     assert_eq!(response.status(), StatusCode::OK);

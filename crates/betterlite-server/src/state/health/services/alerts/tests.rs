@@ -25,9 +25,11 @@ async fn spend_reports_bound_pending_work_and_release_slots_at_the_deadline() {
         tasks: tasks.clone(),
         report_slots: Arc::new(Semaphore::new(2)),
     };
-    for _ in 0..5_u32 {
-        actions.spawn_report(pending());
-    }
+    actions.spawn_report(pending());
+    assert_eq!(tasks.len(), 1);
+    actions.spawn_report(pending());
+    assert_eq!(tasks.len(), 2);
+    actions.spawn_report(pending());
     assert_eq!(tasks.len(), 2);
     yield_now().await;
     advance(Duration::from_secs(29)).await;

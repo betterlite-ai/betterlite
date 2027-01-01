@@ -18,6 +18,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::budget_email::BudgetEmailError;
 use betterlite_logging::budget_email::event::{EntityType, WebhookEvent, WebhookEventType};
+use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
@@ -180,8 +181,13 @@ async fn mounted_email_check_delivers_the_key_invitation_event() {
     assert_eq!(event.max_budget, Some(Decimal::ZERO));
 }
 
+#[rstest]
+#[case::same_service("/health/services?service=slack")]
+#[case::alias("/health/services?service=slack_budget_alerts")]
 #[tokio::test]
-async fn repeated_mounted_slack_checks_bound_weekly_and_monthly_database_reports() {
+async fn repeated_mounted_slack_checks_bound_weekly_and_monthly_database_reports(
+    #[case] retry_path: &str,
+) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -203,12 +209,13 @@ async fn repeated_mounted_slack_checks_bound_weekly_and_monthly_database_reports
         .delivery
         .ensure_started(&state.shared.http.tracker);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
-    let tracked = state.shared.http.tracker.len();
-    for _ in 0..4_u32 {
-        let response = get_health(app.clone(), "/health/services?service=slack").await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(state.shared.http.tracker.len(), tracked.saturating_add(2));
-    }
+    let full = state.shared.http.tracker.len().saturating_add(2);
+    let first = get_health(app.clone(), "/health/services?service=slack").await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(state.shared.http.tracker.len(), full);
+    let retry = get_health(app.clone(), retry_path).await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    assert_eq!(state.shared.http.tracker.len(), full);
     locked.batch_execute("ROLLBACK").await.unwrap();
     drop(locked);
     drain_tasks(&state).await;
