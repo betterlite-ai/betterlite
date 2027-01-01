@@ -73,11 +73,7 @@ where
     RelaySource: From<Source>,
 {
     let (mut source, billing) = RelaySource::from(input);
-    let routed = Context::current().get::<RoutedItems>().and_then(|route| {
-        source.hidden.clone_from(&route.1);
-        let slot = &route.0;
-        slot.lock().unwrap_or_else(PoisonError::into_inner).take()
-    });
+    let routed = take_routed(&mut source);
     let header = hidden_response_cost(Some(&source.hidden)).ok().flatten();
     let messages = source.end.log.collected().messages;
     let limit = source.executor.client.limits.body_bytes;
@@ -113,6 +109,14 @@ where
         }
     }
     .boxed()
+}
+
+fn take_routed(source: &mut UpstreamItems) -> Option<ItemStream> {
+    let context = Context::current();
+    let route = context.get::<RoutedItems>()?;
+    source.hidden.clone_from(&route.1);
+    let slot = &route.0;
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 struct Reader {
@@ -176,28 +180,30 @@ impl Reader {
                     return Read::Visible(self.logged_chunk(body, None));
                 }
                 Decoded::Skipped => {}
-                Decoded::Done => {
-                    let source = &self.source;
-                    let (mut frames, wrapper) =
-                        match close(&mut self.usage, &source.counter, &source.end.tracker).await {
-                            Ok(frames) => frames,
-                            Err(error) => return Read::Failed(relay_failure(&error)),
-                        };
-                    let report = match &self.billing.pricing {
-                        Some(_) => finish_billing(&self.billing).await.unzip().0,
-                        None => frames.pop(),
-                    };
-                    let mut items: Vec<_> = frames
-                        .into_iter()
-                        .map(|frame| Ok(self.logged_chunk(frame, wrapper.clone())))
-                        .collect();
-                    let item = report.map(|body| self.logged_chunk(body, wrapper));
-                    items.extend(item.filter(|_| self.source.include_usage).map(Ok));
-                    return Read::Finished(items);
-                }
+                Decoded::Done => return self.finish().await,
                 Decoded::Failed(failure) => return Read::Failed(failure),
             }
         }
+    }
+
+    async fn finish(&mut self) -> Read {
+        let source = &self.source;
+        let (mut frames, wrapper) =
+            match close(&mut self.usage, &source.counter, &source.end.tracker).await {
+                Ok(frames) => frames,
+                Err(error) => return Read::Failed(relay_failure(&error)),
+            };
+        let report = match &self.billing.pricing {
+            Some(_) => finish_billing(&self.billing).await.unzip().0,
+            None => frames.pop(),
+        };
+        let mut items: Vec<_> = frames
+            .into_iter()
+            .map(|frame| Ok(self.logged_chunk(frame, wrapper.clone())))
+            .collect();
+        let item = report.map(|body| self.logged_chunk(body, wrapper));
+        items.extend(item.filter(|_| self.source.include_usage).map(Ok));
+        Read::Finished(items)
     }
 
     // before any chunk a provider failure keeps the relay's own 500, as a broken read always did
