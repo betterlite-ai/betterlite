@@ -12,6 +12,10 @@ use betterlite_config::types::Config;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
 use betterlite_http::otlp_client::{OtlpClient, OtlpClientError};
 use betterlite_http::tls::{TlsError, websocket_client_config};
+use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
+use betterlite_logging::clickhouse::clickhouse_logging::settings::{
+    ClickHouseSettings, ClickHouseSettingsError,
+};
 use betterlite_logging::otel::config::{
     OTelConfigError, OtlpHttpTls, Signal, resolve_otlp_http_tls,
 };
@@ -34,11 +38,27 @@ use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
 use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
 use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::otel::attributes;
+use betterlite_server_ops::trace_lifecycle::spend_logger::ClickHouseSpendLoggers;
 use futures_util::FutureExt as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
 
 use crate::management_payload::otel_span::ManagementSpanTransport;
+use crate::server::logging_start::live_privacy;
+use crate::state::shared::Shared;
+
+pub fn spend_loggers(
+    config: &Config,
+    shared: &Shared,
+    lens: LensAnalysis,
+) -> Result<ClickHouseSpendLoggers, ClickHouseSettingsError> {
+    Ok(ClickHouseSpendLoggers {
+        settings: ClickHouseSettings::from_environment(&shared.environment)?,
+        tasks: shared.http.tracker.clone(),
+        lens,
+        privacy: live_privacy(config, shared),
+    })
+}
 
 #[derive(Debug, Error)]
 pub enum TelemetryError {

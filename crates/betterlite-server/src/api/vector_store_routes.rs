@@ -29,11 +29,12 @@ use serde::Deserialize;
 use self::executor::Action;
 use self::provider::Provider;
 use self::reply::Reply;
-use self::sdk::Arguments;
+use self::sdk::{Arguments, prepare};
 use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::{detail_response, internal_error};
 use super::vector_management_read::query::QueryError;
+use super::vector_search_routes::router_port::store::route_store;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
 use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::route_type::RouteType;
@@ -179,12 +180,12 @@ impl Call<'_> {
     where
         Source: ClientSource<Client: WriteTransport>,
     {
-        let fields = match self.prepare(action, &prepared.data) {
+        let fields = match prepare(self, action, &prepared.data) {
             Ok(args) => args,
             Err(response) => return *response,
         };
         let logging = Arc::new(Mutex::new(prepared.logging));
-        let routed = self.route_store(action, &logging, &prepared.data, &fields);
+        let routed = route_store(self, action, &logging, &prepared.data, &fields);
         let reply = if let Some(result) = Box::pin(routed).await {
             Reply::Routed(result)
         } else {

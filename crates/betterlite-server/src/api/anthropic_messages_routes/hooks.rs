@@ -1,8 +1,11 @@
+use std::sync::{Arc, Mutex};
+
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::key::MessagesKey;
@@ -18,6 +21,12 @@ pub enum FailureException<'failure> {
     Http {
         status: u16,
         detail: &'failure JsonValue,
+    },
+    #[error("{class}: {message}")]
+    Stream {
+        class: &'failure str,
+        status: Option<u16>,
+        message: &'failure str,
     },
     #[error("{message}")]
     Other { message: &'failure str },
@@ -50,9 +59,19 @@ pub struct SuccessfulCall<'call> {
     pub body: JsonMap,
 }
 
+pub struct FailedCall<'call> {
+    pub key: &'call MessagesKey,
+    pub data: &'call JsonMap,
+    pub exception: FailureException<'call>,
+    // the logging object the request data still holds, so the proxy-only log stays on it; None before the pre-call built one
+    pub logging: Option<Arc<Mutex<LoggingState>>>,
+}
+
 // The slice of LiteLLM's ProxyLogging this route calls; B8399 swaps its ProxyLogging in later
 #[async_trait]
 pub trait MessagesHooks: Send + Sync {
+    fn prepare_stream(&self, _state: &mut LoggingState) {}
+
     async fn during_call_hook(&self, call: DuringCall<'_>) -> Result<(), HookError>;
 
     fn update_request_status(&self, call_id: &str, status: &str);
@@ -68,12 +87,7 @@ pub trait MessagesHooks: Send + Sync {
         request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError>;
 
-    async fn post_call_failure_hook(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
-        exception: FailureException<'_>,
-    ) -> Result<(), HookError>;
+    async fn post_call_failure_hook(&self, call: FailedCall<'_>) -> Result<(), HookError>;
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -102,12 +116,7 @@ impl MessagesHooks for PassThroughHooks {
         Ok(None)
     }
 
-    async fn post_call_failure_hook(
-        &self,
-        _key: &MessagesKey,
-        _data: &JsonMap,
-        _exception: FailureException<'_>,
-    ) -> Result<(), HookError> {
+    async fn post_call_failure_hook(&self, _call: FailedCall<'_>) -> Result<(), HookError> {
         Ok(())
     }
 }

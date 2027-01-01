@@ -5,15 +5,15 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
-use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_completion::TextCompletionResult;
-use betterlite_core::operation::text_stream::TextStreamResult;
+use betterlite_core::operation::text_stream::{TextStreamFailure, TextStreamResult};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_openai::text_completion_response::CompletionResponse;
 use chrono::Utc;
@@ -40,6 +40,7 @@ pub(super) async fn cached_call(
     request: CompletionRequest,
     deployment: &ChatDeployment,
     mut call: RouteCall<'_>,
+    kwargs: &JsonMap,
 ) -> Response {
     let streaming = request.stream == Some(true);
     let logging = call.stepped.as_ref().map(|step| &step.logging);
@@ -47,7 +48,7 @@ pub(super) async fn cached_call(
         Ok(exit) => exit,
         Err(error) => return internal_failure(&error.to_string(), call.id, call.include_call_id),
     };
-    let Some(mut attempt) = completion_attempt(state, deployment, &call).await else {
+    let Some(mut attempt) = completion_attempt(state, deployment, &call, kwargs).await else {
         return Box::pin(execute(state, request, deployment, call, None)).await;
     };
     match attempt.found().await {
@@ -71,13 +72,14 @@ async fn completion_attempt(
     state: &CompletionState,
     deployment: &ChatDeployment,
     call: &RouteCall<'_>,
+    kwargs: &JsonMap,
 ) -> Option<Box<CacheAttempt>> {
     let stepped = call.stepped.as_ref()?;
     let step = cache_step(&state.cache, &state.state).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::AtextCompletion,
         target: CallTarget::Routed(deployment),
-        data: &stepped.data,
+        data: kwargs,
         logging: Some(Arc::clone(&stepped.logging)),
     })
 }
@@ -116,7 +118,7 @@ fn replay_stream(
     let start = (chunks.into_iter(), call.exit.clone(), logging, hidden);
     let replayed = stream::unfold(start, |(mut pending, exit, state, params)| async move {
         if let Some(chunk) = pending.next() {
-            let item = Ok::<Json, StreamError>(Json::Object(chunk));
+            let item = Ok::<Json, TextStreamFailure>(Json::Object(chunk));
             return Some((item, (pending, exit, state, params)));
         }
         if let (Some(success), Some(shared)) = (exit, state) {
