@@ -33,7 +33,6 @@ use crate::app::inference::user_router::{UserRouter, UserRouterSource};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::user_config::UserConfigRouting;
 use crate::messages_call::{CallFailure, MessagesCallError};
-use crate::router_views::RouterViews;
 use crate::state::ServerState;
 
 const ACOMPLETION: &str = "acompletion";
@@ -121,16 +120,10 @@ impl UserConfigRouter {
         data: JsonMap,
         scope: &AttemptScope,
     ) -> Routed {
-        let routing = RouterRouting {
-            route_type,
-            views: RouterViews {
-                handle: Arc::clone(&user.router),
-            },
-            target: self.target(route_type, &user.calls),
-            completion: None,
-            agents: None,
-            single: None,
-        };
+        let routing =
+            RouterRouting::for_calls(route_type, Arc::clone(&user.router), &user.calls, || {
+                self.target(route_type, &user.calls)
+            });
         let _media = self.shared_media(route_type, &data, user)?;
         let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         routing.dispatch(request, scope).await
@@ -147,8 +140,7 @@ impl UserConfigRouter {
                 single: Arc::clone(&calls.single),
                 caller: self.caller.clone(),
             }),
-            _ => RouterTarget::table(route_type, calls)
-                .unwrap_or_else(|| RouterTarget::Generic(Arc::clone(&calls.generic))),
+            _ => RouterTarget::Generic(Arc::clone(&calls.generic)),
         }
     }
 

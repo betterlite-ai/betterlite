@@ -16,6 +16,8 @@ use super::{A2A_PREFIX, RouterRouting, images, responses, routed, table_call_typ
 use crate::app::inference::router_calls::RouterCalls;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
+use crate::proxy_router::handle::RouterHandle;
+use crate::router_views::RouterViews;
 
 pub(super) enum RouterTarget {
     Audio(Audio),
@@ -27,17 +29,32 @@ pub(super) enum RouterTarget {
     },
 }
 
-impl RouterTarget {
-    pub(super) fn table(route_type: &str, calls: &RouterCalls) -> Option<Self> {
-        let call_type = table_call_type(route_type)?;
-        Some(Self::Table {
-            call_type,
-            call_types: Arc::clone(&calls.call_types),
-        })
-    }
-}
-
 impl RouterRouting {
+    pub(super) fn for_calls<DefaultTarget>(
+        route_type: &'static str,
+        handle: Arc<RouterHandle>,
+        calls: &RouterCalls,
+        default_target: DefaultTarget,
+    ) -> Self
+    where
+        DefaultTarget: FnOnce() -> RouterTarget,
+    {
+        let target = table_call_type(route_type).map_or_else(default_target, |call_type| {
+            RouterTarget::Table {
+                call_type,
+                call_types: Arc::clone(&calls.call_types),
+            }
+        });
+        Self {
+            route_type,
+            views: RouterViews { handle },
+            target,
+            completion: None,
+            agents: None,
+            single: None,
+        }
+    }
+
     pub(super) async fn agent_call(
         &self,
         data: JsonMap,
