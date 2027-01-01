@@ -330,7 +330,7 @@ impl Endpoint {
         drain_tasks(&state).await;
     }
 
-    fn startup(&self, address: SocketAddr, group: &str) -> Config {
+    pub(crate) fn startup(&self, address: SocketAddr, group: &str) -> Config {
         let source = format!(
             "model_list:\n  - model_name: {group}\n    litellm_params: {{model: {}, api_key: deployment, api_base: http://{}/v1}}",
             self.model, address

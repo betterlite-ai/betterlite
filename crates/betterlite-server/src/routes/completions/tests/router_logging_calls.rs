@@ -17,6 +17,7 @@ use betterlite_http_fixture::server::{serve, serve_each};
 use super::{ANSWER, CHAT_ANSWER, STREAM};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
 use crate::routes::embeddings::tests::router_logging_calls::{Endpoint, routed_app};
+use crate::routes::tests::state_for;
 
 const TEXT: Endpoint = Endpoint {
     model: "text-completion-openai/gpt-3.5-turbo-instruct",
@@ -200,10 +201,15 @@ async fn router_refresh_before_agent_lookup() {
 }
 
 #[rstest]
-#[case::group(false, "backup")]
-#[case::raw(true, "gpt-3.5-turbo-instruct")]
+#[case::group("backup", false, "backup")]
+#[case::alias("public-backup", false, "public-backup")]
+#[case::raw("public-backup", true, "gpt-3.5-turbo-instruct")]
 #[tokio::test]
-async fn router_stream_fallback_model(#[case] raw: bool, #[case] model: &str) {
+async fn router_stream_fallback_model(
+    #[case] target: &str,
+    #[case] raw: bool,
+    #[case] model: &str,
+) {
     let primary = serve(
         reply(
             "500 Internal Server Error",
@@ -216,7 +222,7 @@ async fn router_stream_fallback_model(#[case] raw: bool, #[case] model: &str) {
     let headers = [("content-type", "text/event-stream")];
     let backup = serve(reply("200 OK", &headers, STREAM), Duration::ZERO).unwrap();
     let extra = format!(
-        "  - model_name: backup\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1}}\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{routed: [backup]}}]",
+        "  - model_name: backup\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1}}\nrouter_settings:\n  num_retries: 0\n  model_group_alias: {{public-backup: backup}}\n  fallbacks: [{{routed: [{target}]}}]",
         TEXT.model, backup.address
     );
     let (app, state, _) = routed_app(TEXT.model, primary.address, &extra).await;
@@ -227,7 +233,7 @@ async fn router_stream_fallback_model(#[case] raw: bool, #[case] model: &str) {
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     assert!(primary.finish().unwrap().body.contains("hi"));
     assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
-    assert_eq!(response.headers["x-litellm-model-group"], "backup");
+    assert_eq!(response.headers["x-litellm-model-group"], target);
     let stamp = format!(r#""model":"{model}""#);
     assert_eq!(
         response.body.matches(&stamp).count(),
@@ -236,6 +242,33 @@ async fn router_stream_fallback_model(#[case] raw: bool, #[case] model: &str) {
         response.body
     );
     assert!(response.body.ends_with("data: [DONE]\n\n"));
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_direct_stream_has_no_model_group() {
+    let headers = [("content-type", "text/event-stream")];
+    let upstream = serve(reply("200 OK", &headers, STREAM), Duration::ZERO).unwrap();
+    let state = state_for(&TEXT.startup(upstream.address, "configured"));
+    assert!(state.shared.router.get().is_none());
+    let app = routes(&state).layer(Extension(Arc::clone(&state)));
+    let data = format!(
+        r#"{{"model":"{}","prompt":"direct","stream":true,"api_key":"direct-key","api_base":"http://{}/v1","metadata":{{"model_group":"caller-value"}}}}"#,
+        TEXT.model, upstream.address
+    );
+    let response = app.oneshot(posted(TEXT.path, &data)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key("x-litellm-model-group"));
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(body.ends_with(b"data: [DONE]\n\n"));
+    assert!(
+        upstream
+            .finish()
+            .unwrap()
+            .head
+            .contains("Bearer direct-key")
+    );
+    assert!(state.shared.router.get().is_none());
     drain_tasks(&state).await;
 }
 
