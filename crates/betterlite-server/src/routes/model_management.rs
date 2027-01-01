@@ -13,6 +13,8 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
+use betterlite_auth::auth_model_lists::complete_list::ListingFlags;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::envelope::DetailBody;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -52,11 +54,15 @@ pub(super) async fn available_models_for_user(
         state: &state,
         router: Some(router),
     };
-    let mut request = AvailableModelsRequest {
+    let request = AvailableModelsRequest {
         user_model: state.user_model.as_deref(),
-        ..AvailableModelsRequest::default()
+        team_id: None,
+        flags: ListingFlags {
+            infer_model_from_keys: state.infer_model_from_keys,
+            return_wildcard_routes: false,
+            groups: AccessGroupScope::default(),
+        },
     };
-    request.flags.infer_model_from_keys = state.infer_model_from_keys;
     let caller = scoped.as_ref().unwrap_or(key);
     let names = ports.available_models(caller, &request).await;
     names.map_err(Box::new).map_err(DecisionError::Listing)
