@@ -33,7 +33,6 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::verdict;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
-use betterlite_server_inference::auto_router_preview::Request;
 use futures_util::FutureExt as _;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
@@ -72,7 +71,6 @@ pub(super) async fn route(
     strategy: &ComplexityStrategy,
     marker: Option<&DeploymentSpec>,
     call: HookCall<'_>,
-    preview: Option<&Request>,
 ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
     let service = attempt.service;
     let shared = &service.state.shared;
@@ -88,18 +86,17 @@ pub(super) async fn route(
         },
     };
     let mut tier = placement(strategy, &context, claims);
-    if preview.is_some_and(|p| p.default_model.is_none() && !p.config.contains_key("default_model"))
-    {
+    let dry = attempt.preview;
+    if dry.is_some_and(|p| p.default_model.is_none() && !p.config.contains_key("default_model")) {
         tier.default_model = None;
     }
     let config = cache_settings(attempt, marker)?;
     let sources = cache_sources(attempt, strategy, config).await;
-    let chooser = sources
-        .as_ref()
-        .map(|src| alternatives(service, strategy, src));
+    let host = |src| alternatives(service, strategy, src);
+    let chooser = sources.as_ref().map(host);
     let cache = chooser
         .as_ref()
-        .map(|host| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, host));
+        .map(|source| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, source));
     let routing = cache.as_ref().map(CacheCostRoutingService::routing);
     let derived = resources::registered(attempt, strategy)?;
     let index = derived.keywords.as_ref();
@@ -111,7 +108,7 @@ pub(super) async fn route(
         pins: shared.cache.as_ref(),
         semantic: index.map(|item| -> &dyn Semantic { item }),
         cache_cost: routing.as_ref(),
-        savings_baseline: if preview.is_some() { None } else { price.await },
+        savings_baseline: if dry.is_some() { None } else { price.await },
     };
     attempt.classify(call, strategy, &ports).await
 }
@@ -222,7 +219,7 @@ impl<'call> Attempt<'call> {
         strategy: &ComplexityStrategy,
         ports: &ComplexityPorts<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        let resolved = messages::resolve(self.service, &call).await?;
+        let resolved = preview::resolve(self, &call).await?;
         let kwargs = &*call.request_kwargs;
         let observations = self.observations(kwargs)?;
         let body = mapping_field(kwargs, "proxy_server_request")

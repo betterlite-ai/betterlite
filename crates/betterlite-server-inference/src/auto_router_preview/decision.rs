@@ -17,11 +17,11 @@ use betterlite_error::{
     error::{ErrorClass, class_message},
     proxy_error_types::common::CommonProxyErrors,
 };
+use betterlite_router::tier_definitions::error::TierDefinitionsError;
 use betterlite_router::{
     cache_cost_routing::PreRoutingResponse, strategy_registration::error::RegistrationError,
 };
 use betterlite_server_management::model_management::error::DependencyError;
-use betterlite_server_management::team_info::access::MembershipError;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -37,6 +37,14 @@ pub enum DecisionError {
     Invalid(#[from] PreviewError),
     #[error(transparent)]
     Central(#[from] CentralChecksError),
+    #[error("Invalid classifier settings")]
+    Section(#[source] Box<ConfigError>, bool),
+    #[error("Invalid router field")]
+    Decode(#[from] serde_path_to_error::Error<serde_json::Error>),
+    #[error("Invalid tier_model_configs")]
+    Tier(#[source] ResponseRewriteError),
+    #[error(transparent)]
+    Defaults(#[from] TierDefinitionsError),
     #[error("String should have at least 1 character")]
     EmptyId,
     #[error("Saved auto router belongs to a different team")]
@@ -65,20 +73,16 @@ pub enum DecisionError {
     NoDecision,
     #[error(transparent)]
     Listing(#[from] Box<DependencyError>),
-    #[error(transparent)]
-    Membership(#[from] MembershipError),
 }
 
-pub async fn preview<Route, Run, Visible>(
+pub async fn preview<Run>(
     request: &Request,
     actor: &UserAPIKeyAuth,
-    route: Route,
-    visible: Visible,
+    route: impl FnOnce(JsonObject) -> Run,
+    visible: impl Future<Output = Result<Vec<String>, DecisionError>>,
 ) -> Result<Response, DecisionError>
 where
-    Route: FnOnce(JsonObject) -> Run,
     Run: Future<Output = Result<Option<PreRoutingResponse>, DecisionError>>,
-    Visible: Future<Output = Result<Vec<String>, DecisionError>>,
 {
     let principal: PrincipalFacts = transcode(actor).map_err(DecisionError::Actor)?;
     let mut kwargs = request.body.clone();

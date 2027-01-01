@@ -35,6 +35,7 @@ use betterlite_router::semantic_router::service::{AutoRouter, RouteEmbedder};
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::router_completion::ports::CallCompaction;
+use betterlite_server_inference::auto_router_preview::Request as Preview;
 use rand::Rng;
 use tokio::time::Instant;
 
@@ -62,6 +63,7 @@ pub struct ServerHook<'call> {
 struct Attempt<'call> {
     service: &'call ServerHook<'call>,
     live: &'call LiveStrategies,
+    preview: Option<&'call Preview>,
     snapshot: Snapshot<RouterRouteEmbedder>,
     privacy: PrivacyContext,
     random: Mutex<Option<&'call mut (dyn Rng + Send)>>,
@@ -97,6 +99,7 @@ impl ServerHook<'_> {
         );
         Attempt {
             service: self,
+            preview: None,
             random: Mutex::new(Some(random)),
             snapshot,
             live,
@@ -198,7 +201,7 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
         marker: Option<&DeploymentSpec>,
         call: HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        complexity::route(self, strategy, marker, call, None).await
+        complexity::route(self, strategy, marker, call).await
     }
 }
 

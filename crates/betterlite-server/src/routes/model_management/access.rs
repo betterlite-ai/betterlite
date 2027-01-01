@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -9,19 +9,34 @@ use betterlite_server_management::access_group_read::protocols::tables::AccessGr
 use betterlite_server_management::model_listing::access::{
     AccessLookups, NotAMember, TeamListing, TeamMissing,
 };
-use betterlite_server_management::team_fields::tables::team_table;
+use betterlite_server_management::team_fields::tables::{team_table, user_table};
 use serde::Deserialize;
 
-use super::{Arc, DecisionError, DependencyError, ServerState, state::RouteState};
+use super::state::RouteState;
 use crate::agent_rows::listing::get_all_agents_from_db;
-use crate::model_team_scope::postgres::PostgresScopeReads;
-use crate::model_team_scope::reads::TeamScopeReads as _;
-use betterlite_server_base::team_access::caller::TeamCaller;
-use betterlite_server_inference::router_preview_validation::error::PreviewError;
-use betterlite_server_management::{
-    member_router_writes::caller::MemberRouterCaller, model_listing::ModelListingError,
-    team_info::access::validate_membership, team_logging_controls::access::team_access,
+use betterlite_server_base::team_access::{
+    access::{OrgRoles, TeamAccess},
+    caller::TeamCaller,
+    error::TeamAccessError,
 };
+use betterlite_server_management::{
+    team_info::access::validate_membership, user_fields::projections::holds_org_admin,
+};
+
+struct ListingRoles(RoutedStores);
+
+#[async_trait]
+impl OrgRoles for ListingRoles {
+    async fn is_org_admin(&self, user: &str, organization: &str) -> Result<bool, TeamAccessError> {
+        let store = self.0.read_target();
+        let session = store.session().await.map_err(|_| TeamAccessError::Denied)?;
+        let row = user_table(Some(&session))
+            .find_by_id(user)
+            .await
+            .map_err(|_error| TeamAccessError::Denied)?;
+        Ok(holds_org_admin(row.as_ref(), organization))
+    }
+}
 
 // The team, membership, access group and agent ceiling reads get_available_models_for_user makes.
 pub(crate) struct RouteAccess<'state> {
@@ -93,33 +108,23 @@ impl AccessLookups for RouteAccess<'_> {
         key: &UserAPIKeyAuth,
         team: &TeamListing,
     ) -> Result<(), NotAMember> {
-        let Some(fields) = CallerFields::try_from(key).ok() else {
-            return Err(NotAMember {
-                team_id: team.team_id.clone(),
-            });
+        let denied = || NotAMember {
+            team_id: team.team_id.clone(),
         };
-        let Some(user_id) = fields.user_id else {
-            return Err(NotAMember {
-                team_id: team.team_id.clone(),
-            });
-        };
-        let reads = PostgresScopeReads {
-            client: self.state.stores.as_ref().map(RoutedStores::client),
-        };
-        let teams = reads
-            .user_teams(&user_id)
+        let stores = self.state.stores.as_ref().ok_or_else(denied)?;
+        let table = team_table(Some(stores.client())).map_err(|_error| denied())?;
+        let row = table
+            .find_by_id(&team.team_id)
             .await
-            .map_err(|_error| NotAMember {
-                team_id: team.team_id.clone(),
-            })?;
-        let member = teams.is_some_and(|found| found.iter().any(|id| id.as_str() == team.team_id));
-        if member {
-            Ok(())
-        } else {
-            Err(NotAMember {
-                team_id: team.team_id.clone(),
-            })
-        }
+            .map_err(|_error| denied())?
+            .ok_or_else(denied)?;
+        let caller = TeamCaller::try_from(key).map_err(|_error| denied())?;
+        let access = TeamAccess {
+            org_roles: Arc::new(ListingRoles(stores.clone())),
+        };
+        validate_membership(&caller, &row, &access)
+            .await
+            .map_err(|_error| denied())
     }
 
     async fn team_access_group_models(&self, team: Option<&TeamListing>) -> Vec<String> {
@@ -198,7 +203,6 @@ fn group_grants_key(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct CallerFields {
-    user_id: Option<String>,
     token: Option<String>,
     team_id: Option<String>,
     access_group_ids: Option<Vec<String>>,
@@ -211,34 +215,4 @@ impl TryFrom<&UserAPIKeyAuth> for CallerFields {
         let value = serde_json::to_value(key)?;
         serde_json::from_value(value)
     }
-}
-
-// A requested team's grants replace the personal model list after the same check as team info.
-pub(super) async fn preview_key(
-    server: &Arc<ServerState>,
-    state: &RouteState,
-    key: &UserAPIKeyAuth,
-    requested: Option<&str>,
-) -> Result<Option<UserAPIKeyAuth>, DecisionError> {
-    let (Some(stores), Some(id)) = (&state.stores, requested) else {
-        return Ok(None);
-    };
-    let missing = || {
-        let row = TeamMissing {
-            team_id: id.to_owned(),
-        };
-        Box::new(DependencyError::from(ModelListingError::from(row)))
-    };
-    let table = team_table(Some(stores.client())).map_err(|_error| missing())?;
-    let row = table.find_by_id(id).await.map_err(|_error| missing())?;
-    let team = row.ok_or_else(missing)?;
-    let access = team_access(server.auth_key_validation.user_lookup(server, None));
-    let caller = TeamCaller::try_from(key).map_err(|_error| PreviewError::NoAccess)?;
-    validate_membership(&caller, &team, &access).await?;
-    let mut grants = MemberRouterCaller::read(key).map_err(PreviewError::Member)?;
-    grants.fields.remove("models");
-    let scoped = grants
-        .scoped(&team, &BTreeMap::new())
-        .map_err(PreviewError::Member)?;
-    Ok(Some(scoped))
 }

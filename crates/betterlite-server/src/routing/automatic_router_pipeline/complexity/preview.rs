@@ -1,5 +1,6 @@
 use super::{
-    Arc, DeploymentSpec, HookCall, Json, JsonMap, PreRoutingResponse, ServerHook, route, transcode,
+    Arc, Attempt, DeploymentSpec, ErrorClass, HookCall, Json, JsonMap, PreRoutingResponse,
+    ServerHook, internal, messages, route, transcode,
 };
 use crate::{
     app::inference::router_calls::route_embedder::RouterRouteEmbedder,
@@ -9,6 +10,7 @@ use crate::{
     },
 };
 use arc_swap::ArcSwap;
+use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::message_content::Message;
 use betterlite_router::{
     catalog_updates::catalog::DeploymentCatalog,
@@ -36,7 +38,7 @@ fn construction(error: CatalogError) -> Error {
     }
 }
 
-fn declared(
+pub(crate) fn declared(
     catalog: &DeploymentCatalog,
     live: &LiveStrategies,
     marker: &mut DeploymentSpec,
@@ -104,14 +106,19 @@ fn isolated(
     Ok((registration.published.load_full(), marker))
 }
 
-async fn build_preview(
+pub(crate) async fn preview(
     hook: &ServerHook<'_>,
-    live: &Arc<LiveStrategies>,
     request: &Request,
-    catalog: Arc<DeploymentCatalog>,
-) -> Result<(Snapshot, DeploymentSpec), Error> {
-    static BUILDS: Semaphore = Semaphore::const_new(4);
-    let permit = BUILDS.acquire().await.map_err(|_closed| Error::Missing)?;
+    mut kwargs: JsonMap,
+    builds: Arc<Semaphore>,
+) -> Result<Option<PreRoutingResponse>, Error> {
+    let shared = &hook.state.shared;
+    let live = shared.strategies.get().ok_or(Error::Missing)?;
+    let mut random = make_rng::<StdRng>();
+    let mut attempt = hook.attempt(live, &mut random);
+    attempt.preview = Some(request);
+    let catalog = Arc::clone(&attempt.snapshot.catalog);
+    let permit = builds.acquire_owned().await.map_err(|_| Error::Missing)?;
     let owner = Arc::clone(live);
     let marker = DeploymentSpec {
         model_name: request.router_name.clone(),
@@ -125,25 +132,12 @@ async fn build_preview(
         let _permit = permit;
         isolated(&catalog, &owner, marker, fallback)
     };
-    hook.state.shared.client.tracker.spawn_blocking(job).await?
-}
-
-pub(crate) async fn preview(
-    hook: &ServerHook<'_>,
-    request: &Request,
-    mut kwargs: JsonMap,
-) -> Result<Option<PreRoutingResponse>, Error> {
-    let shared = &hook.state.shared;
-    let live = shared.strategies.get().ok_or(Error::Missing)?;
-    let mut random = make_rng::<StdRng>();
-    let mut attempt = hook.attempt(live, &mut random);
-    let catalog = Arc::clone(&attempt.snapshot.catalog);
-    let (strategies, row) = build_preview(hook, live, request, catalog).await?;
+    let (strategies, row) = shared.client.tracker.spawn_blocking(job).await??;
     attempt.snapshot.strategies = strategies;
     let entries = &attempt.snapshot.strategies.complexity.entries;
     let rows = entries.get(&request.router_name).ok_or(Error::NoDecision)?;
     let entry = rows.first().ok_or(Error::NoDecision)?;
-    let messages: Vec<Message> = transcode(&request.projection).map_err(Error::Messages)?;
+    let messages: Vec<Message> = transcode(&request.messages).map_err(Error::Messages)?;
     let call = HookCall {
         model: &request.router_name,
         request_kwargs: &mut kwargs,
@@ -152,9 +146,28 @@ pub(crate) async fn preview(
         specific_deployment: false,
         request: &HookRequest::default(),
     };
-    let decision = route(&attempt, &entry.strategy, Some(&row), call, Some(request));
+    let decision = route(&attempt, &entry.strategy, Some(&row), call);
     Box::pin(decision)
         .await
-        .map_err(Box::new)
-        .map_err(Error::Routing)
+        .map_err(|e| Error::Routing(Box::new(e)))
+}
+
+// Keep all roles on the hook. Only the OpenAI scoring view needs a neutral role for an unknown speaker.
+pub(super) async fn resolve(
+    attempt: &Attempt<'_>,
+    call: &HookCall<'_>,
+) -> Result<Vec<ChatMessage>, ErrorClass> {
+    if attempt.preview.is_none() {
+        return messages::resolve(attempt.service, call).await;
+    }
+    let mut messages = call.messages.unwrap_or_default().to_vec();
+    for message in &mut messages {
+        if !matches!(
+            message.role.as_str(),
+            "user" | "system" | "developer" | "assistant" | "tool" | "function"
+        ) {
+            message.role = "assistant".to_owned();
+        }
+    }
+    transcode(&messages).map_err(internal)
 }

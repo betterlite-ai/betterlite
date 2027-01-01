@@ -11,7 +11,6 @@ use crate::{
     },
     routing::automatic_router_pipeline::{ServerHook, complexity::preview::preview},
     state::{ServerState, shared::shared_stores},
-    tracing_routes::router::ValidationIssue,
 };
 use axum::{
     Json, Router,
@@ -25,6 +24,7 @@ use betterlite_auth::{
     auth_errors::conversion::as_proxy_exception, central_auth_checks::error::CentralChecksError,
     resolved_key::auth::UserAPIKeyAuth,
 };
+use betterlite_config::loader::ConfigError;
 use betterlite_error::envelope::DetailBody;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_server_base::team_access::caller::TeamCaller;
@@ -35,34 +35,37 @@ use betterlite_server_inference::{
     },
     router_preview_validation::{MAX_BYTES, authorize, error::PreviewError},
 };
-use betterlite_server_management::model_write_fields::{
-    error::{Detail, Rejection},
-    teams::{TeamRows, WriterTeamRows},
-};
 use betterlite_server_management::{
-    model_listing::ModelListingError, model_management::error::DependencyError,
+    member_router_writes::body::CONFIG_FIELD,
+    model_listing::ModelListingError,
+    model_management::error::DependencyError,
+    model_write_fields::{
+        error::{Detail, Rejection},
+        teams::{TeamRows, WriterTeamRows},
+    },
 };
+use betterlite_server_spend::cost_settings_routes::decode::{LocPart, ValidationIssue};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::time::Instant;
+use tokio::{sync::Semaphore, time::Instant};
 
 const PATH: &str = "/auto_router/test_routing";
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let router = Router::new()
         .route(PATH, post(handle))
-        .with_state(Arc::clone(state));
+        .with_state((Arc::clone(state), Arc::new(Semaphore::new(4))));
     with_request_timeout(router)
 }
 
 async fn handle(
-    State(state): State<Arc<ServerState>>,
+    State((state, builds)): State<(Arc<ServerState>, Arc<Semaphore>)>,
     auth: Option<Extension<AuthContext>>,
     http: Request,
 ) -> Response {
     let Some(key) = auth.and_then(|Extension(context)| context.principal.source_key.0) else {
         return unauthenticated();
     };
-    match Box::pin(run(&state, &key, http)).await {
+    match Box::pin(run(&state, &key, http, builds)).await {
         Ok(result) => Json(result).into_response(),
         Err(error) => failure(error),
     }
@@ -72,11 +75,12 @@ async fn run(
     state: &Arc<ServerState>,
     key: &UserAPIKeyAuth,
     http: Request,
+    builds: Arc<Semaphore>,
 ) -> Result<decision::Response, Error> {
     let (parts, body) = http.into_parts();
     let bytes = to_bytes(body, MAX_BYTES)
         .await
-        .map_err(|_source| PreviewError::TooLarge)?;
+        .map_err(|_| PreviewError::TooLarge)?;
     let mut request = route_probe(&bytes)?;
     let caller = TeamCaller::try_from(key).map_err(|_source| PreviewError::NoAccess)?;
     let teams = shared_stores(&state.shared).map(|stores| WriterTeamRows { stores });
@@ -105,37 +109,38 @@ async fn run(
         deadline: deadline(state)?,
         on_decision: None,
     };
-    let run_preview = |kwargs| preview(&hook, &request, kwargs);
-    Box::pin(decision::preview(&request, &actor, run_preview, visible)).await
+    let classify = |kwargs| preview(&hook, &request, kwargs, builds);
+    Box::pin(decision::preview(&request, &actor, classify, visible)).await
 }
 
 fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
     let seconds = state.config.sections.routing_timeouts.global.seconds;
-    let timeout =
-        Duration::try_from_secs_f64(seconds).map_err(|_error| PreviewError::Unavailable)?;
-    Instant::now()
-        .checked_add(timeout)
-        .ok_or(PreviewError::Unavailable)
+    let start = Instant::now();
+    let timeout = Duration::try_from_secs_f64(seconds).map_err(|_| PreviewError::Unavailable)?;
+    start.checked_add(timeout).ok_or(PreviewError::Unavailable)
 }
 
 fn failure(error: Error) -> Response {
     let (status, detail) = match error {
-        Error::EmptyId => {
-            let issue = ValidationIssue {
-                kind: "string_too_short",
-                loc: vec!["body".to_owned(), "saved_model_id".to_owned()],
-                msg: "String should have at least 1 character",
+        Error::EmptyId => return issue("saved_model_id", false),
+        Error::Section(source, negative) => {
+            let (ConfigError::InvalidScalar { path, .. }
+            | ConfigError::MissingEnvironment { path, .. }
+            | ConfigError::InvalidFloat { path, .. }
+            | ConfigError::InvalidInteger { path, .. }) = &*source
+            else {
+                return issue(CONFIG_FIELD, false);
             };
-            let body = Json(DetailBody { detail: [issue] });
-            return (StatusCode::UNPROCESSABLE_ENTITY, body).into_response();
+            return issue(path, negative);
         }
+        Error::Decode(source) => return issue(&source.path().to_string(), false),
+        Error::Tier(_) | Error::Defaults(_) => return issue("tier_model_configs", false),
         Error::Invalid(PreviewError::Body(issue)) => return issue.typed(&[]).into_response(),
         Error::Invalid(source) => return reject(source.rejection()),
         Error::Central(CentralChecksError::Failure(failure)) => {
             return denial_response(as_proxy_exception(&failure).exception());
         }
         Error::Central(CentralChecksError::Proxy(source)) => return denial_response(&source),
-        Error::Membership(source) => (StatusCode::FORBIDDEN, Detail::Error(source.to_string())),
         Error::Foreign => (StatusCode::FORBIDDEN, Detail::Message(error.to_string())),
         Error::WrongKind => (StatusCode::BAD_REQUEST, Detail::Message(error.to_string())),
         Error::Missing => (
@@ -176,4 +181,65 @@ fn listing_error(source: DependencyError) -> Response {
     ));
     let status = error.status();
     reject(Rejection { status, detail })
+}
+
+fn issue(path: &str, negative: bool) -> Response {
+    let name = path.split_once(CONFIG_FIELD).map_or(path, |(_, tail)| tail);
+    let mut loc = vec![LocPart::Field("body".to_owned())];
+    if name != "saved_model_id" {
+        loc.push(LocPart::Field(CONFIG_FIELD.to_owned()));
+    }
+    let key = name.trim_start_matches('.');
+    if !matches!(key, "classifier_llm_config" | "jev_classifier_config") {
+        let suffix = name.strip_suffix(".keywords").unwrap_or(name);
+        for part in suffix.split(['.', '[', ']']).filter(|s| !s.is_empty()) {
+            let field = |_| LocPart::Field(part.to_owned());
+            loc.push(part.parse().map_or_else(field, LocPart::Index));
+        }
+    }
+    let (kind, msg) = validation(name.rsplit('.').next().unwrap_or_default(), negative);
+    let detail = [ValidationIssue { kind, loc, msg }];
+    let body = Json(DetailBody { detail });
+    (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
+}
+
+fn validation(field: &str, negative: bool) -> (&'static str, &'static str) {
+    let minimum = "greater_than_equal";
+    match field {
+        "saved_model_id" => (
+            "string_too_short",
+            "String should have at least 1 character",
+        ),
+        "circuit_breaker_cooldown_seconds"
+        | "session_affinity_ttl_seconds"
+        | "classifier_plugin_timeout_ms"
+        | "classifier_context_per_turn_chars"
+        | "stall_escalation_window"
+        | "cache_aware_routing_timeout_ms"
+        | "timeout_seconds" => ("greater_than", "Input should be greater than 0"),
+        "max_images" | "max_output_tokens" | "timeout_ms" => {
+            (minimum, "Input should be greater than or equal to 1")
+        }
+        "stall_escalation_repeat_threshold" => {
+            (minimum, "Input should be greater than or equal to 2")
+        }
+        "match_threshold" if !negative => {
+            ("less_than_equal", "Input should be less than or equal to 1")
+        }
+        "match_threshold"
+        | "classifier_context_window_size"
+        | "classifier_context_budget_chars"
+        | "tier_distance_penalty"
+        | "cache_aware_routing_output_tokens"
+        | "threshold_step" => (minimum, "Input should be greater than or equal to 0"),
+        "keywords" => (
+            "value_error",
+            "Value error, keyword_tier_rules entries must contain at least one non-empty keyword",
+        ),
+        "model" => ("missing", "Field required"),
+        "classifier_llm_config" | "jev_classifier_config" => {
+            ("value_error", "Invalid classifier settings")
+        }
+        _ => ("value_error", "Invalid router field"),
+    }
 }

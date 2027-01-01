@@ -49,22 +49,20 @@ pub(super) async fn available_models_for_user(
     team_id: Option<&str>,
 ) -> Result<Vec<String>, DecisionError> {
     let state = RouteState::from_state(server);
-    let scoped = access::preview_key(server, &state, key, team_id).await?;
     let ports = RoutePorts {
         state: &state,
         router: Some(router),
     };
     let request = AvailableModelsRequest {
         user_model: state.user_model.as_deref(),
-        team_id: None,
+        team_id,
         flags: ListingFlags {
             infer_model_from_keys: state.infer_model_from_keys,
             return_wildcard_routes: false,
             groups: AccessGroupScope::default(),
         },
     };
-    let caller = scoped.as_ref().unwrap_or(key);
-    let names = ports.available_models(caller, &request).await;
+    let names = ports.available_models(key, &request).await;
     names.map_err(Box::new).map_err(DecisionError::Listing)
 }
 
