@@ -148,7 +148,7 @@ async fn failed(
             redactor: &server.redactor,
             notices: &server.proxy_diagnostics.notices,
             timing: state.detailed_timing,
-            logging: Some(calls.images.failure.logging(logging)),
+            logging: Some(calls.images.attempts.exit.logging(logging)),
         };
         let caught = LlmApiFailure::from(failure);
         let result = handle_llm_api_exception(caught, call, &server.shared.proxy_logging).await;

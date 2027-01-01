@@ -377,6 +377,39 @@ async fn explicit_credentials_run_direct_without_a_router() {
 }
 
 #[tokio::test]
+async fn direct_edit_failure_keeps_headers_and_releases_the_upload() {
+    let invalid = r#"{"error":{"message":"bad image","type":"invalid_request_error"}}"#;
+    let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, invalid)]).unwrap();
+    let mut fixture = fixture(upstream.address, Routing("num_retries: 1"));
+    let server = state_for(&fixture.server.config);
+    assert!(server.shared.router.get().is_none());
+    fixture.router = mount(Arc::clone(&fixture.state)).layer(Extension(Arc::clone(&server)));
+    let request = edit_request(
+        "/images/edits",
+        &[
+            ("model", None, "openai/gpt-image-1"),
+            ("api_key", None, "direct"),
+            ("api_base", None, &format!("http://{}/v1", upstream.address)),
+            ("prompt", None, "paint"),
+            ("image", Some("new.png"), "original"),
+        ],
+    );
+    let result = send(&fixture, request).await;
+    assert_eq!(result.status, 400, "{:?}", result.body);
+    assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
+    assert_eq!(result.headers["x-ratelimit-remaining-requests"], "7");
+    let calls = router_calls(&server).unwrap();
+    assert!(lock(&calls.images.uploads.files).is_empty());
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent[0]
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer direct")
+    );
+}
+
+#[tokio::test]
 async fn azure_edit_keeps_http_headers_and_ignores_forged_metadata() {
     let forged = r#"{"created":1,"data":[{"b64_json":"YQ=="}],"_hidden_params":{"response_cost":12345,"additional_headers":{"x-litellm-fake":"spoof"}}}"#;
     let upstream = serve_each(vec![

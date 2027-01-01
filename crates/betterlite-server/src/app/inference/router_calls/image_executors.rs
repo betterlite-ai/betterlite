@@ -9,7 +9,6 @@ use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_error::error::message::set_class_message;
-use betterlite_logging::logging_failure::FailureReport;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_router::router_observations::logged::model_info_id;
@@ -32,9 +31,9 @@ use crate::api::image_routes::operations::GenerationSetup;
 use crate::api::image_routes::provider::{EDIT, GENERATE, ImageProvider};
 use crate::api::image_routes::transport::{Recorded, RecordingClient};
 use crate::api::rerank_routes::direct::environment;
+use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
-use crate::app::inference::failure_logging::{FailureExit, call_exception};
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, record_attempt};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
@@ -43,7 +42,7 @@ use crate::state::ServerState;
 
 pub(crate) struct ImageExecutor {
     pub(crate) uploads: UploadHandoff<Uploads>,
-    pub(crate) failure: FailureExit,
+    pub(crate) attempts: Arc<AttemptLogging>,
     pub(crate) picker: ChatTarget,
     pub(crate) metadata: AttemptMetadata,
     pub(crate) clock: Arc<dyn WrapperClock>,
@@ -53,6 +52,7 @@ pub(crate) struct ImageExecutor {
 pub(super) fn image_executors(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
+    attempts: &Arc<AttemptLogging>,
 ) -> Result<(Arc<ImageExecutor>, CallExecutors), RouterCallsError> {
     let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
     let clock: Arc<dyn WrapperClock> = Arc::new(Runtime {
@@ -60,8 +60,7 @@ pub(super) fn image_executors(
     });
     let images = Arc::new(ImageExecutor {
         uploads: UploadHandoff::default(),
-        failure: FailureExit::for_server(state)
-            .map_err(|error| RouterPortError::Logging(Box::new(error)))?,
+        attempts: Arc::clone(attempts),
         picker: chat_target(state, seam),
         metadata: router_metadata(state)?,
         clock: Arc::clone(&clock),
@@ -171,18 +170,6 @@ impl ImageExecutor {
         direct_logging: Option<&LoggingHandle>,
     ) -> GenericError {
         let recorded = attempt.recorded;
-        if let Some(handle) = direct_logging {
-            let mut exception = call_exception(&error.message, Some(error.status), &[]);
-            exception.litellm_response_headers =
-                recorded.headers.as_ref().map(|value| value.0.clone());
-            let report = FailureReport {
-                exception: Arc::new(exception),
-                traceback: String::new(),
-                start_time: Some(attempt.times.start),
-                end_time: Some(attempt.times.end),
-            };
-            Box::pin(self.failure.log_call(&handle.state, report)).await;
-        }
         let model = &attempt.deployment.litellm_model;
         let redactor = &self.provider.calls.executor.redactor;
         let class = if let Some(mut raw) = recorded.raw {
@@ -196,6 +183,13 @@ impl ImageExecutor {
             set_class_message(&mut local, error.message);
             local
         };
+        if let Some(handle) = direct_logging {
+            let headers = recorded.headers.as_ref();
+            let failed = self
+                .attempts
+                .failed(handle, &class, headers, attempt.times.start);
+            Box::pin(failed).await;
+        }
         let failure = GenericError::from(class);
         match recorded.headers {
             Some(received) => failure.with_response_headers(received),

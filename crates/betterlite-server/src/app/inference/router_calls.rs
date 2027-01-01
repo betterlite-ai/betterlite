@@ -157,11 +157,11 @@ fn assemble(
     unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
-    let (images, image_calls) = image_executors(state, seam)?;
-    unwrapped.extend(image_calls);
     let (audio, media) = audio_executors(state, seam, Arc::new(chat_target(state, seam)))?;
     unwrapped.extend(media);
     let attempts = attempt_logging(state, seam)?;
+    let (images, image_calls) = image_executors(state, seam, &attempts)?;
+    unwrapped.extend(image_calls);
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
     install_fallbacks(&mut ports);
