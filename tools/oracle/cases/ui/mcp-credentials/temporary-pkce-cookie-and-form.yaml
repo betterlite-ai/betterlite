@@ -29,10 +29,12 @@ upstream:
     body: {access_token: oracle-upstream-access, token_type: Bearer, expires_in: 3600, refresh_token: oracle-upstream-refresh, scope: ledger.read}
 database:
   seed:
-    users: [{user_id: default_user_id, user_email: admin@example.com}]
+    users: [{user_id: default_user_id, user_email: admin@example.com}, {user_id: dash-member, user_email: member@example.com}]
     teams: [{team_id: litellm-dashboard}]
     # the oracle cannot read the key claim out of the signed JWT, so bearer calls use a seeded key of the same admin
-    keys: [{token: sk-dash-admin, user_id: default_user_id, role: proxy_admin, team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-dash-admin, user_id: default_user_id, role: proxy_admin, team_id: litellm-dashboard}
+      - {token: sk-dash-member, user_id: dash-member, role: internal_user}
 steps:
   # the token cookie this sets is the only credential the /authorize navigation carries
   - request:
@@ -83,6 +85,13 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /error/message, why: the auth error text is betterlite's own (rules.yaml error rule)}
+  # a member's own key passes auth, but only a proxy admin may cache a temporary server
+  - request:
+      method: POST
+      path: /v1/mcp/server/oauth/session
+      headers: {host: proxy.example.test, authorization: Bearer sk-dash-member, content-type: application/json}
+      body: *draft
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   # cacheTemporaryMcpServer: the full create payload with the gateway key; the answer drops the client secret
   - request:
       method: POST

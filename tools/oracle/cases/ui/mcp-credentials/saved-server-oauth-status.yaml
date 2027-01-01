@@ -1,28 +1,25 @@
 # useUserMcpOAuthFlow and useToolsOAuthFlow on a saved server that already has a client id, so no registration runs.
-# The admin's browser opens /authorize with its token cookie, trades the code with the explicit Authorization header,
-# stores the token with the scopes split into a list, and reads the status and the per-server list. A member can read
-# neither the admin's token nor the list, and cannot revoke the admin's binding; the admin's own revoke clears it.
-# No body on the way shows the access or refresh token again.
+# The admin saves the server through POST /v1/mcp/server, its browser opens /authorize with the token cookie, trades the
+# code with the explicit Authorization header and stores the token with the scopes split into a list. A member sees no
+# credential of the admin's, cannot list or revoke other users' bindings, and the admin revokes the member's binding by
+# user_id and its own without a query. No body on the way shows an access or refresh token again. The first data step
+# captures the mock's address from a deployment's api_base, since step bodies get no {{upstream}} text.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L7707-L7829
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4931-L4960
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2420-L2724
 name: ui-mcp-credentials-saved-server-oauth-status
 config: |
-  model_list: []
+  model_list:
+    - model_name: mock-anchor
+      litellm_params:
+        model: openai/mock-anchor
+        custom_llm_provider: openai
+        api_base: "{{upstream}}"
+        api_key: sk-mock-anchor-unused
+      model_info: {id: id-mock-anchor, mode: chat}
   general_settings:
     master_key: sk-dash-master
     password_policy_check_breached_passwords: false
-  mcp_servers:
-    ledger:
-      server_id: oracle-ledger
-      alias: ledger
-      url: https://mcp.example.test/ledger/mcp
-      transport: http
-      auth_type: oauth2
-      client_id: oracle-ledger-client
-      authorization_url: https://idp.example.test/authorize
-      token_url: "{{upstream}}/oauth/token"
-      allow_all_keys: true
 env:
   UI_USERNAME: admin
   UI_PASSWORD: dashboard-password
@@ -52,14 +49,42 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /token, why: The signed JWT carries a freshly generated database session key and expiry.}
+  # setup: the deployment's api_base is the mock's address, the only way a step body can name it
+  - request:
+      method: GET
+      path: "/v1/model/info?litellm_model_id=id-mock-anchor"
+      headers: {host: proxy.example.test, authorization: Bearer sk-dash-master}
+      body: null
+    captures: [{name: mock, source: {body: {pointer: /data/0/litellm_params/api_base}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # setup: the saved server with its own client id, reachable by every key
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin, content-type: application/json}
+      body:
+        server_id: oracle-ledger
+        server_name: ledger
+        alias: ledger
+        url: https://mcp.example.test/ledger/mcp
+        transport: http
+        auth_type: oauth2
+        authorization_url: https://idp.example.test/authorize
+        token_url: "{{capture:mock:raw}}/oauth/token"
+        credentials: {client_id: oracle-ledger-client, scopes: [ledger.read, ledger.write]}
+        allow_all_keys: true
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: setup step that seats the saved OAuth server and the server create cases compare its answer}
   # the saved server id in the path, the stored client id and the joined scopes in the query, and only the cookie
   - request:
       method: GET
       path: "/v1/mcp/server/oauth/oracle-ledger/authorize?redirect_uri=http%3A%2F%2Fproxy.example.test%2Fui%2Fmcp%2Foauth%2Fcallback&state=oracle-user-state&response_type=code&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&client_id=oracle-ledger-client&scope=ledger.read+ledger.write"
       headers: {host: proxy.example.test}
       body: null
-    captures:
-      - {name: idp-authorize, source: {header: {name: location}}}
     compare:
       headers: []
       headers_present: [location, set-cookie]
@@ -118,7 +143,14 @@ steps:
       headers: {host: proxy.example.test, authorization: Bearer sk-ledger-member}
       body: null
     compare: *plain
-  # fetchMCPServerUserCredentials: the admin's row typed oauth2 with its times and no token
+  # the member connects too, with no expiry
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-ledger/oauth-user-credential
+      headers: {host: proxy.example.test, authorization: Bearer sk-ledger-member, content-type: application/json}
+      body: {access_token: member-upstream-access, scopes: [ledger.read]}
+    compare: *plain
+  # fetchMCPServerUserCredentials: both rows typed oauth2 with their times and no token
   - request:
       method: GET
       path: /v1/mcp/server/oracle-ledger/user-credentials
@@ -131,15 +163,30 @@ steps:
       ignore:
         - {pointer: /0/expires_at, why: *expiry}
         - {pointer: /0/connected_at, why: *stamp}
-        - {pointer: /0/updated_at, why: each database stamps its own row update time}
-  # revokeMCPServerUserCredential's user_id query from a member is the 403 that only a proxy admin passes
+        - {pointer: /0/updated_at, why: &row each database stamps its own row update time}
+        - {pointer: /1/connected_at, why: *stamp}
+        - {pointer: /1/updated_at, why: *row}
+  # a user_id query from a member is a revocation of another user's binding, the 403 only a proxy admin passes
   - request:
       method: DELETE
       path: /v1/mcp/server/oracle-ledger/oauth-user-credential?user_id=default_user_id
       headers: {host: proxy.example.test, authorization: Bearer sk-ledger-member}
       body: null
     compare: *plain
-  # deleteMCPOAuthUserCredential: the admin's own revoke sends no query and only its success is read
+  # revokeMCPServerUserCredential: the admin names the member; only its success is read
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/oracle-ledger/oauth-user-credential?user_id=ledger-member
+      headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-ledger/oauth-user-credential/status
+      headers: {host: proxy.example.test, authorization: Bearer sk-ledger-member}
+      body: null
+    compare: *plain
+  # deleteMCPOAuthUserCredential: the admin's own revoke sends no query
   - request:
       method: DELETE
       path: /v1/mcp/server/oracle-ledger/oauth-user-credential
