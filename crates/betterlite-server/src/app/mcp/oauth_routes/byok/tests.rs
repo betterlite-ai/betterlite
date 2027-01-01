@@ -109,8 +109,8 @@ async fn consent_code_works_once() {
 }
 
 #[rstest]
-#[case::at_limit(1_048_576, StatusCode::UNPROCESSABLE_ENTITY)]
-#[case::oversize(1_048_577, StatusCode::BAD_REQUEST)]
+#[case::at_limit(0x0010_0000, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::oversize(0x0010_0001, StatusCode::BAD_REQUEST)]
 #[tokio::test]
 async fn form_read_limit(#[case] size: usize, #[case] status: StatusCode) {
     let routes = mount_public(Router::new(), &state_for(&configured()));

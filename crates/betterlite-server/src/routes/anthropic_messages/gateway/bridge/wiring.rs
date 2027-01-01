@@ -69,6 +69,36 @@ fn summary_target(
     })
 }
 
+// The bridge's success and failure logging, built from the server that owns the callbacks.
+fn server_logging(
+    state: &Arc<ServerState>,
+    clock: host::Clock,
+) -> Result<BridgeLogging, GatewaySetupError> {
+    let success = SuccessExit::for_server(state)
+        .map_err(|error| GatewaySetupError::Success(Box::new(error)))?;
+    let exit = FailureExit::for_server(state)
+        .map_err(|error| GatewaySetupError::Success(Box::new(ServerError::from(error))))?;
+    let failure = Arc::new(exit);
+    let limits = RelayLimits::from_settings(&state.config.sections.messages_native_stream);
+    let variables = environment(state);
+    let tls = TlsPolicy::resolve(&state.config, &variables, None)?;
+    let httpx = uses_httpx(&tls, &state.config, &variables)?;
+    Ok(BridgeLogging {
+        clock,
+        streams: Arc::new(StreamServices {
+            failure: Arc::clone(&failure),
+            registry: Arc::default(),
+            limits,
+            httpx,
+            next_id: Uuid::new_v4,
+        }),
+        success,
+        failure,
+        loggers: state.callback_loggers.resolver(),
+        redactor: Arc::clone(&state.redactor),
+    })
+}
+
 impl GatewayParts {
     fn wire(mut self, server: &dyn GatewayServer, rows: &Config, clock: host::Clock) -> Self {
         self.polyfill = self.polyfill.and_then(|mut polyfill| {
@@ -78,31 +108,7 @@ impl GatewayParts {
                 .as_deref()
                 .and_then(|group| summary_target(group, &polyfill.aliases, &self.executor, rows));
             if let Some(state) = server.logging_server() {
-                let success = SuccessExit::for_server(state)
-                    .map_err(|error| GatewaySetupError::Success(Box::new(error)))?;
-                let exit = FailureExit::for_server(state).map_err(|error| {
-                    GatewaySetupError::Success(Box::new(ServerError::from(error)))
-                })?;
-                let failure = Arc::new(exit);
-                let limits =
-                    RelayLimits::from_settings(&state.config.sections.messages_native_stream);
-                let variables = environment(state);
-                let tls = TlsPolicy::resolve(&state.config, &variables, None)?;
-                let httpx = uses_httpx(&tls, &state.config, &variables)?;
-                polyfill.logging = Some(BridgeLogging {
-                    clock,
-                    streams: Arc::new(StreamServices {
-                        failure: Arc::clone(&failure),
-                        registry: Arc::default(),
-                        limits,
-                        httpx,
-                        next_id: Uuid::new_v4,
-                    }),
-                    success,
-                    failure,
-                    loggers: state.callback_loggers.resolver(),
-                    redactor: Arc::clone(&state.redactor),
-                });
+                polyfill.logging = Some(server_logging(state, clock)?);
             }
             Ok(polyfill)
         });

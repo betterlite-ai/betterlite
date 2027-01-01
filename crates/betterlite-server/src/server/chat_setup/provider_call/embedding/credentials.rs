@@ -24,7 +24,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingError as Error;
 use betterlite_provider::provider::embedding::{Adapter, internal};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use tokio::runtime::Handle;
 use tokio::time::{Instant, sleep, timeout_at};
 use url::Url;
