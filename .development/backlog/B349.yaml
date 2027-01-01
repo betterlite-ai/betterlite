@@ -1,7 +1,7 @@
 id: B349
 milestone: M2 routing
 title: Validate and preview automatic-router configurations
-status: todo
+status: done
 depends_on: [B379, B366, B051, B070, B8481, B301, B361, B10423, B10455]
 file: tasks/B349-auto-router-preview.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/proxy/management_helpers/auto_router_availability.py"
 parent: B021
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5150
