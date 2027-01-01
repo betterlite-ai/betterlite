@@ -81,6 +81,7 @@ pub type RegistryRef<'run> = Option<&'run Arc<ActiveRecorderRegistry>>;
 pub type StepResult<T> = Result<T, StepError>;
 pub type StepFuture<'run, T> = BoxFuture<'run, StepResult<T>>;
 pub type StepUnit<'run> = StepFuture<'run, ()>;
+pub type TraceStep<'run> = StepFuture<'run, Option<TraceStart>>;
 
 #[derive(Clone, Copy)]
 pub struct UsageRedisInputs<'run> {
@@ -164,8 +165,6 @@ impl ProxyServe for ComponentServe {
         Box::pin(async move { Ok(serve_component(inputs, self.routes).await?) })
     }
 }
-
-pub type TraceStep<'run> = StepFuture<'run, Option<TraceStart>>;
 
 pub struct TraceStart {
     pub session: Box<dyn TracingSession>,
