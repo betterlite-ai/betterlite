@@ -1,0 +1,51 @@
+name: prompts-runtime-model-options-and-message-order
+config: |
+  model_list:
+    - model_name: oracle-model
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: oracle-template
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  general_settings: {master_key: oracle-master}
+  prompts:
+    - prompt_id: greeting
+      litellm_params:
+        prompt_integration: dotprompt
+        dotprompt_content: |-
+          ---
+          model: oracle-template
+          temperature: 0.3
+          ---
+          System: You greet people.
+          User: Hello {{name}}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: oracle-model
+    messages: [{role: user, content: and you?}]
+    temperature: 0.9
+    prompt_id: greeting
+    prompt_variables: {name: Ada}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-prompt
+      object: chat.completion
+      created: 1700000100
+      model: gpt-4o
+      choices: [{index: 0, message: {role: assistant, content: hello Ada}, finish_reason: stop}]
+      usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-model-name]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore: []
