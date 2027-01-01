@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use betterlite_bedrock::aws_endpoints::live_reads::{
     AWS_BEARER_TOKEN_BEDROCK, AWS_BEDROCK_RUNTIME_ENDPOINT, AWS_REGION, AWS_REGION_NAME,
-    AttemptKeys, BEDROCK_MANTLE_API_BASE, BEDROCK_MANTLE_API_KEY, BEDROCK_MANTLE_REGION,
+    BEDROCK_MANTLE_API_BASE, BEDROCK_MANTLE_API_KEY, BEDROCK_MANTLE_REGION,
 };
 use betterlite_bedrock::nova_chat::direct::{API_BASE_VARIABLE, API_KEY_VARIABLE};
 use betterlite_http_fixture::reply::reply as answer;
@@ -149,10 +149,7 @@ async fn routed_mantle_region() {
     let mut live = mantle(MANTLE_MODEL, "", &[]);
     live.answer(BEDROCK_MANTLE_REGION, "us-east-2");
     live.answer(BEDROCK_MANTLE_API_KEY, MANTLE_KEY);
-    live.route(AttemptKeys {
-        region_name: Some("eu-west-1".to_owned()),
-        ..AttemptKeys::default()
-    });
+    live.route(Some("eu-west-1"), None, &[]);
     let (url, _) = signed(&mut live, BedrockChat::Mantle).await;
     assert_eq!(
         url,

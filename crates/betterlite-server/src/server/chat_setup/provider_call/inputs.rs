@@ -47,10 +47,8 @@ impl Runtimes<'_> {
     ) -> Deployment {
         let mut inputs = self.inputs(deployment);
         let keys = attempt.and_then(|kept| kept.bedrock.as_ref());
-        inputs.aws_environment = keys.map(|(_, signing)| AwsEnvironment {
-            attempt_keys: Some(signing.clone()),
-            ..AwsEnvironment::default()
-        });
+        inputs.aws_environment =
+            keys.map(|(_, signing)| AwsEnvironment::for_attempt(signing.clone()));
         inputs
     }
 }

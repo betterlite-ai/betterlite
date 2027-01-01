@@ -54,11 +54,23 @@ impl Live {
     }
 
     // the AWS parameters a router attempt pins on the call's deployment before staging
-    pub(super) fn route(&mut self, keys: AttemptKeys) {
-        self.inputs.aws_environment = Some(AwsEnvironment {
-            attempt_keys: Some(keys),
-            ..AwsEnvironment::default()
-        });
+    pub(super) fn route(&mut self, region: Option<&str>, endpoint: Option<&str>, dropped: &[&str]) {
+        let keys = AttemptKeys {
+            access_key_id: None,
+            secret_access_key: None,
+            session_token: None,
+            region_name: region.map(str::to_owned),
+            session_name: None,
+            profile_name: None,
+            role_name: None,
+            web_identity_token: None,
+            external_id: None,
+            session_tags: None,
+            sts_endpoint: None,
+            runtime_endpoint: endpoint.map(str::to_owned),
+            dropped: dropped.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        self.inputs.aws_environment = Some(AwsEnvironment::for_attempt(keys));
     }
 
     // Provider::prepare_with_secrets runs the credentials stage over the call's own deployment copy, which execute then reads
@@ -250,10 +262,7 @@ async fn bearer_stream_uses_row_region() {
     live.answer(AWS_REGION_NAME, "us-east-1");
     live.inputs.api_base = String::new();
     live.inputs.api_key = Some(SecretString::from("row-bearer"));
-    live.route(AttemptKeys {
-        region_name: Some("eu-west-1".to_owned()),
-        ..AttemptKeys::default()
-    });
+    live.route(Some("eu-west-1"), None, &[]);
     let operation = chat_operation(&live.inputs, true);
     let prepared = Provider::BedrockChat(BedrockChat::Runtime)
         .prepare_with_secrets(&operation, &mut live.inputs, &catalog())
@@ -274,10 +283,7 @@ async fn dropped_region_reads_environment() {
     live.answer(AWS_REGION_NAME, "eu-west-2");
     live.inputs.api_base = String::new();
     live.inputs.api_key = Some(SecretString::from("row-bearer"));
-    live.route(AttemptKeys {
-        dropped: vec!["aws_region_name".to_owned()],
-        ..AttemptKeys::default()
-    });
+    live.route(None, None, &["aws_region_name"]);
     let prepared = live.staged().await;
     assert_eq!(
         live.aws_reads(),
@@ -330,10 +336,7 @@ async fn prefixed_model_reads_no_region() {
 #[tokio::test]
 async fn invalid_region_reads_nothing() {
     let mut live = live_deployment("converse/test", "", None, &[]);
-    live.route(AttemptKeys {
-        region_name: Some("EU_WEST_1".to_owned()),
-        ..AttemptKeys::default()
-    });
+    live.route(Some("EU_WEST_1"), None, &[]);
     let operation = chat_operation(&live.inputs, false);
     Provider::BedrockChat(BedrockChat::Runtime)
         .credentials(&operation, &mut live.inputs)
@@ -349,10 +352,7 @@ async fn routed_row_endpoint_wins() {
     live.answer(AWS_BEARER_TOKEN_BEDROCK, VAULT_BEARER);
     live.answer(AWS_BEDROCK_RUNTIME_ENDPOINT, "https://reader.example");
     live.inputs.api_base = String::new();
-    live.route(AttemptKeys {
-        runtime_endpoint: Some("https://row.example".to_owned()),
-        ..AttemptKeys::default()
-    });
+    live.route(None, Some("https://row.example"), &[]);
     let prepared = live.staged().await;
     let (url, _, _) = signed_call(&live.inputs, prepared).await;
     assert_eq!(url, "https://row.example/model/test/converse");
