@@ -190,6 +190,7 @@ impl Routing for RoutingAdapter {
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
         let shape = RouteShape {
+            input: selection.3.get("input"),
             specific_deployment: selection.2.is_some(),
             affinity: None,
             kind: RouteKind::Blocking,

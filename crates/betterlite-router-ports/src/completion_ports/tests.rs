@@ -2,7 +2,7 @@
 pub(crate) mod applied;
 mod cache;
 mod callers;
-mod compaction_calls;
+pub(crate) mod compaction_calls;
 mod compaction_messages;
 mod eligibility;
 mod encrypted_affinity;
@@ -158,7 +158,7 @@ fn allowed_model_region_carries_from_the_request_string(
         request.insert(String::from("allowed_model_region"), field);
     }
     let selection = Selection("chat", &request["messages"], None, &request, None, None);
-    let facts = facts_for(&selection, &request);
+    let facts = facts_for(&selection, None);
     assert_eq!(facts.allowed_model_region.as_deref(), expected);
 }
 #[tokio::test]

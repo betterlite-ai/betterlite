@@ -15,11 +15,15 @@ use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_sdk::router_completion::ports::Routing as _;
+use betterlite_sdk::router_completion::types::Selection;
 use betterlite_sdk::router_generic::RouterGeneric;
 use rstest::rstest;
 use serde_json::{Number, from_str};
 
 use super::{Fake, Owners, call_types, services, table};
+use crate::completion_ports::routing::RoutingAdapter;
+use crate::completion_ports::tests::compaction_calls::{Chars, Window};
 use crate::completion_ports::tests::routed;
 use crate::completion_ports::tests::support::{fallbacks_adapter, named_like_a_model, text};
 use crate::router_source::RouterSource;
@@ -35,6 +39,9 @@ impl PreRoutingHook for MemberGate {
         _arm: Option<&dyn CompactionArm>,
         context: CallContext<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
+        if call.model != "chat" {
+            return Ok(None);
+        }
         let team = context.caller.and_then(team_id);
         self.0.lock().unwrap().push(team.map(str::to_owned));
         if team != Some("team-a") {
@@ -46,7 +53,8 @@ impl PreRoutingHook for MemberGate {
         }
         // The text is available to semantic routing, but the explicit input argument would switch the ceiling to Responses.
         assert!(call.input.is_none());
-        if call.request_kwargs.get("input") != Some(&text("is this allowed?")) {
+        if !matches!(call.request_kwargs.get("input"), Some(Json::Text(body)) if body.starts_with("is this allowed?"))
+        {
             return Ok(None);
         }
         Ok(Some(PreRoutingResponse {
@@ -67,27 +75,74 @@ impl RouteServices for Gated {
     }
 }
 
-fn gated_table(gate: &Arc<MemberGate>) -> Arc<RouterCallTypes> {
+fn gated_table(gate: &Arc<MemberGate>) -> (Arc<RouterCallTypes>, Arc<RoutingAdapter>) {
     let router = named_like_a_model();
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     let mut ports = services(Arc::clone(&router), &source);
     let services_with_gate = Gated(Arc::clone(gate));
+    let mut adapter = routed(Arc::clone(&router), services_with_gate);
+    let config = Arc::get_mut(&mut adapter.config).unwrap();
+    config.enable_pre_call_checks = true;
+    config.limits = Arc::new(Window);
+    config.tokens = Arc::new(Chars::default());
+    let routing = Arc::new(adapter);
     Arc::get_mut(&mut ports.completion.parts).unwrap().routing =
-        Arc::new(routed(Arc::clone(&router), services_with_gate));
+        Arc::<RoutingAdapter>::clone(&routing);
     let generic = Arc::new(RouterGeneric::new(ports.clone(), Vec::new()).unwrap());
     let owners = Owners {
         fallbacks: fallbacks_adapter(router).config,
         assistants: Arc::new(Fake),
         embeddings: Arc::new(Fake),
     };
-    call_types(
+    let routes = call_types(
         source,
         generic,
         &ports,
         vec![(String::from("moderation"), Arc::new(Fake))],
         owners,
     )
-    .unwrap()
+    .unwrap();
+    (routes, routing)
+}
+
+#[tokio::test]
+async fn moderation_text_matches_a_tier_even_when_it_exceeds_the_input_window() {
+    let gate = Arc::new(MemberGate::default());
+    let (routes, routing) = gated_table(&gate);
+    let actor = AuthInput::Dict(from_str(r#"{"token":"hashed-key","team_id":"team-a"}"#).unwrap());
+    let caller = UserAPIKeyAuth::construct(actor).unwrap();
+    // Chars counts each character as a token and Window admits at most 100.
+    let input = Json::Text(format!("is this allowed? {}", "x".repeat(100)));
+    let args = RequestMap::from([
+        (String::from("model"), text("chat")),
+        (String::from("input"), input.clone()),
+    ]);
+    let explicit = Selection(
+        "openai/gpt-4o",
+        &Json::Null,
+        None,
+        &args,
+        Some(&caller),
+        None,
+    );
+    let error = routing.select(&explicit).await.unwrap_err();
+    assert!(matches!(error.class, ErrorClass::ContextWindowExceeded(_)));
+
+    let answer = routes
+        .call_with(GenericRequest {
+            call_type: String::from("moderation"),
+            args,
+            caller: Some(Arc::new(caller)),
+            logging: None,
+        })
+        .await
+        .unwrap();
+    let GenericOutcome::Json(Json::Object(sent)) = answer else {
+        panic!("expected moderation provider arguments")
+    };
+    assert_eq!(sent["input"], input);
+    assert_eq!(sent["model"], text("openai/gpt-4.1-mini"));
+    assert_eq!(sent["max_tokens"], Json::Number(Number::from(64_u8)));
 }
 
 #[tokio::test]
@@ -133,7 +188,7 @@ async fn moderation_routes_by_text_and_authenticated_caller(
     #[case] metadata: &str,
 ) {
     let gate = Arc::new(MemberGate::default());
-    let routes = gated_table(&gate);
+    let (routes, _) = gated_table(&gate);
     let caller = team.map(|name| {
         let actor = format!(r#"{{"token":"hashed-key","team_id":"{name}"}}"#);
         Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(from_str(&actor).unwrap())).unwrap())

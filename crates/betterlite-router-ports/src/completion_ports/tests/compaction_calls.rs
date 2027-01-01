@@ -62,7 +62,7 @@ const ESCALATING_CONFIG: &str = "model_list:
 
 // one token per character of text content, with every batch it was asked to count
 #[derive(Default)]
-struct Chars(Mutex<Vec<Vec<Message>>>);
+pub(crate) struct Chars(Mutex<Vec<Vec<Message>>>);
 
 #[async_trait]
 impl TokenCounter for Chars {
@@ -106,7 +106,7 @@ impl SummaryDispatch for Summarizer {
     }
 }
 
-struct Window;
+pub(crate) struct Window;
 
 impl TokenLimits for Window {
     fn max_input_tokens(&self, _spec: &DeploymentSpec, _model: &str) -> Option<usize> {
@@ -343,7 +343,7 @@ async fn an_armed_request_is_pending_and_skips_the_pre_call_count() {
     );
     routing.select(&selection).await.unwrap();
     assert!(handle.pending(&request));
-    assert!(facts_for(&selection, &request).compaction_pending);
+    assert!(facts_for(&selection, None).compaction_pending);
     assert!(lock(&harness.counter.0).is_empty());
     let plain = harness.adapter.begin("chat");
     let unarmed_selection = Selection(

@@ -75,6 +75,7 @@ struct AdapterRoute<'call> {
     adapter: &'call RoutingAdapter,
     router: &'call ProxyRouter,
     selection: &'call Selection<'call>,
+    input: Option<&'call Json>,
     settled: Settled,
 }
 
@@ -124,6 +125,7 @@ impl SelectionRoute for AdapterRoute<'_> {
         let services = self.adapter.config.services.as_ref();
         let parts = AffinityParts::lend(services, request, &messages);
         let shape = RouteShape {
+            input: self.input,
             specific_deployment: selection.2.is_some(),
             affinity: parts.as_ref().map(|held| &held.lent),
             kind: RouteKind::Selection,
@@ -162,12 +164,14 @@ pub(super) async fn selected(
                 adapter,
                 router: &router,
                 selection,
+                input: input.filter(|value| !matches!(value, Json::Null)),
                 settled,
             };
-            return hooked(&route, input).await;
+            return hooked(&route).await;
         }
     };
     let shape = RouteShape {
+        input,
         specific_deployment: selection.2.is_some(),
         affinity: None,
         kind,
@@ -184,10 +188,7 @@ pub(super) async fn selected(
 }
 
 // Router.async_get_available_deployment for the five strategies with an async selector: the hook, then the route
-async fn hooked(
-    route: &AdapterRoute<'_>,
-    input: Option<&Json>,
-) -> Result<Picked, SelectionFailure> {
+async fn hooked(route: &AdapterRoute<'_>) -> Result<Picked, SelectionFailure> {
     let selection = route.selection;
     let hook = route.adapter.config.services.pre_routing();
     if hook.is_none() {
@@ -201,7 +202,7 @@ async fn hooked(
     let call = SelectionCall {
         model: selection.0,
         messages: messages.as_deref(),
-        input: input.filter(|value| !matches!(value, Json::Null)),
+        input: route.input,
         specific_deployment: selection.2.is_some(),
         request: &request,
     };
