@@ -2,7 +2,6 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
@@ -11,18 +10,13 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
-use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_logging::alert_dispatch::Alert;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
-use betterlite_server_management::model_alerts::ModelAlertSender;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 
-use crate::alerting::runtime::AlertRuntime;
-use crate::alerting::runtime::error::AlertRuntimeError;
 use crate::proxy_logging::state::values::update_values;
 use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingUpdate};
 
@@ -169,18 +163,4 @@ pub(super) fn route_alerts(
         redis_cache: None,
     };
     update_values(logging, update).unwrap();
-}
-
-// B4030's producer over SlackAlerting.send_alert on the server's runtime; no production route hands it this sender yet
-pub(super) struct RuntimeSender {
-    pub(super) runtime: Arc<AlertRuntime>,
-}
-
-#[async_trait]
-impl ModelAlertSender for RuntimeSender {
-    type Error = AlertRuntimeError<TransportError>;
-
-    async fn send_alert(&self, alert: Alert<'_>) -> Result<(), Self::Error> {
-        self.runtime.send_alert(alert).await
-    }
 }

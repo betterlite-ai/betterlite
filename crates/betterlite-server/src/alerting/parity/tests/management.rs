@@ -3,7 +3,8 @@ use betterlite_models::decisions::Json;
 use betterlite_server_management::model_alerts::key_event::{KeyEventAlerts, VirtualKeyEvent};
 use indexmap::IndexMap;
 
-use super::support::{RuntimeSender, Webhook, route_alerts};
+use super::support::{Webhook, route_alerts};
+use crate::alerting::bindings::ports::RuntimeAlertSender;
 use crate::routes::tests::{empty_config, state_for};
 
 const KEY_CREATED_TEXT: &str = "\n\nMessage: `Virtual Key Created`\n*Action Done by:*\ncreated_by_user_id: `admin-1`\ncreated_by_user_role: `proxy_admin`\ncreated_by_key_alias: `None`\n\n*Arguments passed:*\nkey_alias: `ops-key`\n";
@@ -17,7 +18,7 @@ async fn a_key_event_reaches_the_webhook_through_the_server_runtime() {
     let created = [AlertType::NewVirtualKeyCreated];
     route_alerts(logging, created.to_vec(), &created, &url);
     let alerts = KeyEventAlerts {
-        sender: RuntimeSender {
+        sender: RuntimeAlertSender {
             runtime: logging.slack_alerting(),
         },
     };
@@ -64,7 +65,7 @@ async fn only_the_enabled_management_alert_reaches_the_webhook() {
     let routed = [AlertType::NewVirtualKeyCreated, AlertType::NewTeamCreated];
     route_alerts(logging, vec![AlertType::NewTeamCreated], &routed, &url);
     let alerts = KeyEventAlerts {
-        sender: RuntimeSender {
+        sender: RuntimeAlertSender {
             runtime: logging.slack_alerting(),
         },
     };

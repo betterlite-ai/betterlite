@@ -15,6 +15,7 @@ use betterlite_logging::logging_service_events::types::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server_management::model_alerts::ModelAlertSender;
 use chrono::{DateTime, FixedOffset, Local};
 use indexmap::IndexMap;
 
@@ -108,6 +109,20 @@ impl BudgetAlertSender for SpendSender {
                 | WebhookAlertError::Status { .. }),
             ) => Err(BudgetSendError::Webhook(error)),
         }
+    }
+}
+
+// SlackAlerting.send_alert on the server's runtime, the sender B4030's management alerts post through
+pub struct RuntimeAlertSender {
+    pub runtime: Arc<AlertRuntime>,
+}
+
+#[async_trait]
+impl ModelAlertSender for RuntimeAlertSender {
+    type Error = AlertRuntimeError<TransportError>;
+
+    async fn send_alert(&self, alert: Alert<'_>) -> Result<(), Self::Error> {
+        self.runtime.send_alert(alert).await
     }
 }
 
