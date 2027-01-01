@@ -193,7 +193,7 @@ impl Adapter for EmbeddingRerank {
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
         let voyage = self.provider == ProviderId::Voyage && deployment.api_key.is_none();
-        let Some(runtime) = deployment.regional.clone().filter(|_| voyage) else {
+        let Some(runtime) = deployment.regional.as_deref().filter(|_| voyage) else {
             return Ok(());
         };
         let answer = runtime.secrets.first_str(&VOYAGE_KEY_NAMES).await;
