@@ -1,0 +1,23 @@
+task: B10707
+deviations:
+  - what: >-
+      A Bedrock row the router gained after startup (a database row, or one in a user router) signs with
+      its own static keys, session token, region and role settings, but its aws_bedrock_runtime_endpoint
+      and aws_sts_endpoint never reach the provider. The call uses the live AWS_BEDROCK_RUNTIME_ENDPOINT
+      secret or the default regional host, and the default STS host. LiteLLM merges both fields from the
+      row's litellm_params and uses them.
+    why: >-
+      B303 refuses caller-supplied runtime and STS endpoints, and a live row reaches the provider through
+      the same request fields a caller writes, so the endpoints are stripped there. Rows from the config
+      file keep both through their startup settings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1478-L1499
+  - what: >-
+      When additional_drop_params lists aws_region_name for a Converse call on a config file row, the
+      Converse region resolution still falls back to that row's configured region before AWS_REGION_NAME.
+      LiteLLM drops the field from optional_params, so its region comes from the model name or
+      AWS_REGION_NAME. Signing and the credential stage do drop the region.
+    why: >-
+      The Converse call input borrows the row's loaded settings for its whole lifetime, so the dropped
+      copy can only replace the region sent as aws_region_name, not the environment fallback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L749-L766
+kept_bugs: []

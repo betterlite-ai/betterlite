@@ -90,9 +90,9 @@ pub(super) fn attempt_settings(
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _) = parameter_policy(&fields, deployment)?;
     let routed: AuthParams = convert(&fields)?;
-    let region: Option<String> = fields
+    let region = fields
         .get("aws_region_name")
-        .map(convert)
+        .map(convert::<_, Option<String>>)
         .transpose()?
         .flatten();
     let mut settings = loaded.clone();
