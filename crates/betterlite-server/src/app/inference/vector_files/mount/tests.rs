@@ -8,6 +8,8 @@ use rstest::rstest;
 
 use super::tables::ProviderEndpointTables;
 
+mod routes;
+
 // LiteLLM's tables are lists of (method, path) pairs; a missing list reads as an empty one
 fn pairs(routes: Option<&[(String, String)]>) -> Vec<(&str, &str)> {
     routes

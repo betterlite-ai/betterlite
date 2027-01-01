@@ -1,0 +1,6 @@
+task: B10487
+deviations:
+  - what: The attached-file routes take the model catalog from the router installed when the routes mount, and answer as if LiteLLM's llm_router were None when none was installed then, where LiteLLM reads proxy_server.llm_router on every request.
+    why: VectorFileRoutesState holds its catalog as one Option<Arc<Catalog>> built once at mount, and the state type is owned by B1076, so it cannot follow a router the database sync installs later.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_files_endpoints/endpoints.py#L118-L119
+kept_bugs: []

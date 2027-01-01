@@ -8,9 +8,9 @@ mod tests;
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{Method, StatusCode, request::Parts};
+use axum::http::{Method, Request, StatusCode, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -25,6 +25,7 @@ use betterlite_openai::openai_base_config::Object;
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::OnceCell;
+use tower::ServiceExt as _;
 
 use self::registry::{RegistryError, Stores};
 use self::router_port::VectorStoreRouter;
@@ -36,6 +37,7 @@ use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
 use crate::app::inference::pre_call::step_over;
 use crate::app::inference::route_ports::vector_store::vector_store_router;
+use crate::app::inference::vector_files::mount::state::{file_router, is_file_path};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
@@ -53,7 +55,9 @@ const TIMED_OUT: &str = "request timed out";
 
 pub(super) struct Routes {
     pub(super) server: Arc<ServerState>,
-    stores: Result<Stores, RegistryError>,
+    stores: Result<Arc<Stores>, RegistryError>,
+    // the attached-file routes, which the wildcard hands their paths to because matchit refuses a {vector_store_id} route beside it
+    files: Option<Router>,
     pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     // route_request's llm_router branch, which hands both vector route types to the router with or without a model
     router: Option<Arc<dyn VectorStoreRouter>>,
@@ -73,6 +77,7 @@ impl ClientSource for sdk::Pending<'_> {
 
 impl Routes {
     fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
+        let file_settings = options.clone();
         let settings = PreCallSettings {
             fallback_errors: server.config.sections.fallback_errors.clone(),
             pre_call: server.config.sections.pre_call.clone(),
@@ -86,8 +91,14 @@ impl Routes {
             user_model: options.user_model,
             model_defaults: ModelDefaults::from(&server.config.sections.moderation_model),
         };
+        let stores = Stores::new(&server, routed_stores(&server)).map(Arc::new);
+        let files = stores
+            .as_ref()
+            .ok()
+            .and_then(|held| file_router(&server, held, file_settings));
         Self {
-            stores: Stores::new(&server, routed_stores(&server)),
+            stores,
+            files,
             step: step_over(&server, settings),
             router: Some(vector_store_router(&server)),
             server,
@@ -128,6 +139,11 @@ async fn handle(State(state): State<Arc<Routes>>, parts: Parts, body: Bytes) -> 
     let Some(path) = decoded_route_path(parts.uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Some(files) = state.files.as_ref().filter(|_| is_file_path(&path)) {
+        let request = Request::from_parts(parts, Body::from(body));
+        let Ok(response) = files.clone().oneshot(request).await;
+        return response;
+    }
     if let Some(response) = search_method_error(&path, &parts.method) {
         return response;
     }

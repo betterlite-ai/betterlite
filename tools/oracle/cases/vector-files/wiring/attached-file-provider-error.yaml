@@ -1,0 +1,28 @@
+kind: http_scenario
+name: attached-file-provider-error
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}/v1"
+    OPENAI_API_KEY: sk-env
+env: {}
+steps:
+  - name: retrieve-missing
+    request:
+      method: GET
+      path: /v1/vector_stores/vs_a/files/file_a
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: file-missing}
+      body: null
+    upstream:
+      - status: 404
+        headers: {content-type: application/json}
+        body: {error: {message: file missing, type: invalid_request_error, param: file_id, code: no_file}}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+        - {pointer: /error/param, why: only the type and code are compared}
