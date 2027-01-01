@@ -1,4 +1,5 @@
 mod direct;
+mod plain;
 mod tests;
 
 use std::mem::take;
@@ -10,6 +11,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_destination::model::{
+    InferenceModelKind, ModelDefaults, resolve_inference_model,
+};
+use betterlite_core::cost::recording::identity::unbilled_call;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
@@ -22,8 +27,8 @@ use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
 
 use self::direct::VectorFileDirect;
-use super::calls::FileRoute;
-use super::calls::destination::TrustedApiBase;
+use self::plain::{file_call, plain_timing};
+use super::calls::destination::{TrustedApiBase, TrustedModel};
 use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::api::response_tail::header_view;
@@ -37,7 +42,6 @@ use crate::app::inference::router_routing::calls_routing;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
-use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
 use crate::route_read_through::{ModelReadThrough, route_with_read_through};
@@ -54,19 +58,9 @@ pub struct VectorFileProcessor {
     read_through: Option<Arc<dyn ModelReadThrough>>,
     mock: MockTestingParams,
     user_model: Option<String>,
+    // the model the pre-call step writes when the request names none: completion_model, else the --model flag
+    model_default: Option<String>,
     cli_base: Option<String>,
-}
-
-// the six route types the file routes pass; anything else never reaches the pre-call
-fn file_call(route_type: RouteType) -> Result<&'static str, LlmApiFailure> {
-    let name = <&'static str>::from(route_type);
-    match name.parse::<FileRoute>() {
-        Ok(_route) => Ok(name),
-        Err(_error) => Err(LlmApiFailure::from(Raised {
-            status: None,
-            message: format!("{name} is not a vector store file call"),
-        })),
-    }
 }
 
 impl VectorFileProcessor {
@@ -81,6 +75,13 @@ impl VectorFileProcessor {
             read_through: state.model_read_through.read_through.clone(),
             mock: sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
+            model_default: resolve_inference_model(
+                None,
+                &ModelDefaults::from(&sections.moderation_model),
+                shared.cli.user_model.as_deref(),
+                None,
+                InferenceModelKind::Completion,
+            ),
             cli_base: shared.cli.cli_overrides.api_base.clone(),
         }
     }
@@ -127,7 +128,7 @@ impl VectorFileProcessor {
         logging: &Mutex<LoggingState>,
         outcome: MessagesOutcome,
     ) -> Result<VectorFileReply, LlmApiFailure> {
-        let (body, hidden) = match outcome {
+        let (body, mut hidden) = match outcome {
             MessagesOutcome::Message { body, hidden } => (body, hidden),
             // VectorFileDirect answers JSON only, since the six SDK functions have no stream form
             MessagesOutcome::Stream { .. } => {
@@ -138,9 +139,11 @@ impl VectorFileProcessor {
             }
         };
         // get_custom_headers reads the deployment the router recorded on the logging object during the call
-        let (view, call_id) = {
-            let state = logging.lock().unwrap_or_else(PoisonError::into_inner);
-            (header_view(&state), state.litellm_call_id.clone())
+        let (view, call_id, unbilled) = {
+            let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
+            plain_timing(&mut state, &mut hidden);
+            let unbilled = unbilled_call(&state.call_type, &state.litellm_params, false);
+            (header_view(&state), state.litellm_call_id.clone(), unbilled)
         };
         let tail = LoggedTail {
             call: TailCall {
@@ -151,6 +154,7 @@ impl VectorFileProcessor {
                 version: call.settings.version.as_deref().unwrap_or_default(),
             },
             logging: view.map_err(PipelineError::from)?,
+            unbilled,
         };
         let answer = finish_json::<Json, _>(&tail, held, body, hidden).await?;
         Ok(VectorFileReply {
@@ -181,6 +185,18 @@ impl VectorFileProcessor {
         MessagesCallSteps::new(route_type, parts)
     }
 
+    // the operator's values the pre-call step copies into the data: the --api_base flag and the default model, which the destination check lets through
+    fn trusted(&self) -> Context {
+        let mut context = Context::current();
+        if let Some(base) = &self.cli_base {
+            context = context.with_value(TrustedApiBase(base.clone()));
+        }
+        if let Some(model) = &self.model_default {
+            context = context.with_value(TrustedModel(model.clone()));
+        }
+        context
+    }
+
     // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
     async fn call_steps(
         &self,
@@ -203,15 +219,8 @@ impl VectorFileProcessor {
             async move { steps.call(data, admin, Some(&shared)).await }
         };
         let reader = self.read_through.as_deref();
-        // the --api_base flag's value is the operator's, so the destination check lets it through
-        let context = self
-            .cli_base
-            .as_ref()
-            .map_or_else(Context::current, |base| {
-                Context::current_with_value(TrustedApiBase(base.clone()))
-            });
         let routed = route_with_read_through(model.as_deref(), reader, attempt)
-            .with_context(context)
+            .with_context(self.trusted())
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = route_type
             .parse::<CallType>()

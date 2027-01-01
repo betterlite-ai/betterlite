@@ -9,11 +9,11 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::model_credentials::CredentialSource as _;
-use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::error::FixtureError;
@@ -21,13 +21,14 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Sent;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_sdk::call_setup::RequestMap;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -44,10 +45,8 @@ use crate::api::vector_file_routes::tests::support::{
     Catalog, Grants, NoCache, NoRows, Reply, Tables, World, context, header, json, locked, object,
     settings,
 };
-use crate::app::inference::pre_call::{step_over, step_settings};
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_completion::tests::{install_router, state_from};
-use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
+use crate::app::inference::router_completion::tests::install_router;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::CallFailure;
@@ -59,6 +58,8 @@ use crate::proxy_logging::state::callbacks::{
 };
 use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
 use crate::route_read_through::ModelReadThrough;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::ItemStream;
 use crate::state::ServerState;
@@ -70,6 +71,8 @@ const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const CALL_ID: &str = "call-7";
 const CREATE_PATH: &str = "/v1/vector_stores/vs_a/files";
 const RETRIEVE_PATH: &str = "/v1/vector_stores/vs_a/files/file_7";
+
+mod overrides;
 
 struct Harness {
     files: Arc<VectorFileRoutesState<Catalog, Grants>>,
@@ -90,6 +93,20 @@ struct Setup<'text> {
     read_through: bool,
     user_model: Option<&'text str>,
     cli_base: Option<&'text str>,
+}
+
+impl<'text> Setup<'text> {
+    // the plain routed or unrouted setup, with no read-through and no CLI values
+    fn new(key: &'text str, general: &'text str, routed: bool) -> Self {
+        Self {
+            key,
+            general,
+            routed,
+            read_through: false,
+            user_model: None,
+            cli_base: None,
+        }
+    }
 }
 
 // the registry refresh a replica runs on a model it does not know: here it installs the config's router
@@ -129,21 +146,50 @@ router_settings:
 }
 
 fn configured(deployed: SocketAddr, direct: SocketAddr, routed: bool) -> Harness {
-    let setup = Setup {
-        key: "{}",
-        general: "",
-        routed,
-        read_through: false,
-        user_model: None,
-        cli_base: None,
-    };
+    let setup = Setup::new("{}", "", routed);
     set_up(deployed, direct, &setup)
+}
+
+// a server state whose --model and --api_base values are set before anything reads them, as the lifespan hands them over
+fn cli_state(
+    source: &str,
+    environment: &BTreeMap<String, String>,
+    cli: SharedCli,
+) -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(source)
+    .unwrap();
+    let executor = chat_executor(&config, environment, StdRng::seed_from_u64(5)).unwrap();
+    let mut values = shared(
+        Arc::clone(&executor.model_cost),
+        executor.client.clone(),
+        environment.clone(),
+    )
+    .unwrap();
+    values.cli = cli;
+    Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(values),
+    ))
 }
 
 fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harness {
     let source = config_source(deployed, direct, setup.general);
     let environment = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-direct".to_owned())]);
-    let state = state_from(&source, &environment);
+    let cli = SharedCli {
+        user_model: setup.user_model.map(str::to_owned),
+        cli_overrides: CliOverrides {
+            temperature: None,
+            request_timeout: None,
+            max_tokens: None,
+            api_base: setup.cli_base.map(str::to_owned),
+            headers: None,
+        },
+    };
+    let state = cli_state(&source, &environment, cli);
     if setup.routed {
         assert!(install_router(&state, false));
     }
@@ -157,12 +203,6 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
     if setup.read_through {
         built.read_through = Some(Arc::<InstallingReadThrough>::clone(&refreshed));
     }
-    if let Some(model) = setup.user_model {
-        built.user_model = Some(model.to_owned());
-    }
-    if let Some(base) = setup.cli_base {
-        flag_api_base(&state, &mut built, base);
-    }
     let processor = Arc::new(built);
     let (files, mutations) = route_states(Arc::<VectorFileProcessor>::clone(&processor));
     Harness {
@@ -174,23 +214,6 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
         refreshed,
         caller: setup.key.to_owned(),
     }
-}
-
-// B10486's stand-in for the --api_base flag: the pre-call step copies it into the data and the processor trusts it
-fn flag_api_base(state: &Arc<ServerState>, built: &mut VectorFileProcessor, base: &str) {
-    let cli = SharedCli {
-        user_model: None,
-        cli_overrides: CliOverrides {
-            temperature: None,
-            request_timeout: None,
-            max_tokens: None,
-            api_base: Some(base.to_owned()),
-            headers: None,
-        },
-    };
-    let defaults = ModelDefaults::from(&state.config.sections.moderation_model);
-    built.cli_base = Some(base.to_owned());
-    built.pre_call = step_over(state, step_settings(&state.config, defaults, cli));
 }
 
 // B8399's recording hooks and status writer, installed on the state's ProxyLogging
@@ -325,6 +348,15 @@ async fn processed(
     }
 }
 
+// the processor's answer to a create whose data already names the model, as the route hands it over after its own resolution
+async fn create_named(harness: &Harness, model: &str) -> Result<VectorFileReply, Response> {
+    let wire = format!(
+        r#"{{"vector_store_id":"vs_a","file_id":"file_7","litellm_call_id":"call-7","model":"{model}"}}"#
+    );
+    let mut data = object(&wire);
+    processed(harness, RouteType::VectorStoreFileCreate, &mut data).await
+}
+
 // a stream outcome as the call steps would hand one to the tail, and the logging object a retrieve call holds
 fn stream_outcome() -> MessagesOutcome {
     let items: ItemStream = stream::empty().boxed();
@@ -380,9 +412,7 @@ async fn create_with_the_group_model_reaches_the_deployment() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
     let harness = configured(deployed.address, direct.address, true);
-    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
-    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
-    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
+    let answered = create_named(&harness, "vs-group").await.unwrap();
     assert_eq!(answered.body, json(OK));
     assert_sent(
         &deployed.finish().unwrap(),
@@ -429,6 +459,12 @@ async fn file_calls_reach_their_openai_paths(
             .contains_key("x-litellm-response-duration-ms"),
         "{:?}",
         answered.headers
+    );
+    // a plain dict carries no _hidden_params, so no callback duration rides along (common_request_processing.py L1823-L1834)
+    assert!(
+        !answered
+            .headers
+            .contains_key("x-litellm-callback-duration-ms")
     );
     assert_sent(&direct.finish().unwrap(), target, "sk-direct");
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
@@ -506,8 +542,10 @@ async fn routed_not_found_answers_the_status_without_a_model_id() {
     let deployed = upstream("404 Not Found", MISSING);
     let direct = upstream("200 OK", OK);
     let harness = configured(deployed.address, direct.address, true);
-    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
-    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    let Err(response) = create_named(&harness, "vs-group").await else {
+        panic!("the deployment's 404 is not an answer");
+    };
+    let answered = read_reply(response).await;
     assert_eq!(
         answered.status,
         StatusCode::NOT_FOUND,
@@ -632,17 +670,14 @@ async fn a_handled_call_failure_keeps_its_type_param_code_and_the_route_version(
 async fn a_registry_refresh_installs_the_first_router_and_the_retry_reaches_the_deployment() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
-    let setup = Setup {
-        key: "{}",
-        general: "",
-        routed: false,
-        read_through: true,
-        user_model: None,
-        cli_base: None,
-    };
+    let mut setup = Setup::new(
+        "{}",
+        "general_settings:\n  completion_model: vs-group\n",
+        false,
+    );
+    setup.read_through = true;
     let harness = set_up(deployed.address, direct.address, &setup);
-    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
-    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    let answered = send(&harness, "POST", CREATE_PATH, r#"{"file_id":"file_7"}"#).await;
     assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
     assert_eq!(answered.body, json(OK));
     assert_eq!(
@@ -657,77 +692,26 @@ async fn a_registry_refresh_installs_the_first_router_and_the_retry_reaches_the_
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
 
-// without llm_router the key's router_settings never become router_settings_override, so route_request finds no model
+// is_unbilled_non_inference_call forces a file call's cost to 0.0 after the success hook, whatever cost the hook hands back
 #[tokio::test]
-async fn key_router_settings_without_a_router_still_find_no_model() {
+async fn a_success_hook_cost_does_not_bill_a_file_call() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
-    let setup = Setup {
-        key: r#"{"router_settings":{"num_retries":2}}"#,
-        general: "",
-        routed: false,
-        read_through: false,
-        user_model: None,
-        cli_base: None,
-    };
-    let harness = set_up(deployed.address, direct.address, &setup);
-    let answered = send(&harness, "POST", CREATE_PATH, r#"{"file_id":"file_7"}"#).await;
-    assert_eq!(
-        answered.status,
-        StatusCode::BAD_REQUEST,
-        "{:?}",
-        answered.body
-    );
-    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
-}
-
-// route_request's user_model branch: without a router a CLI model sends the call to the SDK function
-#[tokio::test]
-async fn a_cli_model_without_a_router_reaches_the_sdk() {
-    let deployed = upstream("200 OK", OK);
-    let direct = upstream("200 OK", OK);
-    let setup = Setup {
-        key: "{}",
-        general: "",
-        routed: false,
-        read_through: false,
-        user_model: Some("openai/text-embedding-3-small"),
-        cli_base: None,
-    };
-    let harness = set_up(deployed.address, direct.address, &setup);
-    let answered = send(&harness, "POST", CREATE_PATH, r#"{"file_id":"file_7"}"#).await;
-    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
-    assert_sent(
-        &direct.finish().unwrap(),
-        "POST /vector_stores/vs_a/files",
-        "sk-direct",
-    );
-    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
-}
-
-// resolve_inference_model puts general_settings.completion_model on a model-less call, so the router serves the read
-#[tokio::test]
-async fn a_model_less_read_takes_the_completion_model_to_the_deployment() {
-    let deployed = upstream("200 OK", OK);
-    let direct = upstream("200 OK", OK);
-    let setup = Setup {
-        key: "{}",
-        general: "general_settings:\n  completion_model: vs-group\n",
-        routed: true,
-        read_through: false,
-        user_model: None,
-        cli_base: None,
-    };
-    let harness = set_up(deployed.address, direct.address, &setup);
+    let harness = configured(deployed.address, direct.address, true);
+    let billed =
+        r#"{"id":"file_7","object":"vector_store.file","_hidden_params":{"response_cost":1.0}}"#;
+    harness
+        .hooks
+        .set_success(Ok(serde_json::from_str::<JsonValue>(billed).unwrap()));
     let answered = send(&harness, "GET", RETRIEVE_PATH, "").await;
     assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
-    assert_sent(
-        &deployed.finish().unwrap(),
-        "GET /vector_stores/vs_a/files/file_7",
-        "sk-deployment",
-    );
-    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+    assert_eq!(answered.body, json(OK));
+    assert_eq!(header(&answered, "x-litellm-response-cost"), "0.0");
+    let spend = header(&answered, "x-litellm-key-spend")
+        .parse::<f64>()
+        .unwrap();
+    assert!(spend < 0.5_f64, "{spend}");
+    direct.finish().unwrap();
 }
 
 #[tokio::test]
@@ -777,9 +761,13 @@ async fn success_status_is_written_once_per_call(
 async fn without_a_router_the_call_finds_no_model() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
-    let harness = configured(deployed.address, direct.address, false);
-    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
-    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    let setup = Setup::new(
+        "{}",
+        "general_settings:\n  completion_model: vs-group\n",
+        false,
+    );
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let answered = send(&harness, "POST", CREATE_PATH, r#"{"file_id":"file_7"}"#).await;
     assert_eq!(
         answered.status,
         StatusCode::BAD_REQUEST,
@@ -820,59 +808,18 @@ async fn a_route_type_outside_the_six_fails_before_the_pre_call() {
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }
 
-// common_processing_pre_call_logic copies the CLI api_base into data, and route_request then calls the SDK function with it
-#[tokio::test]
-async fn a_cli_api_base_reaches_the_sdk_for_an_unmanaged_store() {
-    let deployed = upstream("200 OK", OK);
-    let direct = upstream("200 OK", OK);
-    let flagged = upstream("200 OK", OK);
-    let base = format!("http://{}", flagged.address);
-    let setup = Setup {
-        key: "{}",
-        general: "",
-        routed: false,
-        read_through: false,
-        user_model: None,
-        cli_base: Some(&base),
-    };
-    let harness = set_up(deployed.address, direct.address, &setup);
-    let answered = send(&harness, "POST", CREATE_PATH, r#"{"file_id":"file_7"}"#).await;
-    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
-    assert_sent(
-        &flagged.finish().unwrap(),
-        "POST /vector_stores/vs_a/files",
-        "sk-direct",
-    );
-    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
-}
-
-// the destination check still refuses a URL the caller put in the body when no flag set one
-#[tokio::test]
-async fn a_caller_api_base_is_still_refused() {
-    let deployed = upstream("200 OK", OK);
-    let direct = upstream("200 OK", OK);
-    let harness = configured(deployed.address, direct.address, false);
-    let payload = r#"{"file_id":"file_7","api_base":"http://127.0.0.1:1"}"#;
-    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
-    assert_eq!(
-        answered.status,
-        StatusCode::BAD_REQUEST,
-        "{:?}",
-        answered.body
-    );
-    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
-}
-
 // get_custom_headers reads the deployment the router recorded on the logging object, so a routed call names its concrete model
 #[tokio::test]
 async fn a_routed_create_names_the_deployment_model_in_its_headers() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
-    let harness = configured(deployed.address, direct.address, true);
-    let payload = r#"{"file_id":"file_7","model":"vs-group"}"#;
-    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    let setup = Setup::new(
+        "{}",
+        "general_settings:\n  completion_model: vs-group\n",
+        true,
+    );
+    let harness = set_up(deployed.address, direct.address, &setup);
+    let answered = send(&harness, "POST", CREATE_PATH, r#"{"file_id":"file_7"}"#).await;
     assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
     assert_eq!(
         header(&answered, "x-litellm-model-name"),
@@ -880,95 +827,4 @@ async fn a_routed_create_names_the_deployment_model_in_its_headers() {
     );
     deployed.finish().unwrap();
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
-}
-
-// the key may call only the alias, so an alias rewrite and its authorization would answer 403 where the missing router answers 400
-#[tokio::test]
-async fn a_key_model_group_alias_without_a_router_leaves_the_model() {
-    let deployed = upstream("200 OK", OK);
-    let direct = upstream("200 OK", OK);
-    let setup = Setup {
-        key: r#"{"models":["vs-alias"],"router_settings":{"model_group_alias":{"vs-alias":"vs-group"}}}"#,
-        general: "",
-        routed: false,
-        read_through: false,
-        user_model: None,
-        cli_base: None,
-    };
-    let harness = set_up(deployed.address, direct.address, &setup);
-    let mut data = object(r#"{"vector_store_id":"vs_a","file_id":"file_7","model":"vs-alias"}"#);
-    let Err(response) = processed(&harness, RouteType::VectorStoreFileCreate, &mut data).await
-    else {
-        panic!("no router and no CLI model leave the call without a model");
-    };
-    let answered = read_reply(response).await;
-    assert_eq!(
-        answered.status,
-        StatusCode::BAD_REQUEST,
-        "{:?}",
-        answered.body
-    );
-    let left = serde_json::to_value(&data).unwrap();
-    assert_eq!(left["model"], "vs-alias");
-    assert!(left.get("router_settings_override").is_none());
-    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
-}
-
-// route_request sends a request that carries its own router_settings_override to the SDK function when there is no router
-#[tokio::test]
-async fn a_request_router_override_without_a_router_reaches_the_sdk() {
-    let deployed = upstream("200 OK", OK);
-    let direct = upstream("200 OK", OK);
-    let harness = configured(deployed.address, direct.address, false);
-    let mut data = object(
-        r#"{"vector_store_id":"vs_a","file_id":"file_7","router_settings_override":{"num_retries":1}}"#,
-    );
-    let reply = processed(&harness, RouteType::VectorStoreFileCreate, &mut data)
-        .await
-        .unwrap();
-    assert_eq!(reply.body, json(OK));
-    assert_sent(
-        &direct.finish().unwrap(),
-        "POST /vector_stores/vs_a/files",
-        "sk-direct",
-    );
-    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
-}
-
-// the --api_base override applies after the model hint's credentials resolve: only its endpoint is called, with the deployment's key
-#[tokio::test]
-async fn a_cli_api_base_wins_over_the_hint_deployment_base() {
-    let deployed = upstream("200 OK", OK);
-    let direct = upstream("200 OK", OK);
-    let flagged = upstream("200 OK", OK);
-    let base = format!("http://{}", flagged.address);
-    let setup = Setup {
-        key: "{}",
-        general: "",
-        routed: true,
-        read_through: false,
-        user_model: None,
-        cli_base: Some(&base),
-    };
-    let harness = set_up(deployed.address, direct.address, &setup);
-    let state = &harness.processor.state;
-    let catalog = FileCatalog::from_state(state).unwrap();
-    let reply = with_resolution(state, "vs_a", async {
-        let mut data = catalog
-            .credentials_with_provider("vs-group", None)
-            .unwrap()
-            .unwrap();
-        data.insert("vector_store_id".to_owned(), Json::Text("vs_a".to_owned()));
-        processed(&harness, RouteType::VectorStoreFileList, &mut data).await
-    })
-    .await;
-    reply.unwrap();
-    assert_sent(
-        &flagged.finish().unwrap(),
-        "GET /vector_stores/vs_a/files",
-        "sk-deployment",
-    );
-    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }

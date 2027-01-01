@@ -47,13 +47,22 @@ fn overlay(scope: &Resolution, args: &RequestMap) -> Result<RequestMap, GenericE
 // The api_base the operator set with the --api_base flag, which the pre-call step copies into every request's data
 pub(crate) struct TrustedApiBase(pub(crate) String);
 
+// The model the pre-call step wrote from general_settings.completion_model or the --model flag, over whatever the caller sent
+pub(crate) struct TrustedModel(pub(crate) String);
+
+// What the pre-call step wrote into the request from the operator's settings: the --api_base flag's value and the default model
+struct Preset<'value> {
+    api_base: Option<&'value str>,
+    model: Option<&'value str>,
+}
+
 // The applied model hint, checked against the store overlay and the request's own fields
 fn selected_hint(
     op: FileRoute,
     args: &RequestMap,
     applied: Option<ModelHint>,
     store: &RequestMap,
-    flagged: Option<&str>,
+    preset: &Preset<'_>,
 ) -> Result<ModelHint, GenericError> {
     let invalid = || bad_request("invalid resolved vector file credentials".to_owned());
     let mut hint = applied.ok_or_else(invalid)?;
@@ -68,11 +77,14 @@ fn selected_hint(
     }
     hint.base = text(store, "api_base").map(str::to_owned).or(hint.base);
     // the CLI override applies after the credentials resolve
-    if let Some(flag) = flagged {
+    if let Some(flag) = preset.api_base {
         hint.base = Some(flag.to_owned());
     }
     let key = text(store, "api_key").map(SecretString::from);
-    if text(args, "model") != target.or(hint.concrete_model.as_deref())
+    let model = text(args, "model");
+    let hinted = target.or(hint.concrete_model.as_deref());
+    // the pre-call step overwrites the model with the default, so the hint's concrete model never reaches its output
+    if (model != hinted && (model.is_none() || model != preset.model))
         || text(args, "api_base") != hint.base.as_deref()
         || (key.is_none() && args.contains_key("api_key"))
     {
@@ -100,7 +112,11 @@ pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHi
         .filter(|flag| text(args, "api_base") == Some(*flag));
     if let Some(token) = text(args, SELECTION) {
         let scope = resolution.and_then(|found| found.take_applied(token));
-        return selected_hint(op, args, scope, &store, flagged).map(Some);
+        let preset = Preset {
+            api_base: flagged,
+            model: context.get::<TrustedModel>().map(|model| model.0.as_str()),
+        };
+        return selected_hint(op, args, scope, &store, &preset).map(Some);
     }
     if args.contains_key("api_base")
         && flagged.is_none()

@@ -53,10 +53,11 @@ pub struct TailCall<'call> {
     pub version: &'call str,
 }
 
-// What the success tail reads of a call: its fields, and the logging object's header view when the route holds the object
+// What the success tail reads of a call: its fields, the logging object's header view when the route holds the object, and whether its call type is unbilled
 pub trait TailSource: Sync {
     fn tail(&self) -> &TailCall<'_>;
     fn logging(&self) -> Option<&LoggingHeaderView>;
+    fn unbilled(&self) -> bool;
 }
 
 impl TailSource for TailCall<'_> {
@@ -67,12 +68,17 @@ impl TailSource for TailCall<'_> {
     fn logging(&self) -> Option<&LoggingHeaderView> {
         None
     }
+
+    fn unbilled(&self) -> bool {
+        false
+    }
 }
 
-// A call whose logging object reaches get_custom_headers, as the file routes pass it
+// A call whose logging object reaches get_custom_headers, as the file routes pass it; an unbilled call's header cost is 0.0
 pub struct LoggedTail<'call> {
     pub call: TailCall<'call>,
     pub logging: LoggingHeaderView,
+    pub unbilled: bool,
 }
 
 impl TailSource for LoggedTail<'_> {
@@ -82,6 +88,10 @@ impl TailSource for LoggedTail<'_> {
 
     fn logging(&self) -> Option<&LoggingHeaderView> {
         Some(&self.logging)
+    }
+
+    fn unbilled(&self) -> bool {
+        self.unbilled
     }
 }
 
@@ -115,6 +125,10 @@ where
     let mut current = hidden;
     if let Some(JsonValue::Object(updated)) = answered.get(HIDDEN_PARAMS) {
         current.extend(updated.clone());
+    }
+    // is_unbilled_non_inference_call_from_params forces the call's own cost to 0.0 after the hook, and only the guardrail cost adds to it
+    if call.unbilled() {
+        current.insert("response_cost".to_owned(), JsonValue::from(0.0_f64));
     }
     let cost = header_cost(&current, data);
     let headers = success_headers(call, data, &current, cost)?;
