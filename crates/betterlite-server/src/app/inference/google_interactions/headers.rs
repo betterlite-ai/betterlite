@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use betterlite_core::api::interactions::create::error::InteractionCreateError;
+use betterlite_core::api::interactions::get::error::InteractionGetError;
+use betterlite_core::api::interactions::lifecycle::error::InteractionLifecycleError;
 use betterlite_core::api::responses_create::error::CreateError;
 use betterlite_core::api::responses_create_call::error::AsyncCreateCause;
 use betterlite_core::api::responses_create_http::error::CreateError as HttpCreateError;
@@ -19,16 +21,41 @@ use crate::api::responses_routes::provider::bridge::BridgedError;
 
 impl Failure {
     pub(crate) fn response_headers(&self) -> Option<ResponseHeaders> {
-        let Self::Create(failure) = self else {
-            return None;
-        };
-        if let InteractionCreateError::Native(native) = &failure.error {
-            native_headers(native)
-        } else if let InteractionCreateError::Bridge(bridge) = &failure.error {
-            bridged_headers(bridge)
-        } else {
-            None
+        match self {
+            Self::Get(failure) => match &failure.error {
+                InteractionGetError::Transport(error) => status_headers(error),
+                InteractionGetError::Provider(error) => provider_headers(error),
+                InteractionGetError::Logging(_)
+                | InteractionGetError::Client(_)
+                | InteractionGetError::Unsupported { .. } => None,
+            },
+            Self::Delete(failure) => lifecycle(&failure.error),
+            Self::Cancel(failure) => lifecycle(&failure.error),
+            Self::Create(failure) => {
+                if let InteractionCreateError::Native(native) = &failure.error {
+                    native_headers(native)
+                } else if let InteractionCreateError::Bridge(bridge) = &failure.error {
+                    bridged_headers(bridge)
+                } else {
+                    None
+                }
+            }
+            Self::Argument(_) | Self::Timeout(_) | Self::Response(_) | Self::Poll(_) => None,
         }
+    }
+}
+
+fn lifecycle<E: std::error::Error + Send + Sync + 'static>(
+    failure: &InteractionLifecycleError<GoogleInteractionError, E>,
+) -> Option<ResponseHeaders> {
+    match failure {
+        InteractionLifecycleError::Transport(error) => status_headers(error),
+        InteractionLifecycleError::Provider(error) => provider_headers(error),
+        InteractionLifecycleError::Client(_)
+        | InteractionLifecycleError::Unsupported { .. }
+        | InteractionLifecycleError::Logging(_)
+        | InteractionLifecycleError::Timeout { .. }
+        | InteractionLifecycleError::Settlement(_) => None,
     }
 }
 
