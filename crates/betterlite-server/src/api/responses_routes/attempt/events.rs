@@ -152,7 +152,7 @@ async fn error_body(
             bill_partial_usage(&mut log, costs, &Json::Object(response));
         }
         let mut state = attempts.state.lock().await;
-        combine(&mut usage, &state.usage).map_err(|error| plain_error(&error.to_string()))?;
+        combine(&mut usage, &state.usage).map_err(|failure| plain_error(&failure.to_string()))?;
         state.usage = usage;
     }
     Ok(error)
@@ -229,6 +229,10 @@ impl GenericStream for Events {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "try_stream!'s ? desugaring always calls Into::into to build the yielded Err; ordinary ? elsewhere still uses From::from and stays checked"
+)]
 pub(in crate::api::responses_routes) fn routed_source(
     mut items: ItemStream,
     attempts: Arc<Attempts>,
