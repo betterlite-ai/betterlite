@@ -25,6 +25,7 @@ use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
@@ -32,6 +33,7 @@ use tokio::sync::OnceCell;
 
 use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::route_ports::router_rerank::router_request;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
@@ -117,10 +119,20 @@ impl DirectRerank {
 
 #[async_trait]
 impl RerankRouter for DirectRerank {
-    // litellm.arerank's @client builds the call's OwnCallLogging state, which the provider code writes and the exits log
     async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException> {
-        let model = args.model.clone();
-        let mut request = args.kwargs.clone();
+        self.attempt(args, None).await
+    }
+}
+
+impl DirectRerank {
+    // litellm.arerank's @client builds the call's OwnCallLogging state, which the provider code writes and the exits log; a router's handed object times the answer
+    pub(crate) async fn attempt(
+        &self,
+        args: AsyncRerankArgs,
+        handed: Option<&LoggingHandle>,
+    ) -> Result<RerankResponse, RerankException> {
+        // the kwargs @client sees: query, documents and the other named arguments beside the rest
+        let (model, mut request) = router_request(args.clone());
         request.insert("model".to_owned(), Json::Text(model.clone()));
         let mut call = self.opened(&model, &request).await?;
         let mut response = match self.provider_rerank(args, &mut call.state).await {
@@ -134,12 +146,10 @@ impl RerankRouter for DirectRerank {
                 return Err(exception);
             }
         };
-        self.served(call, &mut response, None).await?;
+        self.served(call, &mut response, handed).await?;
         Ok(response)
     }
-}
 
-impl DirectRerank {
     async fn provider_rerank(
         &self,
         args: AsyncRerankArgs,

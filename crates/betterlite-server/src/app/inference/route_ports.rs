@@ -26,7 +26,6 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
-use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::cached::{hit_response, stamp_routed_hit, store_rerank};
 use crate::api::rerank_routes::direct::{DirectRerank, HIDDEN_PARAMS, answer_body};
 use crate::api::rerank_routes::handler::rerank_args;
@@ -164,7 +163,7 @@ impl RerankTarget {
             hit.await.map_err(raised)?;
             return Ok(response);
         }
-        let response = self.direct.arerank(args).await.map_err(raised)?;
+        let response = self.direct.attempt(args, logging).await.map_err(raised)?;
         let stored = attempt.as_ref().map(|(cache, _held)| cache.as_ref());
         store_rerank(stored, &response);
         Ok(response)
