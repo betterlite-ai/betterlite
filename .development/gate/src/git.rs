@@ -1,3 +1,5 @@
+mod tests;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -19,12 +21,22 @@ pub(crate) fn git(directory: &Path, args: &[&str]) -> Result<String, GateError> 
         stderr,
     } = output;
     if !status.success() {
-        return Err(GateError::Git {
-            args: args.join(" "),
-            stderr: String::from_utf8(stderr)
+        let errors = String::from_utf8(stderr)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let printed = if errors.is_empty() {
+            String::from_utf8(stdout)
                 .unwrap_or_default()
                 .trim()
-                .to_owned(),
+                .to_owned()
+        } else {
+            errors
+        };
+        return Err(GateError::Git {
+            args: args.join(" "),
+            status,
+            output: printed,
         });
     }
     String::from_utf8(stdout).map_err(|source| GateError::Utf8 {

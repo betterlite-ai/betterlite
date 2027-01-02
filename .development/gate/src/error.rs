@@ -1,6 +1,7 @@
 use std::error;
 use std::io;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::string::FromUtf8Error;
 
 use thiserror::Error;
@@ -33,8 +34,12 @@ pub(crate) enum GateError {
     Utf8 { what: String, source: FromUtf8Error },
     #[error("cannot run {program}: {source}")]
     Spawn { program: String, source: io::Error },
-    #[error("git {args} failed: {stderr}")]
-    Git { args: String, stderr: String },
+    #[error("git {args} failed ({status}): {output}")]
+    Git {
+        args: String,
+        status: ExitStatus,
+        output: String,
+    },
     #[error("{0} is set but not valid UTF-8")]
     NotUnicode(&'static str),
     #[error("no base commit: set GATE_BASE or create a main branch")]
