@@ -1,5 +1,5 @@
 pub mod cache_host;
-mod complexity;
+pub(crate) mod complexity;
 mod compression;
 pub mod error;
 pub(crate) mod feedback;
@@ -35,6 +35,7 @@ use betterlite_router::semantic_router::service::{AutoRouter, RouteEmbedder};
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::router_completion::ports::CallCompaction;
+use betterlite_server_inference::auto_router_preview::Request as Preview;
 use rand::Rng;
 use tokio::time::Instant;
 
@@ -61,7 +62,8 @@ pub struct ServerHook<'call> {
 
 struct Attempt<'call> {
     service: &'call ServerHook<'call>,
-    live: &'call LiveStrategies,
+    live: &'call Arc<LiveStrategies>,
+    preview: Option<&'call Preview>,
     snapshot: Snapshot<RouterRouteEmbedder>,
     privacy: PrivacyContext,
     random: Mutex<Option<&'call mut (dyn Rng + Send)>>,
@@ -77,12 +79,10 @@ fn session_bindings(live: &LiveStrategies) -> Result<Bindings<'_>, ErrorClass> {
 }
 
 impl ServerHook<'_> {
-    pub async fn hook(
-        &self,
-        call: HookCall<'_>,
-        arm: Option<&dyn CompactionArm>,
-        random: &mut (dyn Rng + Send),
-    ) -> Result<Option<PreRoutingResponse>, HookError> {
+    fn attempt<'call>(
+        &'call self,
+        random: &'call mut (dyn Rng + Send),
+    ) -> Result<Attempt<'call>, ErrorClass> {
         let shared = &self.state.shared;
         let live = shared
             .strategies
@@ -95,7 +95,6 @@ impl ServerHook<'_> {
             aliases: self.router.indexes_snapshot().aliases.clone(),
             settings: sections.tag_routing.clone(),
         };
-        let bindings = session_bindings(live)?;
         let disabled = shared.config_sync.runtime_overrides.current(
             "turn_off_message_logging",
             &sections.logging_privacy.turn_off_message_logging,
@@ -103,6 +102,7 @@ impl ServerHook<'_> {
         );
         let attempt = Attempt {
             service: self,
+            preview: None,
             random: Mutex::new(Some(random)),
             snapshot,
             live,
@@ -110,11 +110,22 @@ impl ServerHook<'_> {
                 message_logging_disabled: disabled,
             },
         };
+        Ok(attempt)
+    }
+
+    pub async fn hook(
+        &self,
+        call: HookCall<'_>,
+        arm: Option<&dyn CompactionArm>,
+        random: &mut (dyn Rng + Send),
+    ) -> Result<Option<PreRoutingResponse>, HookError> {
+        let attempt = self.attempt(random)?;
+        let bindings = session_bindings(attempt.live)?;
         PreRouting {
             snapshot: &attempt.snapshot,
             bindings: &bindings,
             ports: &attempt,
-            global_redaction: disabled,
+            global_redaction: attempt.privacy.message_logging_disabled,
             on_decision: self.on_decision,
         }
         .hook(call, arm)

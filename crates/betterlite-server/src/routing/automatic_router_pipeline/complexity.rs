@@ -1,3 +1,5 @@
+pub(crate) mod preview;
+
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use rand::Rng;
@@ -84,7 +86,10 @@ pub(super) async fn route(
             counter: Arc::clone(&service.state.chat_calls().map_err(internal)?.counter),
         },
     };
-    let tier = placement(strategy, &context, claims);
+    let mut tier = placement(strategy, &context, claims);
+    let preview = attempt.preview.is_some();
+    let missing = preview && strategy.default_model.is_empty();
+    tier.default_model = tier.default_model.filter(|_| !missing);
     let config = cache_settings(attempt, marker)?;
     let sources = cache_sources(attempt, strategy, config).await;
     let chooser = sources
@@ -95,17 +100,16 @@ pub(super) async fn route(
         .map(|host| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, host));
     let routing = cache.as_ref().map(CacheCostRoutingService::routing);
     let derived = resources::registered(attempt, strategy)?;
+    let price = derived.baseline(attempt, strategy);
+    let keywords = derived.keywords.as_ref();
     let ports = ComplexityPorts {
         placement: &tier,
         vision: &CatalogVision { catalog },
         eligibility: service,
         pins: shared.cache.as_ref(),
-        semantic: derived
-            .keywords
-            .as_ref()
-            .map(|index| -> &dyn Semantic { index }),
+        semantic: keywords.map(|index| -> &dyn Semantic { index }),
         cache_cost: routing.as_ref(),
-        savings_baseline: derived.baseline(attempt, strategy).await,
+        savings_baseline: if preview { None } else { price.await },
     };
     attempt.classify(call, strategy, &ports).await
 }
@@ -216,7 +220,10 @@ impl<'call> Attempt<'call> {
         strategy: &ComplexityStrategy,
         ports: &ComplexityPorts<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        let resolved = messages::resolve(self.service, &call).await?;
+        let mut resolved = messages::resolve(self.service, &call).await?;
+        if let Some(draft) = self.preview {
+            preview::restore_calls(&mut resolved, draft)?;
+        }
         let kwargs = &*call.request_kwargs;
         let observations = self.observations(kwargs)?;
         let body = mapping_field(kwargs, "proxy_server_request")

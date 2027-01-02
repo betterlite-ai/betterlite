@@ -1,5 +1,5 @@
 mod access;
-mod error;
+pub(super) mod error;
 mod ports;
 mod state;
 mod tests;
@@ -13,11 +13,18 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
+use betterlite_auth::auth_model_lists::complete_list::ListingFlags;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::envelope::DetailBody;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server_inference::auto_router_preview::decision::DecisionError;
+use betterlite_server_management::model_listing::available::AvailableModelsRequest;
 use betterlite_server_management::model_management::deprecation::deprecations;
 use betterlite_server_management::model_management::group_info::{
     GroupInfoRequest, ModelGroupInfoProxy, model_group_info as group_info_rows,
 };
+use betterlite_server_management::model_management::ports::GroupInfoPorts as _;
 use betterlite_server_mcp::agent_endpoints::agent_models::{
     AgentModelRows, group_for, group_row, model_rows,
 };
@@ -32,6 +39,28 @@ use crate::lens_access::scope::caller_key;
 use crate::model_query::read_query;
 use crate::state::ServerState;
 use crate::tracing_routes::router::ValidationIssue;
+
+// The preview checks visibility with the original key on the same router that made the decision.
+pub(super) async fn available_models_for_user(
+    server: &Arc<ServerState>,
+    router: Option<Arc<ProxyRouter>>,
+    key: &UserAPIKeyAuth,
+    team_id: Option<&str>,
+) -> Result<Vec<String>, DecisionError> {
+    let state = &RouteState::from_state(server);
+    let ports = RoutePorts { state, router };
+    let request = AvailableModelsRequest {
+        user_model: state.user_model.as_deref(),
+        team_id,
+        flags: ListingFlags {
+            infer_model_from_keys: state.infer_model_from_keys,
+            return_wildcard_routes: false,
+            groups: AccessGroupScope::default(),
+        },
+    };
+    let names = ports.available_models(key, &request).await;
+    names.map_err(Box::new).map_err(DecisionError::Listing)
+}
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {

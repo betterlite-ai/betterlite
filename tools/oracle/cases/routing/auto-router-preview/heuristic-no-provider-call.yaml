@@ -1,0 +1,135 @@
+name: auto-router-preview-heuristic-no-provider-call
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: what is 2+2
+        router_name: draft
+        default_model: fast
+        complexity_router_config:
+          classifier_type: heuristic
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: think step by step and explain your reasoning about sharding this table
+        router_name: draft
+        default_model: fast
+        complexity_router_config:
+          classifier_type: heuristic
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - {role: other, content: [{}], extra: 1, tool_call_id: 15}
+          - {role: user, content: [{}, {type: text, text: route-me}]}
+        complexity_router_config:
+          tiers: {COMPLEX: [strong]}
+          keyword_tier_rules: [{keywords: [route-me], tier: COMPLEX}]
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          tiers: {COMPLEX: [strong]}
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages: [{role: other, content: hello}]
+        complexity_router_config:
+          tiers: {MEDIUM: [strong]}
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+          tier_model_configs:
+            SIMPLE: [{model_name: gpt-4o-mini, litellm_params: {temperature: 0.2}}]
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: choose
+        complexity_router_config:
+          tiers: {SIMPLE: os.environ/example}
+          keyword_tier_rules: [{keywords: [" choose "], tier: " SIMPLE "}]
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - {role: user, content: hello}
+          - role: assistant
+            tool_calls: [{id: first, type: function, function: {name: retry, arguments: '{}'}}]
+          - {role: tool, tool_call_id: first, content: unavailable}
+          - role: assistant
+            tool_calls: [{id: second, type: function, function: {name: retry, arguments: '{}'}}]
+          - {role: tool, tool_call_id: second, content: unavailable}
+          - {role: user, content: hello}
+        complexity_router_config:
+          stall_escalation_enabled: true
+          stall_escalation_repeat_threshold: 2
+          tiers: {SIMPLE: fast, MEDIUM: strong, COMPLEX: strong, REASONING: strong}
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - role: assistant
+            tool_calls: [{type: custom, custom: {name: search, input: hello}}]
+          - {role: user, content: hello}
+        complexity_router_config:
+          tiers: {SIMPLE: fast, MEDIUM: strong}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - {role: user, content: hello}
+          - role: assistant
+            tool_calls: [{function: {name: retry, arguments: '{}'}}]
+          - role: assistant
+            tool_calls: [{function: {name: retry, arguments: '{}'}}]
+          - {role: user, content: hello}
+        complexity_router_config:
+          stall_escalation_enabled: true
+          stall_escalation_repeat_threshold: 2
+          tiers: {SIMPLE: fast, MEDIUM: strong, COMPLEX: strong, REASONING: strong}
+    compare: *exact

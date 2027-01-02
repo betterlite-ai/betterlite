@@ -1,0 +1,19 @@
+name: auto-router-preview-no-decision-400
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: what is 2+2
+        complexity_router_config: {tiers: {}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

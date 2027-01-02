@@ -119,6 +119,7 @@ if [[ -z "${LAND_ONLY}" ]]; then
   if [[ -d "${worktree}" ]]; then
     # an agent sandbox that dies leaves its empty read-only .git/config.lock, and the gate then fails at remote set-url; no agent runs in this tree before next-slot
     [[ -f "${worktree}/.git/config.lock" ]] && [[ ! -s "${worktree}/.git/config.lock" ]] && rm -f -- "${worktree}/.git/config.lock" && say "removed a stale empty .git/config.lock"
+    bash "${P}/stale-locks.sh" "${worktree}"
     # a paused worker leaves uncommitted work, and git merge refuses to start over it; a `git add -N` file fails both stash and merge, so the index is reset first; all worktrees share one stash list, so the entry is kept by its commit, never by position
     stashed=
     changes=$(git -C "${worktree}" status --porcelain) && [[ -n "${changes}" ]] && stashed=$({ flock 8 && git -C "${worktree}" reset -q && git -C "${worktree}" stash push -u -q -m "${id} ${run} uncommitted work" && git -C "${worktree}" rev-parse refs/stash; } 8> "${L}/locks/stash.lock")
@@ -322,6 +323,9 @@ result=$(bash "${P}/pr-watch.sh" "${pr}" merge)
 case "${result}" in
   *"merged as"*)
     cd "${main}" || exit 5
+    # a Claude agent's socat relay can outlive its run with its cwd in the checkout, and that live process would keep the merged checkout
+    relay="[s]ocat UNIX-LISTEN:${worktrees}/tmp/${id}/claude-http-"
+    pkill -f -- "${relay}" && timeout 10 pidwait -f -- "${relay}"
     # find fails on other users' unreadable /proc/*/cwd links, so only its output counts
     if ! status=$(git -C "${worktree}" status --porcelain) || [[ -n "${status}" ]] ||
       ! worktree_branch=$(git -C "${worktree}" branch --show-current) || [[ "${worktree_branch}" != "${branch}" ]] ||

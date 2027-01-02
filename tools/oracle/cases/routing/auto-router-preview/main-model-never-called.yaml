@@ -1,0 +1,224 @@
+kind: http_scenario
+name: auto-router-preview-main-model-never-called
+config: |-
+  general_settings: {master_key: sk-test, database_url: "{{postgres}}"}
+  environment_variables:
+    TYPESAFE_API_BASE: "{{upstream}}"
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: vision-judge
+      model_info: {supports_vision: true}
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: mixed-judge
+      model_info: {supports_vision: true}
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: mixed-judge
+      model_info: {supports_vision: false}
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge, input_cost_per_token: 0.000001, output_cost_per_token: 0.000002}
+    - model_name: decision
+      litellm_params: {model: typesafe/jev-latest, api_base: "{{upstream}}", api_key: sk-decision}
+    - model_name: vectors
+      model_info: {mode: embedding}
+      litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}", api_key: sk-vectors}
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+env: {TYPESAFE_API_KEY: sk-typesafe}
+setup:
+  users: [{user_id: preview-owner}]
+  keys:
+    - {token: sk-owner, user_id: preview-owner, role: proxy_admin}
+steps:
+  - name: heuristic-keyword-without-provider
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages: [{role: user, content: what is 2+2}]
+        system: You are a calculator.
+        tools: []
+        complexity_router_config:
+          classifier_type: heuristic
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+          keyword_tier_rules: [{keywords: ["2+2"], tier: COMPLEX}]
+    compare: &complete
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+  - name: caller-embedding-match
+    request: &semantic
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          semantic_keyword_matching: true
+          embedding_model: vectors
+          keyword_tier_rules: [{keywords: [architecture], tier: COMPLEX}]
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    capture: [{name: matched, pointer: /body/routed_model}]
+    upstream:
+      - &vector
+        status: 200
+        headers: {content-type: application/json}
+        body:
+          object: list
+          model: text-embedding-3-small
+          data: [{object: embedding, index: 0, embedding: [1.0, 0.0]}]
+          usage: {prompt_tokens: 100, total_tokens: 100}
+      - *vector
+      - *vector
+    compare: *complete
+  - name: embedding-failure-falls-back-to-heuristic
+    request: *semantic
+    capture: [{name: fallback, pointer: /body/routed_model}]
+    upstream:
+      - *vector
+      - *vector
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: {type: invalid_request_error, message: embedding unavailable}}
+    compare: *complete
+  - name: classify-inline-image
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages: &image
+          - role: user
+            content:
+              - {type: image_url, image_url: {url: "data:image/png;base64,AAAA"}}
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: vision-judge, vision: {enabled: true}}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    capture: [{name: image, pointer: /body/routed_model}]
+    upstream: &classifier
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-preview-judge
+          object: chat.completion
+          created: 1700000000
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: '{"tier":"COMPLEX"}'}
+              finish_reason: stop
+          usage: {prompt_tokens: 100, completion_tokens: 5, total_tokens: 105}
+    compare: *complete
+  - name: require-vision-on-every-deployment
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages: *image
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: mixed-judge, vision: {enabled: true}}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    compare: *complete
+  - name: exclude-unknown-speakers-from-assistant-history
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        messages:
+          - {role: other, content: excluded-speaker}
+          - {role: assistant, content: include-this-turn}
+          - {role: user, content: hello}
+        complexity_router_config:
+          classifier_type: llm
+          classifier_context_include_assistant_turns: true
+          classifier_context_window_size: 4
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: fast, MEDIUM: fast, COMPLEX: strong, REASONING: strong}
+    upstream: *classifier
+    compare: *complete
+  - name: llm-non-reasoning-with-tier-overrides
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: judge}
+          enable_non_reasoning_tier: true
+          tiers: {NON_REASONING: fast, SIMPLE: fast, MEDIUM: fast, COMPLEX: strong, REASONING: strong}
+          tier_model_configs: {}
+    upstream: *classifier
+    compare: *complete
+  - name: compare-two-solvers
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: Compare two implementations of a parser.
+        complexity_router_config:
+          classifier_type: llm_v2
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: fast, REASONING: strong}
+          llm_v2_config: {efficient_profile: fast, capable_profile: strong, harness: tools, max_quality_gap: 0.1}
+    capture: [{name: solver, pointer: /body/routed_model}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-preview-solver
+          object: chat.completion
+          created: 1700000000
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message:
+                role: assistant
+                content: '{"crux":"parser behavior","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"edge cases","p_solve":0.86},"capable":{"likely_failure":"performance","p_solve":0.9}}}'
+              finish_reason: stop
+          usage: {prompt_tokens: 100, completion_tokens: 5, total_tokens: 105}
+    compare: *complete
+  - name: consult-deployed-jev-classifier
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: Compare two implementations of a parser.
+        complexity_router_config:
+          classifier_type: jev
+          jev_classifier_config: {deployment_name: decision}
+          tiers: {SIMPLE: fast, MEDIUM: strong}
+    capture: [{name: jev, pointer: /body/routed_model}]
+    upstream: &verdict
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: jev-latest
+          answers: {tier: {type: choice, choice: MEDIUM, confidence: 0.9, probabilities: {SIMPLE: 0.1, MEDIUM: 0.9}}}
+          usage: {input_tokens: 30, output_tokens: 1}
+    compare: *complete
+
+  - name: consult-configured-jev-service
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: Compare two implementations of a parser.
+        complexity_router_config:
+          classifier_type: jev
+          jev_classifier_config: {model: jev-latest}
+          tiers: {SIMPLE: fast, MEDIUM: strong}
+    capture: [{name: direct, pointer: /body/routed_model}]
+    upstream: *verdict
+    compare: *complete
