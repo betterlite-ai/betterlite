@@ -170,30 +170,26 @@ impl Model {
         path: &mut Vec<LocPart>,
         issues: &mut Vec<Issue>,
     ) -> Option<Kind> {
-        match (self, key, value) {
-            (Self::Router, RULES, Json::List(rows)) => {
-                keywords(rows, path, issues);
-            }
-            (Self::Keyword, "keywords", Json::List(words)) if words.is_empty() => {
-                return Some(Kind::Empty);
+        let rules = match (self, key, value) {
+            (Self::Router, RULES, Json::List(rows)) => rows,
+            (Self::Keyword, "keywords", Json::List(words)) => {
+                // A nonempty list of blanks fails later at the rule's path after normalization.
+                return words.is_empty().then_some(Kind::Empty);
             }
             (_, _, Json::Object(child)) => {
-                let model = self.child(key)?;
-                model.collect(child, path, issues);
+                self.child(key)?.collect(child, path, issues);
+                return None;
             }
             _ => return values::scalar(self, key, value),
+        };
+        for (index, item) in rules.iter().enumerate() {
+            if let Json::Object(rule) = item {
+                path.push(LocPart::Index(index));
+                Self::Keyword.collect(rule, path, issues);
+                let _index = path.pop();
+            }
         }
         None
-    }
-}
-
-fn keywords(rows: &[Json], path: &mut Vec<LocPart>, issues: &mut Vec<Issue>) {
-    for (index, item) in rows.iter().enumerate() {
-        if let Json::Object(rule) = item {
-            path.push(LocPart::Index(index));
-            Model::Keyword.collect(rule, path, issues);
-            let _field = path.pop();
-        }
     }
 }
 
