@@ -25,54 +25,51 @@ use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::{CallFailure, dispatch_call};
 use crate::state::ServerState;
 
-impl ProviderCall<'_> {
-    pub(crate) async fn complete(mut self) -> Result<Answer, GenericError> {
-        let request = prompt(mem::take(&mut self.fields), &self.row)?;
-        let context = Context::current();
-        let route = self.intake.and_then(|_| context.get::<Arc<TextStep>>());
-        let mut state =
-            route.map_or_else(|| completion_state(&self.server), |step| step.state.clone());
-        state.dispatch = self.attempt_dispatch();
-        let kwargs = with_text_defaults(mem::take(&mut self.data), &self.row);
-        match route {
-            Some(step) => Box::pin(cached_call(&state, request, self, step, &kwargs)).await,
-            None => Box::pin(self.execute(&state, request, None, None)).await,
-        }
+pub(crate) async fn complete(mut call: ProviderCall<'_>) -> Result<Answer, GenericError> {
+    let request = prompt(mem::take(&mut call.fields), &call.row)?;
+    let context = Context::current();
+    let route = call.intake.and_then(|_| context.get::<Arc<TextStep>>());
+    let mut state = route.map_or_else(|| completion_state(&call.server), |step| step.state.clone());
+    state.dispatch = call.attempt_dispatch();
+    let kwargs = with_text_defaults(mem::take(&mut call.data), &call.row);
+    match route {
+        Some(step) => Box::pin(cached_call(&state, request, call, step, &kwargs)).await,
+        None => Box::pin(execute(call, &state, request, None, None)).await,
     }
+}
 
-    pub(super) async fn execute(
-        self,
-        state: &CompletionState,
-        request: CompletionRequest,
-        route: Option<&TextStep>,
-        attempt: Option<Box<CacheAttempt>>,
-    ) -> Result<Answer, GenericError> {
-        let id = resolve_call_id(self.intake.map(|sent| sent.id.as_str()));
-        let endpoint = state.execution.endpoint(&self.row);
-        let exits = route.and_then(|step| step.exits.clone());
-        let logging = self.request.logging.as_ref().map(|handle| &handle.state);
-        let inputs = (id.as_str(), logging.cloned());
-        let operation = dispatch_operation(state, request, &self.row, inputs, exits);
-        let outcome = dispatch_call(&state.dispatch, operation, &id, None).await;
-        match outcome {
-            Ok(CallResult::TextCompletion(result)) => {
-                message(self, result, endpoint, attempt.as_deref(), route)
-            }
-            Ok(CallResult::TextStream(stream)) => {
-                let hidden = self.hidden(&stream.upstream_headers, stream.upstream_time);
-                Ok((Output::Stream(cached::storing(stream, attempt)), hidden))
-            }
-            Err(CallFailure::Call(error)) => {
-                let raised = failure_answer(error);
-                let failure = self.provider_error(raised.status, &raised.message);
-                if let Some(step) = route {
-                    *step.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(raised);
-                }
-                Err(failure)
-            }
-            Err(CallFailure::Hook(error)) => Err(failed(500, &error.to_string())),
-            Ok(_) => Err(failed(500, "expected a text completion")),
+pub(super) async fn execute(
+    call: ProviderCall<'_>,
+    state: &CompletionState,
+    request: CompletionRequest,
+    route: Option<&TextStep>,
+    attempt: Option<Box<CacheAttempt>>,
+) -> Result<Answer, GenericError> {
+    let id = resolve_call_id(call.intake.map(|sent| sent.id.as_str()));
+    let endpoint = state.execution.endpoint(&call.row);
+    let exits = route.and_then(|step| step.exits.clone());
+    let logging = call.request.logging.as_ref().map(|handle| &handle.state);
+    let inputs = (id.as_str(), logging.cloned());
+    let operation = dispatch_operation(state, request, &call.row, inputs, exits);
+    let outcome = dispatch_call(&state.dispatch, operation, &id, None).await;
+    match outcome {
+        Ok(CallResult::TextCompletion(result)) => {
+            message(call, result, endpoint, attempt.as_deref(), route)
         }
+        Ok(CallResult::TextStream(stream)) => {
+            let hidden = call.hidden(&stream.upstream_headers, stream.upstream_time);
+            Ok((Output::Stream(cached::storing(stream, attempt)), hidden))
+        }
+        Err(CallFailure::Call(error)) => {
+            let raised = failure_answer(error);
+            let failure = call.provider_error(raised.status, &raised.message);
+            if let Some(step) = route {
+                *step.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(raised);
+            }
+            Err(failure)
+        }
+        Err(CallFailure::Hook(error)) => Err(failed(500, &error.to_string())),
+        Ok(_) => Err(failed(500, "expected a text completion")),
     }
 }
 
@@ -106,7 +103,7 @@ fn message(
     Ok((full_reply(route, (call.row, source), body), hidden))
 }
 
-pub(super) fn not_found(state: &ServerState, missing: ProxyModelNotFoundError) -> FailureAnswer {
+pub(super) fn not_found(state: &ServerState, missing: &ProxyModelNotFoundError) -> FailureAnswer {
     let redactor = &state.executor.redactor;
     let detail = redactor.redact_internal_details(&missing.detail.error);
     let status = ProxyModelNotFoundError::STATUS.as_u16();

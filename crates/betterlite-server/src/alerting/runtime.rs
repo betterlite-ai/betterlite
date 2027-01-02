@@ -61,8 +61,8 @@ where
         &self,
         event: &WebhookEvent,
     ) -> Result<bool, WebhookAlertError<D::Error>> {
-        self.inner
-            .delivery
+        let delivery = &self.inner.delivery;
+        delivery
             .send_webhook_alert(&BudgetWebhookAlert::from_event(event))
             .await
     }

@@ -203,7 +203,7 @@ impl SemanticFilterRuntime for GatewayFilterRuntime {
         if split.gateway_tools.is_empty() {
             return Ok(Vec::new());
         }
-        discovered(gateway, user_api_key_dict, split.gateway_tools).await
+        Box::pin(discovered(gateway, user_api_key_dict, split.gateway_tools)).await
     }
 
     async fn served_mcp_names(&self, names: BTreeSet<String>) -> BTreeSet<String> {

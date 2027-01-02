@@ -109,7 +109,10 @@ impl SkillProcessor {
         }
     }
 
-    pub async fn run<Body>(&self, mut call: SkillCall<'_>) -> Result<JsonAnswer<Body>, Response>
+    pub async fn run<Body>(
+        &self,
+        mut call: SkillCall<'_>,
+    ) -> Result<JsonAnswer<Body>, Box<Response>>
     where
         Body: DeserializeOwned,
     {
@@ -121,7 +124,9 @@ impl SkillProcessor {
         let blobs = mem::take(&mut call.blobs);
         match Box::pin(self.attempt(&call, blobs, &mut held)).await {
             Ok(answer) => Ok(answer),
-            Err(failure) => Err(Box::pin(self.failed(failure, call.key, held)).await),
+            Err(failure) => Err(Box::new(
+                Box::pin(self.failed(failure, call.key, held)).await,
+            )),
         }
     }
 
@@ -135,8 +140,11 @@ impl SkillProcessor {
         Body: DeserializeOwned,
     {
         let (output, base) = self.prepared(call, held).await?;
-        let PreCallOutput { data, logging } = output;
-        let call_id = logging.litellm_call_id.clone();
+        let PreCallOutput {
+            data,
+            logging: initial,
+        } = output;
+        let call_id = initial.litellm_call_id.clone();
         held.data = data;
         held.call_id = Some(call_id.clone());
         let calls = router_calls(&self.state).map_err(|error| {
@@ -151,14 +159,14 @@ impl SkillProcessor {
             held.data
                 .insert(BLOBS_KEY.to_owned(), JsonValue::String(guard.key.clone()));
         }
-        let logging = Arc::new(Mutex::new(logging));
+        let logging = Arc::new(Mutex::new(initial));
         held.logging = Some(Arc::clone(&logging));
         let routed = Routed {
             base,
             logging: &logging,
             calls: &calls,
         };
-        let outcome = Box::pin(self.call_steps(call, &mut held.data, routed)).await?;
+        let outcome = Box::pin(routed.call_steps(self, call, &mut held.data)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         self.finished(call, held, outcome).await

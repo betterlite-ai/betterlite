@@ -133,11 +133,11 @@ impl FileGate {
 
 // matchit refuses a {vector_store_id} route beside the vector store wildcard, so the wildcard's routes hand file paths to this router
 pub(crate) fn with_files(app: Router, server: &Arc<ServerState>, files: Option<Router>) -> Router {
-    let Some(files) = files else {
+    let Some(routes) = files else {
         return app;
     };
     app.layer(from_fn_with_state(
-        FileGate::new(server, files),
+        FileGate::new(server, routes),
         route_files,
     ))
 }
@@ -221,6 +221,10 @@ pub(crate) async fn route_files(
     } else {
         request
     };
+    forward_files(&gate, store, admitted).await
+}
+
+async fn forward_files(gate: &FileGate, store: &str, admitted: Request) -> Response {
     // axum appends every match to the path parameters, so the inner router matches from an empty map and restore puts the outer extensions back under its own
     let (mut parts, body) = admitted.into_parts();
     with_caller(&gate.server, &mut parts);

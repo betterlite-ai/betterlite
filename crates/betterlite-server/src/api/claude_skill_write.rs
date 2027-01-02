@@ -201,7 +201,7 @@ where
     };
     Ok(match writes.processor.run(call).await {
         Ok(answer) => (answer.headers, Json(wrap(answer.body))).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     })
 }
 

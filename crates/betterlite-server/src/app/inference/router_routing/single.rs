@@ -18,8 +18,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_router::routing_timeouts::seconds::COMPLETION_FALLBACK;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
-use betterlite_sdk::router_single_calls::support::JsonStream;
-use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
+use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls, support::JsonStream};
 use opentelemetry::{Context, context::FutureExt as _};
 
 use super::completion::completion_outcome;
@@ -228,14 +227,7 @@ impl Single {
         let prompt;
         let call = match self.route {
             COMPLETION => {
-                prompt = match args.shift_remove("prompt") {
-                    Some(Json::Text(text)) => text,
-                    Some(Json::List(values)) => serde_json::to_string(&values)
-                        .map_err(|error| class_failure(&plain_error(&error.to_string())))?,
-                    None | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Object(_)) => {
-                        return Err(class_failure(&plain_error("a prompt is required")));
-                    }
-                };
+                prompt = completion_prompt(&mut args)?;
                 AsyncCall::TextCompletion(&prompt)
             }
             EMBEDDING => {
@@ -276,7 +268,7 @@ pub(crate) async fn unrouted<'rows>(
     {
         return Ok(row);
     }
-    if let Some((name, port)) = model.filter(|v| !v.is_empty()).zip(read_through) {
+    if let Some((name, port)) = model.filter(|value| !value.is_empty()).zip(read_through) {
         let _refreshed = port.attempt_model(name).await;
     }
     let endpoint = route_endpoint(route).unwrap_or(route);
@@ -293,5 +285,16 @@ impl ModelName<'_> {
             override_model(fields, hidden, data, name);
         }
         body
+    }
+}
+
+fn completion_prompt(args: &mut RequestMap) -> Result<String, MessagesCallError> {
+    match args.shift_remove("prompt") {
+        Some(Json::Text(text)) => Ok(text),
+        Some(Json::List(values)) => serde_json::to_string(&values)
+            .map_err(|error| class_failure(&plain_error(&error.to_string()))),
+        None | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Object(_)) => {
+            Err(class_failure(&plain_error("a prompt is required")))
+        }
     }
 }

@@ -71,7 +71,7 @@ async fn run(
     let (parts, body) = http.into_parts();
     let bytes = to_bytes(body, MAX_BYTES)
         .await
-        .map_err(|_| PreviewError::TooLarge)?;
+        .map_err(|_error| PreviewError::TooLarge)?;
     let mut request = route_probe(&bytes)?;
     let caller = TeamCaller::try_from(key).map_err(|_source| PreviewError::NoAccess)?;
     let teams = shared_stores(&state.shared).map(|stores| WriterTeamRows { stores });
@@ -110,7 +110,8 @@ async fn run(
 fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
     let seconds = state.config.sections.routing_timeouts.global.seconds;
     let start = Instant::now();
-    let timeout = Duration::try_from_secs_f64(seconds).map_err(|_| PreviewError::Unavailable)?;
+    let timeout =
+        Duration::try_from_secs_f64(seconds).map_err(|_error| PreviewError::Unavailable)?;
     start.checked_add(timeout).ok_or(PreviewError::Unavailable)
 }
 

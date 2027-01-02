@@ -82,7 +82,7 @@ fn exception(
     provider: Option<FailureAnswer>,
 ) -> FailureAnswer {
     match error {
-        MessagesCallError::NotFound(missing) => provider::not_found(&state.state, missing),
+        MessagesCallError::NotFound(missing) => provider::not_found(&state.state, &missing),
         MessagesCallError::Call(raised) => {
             if let Some(saved) = provider
                 && raised.status == Some(saved.status)
@@ -133,7 +133,7 @@ async fn render(
                 return internal_failure("missing completion hooks", call.id, call.include_call_id);
             };
             step.hooks.stream_headers(&step.data, &mut headers).await;
-            let stream = chunks(source.items, ModelName(&hidden, client), &step.data);
+            let stream = chunks(source.items, &ModelName(&hidden, client), &step.data);
             let fresh = !headers.contains_key("x-litellm-cache-key");
             let done = route.exits.clone().filter(|_| fresh);
             streaming::frames(stream, headers, call.include_call_id, done).await
@@ -141,11 +141,11 @@ async fn render(
     }
 }
 
-fn chunks(items: ItemStream, model: ModelName<'_>, data: &JsonMap) -> TextStreamResult {
-    let ModelName(hidden, client) = model;
+fn chunks(items: ItemStream, models: &ModelName<'_>, data: &JsonMap) -> TextStreamResult {
+    let ModelName(hidden, client) = *models;
     let request = decision_object(data);
-    let name = client.get("model").and_then(JsonValue::as_str);
-    let requested = name.map_or_else(|| client_requested_model(&request), str::to_owned);
+    let client_model = client.get("model").and_then(JsonValue::as_str);
+    let requested = client_model.map_or_else(|| client_requested_model(&request), str::to_owned);
     let fallback = fallback_metadata(&decision_object(hidden));
     let mut logged = false;
     let text_chunk = move |item| {

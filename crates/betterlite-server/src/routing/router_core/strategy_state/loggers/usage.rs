@@ -28,10 +28,9 @@ impl UsageLogger {
     fn record(&self, event: &LoggerEvent, call: Option<&SuccessCall>) {
         let payload = &event.payload;
         let reply = call.map(|details| &details.response);
-        let total_tokens = match reply.or(payload.response.as_ref()) {
-            Some(response) => reported_tokens(response),
-            None => Some(payload.total_tokens),
-        };
+        let total_tokens = reply
+            .or(payload.response.as_ref())
+            .map_or(Some(payload.total_tokens), reported_tokens);
         let projected;
         let params = if let Some(Json::Object(fields)) =
             call.and_then(|details| details.call_details.get("litellm_params"))

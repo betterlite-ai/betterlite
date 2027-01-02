@@ -74,7 +74,7 @@ impl GatewayContinuation {
     }
     pub(crate) async fn send(&self, request: RequestMap, attempt: Attempt) -> ChatAnswer {
         let fake = GatewayFakeStream::default();
-        let result = self.dispatch(&request, attempt, &fake).await;
+        let result = Box::pin(self.dispatch(&request, attempt, &fake)).await;
         self.settle(&request, result, &fake).await
     }
     async fn dispatch(

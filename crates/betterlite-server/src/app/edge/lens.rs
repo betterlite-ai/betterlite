@@ -41,12 +41,12 @@ pub(crate) fn routes_state(
     let ids = RandomIds {
         rng: Mutex::new(StdRng::try_from_rng(&mut SysRng)?),
     };
-    let pool = server
+    let database = server
         .shared
         .db
         .as_ref()
         .and_then(|store| store.pool.clone());
-    let repository = pool.map(|pool| LensRepository {
+    let repository = database.map(|pool| LensRepository {
         database: PoolDatabase { pool },
     });
     // a router installed after the mount answers the next call, and no router answers no names, as LiteLLM's None does

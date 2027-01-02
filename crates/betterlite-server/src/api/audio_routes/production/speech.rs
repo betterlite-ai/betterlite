@@ -181,6 +181,8 @@ fn request(
     })
 }
 
+type PollClient<'base> = (&'base str, ProxiedClient);
+
 struct Submission {
     tls: TlsPolicy,
     limits: TransportLimits,
@@ -195,7 +197,7 @@ impl Submission {
         env: &BTreeMap<String, String>,
         versioned: bool,
         base: Option<&'base str>,
-    ) -> Result<(ProxiedClient, Option<(&'base str, ProxiedClient)>), AudioFailure> {
+    ) -> Result<(ProxiedClient, Option<PollClient<'base>>), AudioFailure> {
         let tasks = if versioned {
             task_client(state, env, None).await?
         } else {

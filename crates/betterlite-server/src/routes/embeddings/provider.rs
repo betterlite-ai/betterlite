@@ -29,136 +29,138 @@ use crate::app::inference::router_routing::single::RoutedOn;
 
 pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
 
-impl ProviderCall<'_> {
-    pub(crate) async fn embed(&mut self) -> Result<Answer, GenericError> {
-        let encoded =
-            serde_json::to_vec(&self.fields).map_err(|error| failed(500, &error.to_string()))?;
-        let parsed = parse_request(&encoded).map_err(|error| failed(400, &error.to_string()))?;
-        let context = Context::current();
-        let http = self.intake.and_then(|_| context.get::<EmbeddingStep>());
-        let mut state =
-            http.map_or_else(|| state_for_server(&self.server), |step| step.state.clone());
-        let task = self.bind(&mut state)?;
-        let route = (self.row.clone(), task);
-        let attempt = if http.is_some() {
-            embedding_attempt(&state, &self.server, &route, &self.data).await
-        } else {
-            None
-        };
-        let id = resolve_call_id(self.intake.map(|sent| sent.id.as_str()));
-        let served = Box::pin(serve(&state, parsed, &self.row, &id, attempt))
-            .await
-            .map_err(|error| self.failure(error, http))?;
-        self.answer(served, http)
-    }
+pub(crate) async fn embed(call: &mut ProviderCall<'_>) -> Result<Answer, GenericError> {
+    let encoded =
+        serde_json::to_vec(&call.fields).map_err(|error| failed(500, &error.to_string()))?;
+    let parsed = parse_request(&encoded).map_err(|error| failed(400, &error.to_string()))?;
+    let context = Context::current();
+    let http = call.intake.and_then(|_| context.get::<EmbeddingStep>());
+    let mut state = http.map_or_else(|| state_for_server(&call.server), |step| step.state.clone());
+    let task = bind(call, &mut state)?;
+    let route = (call.row.clone(), task);
+    let attempt = if http.is_some() {
+        embedding_attempt(&state, &call.server, &route, &call.data).await
+    } else {
+        None
+    };
+    let id = resolve_call_id(call.intake.map(|sent| sent.id.as_str()));
+    let served = Box::pin(serve(&state, parsed, &call.row, &id, attempt))
+        .await
+        .map_err(|error| failure(call, error, http))?;
+    answer(call, served, http)
+}
 
-    fn failure(
-        &self,
-        error: CallFailure<DispatchError>,
-        http: Option<&EmbeddingStep>,
-    ) -> GenericError {
-        let source = match error {
-            CallFailure::Call(dispatch) => dispatch,
-            CallFailure::Hook(hook) => return failed(500, &hook.to_string()),
-        };
-        let timeout = matches!(
-            source,
-            DispatchError::DeadlineExpired { .. }
-                | DispatchError::Embedding {
-                    source: EmbeddingFailure::Route(EmbeddingError::Http {
-                        source: HttpError::Timeout
-                    })
-                }
-        );
-        let mut raised = failed_route(source, &self.server.executor.redactor);
-        let mut failure = if timeout {
-            let deadline = failed(408, &raised.message);
-            raised.failure = rendered(&deadline.class());
-            deadline
-        } else {
-            self.provider_error(raised.failure.status, &raised.message)
-        };
-        if let Some(headers) = &raised.upstream_headers {
-            failure = failure.with_response_headers(ResponseHeaders::from(headers));
-        }
-        if let Some(step) = http {
-            let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
-            result.failure = Some((self.row.model_id.clone(), self.row.timeout_seconds, raised));
-        }
-        failure
-    }
-
-    fn answer(&self, served: Served, http: Option<&EmbeddingStep>) -> Result<Answer, GenericError> {
-        let mut answer = served.answer;
-        let body = converted(WireResponse::from(&answer.response))?;
-        if let Some(step) = http {
-            let projected = (Provider::slug(&self.row) == "azure_ai")
-                .then(|| mem::take(&mut answer.upstream_headers));
-            let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
-            result.served = Some((served.logged, projected));
-        }
-        let hidden = self.hidden(&answer.upstream_headers, answer.upstream_time);
-        Ok((Output::Message(body), hidden))
-    }
-
-    fn settings(&mut self) -> Result<Settings, GenericError> {
-        let args = &self.request.args;
-        let facts = request_facts(args);
-        let direct = || Settings::direct(args, &self.server.shared.environment);
-        let Some(id) = facts.deployment_id else {
-            return direct();
-        };
-        let context = Context::current();
-        let on = context.get::<RoutedOn>().map(|routed| &routed.0);
-        let Some(router) = on.unwrap_or(&self.server.shared.router).get() else {
-            return startup_settings(&self.server, &self.row)
-                .map_or_else(direct, |settings| settings.routed(args, None));
-        };
-        let snapshot = router.catalog_snapshot();
-        let indexes = router.indexes_snapshot();
-        let group = facts.model_group.unwrap_or(&self.row.model_group);
-        let request = lookup(group, self.request.caller.as_deref());
-        let catalog = (&*router, &*snapshot, &*indexes);
-        let (selected, source) =
-            registration::registered(&self.server, catalog, &request, id, args)?;
-        let (deployment, settings) =
-            expanded(&self.server, &selected, &source).map_err(|error| {
-                if let WildcardError::Row(cause) = error {
-                    let redactor = &self.server.executor.redactor;
-                    tracing::warn!(cause = %redactor.redact_internal_details(&cause.to_string()));
-                    failed(500, INVALID_ROW)
-                } else {
-                    failed(400, &error.to_string())
-                }
-            })?;
-        self.row.provider = deployment.provider;
-        self.row.litellm_model = deployment.litellm_model;
-        settings.routed(args, Some(&selected.litellm_params))
-    }
-
-    fn bind(&mut self, state: &mut EmbeddingState) -> Result<Option<String>, GenericError> {
-        let mut settings = self.settings()?;
-        state.dispatch = self.attempt_dispatch();
-        let (row, data) = (&self.row, &self.data);
-        let value = data.get("mock_response").cloned().unwrap_or_default();
-        let client = serde_json::from_value::<Option<_>>(value)
-            .map_err(|_| failed(400, "Invalid mock_response"))?;
-        settings.mock = client.or(settings.mock);
-        let conflicts = Adapter::select(row, &state.executor.model_cost)
-            .filter(|(adapter, _)| matches!(adapter, Adapter::Bedrock))
-            .map(|(_, backend)| {
-                settings.defaults.bedrock_overrides(backend, &|name| {
-                    data.get(name).is_some_and(|item| !item.is_null())
+fn failure(
+    call: &ProviderCall<'_>,
+    error: CallFailure<DispatchError>,
+    http: Option<&EmbeddingStep>,
+) -> GenericError {
+    let source = match error {
+        CallFailure::Call(dispatch) => dispatch,
+        CallFailure::Hook(hook) => return failed(500, &hook.to_string()),
+    };
+    let timeout = matches!(
+        source,
+        DispatchError::DeadlineExpired { .. }
+            | DispatchError::Embedding {
+                source: EmbeddingFailure::Route(EmbeddingError::Http {
+                    source: HttpError::Timeout
                 })
-            });
-        let input_type = selected_input_type(row, &settings.defaults);
-        let selected = Selected(state.clone(), Arc::clone(&self.server), settings);
-        state.calls = match conflicts {
-            None | Some((false, false)) => Arc::new(selected),
-            Some(other) => Arc::new(Bedrock(selected, other)),
-        };
-        Ok(input_type)
+            }
+    );
+    let mut raised = failed_route(source, &call.server.executor.redactor);
+    let mut failure = if timeout {
+        let deadline = failed(408, &raised.message);
+        raised.failure = rendered(&deadline.class());
+        deadline
+    } else {
+        call.provider_error(raised.failure.status, &raised.message)
+    };
+    if let Some(headers) = &raised.upstream_headers {
+        failure = failure.with_response_headers(ResponseHeaders::from(headers));
     }
+    if let Some(step) = http {
+        let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
+        result.failure = Some((call.row.model_id.clone(), call.row.timeout_seconds, raised));
+    }
+    failure
+}
+
+fn answer(
+    call: &ProviderCall<'_>,
+    served: Served,
+    http: Option<&EmbeddingStep>,
+) -> Result<Answer, GenericError> {
+    let mut answer = served.answer;
+    let body = converted(WireResponse::from(&answer.response))?;
+    if let Some(step) = http {
+        let projected = (Provider::slug(&call.row) == "azure_ai")
+            .then(|| mem::take(&mut answer.upstream_headers));
+        let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
+        result.served = Some((served.logged, projected));
+    }
+    let hidden = call.hidden(&answer.upstream_headers, answer.upstream_time);
+    Ok((Output::Message(body), hidden))
+}
+
+fn settings(call: &mut ProviderCall<'_>) -> Result<Settings, GenericError> {
+    let args = &call.request.args;
+    let facts = request_facts(args);
+    let direct = || Settings::direct(args, &call.server.shared.environment);
+    let Some(id) = facts.deployment_id else {
+        return direct();
+    };
+    let context = Context::current();
+    let on = context.get::<RoutedOn>().map(|routed| &routed.0);
+    let Some(router) = on.unwrap_or(&call.server.shared.router).get() else {
+        return startup_settings(&call.server, &call.row)
+            .map_or_else(direct, |settings| settings.routed(args, None));
+    };
+    let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
+    let group = facts.model_group.unwrap_or(&call.row.model_group);
+    let request = lookup(group, call.request.caller.as_deref());
+    let catalog = (&*router, &*snapshot, &*indexes);
+    let (selected, source) = registration::registered(&call.server, catalog, &request, id, args)?;
+    let (deployment, settings) = expanded(&call.server, &selected, &source).map_err(|error| {
+        if let WildcardError::Row(cause) = error {
+            let redactor = &call.server.executor.redactor;
+            tracing::warn!(cause = %redactor.redact_internal_details(&cause.to_string()));
+            failed(500, INVALID_ROW)
+        } else {
+            failed(400, &error.to_string())
+        }
+    })?;
+    call.row.provider = deployment.provider;
+    call.row.litellm_model = deployment.litellm_model;
+    settings.routed(args, Some(&selected.litellm_params))
+}
+
+fn bind(
+    call: &mut ProviderCall<'_>,
+    state: &mut EmbeddingState,
+) -> Result<Option<String>, GenericError> {
+    let mut settings = settings(call)?;
+    state.dispatch = call.attempt_dispatch();
+    let (row, data) = (&call.row, &call.data);
+    let value = data.get("mock_response").cloned().unwrap_or_default();
+    let client = serde_json::from_value::<Option<_>>(value)
+        .map_err(|_error| failed(400, "Invalid mock_response"))?;
+    settings.mock = client.or(settings.mock);
+    let conflicts = Adapter::select(row, &state.executor.model_cost)
+        .filter(|(adapter, _)| matches!(adapter, Adapter::Bedrock))
+        .map(|(_, backend)| {
+            settings.defaults.bedrock_overrides(backend, &|name| {
+                data.get(name).is_some_and(|item| !item.is_null())
+            })
+        });
+    let input_type = selected_input_type(row, &settings.defaults);
+    let selected = Selected(state.clone(), Arc::clone(&call.server), settings);
+    state.calls = match conflicts {
+        None | Some((false, false)) => Arc::new(selected),
+        Some(other) => Arc::new(Bedrock(selected, other)),
+    };
+    Ok(input_type)
 }
 
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;

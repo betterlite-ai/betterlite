@@ -71,6 +71,23 @@ impl Execution {
         }
     }
 
+    async fn unknown_model(
+        &self,
+        data: &Object,
+        key: &UserAPIKeyAuth,
+    ) -> Result<Option<Response>, ExecutionError> {
+        let calls = request_calls(&self.server).await?;
+        // route_request raises ProxyModelNotFoundError before any call; every other refusal is the chat route's to answer
+        let planned = route_plan(&self.server, &calls, ACOMPLETION, data, Some(key));
+        if let Err(MessagesCallError::NotFound(missing)) = Box::pin(planned).await {
+            let body = BTreeMap::from([("detail", missing.detail)]);
+            return Ok(Some(
+                (ProxyModelNotFoundError::STATUS, Json(body)).into_response(),
+            ));
+        }
+        Ok(None)
+    }
+
     // test_prompt's base_process_llm_request as acompletion: the chat route's steps, with its own answer for an unknown model
     pub(crate) async fn run(
         &self,
@@ -98,18 +115,8 @@ impl Execution {
             })
             .await
             .map_err(|error| ExecutionError::PreCall(Box::new(error)))?;
-        let calls = request_calls(&self.server).await?;
-        // route_request raises ProxyModelNotFoundError before any call; every other refusal is the chat route's to answer
-        let planned = route_plan(
-            &self.server,
-            &calls,
-            ACOMPLETION,
-            &output.data,
-            Some(&hooks.key),
-        );
-        if let Err(MessagesCallError::NotFound(missing)) = Box::pin(planned).await {
-            let body = BTreeMap::from([("detail", missing.detail)]);
-            return Ok((ProxyModelNotFoundError::STATUS, Json(body)).into_response());
+        if let Some(response) = self.unknown_model(&output.data, &hooks.key).await? {
+            return Ok(response);
         }
         let request = StepRequest {
             server: Arc::clone(&self.server),

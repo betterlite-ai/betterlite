@@ -11,6 +11,7 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::datadog_llm_obs::values::mapping_field;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatMessage;
 use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::complexity::{
     ComplexityCall, ComplexityPorts, ResolveItem, decide, placement,
@@ -82,9 +83,7 @@ pub(super) async fn route(
         config: &strategy.context_window,
         deployments: &attempt.snapshot.catalog,
         model_info: &CatalogModelInfo { catalog },
-        counter: &RouterTokenCounter {
-            counter: Arc::clone(&service.state.chat_calls().map_err(internal)?.counter),
-        },
+        counter: &token_counter(service)?,
     };
     let mut tier = placement(strategy, &context, claims);
     let preview = attempt.preview.is_some();
@@ -214,16 +213,21 @@ impl<'call> Attempt<'call> {
         })
     }
 
+    async fn resolve_messages(&self, call: &HookCall<'_>) -> Result<Vec<ChatMessage>, ErrorClass> {
+        let mut resolved = messages::resolve(self.service, call).await?;
+        if let Some(draft) = self.preview {
+            preview::restore_calls(&mut resolved, draft)?;
+        }
+        Ok(resolved)
+    }
+
     async fn classify(
         &self,
         call: HookCall<'_>,
         strategy: &ComplexityStrategy,
         ports: &ComplexityPorts<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        let mut resolved = messages::resolve(self.service, &call).await?;
-        if let Some(draft) = self.preview {
-            preview::restore_calls(&mut resolved, draft)?;
-        }
+        let resolved = self.resolve_messages(&call).await?;
         let kwargs = &*call.request_kwargs;
         let observations = self.observations(kwargs)?;
         let body = mapping_field(kwargs, "proxy_server_request")
@@ -273,4 +277,11 @@ fn pipeline_error(error: ClassificationError) -> ErrorClass {
             failure(400, error.to_string())
         }
     }
+}
+
+fn token_counter(service: &ServerHook<'_>) -> Result<RouterTokenCounter, ErrorClass> {
+    let calls = service.state.chat_calls().map_err(internal)?;
+    Ok(RouterTokenCounter {
+        counter: Arc::clone(&calls.counter),
+    })
 }

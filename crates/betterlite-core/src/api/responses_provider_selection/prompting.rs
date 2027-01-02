@@ -229,14 +229,11 @@ pub fn apply_prompt_management(
     lookup: &dyn ConfigLookup,
     resolver: &dyn ModelResolver,
 ) -> Result<PromptOutcome, PromptError> {
-    let PromptRequest {
-        input,
-        model,
-        custom_llm_provider,
-        use_chat_completions_api,
-        kwargs,
-        local_vars,
-    } = request;
+    let input = request.input;
+    let model = request.model;
+    let custom_llm_provider = request.custom_llm_provider;
+    let kwargs = request.kwargs;
+    let local_vars = request.local_vars;
     if let Some((merged_optional_params, model_info)) = take_async_outcome(kwargs)? {
         local_vars.extend(merged_optional_params);
         return Ok(untouched(input, model, custom_llm_provider, model_info));
@@ -254,7 +251,7 @@ pub fn apply_prompt_management(
     let call = HookCall {
         model,
         custom_llm_provider,
-        use_chat_completions_api,
+        use_chat_completions_api: request.use_chat_completions_api,
     };
     let Some(answer) = run_hook(found, &call, kwargs, &client_input, lookup)? else {
         return Ok(untouched(input, model, custom_llm_provider, info));

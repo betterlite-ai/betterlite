@@ -28,7 +28,7 @@ mod claude_plugin_read;
 mod claude_plugin_write;
 mod claude_skill_read;
 mod claude_skill_write;
-mod completions;
+pub(crate) mod completions;
 mod container_files;
 mod containers;
 mod credentials;

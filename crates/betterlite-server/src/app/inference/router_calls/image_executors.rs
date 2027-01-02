@@ -99,12 +99,14 @@ impl GenericCallExecutor for ImageExecutor {
     }
 }
 
+type OwnLog = (OwnCall, LoggingState);
+
 struct Attempt<'call> {
     request: &'call GenericRequest,
     deployment: &'call ChatDeployment,
     times: CallTimes,
     recorded: Recorded,
-    own: Option<(OwnCall, LoggingState)>,
+    own: Option<OwnLog>,
 }
 
 impl ImageExecutor {
@@ -124,7 +126,7 @@ impl ImageExecutor {
         &self,
         request: &GenericRequest,
         direct_logging: Option<&LoggingHandle>,
-    ) -> Result<(ChatDeployment, Option<(OwnCall, LoggingState)>), GenericError> {
+    ) -> Result<(ChatDeployment, Option<OwnLog>), GenericError> {
         let call_type = Some(request.call_type.as_str());
         let stamped = direct_logging
             .map(|handle| self.attempts.stamp(handle, &request.args, call_type))
@@ -285,15 +287,14 @@ fn recording_client(provider: &ImageProvider, request: &GenericRequest) -> Recor
                 .filter(|found| !matches!(found, Json::Null))?;
             Some((name.to_owned(), value.clone()))
         });
-    client.logged_kwargs.extend(logged);
+    let kwargs = &mut client.logged_kwargs;
+    kwargs.extend(logged);
     if let Some(handle) = &request.logging
-        && !client.logged_kwargs.contains_key("litellm_call_id")
+        && !kwargs.contains_key("litellm_call_id")
     {
         let held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
         let id = Json::Text(held.litellm_call_id.clone());
-        client
-            .logged_kwargs
-            .insert("litellm_call_id".to_owned(), id);
+        kwargs.insert("litellm_call_id".to_owned(), id);
     }
     client
 }

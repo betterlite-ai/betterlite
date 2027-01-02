@@ -189,19 +189,9 @@ async fn a_recreated_row_drops_the_old_manager_but_keeps_its_snapshot() {
     let mut callbacks = RegistryPromptCallbacks {
         registry: Arc::clone(&state.shared.callbacks),
     };
-    runtime
-        .registry
-        .write()
-        .await
-        .remove_prompt(&key, &mut callbacks);
-    assert!(
-        !runtime
-            .registry
-            .read()
-            .await
-            .registrations
-            .contains_key(&key)
-    );
+    let registry = &runtime.registry;
+    registry.write().await.remove_prompt(&key, &mut callbacks);
+    assert!(!registry.read().await.registrations.contains_key(&key));
     assert!(runtime.configured().await.unwrap().managers.is_empty());
     register(&state, &row).await;
     let replacement = runtime

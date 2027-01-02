@@ -111,7 +111,7 @@ impl VectorFileProcessor {
         let call_id = logging.litellm_call_id.clone();
         let lent = Arc::new(Mutex::new(logging));
         let rewritten = held.get("model") != sent.as_ref();
-        let outcome = Box::pin(self.call_steps(route_type, call, held, &lent, rewritten)).await?;
+        let outcome = Box::pin(self.call_steps((route_type, rewritten), call, held, &lent)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         Box::pin(self.replied(call, held, &lent, outcome)).await
@@ -202,11 +202,10 @@ impl VectorFileProcessor {
     // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
     async fn call_steps(
         &self,
-        route_type: &'static str,
+        (route_type, rewritten): (&'static str, bool),
         call: &VectorFileCall<'_>,
         held: &mut JsonMap,
         logging: &Arc<Mutex<LoggingState>>,
-        rewritten: bool,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let source = held.clone();
         let admin = auth_is_proxy_admin(call.key);

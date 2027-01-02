@@ -147,10 +147,13 @@ pub(crate) async fn preview(
     builds: Arc<Semaphore>,
 ) -> Result<Option<PreRoutingResponse>, Error> {
     let mut random = make_rng::<StdRng>();
-    let mut attempt = hook.attempt(&mut random).map_err(|_| Error::Missing)?;
+    let mut attempt = hook.attempt(&mut random).map_err(|_error| Error::Missing)?;
     attempt.preview = Some(request);
     let catalog = Arc::clone(&attempt.snapshot.catalog);
-    let permit = builds.acquire_owned().await.map_err(|_| Error::Missing)?;
+    let permit = builds
+        .acquire_owned()
+        .await
+        .map_err(|_error| Error::Missing)?;
     let secrets = typesafe(hook, request).await?;
     let owner = Arc::clone(attempt.live);
     let marker = DeploymentSpec {

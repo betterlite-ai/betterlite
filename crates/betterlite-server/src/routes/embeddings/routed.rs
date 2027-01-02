@@ -56,11 +56,7 @@ pub(super) async fn embedding(
     let Some(mut step) = call.stepped.take() else {
         return internal_message("embedding hooks missing", id, None, redactor);
     };
-    let receipt = Arc::new(Mutex::new(Receipt::default()));
-    let context = Context::current_with_value(EmbeddingStep {
-        state: state.clone(),
-        result: Arc::clone(&receipt),
-    });
+    let (receipt, context) = tracking(state);
     let server = &request.server;
     let call_step = single::invoke(server, EMBEDDING, &mut step, id, state.read_through.clone());
     let outcome = Box::pin(call_step.with_context(context)).await;
@@ -214,7 +210,7 @@ fn restrict_patterns(
 
 pub(super) fn not_found(
     state: &EmbeddingState,
-    missing: ProxyModelNotFoundError,
+    missing: &ProxyModelNotFoundError,
     id: &str,
 ) -> Response {
     let redactor = &state.executor.redactor;
@@ -245,4 +241,13 @@ pub(super) fn state_for_server(server: &ServerState) -> EmbeddingState {
     let read = server.model_read_through.read_through.clone();
     let executor = Arc::clone(&server.executor);
     setup(executor, Ports(vertex, read), server.embedding_runtimes())
+}
+
+fn tracking(state: &EmbeddingState) -> (Arc<Mutex<Receipt>>, Context) {
+    let receipt = Arc::new(Mutex::new(Receipt::default()));
+    let context = Context::current_with_value(EmbeddingStep {
+        state: state.clone(),
+        result: Arc::clone(&receipt),
+    });
+    (receipt, context)
 }

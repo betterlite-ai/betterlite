@@ -23,6 +23,7 @@ use crate::pre_call::failure::PreCallError;
 use crate::routes::chat::call_hooks::failure::{exception, exception_response, failure_call_id};
 use crate::routes::chat::call_hooks::{Hooked, RouteCall};
 use crate::routes::chat::headers::failure_headers;
+use crate::server::chat_setup::provider_call::CallError;
 use crate::server::logging_start::SuccessInputsError;
 use crate::state::ServerState;
 
@@ -205,5 +206,15 @@ impl StepFailure {
         let handler = handle_llm_api_exception(caught, call, &self.exit.proxy_logging);
         let reply = Box::pin(handler).await;
         reply.response(sections.error_body_call_id.include_call_id_in_error_body)
+    }
+}
+
+pub(super) fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
+    match error {
+        CallError::Route(route) => EmbeddingFailure::Route(route),
+        CallError::Operation { source } => EmbeddingFailure::Internal {
+            message: source.to_string(),
+        },
+        CallError::Mismatched => EmbeddingFailure::Mismatched,
     }
 }

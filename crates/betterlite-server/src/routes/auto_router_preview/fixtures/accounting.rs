@@ -202,7 +202,7 @@ pub(super) async fn interrupted() -> (SpendUpdateTransactions, bool, usize) {
         panic!("request finished before classifier started");
     };
     drop(pending);
-    let mut limited = stream.take(1_048_576);
+    let mut limited = stream.take(0x0010_0000);
     let mut buffer = Vec::new();
     timeout(Duration::from_secs(5), limited.read_to_end(&mut buffer))
         .await

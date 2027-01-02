@@ -34,7 +34,7 @@ fn resolve_session(kwargs: &mut JsonMap) -> serde_json::Result<RequestCall> {
         && request
             .litellm_metadata
             .as_ref()
-            .is_some_and(|bucket| !bucket.is_empty())
+            .is_some_and(|fields| !fields.is_empty())
         && let Some(raw) = kwargs.get("litellm_metadata")
     {
         kwargs.insert("metadata".to_owned(), raw.clone());
@@ -138,7 +138,7 @@ fn defaults(
     let timeout = supplied("timeout")
         .or_else(|| supplied("request_timeout"))
         .map_or_else(
-            || to_raw_value(&global_timeout.unwrap_or(600.0)),
+            || to_raw_value(&global_timeout.unwrap_or(600.0_f64)),
             to_raw_value,
         )?;
     kwargs.insert("timeout".to_owned(), timeout);
