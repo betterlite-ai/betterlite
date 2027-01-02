@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,31 +10,20 @@ use betterlite_router::capability_classifier::service::CapabilityRequest;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
 use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
 use betterlite_router::llm_classifier::service::ClassifierRequest;
-use betterlite_router::strategy_registration::complexity::ComplexityDeclaration;
 use betterlite_router::strategy_registration::complexity::classifier::Classifier;
-use betterlite_router::strategy_registration::declarations::{Marker, declarations};
-use betterlite_router::tier_definitions::checks::ClassifierKind;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use rstest::rstest;
 use tracing::Level;
 use tracing::instrument::WithSubscriber as _;
 
-use super::config;
 use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::health_readiness::tests::support::LogBuffer;
-use crate::routes::tests::state_for;
-use crate::routing::strategy_registration::pending_classifier::pending_classifier;
 use crate::routing::strategy_registration::start;
 use crate::state::ServerState;
 
-fn classified_router(kind: &str) -> String {
-    let settings = if kind == "jev" {
-        "jev_classifier_config: {}"
-    } else {
-        "classifier_llm_config: {model: judge, timeout_ms: 10000}"
-    };
+pub(super) fn classified_router(kind: &str, settings: &str) -> String {
     format!(
         "model_list:
   - model_name: judged
@@ -47,56 +37,7 @@ fn classified_router(kind: &str) -> String {
     )
 }
 
-fn declaration(kind: &str) -> ComplexityDeclaration {
-    let mut declared = declarations(&config(&classified_router(kind))).unwrap();
-    let Marker::Complexity(complexity) = declared.markers.remove(0).marker else {
-        panic!("the deployment is not a complexity router");
-    };
-    *complexity
-}
-
-#[rstest]
-#[case::heuristic("heuristic", false, None)]
-#[case::heuristic_with_a_model("heuristic", true, None)]
-#[case::heuristic_v2("heuristic_v2", true, None)]
-#[case::llm("llm", true, None)]
-#[case::llm_without_a_model("llm", false, None)]
-#[case::llm_v2("llm_v2", false, Some(ClassifierKind::LlmV2))]
-#[case::capability("capability", true, None)]
-#[case::jev("jev", false, Some(ClassifierKind::Jev))]
-#[case::heuristic_first_with_a_model("heuristic_first", true, None)]
-#[case::heuristic_first_without_a_model("heuristic_first", false, None)]
-#[case::hybrid_with_a_model("hybrid", true, None)]
-#[case::hybrid_without_a_model("hybrid", false, None)]
-fn classifier_pending_kinds(
-    #[case] kind: &str,
-    #[case] judged: bool,
-    #[case] expected: Option<ClassifierKind>,
-) {
-    let mut declared = declaration(kind);
-    if !judged {
-        declared.classifier.classifier_llm_config = None;
-    }
-    assert_eq!(pending_classifier(&declared), expected);
-}
-
-const OTHER_DEPLOYMENTS: &str = "
-  - model_name: tiered
-    litellm_params:
-      model: auto_router/complexity_router
-      complexity_router_config:
-        tiers: {SIMPLE: small, MEDIUM: middle}
-  - model_name: bandit
-    litellm_params:
-      model: auto_router/adaptive_router
-      adaptive_router_config:
-        available_models: [small]
-  - model_name: small
-    litellm_params:
-      model: openai/gpt-4o-mini
-";
-
-async fn startup_log(state: &Arc<ServerState>) -> String {
+pub(super) async fn startup_log(state: &Arc<ServerState>) -> String {
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(Level::WARN)
@@ -107,49 +48,47 @@ async fn startup_log(state: &Arc<ServerState>) -> String {
     log.contents()
 }
 
-#[rstest]
-#[case::llm_v2("llm_v2")]
-#[case::jev("jev")]
-#[tokio::test]
-async fn classifier_pending_warning(#[case] kind: &str) {
-    let mut yaml = classified_router(kind);
-    yaml.push_str(OTHER_DEPLOYMENTS);
-    let state = state_for(&config(&yaml));
-    let output = startup_log(&state).await;
-    let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
-    let complexity: Vec<&String> = published.complexity.entries.keys().collect();
-    assert_eq!(complexity, ["tiered"]);
-    let adaptive: Vec<&String> = published.adaptive.entries.keys().collect();
-    assert_eq!(adaptive, ["bandit"]);
-    let warnings: Vec<&str> = output.lines().collect();
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("model_name=judged"));
-    assert!(warnings[0].contains(&format!("classifier_type={kind}")));
-}
-
-async fn registered(kind: &str, extra: &str, content: &str) -> (Arc<ServerState>, Serving) {
+pub(super) async fn registered(
+    kind: &str,
+    extra: &str,
+    content: &str,
+) -> (Arc<ServerState>, Serving) {
     let message = serde_json::to_string(content).unwrap();
     let body = format!(
         r#"{{"id":"verdict","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{{"index":0,"message":{{"role":"assistant","content":{message}}},"finish_reason":"stop"}}]}}"#
     );
-    let answer = reply("200 OK", &[("content-type", "application/json")], &body);
-    let provider = serve(answer, Duration::ZERO).unwrap();
-    let declared = classified_router(kind);
-    let address = provider.address;
-    let yaml = format!(
-        "{declared}{extra}
+    let declared = classified_router(
+        kind,
+        "classifier_llm_config: {model: judge, timeout_ms: 10000}",
+    );
+    let (state, provider) = installed(&body, &|address| {
+        format!(
+            "{declared}{extra}
   - model_name: judge
     model_info: {{id: judge-id}}
     litellm_params:
       model: openai/gpt-4o
       api_base: http://{address}/v1
       api_key: judge-key
-router_settings:
-  routing_strategy: simple-shuffle
 "
+        )
+    });
+    startup_log(&state).await;
+    (state, provider)
+}
+
+// a router installed from the yaml over one mock upstream, with the strategies left for the caller to start
+pub(super) fn installed(
+    body: &str,
+    yaml: &dyn Fn(SocketAddr) -> String,
+) -> (Arc<ServerState>, Serving) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], body);
+    let provider = serve(answer, Duration::ZERO).unwrap();
+    let source = format!(
+        "{}router_settings:\n  routing_strategy: simple-shuffle\n",
+        yaml(provider.address)
     );
-    let state = state_from(&yaml, &BTreeMap::new());
+    let state = state_from(&source, &BTreeMap::new());
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     // The production lifespan installs the full parameters, including the classifier declarations.
     let identity = &state.config.sections.deployment_identity;
@@ -164,8 +103,6 @@ router_settings:
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
-    let log = startup_log(&state).await;
-    assert!(!log.contains("complexity router not registered"), "{log}");
     (state, provider)
 }
 

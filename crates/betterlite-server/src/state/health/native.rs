@@ -36,12 +36,12 @@ use betterlite_server_ops::health_native_backend::wiring::{
 use chrono::Utc;
 use uuid::Uuid;
 
+use crate::app::health::probes::{DirectProbes, diagnostics::ChatProbe};
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
 use crate::app::pass_through::routes::deps::runtime::ServicePrices;
 use crate::health_status_routes::state::{CycleCatalog, LiveHealth};
 use crate::state::ServerState;
 
-mod deferred;
 mod images;
 mod ocr;
 mod realtime;
@@ -64,7 +64,7 @@ pub(super) enum BuildError {
 #[error("the {0} mode has no available direct health probe")]
 struct Unavailable(&'static str);
 
-fn unclassified<Source>(source: Source) -> HealthProbeError
+pub(crate) fn unclassified<Source>(source: Source) -> HealthProbeError
 where
     Source: Error + Send + Sync + 'static,
 {
@@ -92,7 +92,7 @@ where
     }
 }
 
-fn reply(hidden: Option<&Json>) -> HealthProbeReply {
+pub(crate) fn reply(hidden: Option<&Json>) -> HealthProbeReply {
     HealthProbeReply {
         hidden_headers: provider_response_headers(hidden)
             .unwrap_or_default()
@@ -138,11 +138,14 @@ fn backend(
         tracing::warn!(%error, "health probe pricing unavailable");
         BuildError::Prices
     })?;
+    let direct = Arc::new(DirectProbes::new(server)?);
     let probes = Arc::new(sdk::SdkProbes(Arc::downgrade(server)));
     Ok(NativeHealthBackend {
-        chat: Arc::clone(&completion.completion.parts.async_target),
-        completion: Arc::new(deferred::UnavailableProbe),
-        embedding: Arc::new(deferred::UnavailableProbe),
+        chat: Arc::new(ChatProbe(Arc::clone(
+            &completion.completion.parts.async_target,
+        ))),
+        completion: Arc::<DirectProbes>::clone(&direct),
+        embedding: direct,
         audio_speech: Arc::<sdk::SdkProbes>::clone(&probes),
         audio_transcription: Arc::<sdk::SdkProbes>::clone(&probes),
         image_generation: Arc::<sdk::SdkProbes>::clone(&probes),
@@ -192,6 +195,14 @@ pub(super) struct Provider {
 }
 
 pub(super) fn probes(server: &Arc<ServerState>) -> (Arc<Provider>, LiveHealth) {
+    server
+        .health
+        .probes
+        .get_or_init(|| build_probes(server))
+        .clone()
+}
+
+fn build_probes(server: &Arc<ServerState>) -> (Arc<Provider>, LiveHealth) {
     let provider = Arc::new(Provider {
         identity_field: (server.executor.next_id)().to_string(),
         server: Arc::downgrade(server),

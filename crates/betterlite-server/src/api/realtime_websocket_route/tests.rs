@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod router_walk;
+
 use super::resources::Resources;
 use super::settings::settings;
 use super::{Handshake, denied, mount, synthetic};
@@ -65,7 +67,7 @@ const UPDATE: &str = r#"{"type":"session.update"}"#;
 const GA_UPDATE: &str = r#"{"type":"session.update","session":{"type":"realtime"}}"#;
 const LIMIT: Duration = Duration::from_secs(12);
 
-struct CaptureRequest<'call>(&'call mut Option<server::Request>);
+pub(crate) struct CaptureRequest<'call>(pub(crate) &'call mut Option<server::Request>);
 
 impl server::Callback for CaptureRequest<'_> {
     fn on_request(
@@ -163,6 +165,14 @@ impl Gateway {
         let config = gateway_config(base);
         let mut state = state_for(&config);
         let reader = routed(&mut state, late);
+        (Self::mounted(provider, state, step, key).await, reader)
+    }
+    async fn mounted(
+        provider: TcpListener,
+        state: Arc<ServerState>,
+        step: Option<Arc<dyn PreCall<UserAPIKeyAuth>>>,
+        key: Option<UserAPIKeyAuth>,
+    ) -> Self {
         let app = if step.is_none() && key.is_none() {
             router(Arc::clone(&state), Router::new(), Router::new())
         } else {
@@ -174,13 +184,12 @@ impl Gateway {
             with_key_auth(mounted, &state)
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = Self {
+        Self {
             listener,
             app,
             provider,
             state,
-        };
-        (gateway, reader)
+        }
     }
     async fn connect(
         &self,
@@ -592,9 +601,13 @@ async fn alternate_auth(#[case] header: (&str, &str), #[case] selected: Option<&
 #[case::unavailable(503, CloseCode::Error)]
 #[tokio::test]
 async fn upstream_handshake_refusal(#[case] status: u16, #[case] code: CloseCode) {
-    use tokio::io::AsyncWriteExt as _;
     let gateway = Gateway::start(None, None).await;
-    let (mut client, response) = gateway.connect(URL, &[KEY]).await.unwrap();
+    refusal(&gateway, URL, status, code).await;
+}
+
+async fn refusal(gateway: &Gateway, path: &str, status: u16, code: CloseCode) {
+    use tokio::io::AsyncWriteExt as _;
+    let (mut client, response) = gateway.connect(path, &[KEY]).await.unwrap();
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
     let (mut stream, _peer) = timeout(LIMIT, gateway.provider.accept())
         .await
@@ -768,18 +781,6 @@ async fn router_alias_reaches_its_row() {
     timeout(LIMIT, relayed).await.unwrap();
 }
 
-#[derive(Deserialize)]
-struct ErrorFrame {
-    error: ErrorBody,
-}
-
-#[derive(Deserialize)]
-struct ErrorBody {
-    #[serde(rename = "type")]
-    kind: String,
-    message: String,
-}
-
 #[tokio::test]
 async fn upstream_internal_failure() {
     let gateway = Gateway::start(None, None).await;
@@ -793,19 +794,26 @@ async fn upstream_internal_failure() {
         .unwrap()
         .unwrap()
         .unwrap();
-    let frame: ErrorFrame = serde_json::from_str(event.to_text().unwrap()).unwrap();
-    assert_eq!(frame.error.kind, "server_error");
-    assert!(!frame.error.message.contains("abcdefgh"));
+    assert_eq!(
+        event,
+        Message::text(
+            r#"{"type":"error","error":{"type":"server_error","message":"400: {'error': '_arealtime: Invalid model name passed in model=REDACTED failed. Call `/v1/models` to view available models for your key.'}"}}"#
+        )
+    );
     let close = timeout(LIMIT, client.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    let Message::Close(Some(closed)) = close else {
-        panic!("expected a close frame, got {close:?}");
-    };
-    assert_eq!(closed.code, CloseCode::Error);
-    assert!(!closed.reason.as_str().contains("abcdefgh"));
+    assert_eq!(
+        close,
+        Message::Close(Some(CloseFrame {
+            code: CloseCode::Error,
+            reason: Utf8Bytes::from(
+                "400: {'error': '_arealtime: Invalid model name passed in model=REDACTED failed. Call `/v1/models` to view available models "
+            )
+        }))
+    );
     assert!(gateway.provider.accept().now_or_never().is_none());
 }
 

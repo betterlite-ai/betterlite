@@ -2,16 +2,25 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::Instant;
 
 use super::LiveSecrets;
 use super::error::SecretTextError;
 use super::fake::{RecordingReader, live_with_reader};
+use crate::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use crate::secret_lookup::error::SecretLookupError;
+use crate::secret_lookup::manager::ManagerState;
 use crate::secret_lookup::{SecretLookup, SecretValue};
+use crate::secret_read_dispatch::SecretManagerClient;
+use crate::secret_read_dispatch::settings::SecretManagerSettings;
+use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
 
 const CIRCLE_NAME: &str = "oidc/circleci/audience";
 
@@ -232,4 +241,56 @@ async fn live_first_str_without_a_set_name_is_none() {
     let live = environment_only(&[("ORACLE_A", ""), ("ORACLE_B", "true")]);
     let names = ["ORACLE_A", "ORACLE_B", "ORACLE_C"];
     assert!(live.first_str(&names).await.unwrap().is_none());
+}
+
+struct NestedRead {
+    inner: LiveSecrets,
+}
+
+impl CustomSecretManager for NestedRead {
+    fn secret_manager_name(&self) -> &'static str {
+        "nested"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        _name: &'borrowed str,
+        _params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        Box::pin(async move { Ok(self.inner.secret_str("inner").await.unwrap()) })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        Ok(Some(SecretString::from(secret_name)))
+    }
+}
+
+fn nested_reader(inner: LiveSecrets) -> LiveSecrets {
+    let live = environment_only(&[]);
+    *live.lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(Arc::new(NestedRead { inner })),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
+    live
+}
+
+#[tokio::test]
+async fn bounded_read_keeps_nested_plain_reads_synchronous() {
+    let live = nested_reader(nested_reader(environment_only(&[])));
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    let result = live
+        .secret_str_until("outer", deadline)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap().expose_secret(), "inner");
+    assert_eq!(text(&live, "outer").await, "outer");
 }

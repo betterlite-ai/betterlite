@@ -43,8 +43,9 @@ use super::super::{
     live::{gateway, upgrade},
 };
 use super::{CREATE, FLAT};
+use crate::app::inference::router_calls::router_calls;
 
-type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(super) type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn source(base: &str) -> String {
     format!(
@@ -73,7 +74,7 @@ fn installed(state: Arc<ServerState>) -> Arc<ServerState> {
     state
 }
 
-pub(super) fn server(base: &str) -> Arc<ServerState> {
+pub(crate) fn server(base: &str) -> Arc<ServerState> {
     installed(configured(&source(base)))
 }
 
@@ -189,7 +190,12 @@ pub(super) async fn denied(path: &str, auth: Option<&str>, expected: &str) {
     );
 }
 
-async fn connect(path: &str, app: Router, tasks: &mut JoinSet<()>, protocol: &str) -> Client {
+pub(super) async fn connect(
+    path: &str,
+    app: Router,
+    tasks: &mut JoinSet<()>,
+    protocol: &str,
+) -> Client {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}{path}", listener.local_addr().unwrap());
     tasks.spawn(async move {
@@ -249,7 +255,7 @@ async fn ordinary_response_closes() {
         .unwrap();
 }
 
-async fn receive<Peer>(peer: &mut Peer) -> Message
+pub(super) async fn receive<Peer>(peer: &mut Peer) -> Message
 where
     Peer: Stream<Item = Result<Message, Error>> + Unpin + Send,
 {
@@ -435,6 +441,11 @@ async fn upstream_rate_limit() {
     let app = router(server(&base), Router::new(), Router::new());
     let mut client = connect("/responses?model=gpt-4o", app, &mut tasks, "beta").await;
     client.send(Message::text(FLAT)).await.unwrap();
+    refused(client).await;
+    tasks.shutdown().await;
+}
+
+pub(super) async fn refused(mut client: Client) {
     let error = timeout(Duration::from_secs(10), client.next())
         .await
         .unwrap()
@@ -443,42 +454,47 @@ async fn upstream_rate_limit() {
     assert_eq!(
         error,
         Message::text(
-            r#"{"type": "error", "status": 429, "error": {"type": "rate_limit_exceeded", "message": "the websocket upgrade was answered with HTTP 429"}}"#
+            r#"{"type":"error","error":{"type":"server_error","message":"Upstream realtime handshake rejected with HTTP 429"}}"#
         )
     );
     let end = receive(&mut client).await;
     let Message::Close(Some(close)) = end else {
         panic!("expected close")
     };
-    assert_eq!(u16::from(close.code), 1011);
-    assert_eq!(close.reason.as_str(), "Internal server error");
-    tasks.shutdown().await;
+    assert_eq!(u16::from(close.code), 1013);
+    assert_eq!(
+        close.reason.as_str(),
+        "Upstream realtime handshake rejected with HTTP 429"
+    );
 }
 
 // a TLS policy that can't be built fails the session with its own text before any upstream connect
 #[tokio::test]
 async fn tls_policy_failure() {
     let mut tasks = JoinSet::new();
-    let mut state = server("http://127.0.0.1:1");
-    let instance = Arc::get_mut(&mut state).unwrap();
+    let original = server("http://127.0.0.1:1");
+    let _calls = router_calls(&original).unwrap();
+    let mut instance = ServerState::new(
+        &original.config,
+        Arc::clone(&original.executor),
+        Arc::clone(&original.shared),
+    );
     instance.config.litellm_settings.ssl_security_level = Some(String::from("2"));
+    let state = Arc::new(instance);
     // The full router rejects this policy at startup, before the gateway can report it.
     let live = gateway(&state, pre_call_step(&state), Router::new());
     let route = Router::new().route(ALIAS, get(upgrade)).with_state(live);
     let app = with_key_auth(route, &state);
     let mut client = connect("/responses?model=gpt-4o", app, &mut tasks, "beta").await;
     client.send(Message::text(FLAT)).await.unwrap();
-    assert_eq!(
-        receive(&mut client).await,
-        Message::text(
-            r#"{"type": "error", "status": 500, "error": {"type": "server_error", "message": "SSL_SECURITY_LEVEL is not supported by rustls"}}"#
-        )
-    );
     let Message::Close(Some(close)) = receive(&mut client).await else {
         panic!("expected close")
     };
     assert_eq!(u16::from(close.code), 1011);
-    assert_eq!(close.reason.as_str(), "Internal server error");
+    assert_eq!(
+        close.reason.as_str(),
+        "Internal server error: SSL_SECURITY_LEVEL is not supported by rustls"
+    );
     tasks.shutdown().await;
 }
 

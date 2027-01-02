@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::io;
 
 use betterlite_pyhost::call_error::{CallError, PythonError};
+use betterlite_pyhost::callable_handle::PreparedCall;
 use betterlite_pyhost::instance_loader::local_file::load_module_file;
-use betterlite_pyhost::json_values::{JsonObject, JsonValue, to_object};
+use betterlite_pyhost::json_values::{JsonValue, to_object};
 use betterlite_secret_managers::custom_interface::{
     CustomOperationFailure, CustomParams, CustomSecretError, CustomSecretOperation,
 };
+use betterlite_secret_managers::secret_read_dispatch::custom_parameters;
 use pyo3::exceptions::PyTypeError;
 use pyo3::types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyTypeMethods as _};
 use pyo3::{Bound, IntoPyObjectExt as _, Py, PyAny, PyErr, PyResult, Python};
@@ -14,8 +16,6 @@ use secrecy::SecretString;
 
 const CUSTOM_MANAGER_MODULE: &str = "betterlite.integrations.custom_secret_manager";
 const CUSTOM_MANAGER_CLASS: &str = "CustomSecretManager";
-
-pub(super) type PreparedAsyncCall = (Py<PyAny>, BTreeMap<String, Py<PyAny>>);
 
 pub(super) fn load_manager_class(
     py: Python<'_>,
@@ -52,7 +52,7 @@ pub(super) fn prepare_async_call(
     object: &Py<PyAny>,
     secret_name: &str,
     optional_params: &JsonValue,
-) -> PyResult<PreparedAsyncCall> {
+) -> PyResult<PreparedCall> {
     let method = object.bind(py).getattr("async_read_secret")?;
     let mut keywords: BTreeMap<String, Py<PyAny>> = BTreeMap::new();
     keywords.insert(
@@ -63,7 +63,11 @@ pub(super) fn prepare_async_call(
         "optional_params".to_owned(),
         to_object(py, optional_params)?.unbind(),
     );
-    Ok((method.unbind(), keywords))
+    Ok(PreparedCall {
+        function: method.unbind(),
+        args: Vec::new(),
+        kwargs: keywords,
+    })
 }
 
 pub(super) fn sync_read_in_hooks(
@@ -111,12 +115,7 @@ pub(super) fn decode_async_answer(
 
 pub(super) fn optional_params_json(optional_params: Option<&CustomParams>) -> JsonValue {
     optional_params.map_or(JsonValue::Null, |params| {
-        JsonValue::Object(
-            params
-                .iter()
-                .map(|(name, value)| (name.clone(), JsonValue::from(value)))
-                .collect::<JsonObject>(),
-        )
+        JsonValue::Object(custom_parameters(params))
     })
 }
 

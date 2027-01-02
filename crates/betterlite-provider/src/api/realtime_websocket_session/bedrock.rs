@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::AuthParams;
 use betterlite_bedrock::realtime_events::client::{ClientError, RealtimeClientWebSocket};
-use betterlite_bedrock::realtime_events::scope::EventScope;
 use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::realtime_transport::runtime::RealtimeRuntime;
 use betterlite_bedrock::realtime_transport::session::RealtimeCall;
@@ -37,7 +36,7 @@ where
         writers: AtomicUsize::new(0),
         writer_arrived: Notify::new(),
     };
-    let mut scope = EventScope::default();
+    let mut scope = deps.bedrock_scope.lock().await;
     let call: RealtimeCall<'_, WebSocketError> = RealtimeCall {
         model: &args.model,
         client: &client,
@@ -65,10 +64,8 @@ where
         logged_types: &deps.logged_event_types,
         trace_id: deps.logging_session_id,
     };
-    realtime_bridge::session(deps.bedrock_runtime, deps.bedrock_credentials, call)
-        .await
-        .map(|_outcome| ())
-        .map_err(|error| RealtimeSessionError::Session(Box::new(error)))
+    realtime_bridge::session(deps.bedrock_runtime, deps.bedrock_credentials, call).await?;
+    Ok(())
 }
 
 // The proxy's websocket behind Bedrock's client trait, so the bridge reads and closes the same socket the route answers

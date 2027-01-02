@@ -1,9 +1,8 @@
 use super::Routes;
-use super::provider::{Provider, RelayError};
+use super::attempt::RealtimeAttempt;
 use super::resources::Resources;
 use super::socket::Client;
-use crate::app::inference::router_routing::realtime::request_calls;
-use crate::app::inference::router_routing::selection::{DialCall, served};
+use crate::app::inference::router_calls::websocket_executors::websocket;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::route_type::RouteType;
@@ -12,35 +11,16 @@ use axum::extract::ws::WebSocket;
 use axum::http::{HeaderMap, HeaderValue, request::Parts};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::realtime_backend_relay::relay::FAILURE_LOGGED_KEY;
-use betterlite_core::api::realtime_backend_transport::error::DialError;
 use betterlite_core::api::realtime_backend_transport::protocol::{
     ClientHandle, ClientSlot, client_wants_beta,
 };
-use betterlite_core::api::realtime_connect::{RealtimeConnectCall, RealtimeConnectParams};
 use betterlite_core::api::realtime_contracts::transport::WebSocketScope;
 use betterlite_core::api::realtime_session_state::logging::SUCCESS_LOGGED_KEY;
 use betterlite_core::api::realtime_websocket_route::{Cleanup, Failure, Query};
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StateLock, OnceLock};
 use tokio::sync::Mutex;
-
-// the transport the generic call's kwargs carry, the row's litellm_params under the request's keys
-#[derive(Deserialize)]
-struct RowTransport {
-    api_key: Option<SecretString>,
-    api_base: Option<String>,
-    api_version: Option<String>,
-    azure_ad_token: Option<SecretString>,
-    timeout: Option<f64>,
-    realtime_protocol: Option<String>,
-}
 
 pub(super) struct Session {
     pub(super) routes: Arc<Routes>,
@@ -63,7 +43,7 @@ impl Session {
         let cleanup = match prepared {
             Ok(output) => {
                 self.resources.call_id = Some(output.logging.litellm_call_id.clone());
-                self.forward(&mut client, output, &projected).await
+                self.forward(&mut client, output, projected).await
             }
             Err(error) => {
                 let message = match error.failure {
@@ -123,130 +103,45 @@ impl Session {
         &self,
         client: &mut ClientSlot,
         output: PreCallOutput,
-        query: &IndexMap<String, String>,
+        query: IndexMap<String, String>,
     ) -> Cleanup {
-        let result = match &self.routes.provider {
-            Ok(provider) => {
-                self.dispatch(provider, client.handle.clone(), output, query)
-                    .await
-            }
+        let server = &self.routes.server;
+        let provider = match &self.routes.provider {
+            Ok(active) => Arc::clone(active),
             Err(error) => {
-                self.internal(client, error).await;
+                Failure::Internal(&error.to_string(), Some(&server.executor.redactor))
+                    .notify(client)
+                    .await;
                 return Cleanup::Unlogged;
             }
         };
-        match result {
-            Ok((cleanup, Ok(()))) => cleanup,
-            Ok((
-                cleanup,
-                Err(RealtimeSessionError::Dial(DialError::InvalidStatus { status_code, .. })),
-            )) => {
-                Failure::Refused(status_code).notify(client).await;
-                cleanup
-            }
-            Ok((cleanup, Err(error))) => {
-                self.internal(client, &RelayError::Session(error)).await;
-                cleanup
-            }
-            Err(error) => {
-                self.internal(client, &error).await;
-                Cleanup::Unlogged
-            }
-        }
-    }
-
-    async fn internal(&self, client: &mut ClientSlot, error: &RelayError) {
-        let disabled = self
-            .routes
-            .provider
-            .as_ref()
-            .is_ok_and(|provider| provider.disable_redaction);
-        let redactor = (!disabled).then_some(&self.routes.server.executor.redactor);
-        Failure::Internal(&error.to_string(), redactor)
-            .notify(client)
-            .await;
-    }
-
-    async fn dispatch(
-        &self,
-        provider: &Provider,
-        client: ClientHandle,
-        output: PreCallOutput,
-        query: &IndexMap<String, String>,
-    ) -> Result<(Cleanup, Result<(), RealtimeSessionError>), RelayError> {
-        let server = &self.routes.server;
-        let (deployment, params) = Box::pin(self.connect_setup(&output.data)).await?;
-        let mut logged = output.logging.litellm_params.clone();
-        let info = JsonObject::from([("id".to_owned(), Json::Text(deployment.model_id.clone()))]);
-        logged.insert("model_info".to_owned(), Json::Object(info));
-        let call = RealtimeConnectCall {
-            model: &deployment.litellm_model,
-            params: &params,
-            query_params: Some(query),
-            client: None,
-            client_sent_beta: client_wants_beta(&client.scope),
-            litellm_params: &logged,
+        let redactor = (!provider.disable_redaction).then_some(&server.executor.redactor);
+        let key = &self.resources.key;
+        let attempt = RealtimeAttempt {
+            server: Arc::clone(server),
+            provider,
+            client: client.handle.clone(),
+            key: key.clone(),
+            query,
+            client_sent_beta: client_wants_beta(&client.handle.scope),
+            bedrock_scope: Arc::default(),
+            gone: OnceLock::new(),
         };
-        let (logging, result) =
-            Box::pin(provider.run(server, client, output.logging, &call)).await?;
-        let cleanup = Cleanup::logged(
-            logging.detail(SUCCESS_LOGGED_KEY),
-            logging.detail(FAILURE_LOGGED_KEY),
-        );
-        Ok((cleanup, result))
-    }
-
-    // route_request's plan and the router's pick, then the connect params: _arealtime reads {**row, **kwargs}, so a value the router's defaults put in the kwargs wins over the row's
-    async fn connect_setup(
-        &self,
-        data: &Object,
-    ) -> Result<(ChatDeployment, RealtimeConnectParams), RelayError> {
-        let server = &self.routes.server;
-        let target = data.get("model").and_then(JsonValue::as_str);
-        let calls = request_calls(server).await?;
-        let dial = DialCall {
-            route_type: "_arealtime",
-            model: target.unwrap_or(&self.model),
-            data,
-            caller: Some(&self.resources.key),
-        };
-        let picked = Box::pin(served(server, &calls, dial)).await?;
-        let mut kwargs = picked.row.litellm_params;
-        // the row's own key reaches the deployment resolved, so only a key the kwargs set replaces it
-        kwargs.shift_remove("api_key");
-        kwargs.extend(picked.request);
-        let transport: RowTransport = serde_json::from_value(serde_json::to_value(&kwargs)?)?;
-        let params = self.parameters(data, &picked.deployment, transport)?;
-        Ok((picked.deployment, params))
-    }
-
-    fn parameters(
-        &self,
-        data: &Object,
-        deployment: &ChatDeployment,
-        row: RowTransport,
-    ) -> Result<RealtimeConnectParams, RelayError> {
-        let mut params = connection_options(data)?;
-        params.api_key = row.api_key.or_else(|| deployment.api_key.clone());
-        if params.api_base.is_none() {
-            params.api_base = row.api_base;
+        let logging = Arc::new(StateLock::new(output.logging));
+        let walk = websocket(server, key, output.data, Arc::clone(&logging), attempt);
+        if let Err(error) = Box::pin(walk).await {
+            Failure::Internal(&error.message, redactor)
+                .notify(client)
+                .await;
         }
-        params.api_version = row.api_version;
-        params.azure_ad_token = row.azure_ad_token;
-        params.timeout = params.timeout.or(row.timeout);
-        params.realtime_protocol = row.realtime_protocol;
-        params.user_api_key_dict = Some(serde_json::from_value(serde_json::to_value(
-            &self.resources.key,
-        )?)?);
-        params.vertex_project.clone_from(&deployment.vertex_project);
-        params
-            .vertex_location
-            .clone_from(&deployment.vertex_location);
-        params.vertex_credentials = deployment
-            .vertex_credentials
-            .as_ref()
-            .map(|value| Json::Text(value.expose_secret().to_owned()));
-        Ok(params)
+        let Ok(state) = logging.lock() else {
+            return Cleanup::Unlogged;
+        };
+        let details = &state.model_call_details;
+        Cleanup::logged(
+            details.get(SUCCESS_LOGGED_KEY).cloned(),
+            details.get(FAILURE_LOGGED_KEY).cloned(),
+        )
     }
 }
 
@@ -259,21 +154,6 @@ fn scope(headers: &HeaderMap) -> WebSocketScope {
         })
         .collect();
     WebSocketScope { headers: pairs }
-}
-
-fn connection_options(data: &Object) -> Result<RealtimeConnectParams, serde_json::Error> {
-    let options = [
-        "user",
-        "guardrails",
-        "metadata",
-        "litellm_metadata",
-        "api_base",
-        "timeout",
-    ]
-    .into_iter()
-    .filter_map(|field| Some((field.to_owned(), data.get(field)?.clone())))
-    .collect();
-    serde_json::from_value(JsonValue::Object(options))
 }
 
 mod tests;

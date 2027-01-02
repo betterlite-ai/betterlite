@@ -18,6 +18,7 @@ use crate::logging_success::dispatch::dispatch_success_handlers;
 use crate::logging_success::handler::{SuccessHandler, async_success_handler};
 use crate::logging_success::owned::OwnedSuccessHandler;
 use crate::logging_success::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock};
+use crate::logging_success::types::SuccessResult;
 use crate::registry::CallbackRegistry;
 use crate::registry::Registration;
 use crate::registry::identity::CallbackIdentity;
@@ -79,6 +80,7 @@ async fn logging_success_behavior_tests_behavior(
 #[derive(Clone)]
 struct Recorded {
     path: &'static str,
+    call_id: Option<String>,
     messages: Option<Json>,
     response: Option<Json>,
     call: Option<Arc<SuccessCall>>,
@@ -102,6 +104,7 @@ impl DetailLogger {
     fn record(&self, path: &'static str, event: &LoggerEvent, call: Option<&Arc<SuccessCall>>) {
         self.calls.lock().unwrap().push(Recorded {
             path,
+            call_id: event.payload.litellm_call_id.clone(),
             messages: event.payload.messages.clone(),
             response: event.payload.response.clone(),
             call: call.map(Arc::clone),
@@ -340,4 +343,37 @@ async fn success_call_only_for_loggers_that_read_it() {
     assert_eq!(plain_calls[0].path, "async_log_success_event");
     assert!(plain_calls[0].call.is_none());
     assert_eq!(reading_calls[0].response, plain_calls[0].response);
+}
+
+#[tokio::test]
+async fn failed_delete_build_keeps_call_details_and_both_limiter_ids() {
+    let mut fixture = Fixture::new();
+    *fixture.builder.payload.lock().unwrap() = None;
+    fixture.set_excluded_fields(vec![String::from("litellm_call_id")]);
+    let plain = DetailLogger::new("plain", false);
+    let details = DetailLogger::new("details", true);
+    let parallel = DetailLogger::new("_PROXY_MaxParallelRequestsHandler_v3", false);
+    let dynamic = DetailLogger::new("_PROXY_DynamicRateLimitHandlerV3", false);
+    register_detail(&mut fixture, &plain);
+    register_detail(&mut fixture, &details);
+    register_detail(&mut fixture, &parallel);
+    register_detail(&mut fixture, &dynamic);
+    let mut log = async_state(false);
+    "adelete_responses".clone_into(&mut log.call_type);
+    log.model_call_details
+        .insert(String::from("litellm_call_id"), Json::Null);
+    let deleted = parse(r#"{"id":"resp_1","object":"response","deleted":true}"#);
+    let request = bare_request(SuccessResult::Other(deleted.clone()));
+    let mut context = correlation();
+    async_success_handler(&fixture.handler(), &mut log, &mut context, &request).await;
+    assert_eq!(fixture.builder.builds(), 1);
+    assert!(plain.calls().is_empty());
+    let recorded = details.calls();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].call_id, None);
+    let call = recorded[0].call.as_ref().unwrap();
+    assert_eq!(call.response, deleted);
+    assert!(!call.call_details.contains_key("standard_logging_object"));
+    assert_eq!(parallel.calls()[0].call_id.as_deref(), Some("call-1"));
+    assert_eq!(dynamic.calls()[0].call_id.as_deref(), Some("call-1"));
 }

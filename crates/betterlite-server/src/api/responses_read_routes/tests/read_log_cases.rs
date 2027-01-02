@@ -16,7 +16,9 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
+use betterlite_logging::fields::payload::records::ErrorInformation;
+use betterlite_logging::fields::status::LoggingStatus;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -37,7 +39,9 @@ use super::harness::{
     exchange, master_config, no_cache_store, polling_router, provider_request, read_state,
     routed_state, router_for, send,
 };
+use super::hook_cases::CallDetailsLogger;
 use super::router_cases::{by_id_router, by_id_server};
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::responses_read_routes::processor::{
     ProviderOperation, ProviderOutcome, ResponsesProcessor, ServerProcessor,
 };
@@ -69,6 +73,9 @@ struct Event {
     metadata: IndexMap<String, Json>,
     response: Option<Json>,
     api_base: String,
+    status: LoggingStatus,
+    error_str: Option<String>,
+    error_information: Option<ErrorInformation>,
 }
 
 // each event the logger got, in the order it arrived
@@ -84,6 +91,9 @@ impl Seen {
             metadata: IndexMap::clone(&event.litellm_metadata),
             response: event.payload.response.clone(),
             api_base: event.payload.api_base.clone(),
+            status: event.payload.status,
+            error_str: event.payload.error_str.clone(),
+            error_information: event.payload.error_information.clone(),
         });
     }
 
@@ -144,16 +154,13 @@ impl ResponsesProcessor for Capturing {
         operation: ProviderOperation,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
-        logging: Shared,
-    ) -> Result<ProviderOutcome, Box<Response>> {
-        let outcome = self
-            .inner
-            .invoke(operation, data, auth, Arc::clone(&logging))
-            .await;
+        logging: &Shared,
+    ) -> Result<ProviderOutcome, LlmApiFailure> {
+        let outcome = self.inner.invoke(operation, data, auth, logging).await;
         self.states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(logging);
+            .push(Arc::clone(logging));
         outcome
     }
 
@@ -266,6 +273,24 @@ fn assert_routed_state(params: &IndexMap<String, Json>, deployment: &str) {
     assert!(!params.contains_key("model_info"));
 }
 
+// the one call a call-details logger got for a by-id read the second deployment served
+async fn logged_call(method: Method, suffix: &str, body: &str) -> Arc<SuccessCall> {
+    let (second, encoded, server) = by_id_server().await;
+    let details = Arc::new(CallDetailsLogger::default());
+    record_successes(&server, &details);
+    let router = by_id_router(&server, Capturing::over(&server));
+    let path = format!("/v1/responses/{encoded}{suffix}");
+    let request = provider_request(method, &path, "{}", &master_caller(), "read-call");
+    let (answer, _call) = exchange(&router, request, &second, 200, body).await;
+    assert_eq!(answer.status, 200);
+    drain_tasks(&server).await;
+    let calls = details.calls.lock().unwrap();
+    let [Some(call)] = calls.as_slice() else {
+        panic!("the success log ran {} times", calls.len());
+    };
+    Arc::clone(call)
+}
+
 #[derive(Clone, Copy)]
 enum Shown {
     // aget_responses re-encodes the id with the deployment that served it
@@ -287,6 +312,7 @@ async fn read_log_a_served_read_logs_one_success(
     #[case] body: &str,
     #[case] shown: Shown,
 ) {
+    let call = logged_call(method.clone(), suffix, body).await;
     let run = read(method, suffix, "{}", (200, body)).await;
     assert_eq!(run.answer.status, 200);
     let logged = run.logs.seen.of("success");
@@ -295,10 +321,8 @@ async fn read_log_a_served_read_logs_one_success(
     let second = ("second-group", "openai/second-model");
     assert_router_metadata(&logged[0].metadata, "dep-b", second);
     assert!(run.logs.seen.of("failure").is_empty());
-    let state = run.state.lock().unwrap();
-    let stored = state
-        .model_call_details
-        .contains_key("standard_logging_object");
+    // the logger reads the isolated copy the success log built its payload on, not the state the route keeps for its headers
+    let stored = call.call_details.get("standard_logging_object");
     // the GET logs the complete Responses base and the cancel its suffixed URL
     let expected = match shown {
         Shown::Encoded(id) => Some((
@@ -309,10 +333,14 @@ async fn read_log_a_served_read_logs_one_success(
         Shown::Nothing => None,
     };
     let Some((id, path)) = expected else {
-        assert!(!stored, "a delete builds no standard payload");
+        assert!(stored.is_none(), "a delete builds no standard payload");
         return;
     };
-    assert!(stored);
+    let Some(Json::Object(payload)) = stored else {
+        panic!("no standard payload on the call details: {stored:?}");
+    };
+    assert_eq!(payload.get("litellm_call_id"), Some(&text("read-call")));
+    assert_eq!(payload.get("status"), Some(&text("success")));
     assert_eq!(logged[0].api_base, format!("{}{path}", run.base));
     let response = serde_json::to_value(&logged[0].response).unwrap();
     assert_eq!(response["id"], JsonValue::String(id));
@@ -338,11 +366,10 @@ async fn read_log_an_input_items_read_logs_the_answered_page() {
     assert!(run.logs.seen.of("failure").is_empty());
 }
 
-// the first attempt answers 500 and the retry 200, so the one logging object sees a failure and then the success
-#[tokio::test]
-async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call_id() {
+// one deployment whose first attempt answers 500 and whose retry serves the body, read under one call id
+async fn retried(method: Method, served: &str) -> ReadRun {
     let busy = reply("500 Internal Server Error", &JSON, PROVIDER_BUSY);
-    let upstream = serve_each(vec![busy, reply("200 OK", &JSON, GET_BODY)]).unwrap();
+    let upstream = serve_each(vec![busy, reply("200 OK", &JSON, served)]).unwrap();
     let base = format!("http://{}/v1", upstream.address);
     let yaml = format!(
         "model_list:\n  - model_name: only-group\n    litellm_params: {{model: openai/only-model, api_base: '{base}', api_key: sk-only}}\n    model_info: {{id: dep-a}}\ngeneral_settings:\n  master_key: sk-master\nrouter_settings:\n  num_retries: 1\n  retry_after: 0\n"
@@ -358,9 +385,22 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     );
     let encoded = build_response_id(Some("openai"), Some("dep-a"), "resp_upstream");
     let path = format!("/v1/responses/{encoded}");
-    let request = provider_request(Method::GET, &path, "{}", &master_caller(), "read-call");
+    let request = provider_request(method, &path, "{}", &master_caller(), "read-call");
     let answer = send(&router_for(state), request).await;
     drain_tasks(&server).await;
+    ReadRun {
+        answer,
+        logs,
+        state: capturing.only(),
+        base,
+    }
+}
+
+// the first attempt answers 500 and the retry 200, so the one logging object sees a failure and then the success
+#[tokio::test]
+async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call_id() {
+    let run = retried(Method::GET, GET_BODY).await;
+    let (answer, logs, base) = (run.answer, run.logs, run.base);
     assert_eq!(answer.status, 200);
     let events = logs.seen.0.lock().unwrap();
     let order: Vec<&str> = events.iter().map(|event| event.kind).collect();
@@ -376,8 +416,7 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     assert_router_metadata(&success.metadata, "dep-a", only);
     drop(events);
     assert!(logs.hooks.handed_failures().is_empty());
-    let shared = capturing.only();
-    let request_state = shared.lock().unwrap();
+    let request_state = run.state.lock().unwrap();
     assert_eq!(
         request_state.optional_params.get("response_id"),
         Some(&text("resp_upstream"))
@@ -394,6 +433,39 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     let first_at = DateTime::parse_from_rfc3339(first).unwrap();
     let retry_at = DateTime::parse_from_rfc3339(retry).unwrap();
     assert!(first_at < retry_at, "{first} then {retry}");
+}
+
+// the retry's own delete result reaches a payload logger as a success, with nothing of the 500 the first attempt stored
+#[tokio::test]
+async fn read_log_a_retried_delete_logs_its_own_success_payload() {
+    let run = retried(Method::DELETE, DELETE_BODY).await;
+    assert_eq!(run.answer.status, 200);
+    let events = run.logs.seen.0.lock().unwrap();
+    let [failure, success] = events.as_slice() else {
+        panic!("the loggers saw {} events", events.len());
+    };
+    assert_eq!(
+        (failure.kind, failure.status),
+        ("failure", LoggingStatus::Failure)
+    );
+    assert_eq!(
+        (success.kind, success.status),
+        ("success", LoggingStatus::Success)
+    );
+    assert_eq!(failure.call_id.as_deref(), Some("read-call"));
+    assert_eq!(success.call_id.as_deref(), Some("read-call"));
+    assert!(success.error_str.is_none());
+    // a success builds its error information from no exception, so every text is empty and none is the 500's
+    let information = success.error_information.as_ref().unwrap();
+    let empty = Some(Some(String::new()));
+    assert_eq!(information.error_code, empty);
+    assert_eq!(information.error_class, empty);
+    assert_eq!(information.error_message, empty);
+    assert_eq!(information.llm_provider, empty);
+    let failed = failure.error_information.as_ref().unwrap();
+    assert_ne!(failed.error_code, empty);
+    let response = serde_json::to_value(&success.response).unwrap();
+    assert_eq!(response["deleted"], JsonValue::Bool(true));
 }
 
 #[tokio::test]
