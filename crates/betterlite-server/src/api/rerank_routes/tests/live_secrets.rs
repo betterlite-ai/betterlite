@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::to_bytes;
+use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
+use axum::http::Response;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -69,17 +70,25 @@ impl Live {
     }
 
     // extra goes into the body after the documents, as more fields or an empty text
+    pub(in crate::api::rerank_routes) async fn exchange(
+        &self,
+        model: &str,
+        extra: &str,
+    ) -> Response<Body> {
+        let body = format!(r#"{{"model":"{model}","query":"q","documents":["a","b"]{extra}}}"#);
+        routes(&self.state, None)
+            .layer(Extension(master_caller()))
+            .oneshot(request("/v1/rerank", &body, Some("request-id")))
+            .await
+            .expect("the route answers")
+    }
+
     pub(in crate::api::rerank_routes) async fn rerank(
         &self,
         model: &str,
         extra: &str,
     ) -> (u16, Vec<u8>) {
-        let body = format!(r#"{{"model":"{model}","query":"q","documents":["a","b"]{extra}}}"#);
-        let response = routes(&self.state, None)
-            .layer(Extension(master_caller()))
-            .oneshot(request("/v1/rerank", &body, Some("request-id")))
-            .await
-            .expect("the route answers");
+        let response = self.exchange(model, extra).await;
         let status = response.status().as_u16();
         let bytes = to_bytes(response.into_body(), 0x0010_0000)
             .await

@@ -81,9 +81,14 @@ async fn a_qwencloud_call_without_a_key_reads_the_brand_key_then_its_rerank_base
         "{}",
         sent.head
     );
+    // set_hidden_params' get_api_base runs get_llm_provider again, and its qwencloud branch reads the brand key
     assert_eq!(
         live.reads(),
-        ["QWENCLOUD_API_KEY", "QWENCLOUD_API_BASE_RERANK"]
+        [
+            "QWENCLOUD_API_KEY",
+            "QWENCLOUD_API_BASE_RERANK",
+            "QWENCLOUD_API_KEY"
+        ]
     );
 }
 

@@ -157,7 +157,7 @@ impl<'call> ProxyOperations<'call> {
     }
 }
 
-// track_llm_api_timing times the HTTP post alone, so the credential lookup and the mapping before it stay overhead
+// track_llm_api_timing over the provider send, so the credential lookup and the mapping before it stay overhead
 fn timed(logging: &mut LoggingState, clock: &dyn WrapperClock, entered: Duration) {
     let took = clock.monotonic().saturating_sub(entered);
     let took_ms = Number::from_f64(took.as_secs_f64().mul_add(1000.0_f64, 0.0_f64));

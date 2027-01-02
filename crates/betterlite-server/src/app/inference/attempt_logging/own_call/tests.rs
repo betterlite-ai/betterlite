@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
@@ -38,6 +38,8 @@ pub(crate) struct OwnEvent {
     pub(crate) provider: Option<String>,
     // the payload's model, rebuilt from the state's model and provider
     pub(crate) model: String,
+    // model_call_details.litellm_params.custom_llm_provider, the kwargs a CustomLogger reads
+    pub(crate) params_provider: Option<String>,
 }
 
 impl From<&LoggerEvent> for OwnEvent {
@@ -62,6 +64,7 @@ impl From<&LoggerEvent> for OwnEvent {
             response_time: payload.response_time,
             provider: payload.custom_llm_provider.clone(),
             model: payload.model.clone(),
+            params_provider: None,
         }
     }
 }
@@ -140,6 +143,25 @@ impl CallbackLogger for OwnLog {
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         self.failures().push(OwnEvent::from(&*event));
+        Ok(())
+    }
+
+    fn reads_call_details(&self) -> bool {
+        true
+    }
+
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        let mut own = OwnEvent::from(&*event);
+        if let Some(Json::Object(params)) = call.call_details.get("litellm_params")
+            && let Some(Json::Text(provider)) = params.get("custom_llm_provider")
+        {
+            own.params_provider = Some(provider.clone());
+        }
+        self.successes().push(own);
         Ok(())
     }
 }

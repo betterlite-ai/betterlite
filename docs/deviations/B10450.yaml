@@ -6,4 +6,7 @@ deviations:
   - what: A watsonx or Vertex AI rerank counts its token fetch in llm_api_duration_ms, so that time is provider time rather than overhead; every other rerank times its provider post alone.
     why: The token fetch and the post for those two providers run inside one provider send betterlite-server can't split, and timing the whole send keeps a provider time where timing nothing would drop it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_utils.py#L282-L304
+  - what: A rerank's llm_api_duration_ms spans the provider crate's whole send, so mapping the request body and parsing the answer count as provider time; the credential lookup and the route's mapping before the send stay overhead.
+    why: send_via in betterlite-provider builds the body, posts it and parses the answer in one call over a fixed client with no timing hook, and that crate is outside this task; the two in-memory steps take microseconds next to the post.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_utils.py#L282-L304
 kept_bugs: []

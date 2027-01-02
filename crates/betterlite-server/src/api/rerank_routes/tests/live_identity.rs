@@ -27,7 +27,10 @@ const STALE_STARTUP_KEY: &str =
     "model_list: []\nenvironment_variables:\n  DEEPINFRA_API_KEY: startup-stale-key\n";
 
 // a server whose LiveSecrets asks the recording reader, for every name when hosted is None
-fn reader_state(recording: &Arc<RecordingReader>, hosted: Option<Vec<String>>) -> Arc<ServerState> {
+pub(super) fn reader_state(
+    recording: &Arc<RecordingReader>,
+    hosted: Option<Vec<String>>,
+) -> Arc<ServerState> {
     let (config, executor, mut shared_state) = loaded("model_list: []\n");
     shared_state.live_secrets = live_with_reader(Arc::clone(recording), hosted, Arc::default());
     Arc::new(ServerState::new(
@@ -147,4 +150,26 @@ async fn live_identity_reads_the_endpoint_key_over_the_call_key() {
     let unanswered = identity.resolve(&request).await.unwrap();
     assert_eq!(unanswered.provider.slug(), "deepinfra");
     assert!(unanswered.api_key.is_none());
+}
+
+// set_hidden_params asks get_llm_provider for the base on every call, so a changed DEEPINFRA_API_BASE reaches the next header
+#[tokio::test]
+async fn live_identity_stamps_a_changed_environment_base_on_the_next_call() {
+    let live = Live::new(
+        STALE_STARTUP_KEY,
+        &[(DEEPINFRA_API_KEY, "vault-deepinfra-key")],
+        &[DEEPINFRA_API_KEY],
+    );
+    let first = live.upstream(DEEPINFRA_API_BASE, DEEPINFRA_REPLY).await;
+    let first_base = format!("http://{}", first.address);
+    let answered = live.exchange(DEEPINFRA, "").await;
+    let stamped = answered.headers().get("x-litellm-model-api-base");
+    assert_eq!(stamped.unwrap().to_str().unwrap(), first_base);
+    first.finish().unwrap();
+    let second = live.upstream(DEEPINFRA_API_BASE, DEEPINFRA_REPLY).await;
+    let second_base = format!("http://{}", second.address);
+    let changed = live.exchange(DEEPINFRA, "").await;
+    let restamped = changed.headers().get("x-litellm-model-api-base");
+    assert_eq!(restamped.unwrap().to_str().unwrap(), second_base);
+    second.finish().unwrap();
 }
