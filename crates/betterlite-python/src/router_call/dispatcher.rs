@@ -2,24 +2,31 @@ pub(super) mod globals;
 mod hidden;
 pub(super) mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::prompt_cache_accounting::Settings;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
+use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::records::{
     CallSettings, DROP_PARAMS_KEY, MessagesForwardCall,
 };
+use betterlite_core::api::messages_native_call::seams::{NativeMessagesCall, NativeMessagesPort};
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::ANTHROPIC;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::live_target::LiveAnthropicTarget;
 use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::call_ports::{MessagesDispatchResult, MessagesDispatcher};
 use betterlite_sdk::router_generic::ports::{MessagesCallAnswer, MessagesStreamSource};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde_json::Deserializer;
+use tokio::sync::Mutex as AsyncMutex;
 
 use self::globals::{SettingsError, SettingsSource, SettingsWire};
 use self::hidden::{hidden_params_of, stamp_hidden};
@@ -30,6 +37,7 @@ const CHAT_UNBUILT: &str = "the chat completions bridge for anthropic messages i
 pub(crate) struct RouterMessages {
     pub(crate) core: MessagesCore,
     pub(crate) settings: Arc<dyn SettingsSource>,
+    pub(crate) environment: Box<dyn Fn() -> BTreeMap<String, String> + Send + Sync>,
 }
 
 impl RouterMessages {
@@ -40,6 +48,37 @@ impl RouterMessages {
         decoder.end()?;
         let caching = cache_settings(Some(&wire.prompt_caching), &self.core.host.environment)?;
         Ok((wire.settings, caching))
+    }
+}
+
+#[async_trait]
+impl NativeMessagesPort<()> for RouterMessages {
+    async fn execute(
+        &self,
+        call: NativeMessagesCall<()>,
+    ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+        if call.api_key.is_some()
+            && call
+                .api_base
+                .as_deref()
+                .is_some_and(|base| !base.is_empty())
+        {
+            return self.core.execute(call).await;
+        }
+        // Keep a single environment snapshot for this call's key and base, even across awaits.
+        let secrets = LiveSecrets {
+            lookup: Arc::clone(&self.core.secrets.lookup),
+            environment: Arc::new(AsyncMutex::new((self.environment)())),
+        };
+        let target = LiveAnthropicTarget {
+            secrets: &secrets,
+            use_bearer_for_custom_base: self.core.use_bearer_for_custom_base,
+        };
+        self.core
+            .host
+            .send_to(call, &target)
+            .await
+            .map_err(MessagesFailure::into_native)
     }
 }
 
@@ -67,7 +106,7 @@ impl MessagesDispatcher for RouterMessages {
         let hidden = hidden_params_of(&input.forwarded, typed_base);
         let outcome = self
             .core
-            .dispatch_native(&input, caching)
+            .dispatch_native(&input, caching, self)
             .await
             .map_err(|error| {
                 let context = FailureContext {

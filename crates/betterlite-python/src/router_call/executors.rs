@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::env_integer::timeout::RequestTimeout;
+use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::{Section as _, resource_sdk_settings::Raw};
 use betterlite_core::api::response_synthetic_events::chunks::payload_bytes;
 use betterlite_http::proxy::ProxiedClient;
@@ -52,6 +53,7 @@ pub(super) fn generic_executors(
         messages: Arc::new(RouterMessages {
             core: messages,
             settings: Arc::new(ExecutorSettings::default()),
+            environment: Box::new(process_environment),
         }),
         additional,
     })

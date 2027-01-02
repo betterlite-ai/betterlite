@@ -13,7 +13,9 @@ use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
-use betterlite_core::api::messages_native_call::seams::{McpExpansion, MessagesNativeCallSeams};
+use betterlite_core::api::messages_native_call::seams::{
+    McpExpansion, MessagesNativeCallSeams, NativeMessagesPort,
+};
 use betterlite_core::api::messages_reasoning_route::seams::{
     BridgeOutcome, BridgePolicy, BridgeRequest,
 };
@@ -135,18 +137,25 @@ impl MessagesCore {
             provider: Some(ANTHROPIC),
             redactor: &self.host.redactor,
         };
-        match self.dispatch_native(&input, self.prompt_caching).await {
+        match self
+            .dispatch_native(&input, self.prompt_caching, self)
+            .await
+        {
             Ok(outcome) => answer_of(outcome),
             Err(failure) => Err(context.dispatch(&failure)),
         }
     }
 
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) async fn dispatch_native(
+    pub(crate) async fn dispatch_native<Port>(
         &self,
         input: &MessagesDispatchInput,
         caching: Settings,
-    ) -> Result<MessagesNativeCallResult, MessagesDispatchError> {
+        port: &Port,
+    ) -> Result<MessagesNativeCallResult, MessagesDispatchError>
+    where
+        Port: NativeMessagesPort<()>,
+    {
         let catalogs = CatalogSources {
             patterns: &self.host.patterns,
             runtime: &self.host.source,
@@ -167,7 +176,7 @@ impl MessagesCore {
             catalogs: &catalogs,
         };
         MessagesPublicDispatch { native: &seams }
-            .dispatch(input, self)
+            .dispatch(input, port)
             .await
             .map(|dispatched| dispatched.outcome)
     }

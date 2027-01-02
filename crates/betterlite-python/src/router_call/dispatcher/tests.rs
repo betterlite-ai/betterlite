@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,12 +14,15 @@ use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::FutureExt as _;
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::RouterMessages;
 use super::globals::{PackageSettings, SettingsError, SettingsSource};
+use crate::completion::setup::outbound_client;
 use crate::messages::session::MessagesCore;
+use crate::router_call::executors::generic_executors;
 
 const SONNET: &str = "claude-sonnet-4-5";
 const OPUS: &str = "claude-opus-4-7";
@@ -47,12 +51,17 @@ impl SettingsSource for TestSettings {
 }
 
 fn dispatcher(text: &str) -> (RouterMessages, Arc<Mutex<String>>) {
-    let wire = r#"{"environment":{"ANTHROPIC_API_KEY":"sk-test"}}"#;
+    let wire = r#"{"environment":{
+        "ANTHROPIC_API_KEY":"sk-test",
+        "ANTHROPIC_API_BASE":"http://127.0.0.1:1"
+    }}"#;
     let core = MessagesCore::build(wire, SecretLookup::environment_only()).unwrap();
+    let environment = core.host.environment.clone();
     let source = Arc::new(Mutex::new(text.to_owned()));
     let router = RouterMessages {
         core,
         settings: Arc::new(TestSettings(Arc::clone(&source))),
+        environment: Box::new(move || environment.clone()),
     };
     (router, source)
 }
@@ -84,6 +93,74 @@ async fn posted(router: &RouterMessages, mut request: MessagesDispatchInput) -> 
     let sent = server.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/messages HTTP/1.1");
     serde_json::from_str(&sent.body).unwrap()
+}
+
+#[tokio::test]
+async fn executor_dispatch_keeps_mock_metadata_without_python() {
+    let environment = BTreeMap::new();
+    let client = outbound_client(&environment).unwrap();
+    let executors = generic_executors(&client, &[], &environment).unwrap();
+    let request = input(
+        SONNET,
+        r#"{"mock_response":"ok","model_info":{"id":"primary"}}"#,
+    );
+    let answer = executors.messages.dispatch(request).await.unwrap();
+    assert!(matches!(answer.result, MessagesNativeCallResult::Native(_)));
+    assert_eq!(
+        answer.source.hidden_params().get("model_id"),
+        Some(&Json::Text("primary".to_owned()))
+    );
+    assert_eq!(answer.source.model().as_deref(), Some(SONNET));
+}
+
+#[derive(Clone, Copy)]
+enum Base {
+    Missing,
+    Empty,
+    Explicit,
+}
+
+#[rstest]
+#[case::key(None, Base::Explicit, "sk-current", "/v1/messages")]
+#[case::base(Some("sk-call"), Base::Missing, "sk-call", "/live/v1/messages")]
+#[case::empty_base(Some("sk-call"), Base::Empty, "sk-call", "/live/v1/messages")]
+#[case::both(None, Base::Missing, "sk-current", "/live/v1/messages")]
+#[case::neither(Some("sk-call"), Base::Explicit, "sk-call", "/v1/messages")]
+#[tokio::test]
+async fn only_missing_credentials_use_the_current_environment(
+    #[case] key: Option<&str>,
+    #[case] deployment: Base,
+    #[case] expected_key: &str,
+    #[case] path: &str,
+) {
+    let (mut router, _) = dispatcher(OFF);
+    let server = serve(
+        reply("200 OK", &[], r#"{"type":"message"}"#),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address);
+    let live = format!("{base}/live");
+    let needs_environment = key.is_none() || !matches!(deployment, Base::Explicit);
+    router.environment = Box::new(move || {
+        assert!(needs_environment);
+        BTreeMap::from([
+            ("ANTHROPIC_API_KEY".to_owned(), "sk-current".to_owned()),
+            ("ANTHROPIC_BASE_URL".to_owned(), live.clone()),
+        ])
+    });
+    let mut request = input(SONNET, "{}");
+    let params = request.request.as_mut().unwrap();
+    params.api_key = key.map(SecretString::from);
+    params.api_base = match deployment {
+        Base::Missing => None,
+        Base::Empty => Some(String::new()),
+        Base::Explicit => Some(base),
+    };
+    router.dispatch(request).await.unwrap();
+    let sent = server.finish().unwrap();
+    assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
+    assert!(sent.head.contains(&format!("x-api-key: {expected_key}")));
 }
 
 #[tokio::test]
