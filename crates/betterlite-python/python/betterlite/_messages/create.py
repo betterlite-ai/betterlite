@@ -5,15 +5,15 @@ from pydantic import JsonValue
 from typing_extensions import TypedDict, Unpack
 
 from betterlite._endpoints.payload import CallValue
-from betterlite._messages.calls import Result, anthropic_messages, anthropic_messages_handler
+from betterlite._messages.calls import JSON, Result, anthropic_messages, anthropic_messages_handler
+from betterlite.types.integrations.anthropic_cache_control_hook import CacheControlInjectionPoint
 
 CreateResult: TypeAlias = Result | Coroutine[None, None, Result]
 
 
-class MessageKwargs(TypedDict, total=False):
+class _CommonKwargs(TypedDict, total=False):
     api_key: str | None
     api_base: str | None
-    cache_control_injection_points: list[JsonValue] | None
     client: CallValue
     custom_llm_provider: str | None
     enable_prompt_caching: bool | None
@@ -25,6 +25,24 @@ class MessageKwargs(TypedDict, total=False):
     stream_timeout: CallValue
     provider_specific_header: CallValue
     max_retries: int
+
+
+class MessageKwargs(_CommonKwargs, total=False):
+    cache_control_injection_points: list[CacheControlInjectionPoint] | list[JsonValue] | None
+
+
+class _HandlerKwargs(_CommonKwargs, total=False):
+    cache_control_injection_points: JsonValue
+
+
+def _handler_kwargs(kwargs: MessageKwargs) -> _HandlerKwargs:
+    common: _CommonKwargs = kwargs
+    forwarded: _HandlerKwargs = {**common}
+    if "cache_control_injection_points" in kwargs:
+        forwarded["cache_control_injection_points"] = JSON.validate_python(
+            kwargs["cache_control_injection_points"]
+        )
+    return forwarded
 
 
 async def acreate(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/anthropic_interface/messages/__init__.py#L27-L43
@@ -48,7 +66,7 @@ async def acreate(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litel
         max_tokens=max_tokens, messages=messages, model=model, metadata=metadata,
         stop_sequences=stop_sequences, stream=stream, system=system, temperature=temperature,
         thinking=thinking, tool_choice=tool_choice, tools=tools, top_k=top_k, top_p=top_p,
-        container=container, **kwargs,
+        container=container, **_handler_kwargs(kwargs),
     )
 
 
@@ -73,5 +91,5 @@ def create(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob
         max_tokens=max_tokens, messages=messages, model=model, metadata=metadata,
         stop_sequences=stop_sequences, stream=stream, system=system, temperature=temperature,
         thinking=thinking, tool_choice=tool_choice, tools=tools, top_k=top_k, top_p=top_p,
-        container=container, **kwargs,
+        container=container, **_handler_kwargs(kwargs),
     )

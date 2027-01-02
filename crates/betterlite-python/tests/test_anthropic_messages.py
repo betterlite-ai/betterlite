@@ -48,6 +48,7 @@ from betterlite._native import NativeMessagesError
 from betterlite.anthropic_interface.messages import acreate, create
 from betterlite.exceptions import AuthenticationError, Timeout
 from betterlite.messages import anthropic_messages, anthropic_messages_handler
+from betterlite.types.integrations.anthropic_cache_control_hook import CacheControlInjectionPoint
 
 PROXY_HEADER: Final = "x-proxy-auth"
 PROXY_VALUE: Final = "yes"
@@ -367,6 +368,29 @@ def test_cache_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     assert body["system"] == SYSTEM_BLOCKS
 
 
+@pytest.mark.parametrize("entry", ["create", "acreate"])
+def test_cache_typed_points(monkeypatch: pytest.MonkeyPatch, entry: str) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    points: list[CacheControlInjectionPoint] = [{
+        "location": "message",
+        "role": "user",
+        "index": None,
+        "control": {"type": "ephemeral", "ttl": "1h"},
+    }]
+    with MessagesServer() as server:
+        call = common_call(server.url)
+        if entry == "create":
+            ours = create(**call, system=SYSTEM_BLOCKS, cache_control_injection_points=points)
+        else:
+            ours = asyncio.run(
+                acreate(**call, system=SYSTEM_BLOCKS, cache_control_injection_points=points)
+            )
+        options = FORWARDED.validate_python({"cache_control_injection_points": points})
+        body = asyncio.run(matched_body(server, ours, **options))
+    assert_cached_turn(body, {"type": "ephemeral", "ttl": "1h"})
+    assert body["system"] == SYSTEM_BLOCKS
+
+
 def test_cache_global(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=True)
     body = cache_body()
@@ -392,6 +416,17 @@ def test_cache_request_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
     with MessagesServer() as server:
         ours = create(**common_call(server.url), system=SYSTEM_BLOCKS, enable_prompt_caching=True)
+        body = asyncio.run(matched_body(server, ours, enable_prompt_caching=True))
+    assert_default_marks(body, {"type": "ephemeral"})
+    assert "enable_prompt_caching" not in body
+
+
+def test_cache_acreate_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    with MessagesServer() as server:
+        ours = asyncio.run(
+            acreate(**common_call(server.url), system=SYSTEM_BLOCKS, enable_prompt_caching=True)
+        )
         body = asyncio.run(matched_body(server, ours, enable_prompt_caching=True))
     assert_default_marks(body, {"type": "ephemeral"})
     assert "enable_prompt_caching" not in body
