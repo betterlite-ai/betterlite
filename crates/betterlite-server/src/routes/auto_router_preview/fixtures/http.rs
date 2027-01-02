@@ -29,6 +29,7 @@ use betterlite_auth::{
 use betterlite_router::llm_classifier::call::{
     ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
 };
+use betterlite_router::strategy_registration::complexity::gateway::TypesafeSecrets;
 use betterlite_router::{
     complexity_adaptive_placement::facts::ModelDeclaration,
     deployment_identity::spec::DeploymentSpec,
@@ -161,7 +162,8 @@ pub(super) async fn adaptive() -> ModelDeclaration {
         litellm_params: serde_json::from_str(r#"{"model":"auto_router/complexity_router","complexity_router_config":{"adaptive":true,"tiers":{"SIMPLE":["live","small"]}}}"#).unwrap(),
         extra: JsonObject::new(),
     };
-    let mut facts = declared(&catalog, live, &mut marker, None)
+    let secrets = TypesafeSecrets::default();
+    let mut facts = declared(&catalog, live, &mut marker, None, secrets)
         .unwrap()
         .facts
         .models;

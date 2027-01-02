@@ -48,6 +48,8 @@ pub struct Request {
     pub body: JsonObject,
     #[serde(skip)]
     pub solver: Option<Box<Solver>>,
+    #[serde(skip)]
+    pub jev: Option<Box<sections::jev_classifier::Config>>,
     #[serde(rename = "complexity_router_config", skip_serializing)]
     pub config: Settings,
     #[serde(default = "default_router_name", skip_serializing)]
@@ -133,14 +135,14 @@ impl EnvironmentLookup for Document {
     }
 }
 impl Document {
-    fn validate(mut self, config: &mut Settings) -> Result<Solver, Error> {
+    fn validate(mut self, request: &mut Request) -> Result<Solver, Error> {
         self.section::<sections::classifier_context::Raw>();
         self.section::<sections::classifier_message_text::Raw>();
         self.section::<sections::complexity_config::Raw>();
         self.section::<sections::router_compaction::Raw>();
         self.section::<sections::routing_plugins::Raw>();
         self.section::<sections::custom_dimensions::Raw>();
-        self.section::<sections::jev_classifier::Raw>();
+        let mut jev = self.section::<sections::jev_classifier::Raw>();
         self.section::<sections::complexity_sessions::Raw>();
         let mut turns = self.section::<sections::complexity_turn_overrides::Raw>();
         self.section::<sections::complexity_scoring::Raw>();
@@ -154,6 +156,7 @@ impl Document {
         let mut v2 = self.section::<sections::two_solver_classifier::Raw>();
         let mut classifiers = self.section::<Raw>().deployments;
         constraints::finish(self.issues)?;
+        request.jev = jev.deployments.pop().flatten().map(Box::new);
         let first = turns.deployments.pop().flatten();
         if let Some(rules) = first.and_then(|row| row.keyword_tier_rules) {
             let mut rows = Vec::new();
@@ -163,7 +166,7 @@ impl Document {
                 rows.push(BTreeMap::from(pair));
             }
             let key = "keyword_tier_rules".to_owned();
-            config.insert(key, transcode(&rows)?);
+            request.config.insert(key, transcode(&rows)?);
         }
         Ok(Solver {
             classifier: classifiers.pop().flatten().unwrap_or_default(),
@@ -228,7 +231,7 @@ impl Request {
         let input = BTreeMap::from([("model_list", [row])]);
         let bytes = serde_json::to_vec(&input).map_err(PreviewError::Json)?;
         let document = Document { bytes, issues };
-        let solver = document.validate(&mut self.config)?;
+        let solver = document.validate(self)?;
         let kind = solver.classifier.classifier_type;
         if !router_preview_validation::validate(self.fields()).valid
             || kind == ClassifierType::Custom

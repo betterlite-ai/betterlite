@@ -3,7 +3,10 @@ use super::{
     Arc, DeploymentSpec, ErrorClass, HookCall, Json, JsonMap, PreRoutingResponse, ServerHook,
     internal, route, transcode,
 };
-use crate::routing::strategy_registration::catalog::{CatalogError, catalog_config};
+use crate::routing::strategy_registration::{
+    catalog::{CatalogError, catalog_config},
+    gateway_classifiers::secret_reader,
+};
 use arc_swap::ArcSwap;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_router::{
@@ -12,9 +15,12 @@ use betterlite_router::{
     pre_routing_registry::Request as HookRequest,
     strategy_registration::{
         Ports, StrategyRegistration,
+        complexity::gateway::TypesafeSecrets,
         declarations::{Declarations, Marker, declarations},
+        error::RegistrationError,
         registry::Registries,
     },
+    tier_definitions::checks::ClassifierKind,
 };
 use betterlite_server_inference::auto_router_preview::{Request, decision::DecisionError as Error};
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, object, text};
@@ -50,6 +56,7 @@ pub(crate) fn declared(
     live: &LiveStrategies,
     marker: &mut DeploymentSpec,
     default_model: Option<String>,
+    secrets: TypesafeSecrets,
 ) -> Result<Declarations, Error> {
     // These constructor inputs have no config section. Keep them out of the config loader.
     let Some(Json::Object(fields)) = marker.litellm_params.get_mut(CONFIG_FIELD) else {
@@ -69,6 +76,7 @@ pub(crate) fn declared(
     // Registration requires a string. Placement reads presence from the request itself.
     settings.default_model = Some(default_model.or(fallback).unwrap_or_default());
     settings.configured = true;
+    settings.typesafe = secrets;
     settings.fallback_tier = tier;
     settings.classification_prompt = prompt;
     settings.classification_examples = examples;
@@ -92,8 +100,9 @@ fn isolated(
     live: &LiveStrategies,
     mut marker: DeploymentSpec,
     default_model: Option<String>,
+    secrets: TypesafeSecrets,
 ) -> Result<(Snapshot, DeploymentSpec), Error> {
-    let rows = declared(catalog, live, &mut marker, default_model)?;
+    let rows = declared(catalog, live, &mut marker, default_model, secrets)?;
     let deployment = rows.markers.first().ok_or(Error::NoDecision)?;
     let source = &live.registration.ports;
     let registration = StrategyRegistration {
@@ -101,6 +110,7 @@ fn isolated(
             embedder: Arc::clone(&source.embedder),
             classifier: source.classifier.clone(),
             capability: source.capability.clone(),
+            gateway: source.gateway.clone(),
             clock: Arc::clone(&source.clock),
             sampler: source.sampler,
             plugins: BTreeMap::new(),
@@ -111,6 +121,27 @@ fn isolated(
     let built = registration.upsert(None, deployment, &rows.facts);
     drop(built.map_err(Box::new)?);
     Ok((registration.published.load_full(), marker))
+}
+
+async fn typesafe(hook: &ServerHook<'_>, request: &Request) -> Result<TypesafeSecrets, Error> {
+    // A caller-supplied endpoint must never receive the server's credentials.
+    let direct = request
+        .jev
+        .as_deref()
+        .filter(|config| config.deployment_name.is_none() && config.api_base.is_none());
+    let Some(config) = direct else {
+        return Ok(TypesafeSecrets::default());
+    };
+    let store = &hook.state.shared.live_secrets;
+    secret_reader::snapshot(store, config.api_key.is_none(), hook.deadline)
+        .await
+        .map_err(|source| {
+            Box::new(RegistrationError::Gateway {
+                kind: ClassifierKind::Jev,
+                source,
+            })
+        })
+        .map_err(Error::Configuration)
 }
 
 pub(crate) async fn preview(
@@ -126,6 +157,7 @@ pub(crate) async fn preview(
     attempt.preview = Some(request);
     let catalog = Arc::clone(&attempt.snapshot.catalog);
     let permit = builds.acquire_owned().await.map_err(|_| Error::Missing)?;
+    let secrets = typesafe(hook, request).await?;
     let owner = Arc::clone(live);
     let marker = DeploymentSpec {
         model_name: request.router_name.clone(),
@@ -135,11 +167,11 @@ pub(crate) async fn preview(
         extra: JsonMap::new(),
     };
     let fallback = request.default_model.clone();
-    let job = move || {
+    let build = shared.client.tracker.spawn_blocking(move || {
         let _permit = permit;
-        isolated(&catalog, &owner, marker, fallback)
-    };
-    let (strategies, row) = shared.client.tracker.spawn_blocking(job).await??;
+        isolated(&catalog, &owner, marker, fallback, secrets)
+    });
+    let (strategies, row) = build.await??;
     attempt.snapshot.strategies = strategies;
     let entries = &attempt.snapshot.strategies.complexity.entries;
     let rows = entries.get(&request.router_name).ok_or(Error::NoDecision)?;
