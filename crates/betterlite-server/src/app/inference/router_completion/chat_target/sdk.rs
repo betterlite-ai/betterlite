@@ -25,7 +25,7 @@ use betterlite_sdk::completion_request::ports::{
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 use opentelemetry::{Context, context::FutureExt as _};
 
-use super::{ChatTarget, Client, Leg, handoff, text};
+use super::{ChatTarget, Client, Leg, RowInputs, handoff, text};
 use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{
@@ -90,7 +90,7 @@ impl ModelMetadata for ChatTarget {
             api_base: request.api_base,
             api_key: request.api_key,
         };
-        self.rows.with_context(|context| resolve(&lookup, context))
+        RowInputs::with_context(&self.rows, |context| resolve(&lookup, context))
     }
 
     fn chat_policy<'config>(

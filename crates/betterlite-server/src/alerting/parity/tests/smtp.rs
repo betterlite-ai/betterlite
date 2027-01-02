@@ -71,12 +71,13 @@ async fn converse(stream: TcpStream, transcript: &Mutex<Vec<String>>) {
     let mut lines = BufReader::new(reader.take(MAX_CONVERSATION_BYTES)).lines();
     let mut in_message = false;
     while let Ok(Some(line)) = lines.next_line().await {
-        let mut kept = transcript.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.len() >= MAX_TRANSCRIPT_LINES {
-            break;
+        {
+            let mut kept = transcript.lock().unwrap_or_else(PoisonError::into_inner);
+            if kept.len() >= MAX_TRANSCRIPT_LINES {
+                break;
+            }
+            kept.push(line.clone());
         }
-        kept.push(line.clone());
-        drop(kept);
         let reply: &[u8] = match (in_message, line.as_str()) {
             (true, ".") => {
                 in_message = false;
