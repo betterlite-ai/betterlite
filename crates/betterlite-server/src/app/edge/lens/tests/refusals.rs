@@ -125,7 +125,7 @@ async fn lens_refusal_keeps_a_reply_without_an_envelope_as_text() {
         "{refused:?}"
     );
     let unreadable =
-        refusal((StatusCode::BAD_GATEWAY, vec![0_u8; 16_777_217]).into_response()).await;
+        refusal((StatusCode::BAD_GATEWAY, vec![0_u8; 0x0100_0001]).into_response()).await;
     assert_eq!(unreadable.status(), 500);
     assert_eq!(
         unreadable.detail(),

@@ -97,7 +97,10 @@ pub(super) fn session_calls(
     entries
 }
 #[async_trait]
-impl<T: WebsocketAttempt> GenericCallExecutor for Executor<T> {
+impl<T> GenericCallExecutor for Executor<T>
+where
+    T: WebsocketAttempt,
+{
     async fn call(&self, request: GenericRequest) -> Answer {
         let key = text(&request.args, "websocket").unwrap_or_default();
         let session = (self.1)(&self.0.entries).get(key)?;
@@ -118,9 +121,11 @@ impl<T: WebsocketAttempt> GenericCallExecutor for Executor<T> {
             attempts.failed(&handle, &class, None, started).await;
             if let ErrorClass::Unclassified(context) = &mut class {
                 context.num_retries = retries;
-            } else if let ErrorClass::Api(details) = &mut class {
+            }
+            if let ErrorClass::Api(details) = &mut class {
                 details.context.num_retries = retries;
-            } else if let ErrorClass::BadRequest(details) = &mut class {
+            }
+            if let ErrorClass::BadRequest(details) = &mut class {
                 details.num_retries = retries;
             }
             return Err(GenericError::from(class));
@@ -128,13 +133,16 @@ impl<T: WebsocketAttempt> GenericCallExecutor for Executor<T> {
         Ok(GenericOutcome::Json(Json::Object(RequestMap::new())))
     }
 }
-pub(crate) async fn websocket<T: WebsocketAttempt>(
+pub(crate) async fn websocket<T>(
     state: &Arc<ServerState>,
     key: &UserAPIKeyAuth,
     mut data: Object,
     logging: Arc<Mutex<LoggingState>>,
     attempt: T,
-) -> Result<(), Failure> {
+) -> Result<(), Failure>
+where
+    T: WebsocketAttempt,
+{
     let internal = |message| Failure {
         status: Status::Integer(500),
         message,

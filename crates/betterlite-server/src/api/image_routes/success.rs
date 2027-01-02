@@ -33,7 +33,7 @@ use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::inference::handler_hooks::logging::RequestLog;
 use crate::app::inference::handler_hooks::settlement::{SettleGuard, settle_guard};
 use crate::app::inference::handler_hooks::with_hidden;
-use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::images::steps;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
@@ -73,21 +73,18 @@ pub(super) async fn execute(
     state: &ImageState,
     mut data: JsonMap,
     incoming: &Incoming,
-    edit: Option<(Uploads, Logging)>,
+    edit_input: Option<(Uploads, Logging)>,
 ) -> Response {
     let Some(server) = incoming.parts.extensions.get::<Arc<ServerState>>() else {
         return detail_response(500, "missing server state for the image route");
     };
-    let settle = edit.as_ref().map(|(_, logging)| {
-        let held = logging.lock().unwrap_or_else(PoisonError::into_inner);
-        Box::new(settle_guard(server, &held.litellm_call_id, &incoming.auth))
-    });
+    let settle = edit_settlement(server, incoming, edit_input.as_ref());
     let calls = match router_calls(server) {
         Ok(calls) => calls,
         Err(error) => return detail_response(500, &error.to_string()),
     };
     data.remove(RAW_PROMPT);
-    let (guard, logging, route_type) = if let Some((uploads, logging)) = edit {
+    let (guard, logging, route_type) = if let Some((uploads, logging)) = edit_input {
         let guard = calls.images.uploads.insert(&incoming.call_id, uploads);
         data.insert("file".to_owned(), JsonValue::String(guard.key.clone()));
         (Some(guard), Some(logging), EDIT)
@@ -110,18 +107,42 @@ pub(super) async fn execute(
     };
     let outcome = edit_log::called(&pipeline, server, &mut answer).await;
     drop(guard);
+    respond(state, server, &calls, answer, (route_type, outcome)).await
+}
+
+fn edit_settlement(
+    server: &ServerState,
+    incoming: &Incoming,
+    edit: Option<&(Uploads, Logging)>,
+) -> Option<Box<SettleGuard>> {
+    let (_, logging) = edit?;
+    let held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(Box::new(settle_guard(
+        server,
+        &held.litellm_call_id,
+        &incoming.auth,
+    )))
+}
+
+async fn respond(
+    state: &ImageState,
+    server: &ServerState,
+    calls: &RouterCalls,
+    mut answer: Answer<'_>,
+    (route_type, outcome): (&'static str, ImageResult),
+) -> Response {
     match outcome {
         Ok(Message { body, hidden }) => match complete(state, &mut answer, body, hidden).await {
             Ok(response) => response,
-            Err(refusal) => Box::pin(refused(state, server, &calls, answer, refusal)).await,
+            Err(refusal) => Box::pin(refused(state, server, calls, answer, refusal)).await,
         },
         Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
         Err(CallFailure::Call(error)) => {
             let failure = RouteCallError { route_type, error };
-            Box::pin(error::failed(state, server, &calls, answer, failure)).await
+            Box::pin(error::failed(state, server, calls, answer, failure)).await
         }
         Err(CallFailure::Hook(refusal)) => {
-            Box::pin(refused(state, server, &calls, answer, refusal)).await
+            Box::pin(refused(state, server, calls, answer, refusal)).await
         }
     }
 }

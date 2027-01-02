@@ -706,16 +706,16 @@ async fn semantic_query_failure_keeps_messages_and_uses_default(
             Json::Text("Be brief".to_owned()),
         )]),
     };
-    let routed = semantic_response(&service, &router, &call, PrivacyContext::default())
+    let response = semantic_response(&service, &router, &call, PrivacyContext::default())
         .await
         .unwrap();
     if !conversation {
-        assert!(routed.is_none());
+        assert!(response.is_none());
         assert!(provider.documents.lock().unwrap().is_empty());
         assert!(provider.queries.lock().unwrap().is_empty());
         return;
     }
-    let answer = routed.unwrap();
+    let answer = response.unwrap();
     assert_eq!(*provider.queries.lock().unwrap(), ["ask"]);
     assert_eq!(answer.model, "fallback");
     assert_eq!(answer.messages, Some(rows));

@@ -100,12 +100,15 @@ pub(crate) fn outbound(request: &InternalRequest) -> Result<Request<Body>, Outbo
 }
 
 // A worker can already have a sealed logging slot. Authorization and chat each need the private analysis context.
-pub(super) async fn analysis_scope<F: Future>(
+pub(super) async fn analysis_scope<F>(
     trace: RequestTraceContext,
     request: &InternalRequest,
     context: Context,
     call: F,
-) -> F::Output {
+) -> F::Output
+where
+    F: Future,
+{
     let inherited = context
         .with_value(*lock(&request.privacy.0))
         .with_value(LensInternal);

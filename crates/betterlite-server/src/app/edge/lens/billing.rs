@@ -38,7 +38,7 @@ use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::{self, Authorized, InternalJobError, Job, JobClient};
 
 // 16 MiB: a non-streaming completion capped at 4096 tokens, or an error envelope, stays far below this
-pub(crate) const ANSWER_LIMIT: usize = 16_777_216;
+pub(crate) const ANSWER_LIMIT: usize = 0x0100_0000;
 
 type KeySlot = ReservationSlot<ReservationHandle>;
 
