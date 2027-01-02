@@ -136,7 +136,9 @@ fn classifier_vision(strategy: &ComplexityStrategy) -> Option<&VisionSettings> {
     match &strategy.classifier {
         Built::Llm(service) => Some(&service.settings.vision),
         Built::Capability(service) => Some(&service.settings.llm.vision),
-        Built::Scorer(_) | Built::Predictor(_) => None,
+        Built::LlmV2(built) => Some(&built.vision),
+        // JEV's settings keep vision off, since it calls no model
+        Built::Jev(_) | Built::Scorer(_) | Built::Predictor(_) => None,
     }
 }
 
@@ -152,15 +154,15 @@ fn classifier<'deps>(
     strategy: &'deps ComplexityStrategy,
     custom: Option<&'deps PluginClassifier<'deps>>,
 ) -> Classifier<'deps> {
+    let pool = DefaultPool {
+        tiers: &strategy.resolved.tiers,
+        model: Some(strategy.default_model.as_str()),
+    };
     match &strategy.classifier {
         Built::Scorer(scorer) => custom.map_or(Classifier::Heuristic(scorer), Classifier::Custom),
         Built::Predictor(predictor) => Classifier::HeuristicV2(predictor),
         Built::Llm(service) => {
             let llm = service.settings.llm.as_ref();
-            let pool = DefaultPool {
-                tiers: &strategy.resolved.tiers,
-                model: Some(strategy.default_model.as_str()),
-            };
             Classifier::Llm(
                 service,
                 llm.map_or("", |settings| settings.model.as_str()),
@@ -168,6 +170,8 @@ fn classifier<'deps>(
             )
         }
         Built::Capability(service) => Classifier::Capability(service, &service.settings.llm.model),
+        Built::LlmV2(built) => Classifier::LlmV2(&built.service, &built.model),
+        Built::Jev(service) => Classifier::Jev(service, pool),
     }
 }
 

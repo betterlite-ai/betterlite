@@ -152,6 +152,8 @@ fn classifier_choice(#[case] config: &str, #[case] completions: bool, #[case] ex
         Classifier::Scorer(_) => "scorer",
         Classifier::Llm(_) => "llm",
         Classifier::Capability(_) => "capability",
+        Classifier::LlmV2(_) => "llm_v2",
+        Classifier::Jev(_) => "jev",
     };
     assert_eq!(built, expected);
 }

@@ -1,14 +1,15 @@
 mod adaptive;
 pub mod catalog;
 mod deferral;
+pub mod gateway_classifiers;
 mod participation;
-pub mod pending_classifier;
 mod persistence;
 mod startup;
 mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use betterlite_router::adaptive_feedback::AdaptiveFeedback;
@@ -19,6 +20,7 @@ use betterlite_router::routing_plugins::TierPlugins;
 use betterlite_router::strategy_registration::registry::{Registries, StrategyKey};
 use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rand::make_rng;
 use rand::rngs::StdRng;
 use tokio::runtime::Handle;
@@ -26,6 +28,7 @@ use tokio_util::task::TaskTracker;
 use tracing::dispatcher;
 
 use self::catalog::CatalogError;
+use self::gateway_classifiers::ServerClassifiers;
 use self::persistence::{Installed, Persistence};
 use super::automatic_router_pipeline::resources::Slots;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
@@ -38,6 +41,9 @@ use betterlite_router::affinity_claims::AffinityClaims;
 use betterlite_router::llm_classifier::call::ClassifierCompletion;
 use betterlite_router::routing_value_store::{RoutingValueStore, StoreError, local_store};
 
+// get_secret_str has no bound in LiteLLM; here registration holds the reconcile lock while it waits
+const SECRET_WAIT: Duration = Duration::from_secs(30);
+
 pub(super) struct AdaptiveObservations {
     pub feedback: Arc<Mutex<AdaptiveFeedback>>,
     pub service: Installed,
@@ -47,12 +53,24 @@ pub(super) struct AdaptiveObservations {
 pub struct LiveStrategies {
     pub(crate) registration: StrategyRegistration<RouterRouteEmbedder>,
     pub(super) state: Weak<ServerState>,
+    secrets: LiveSecrets,
     runtime: Handle,
     tasks: TaskTracker,
     persistence: Persistence,
     pub(super) resources: Mutex<Slots>,
     pub(crate) bindings: Result<RoutingValueStore, StoreError>,
     pub(crate) claims: Option<AffinityClaims>,
+}
+
+pub async fn catalog_work<F, T>(tasks: &TaskTracker, work: F) -> Result<T, CatalogError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let dispatch = dispatcher::get_default(Clone::clone);
+    let task = move || dispatcher::with_default(&dispatch, work);
+    let worker = tasks.spawn_blocking(task);
+    worker.await.map_err(CatalogError::Worker)
 }
 
 #[must_use]
@@ -78,6 +96,9 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
                 }),
                 classifier: Some(Arc::<RouterClassifier>::clone(&classifier)),
                 capability: Some(classifier),
+                gateway: Some(Arc::new(ServerClassifiers {
+                    state: Arc::downgrade(state),
+                })),
                 clock: wall_clock(),
                 // LiteLLM's AdaptiveRouter draws from the random module, which the OS seeds
                 sampler: || QualitySampler::Beta(Box::new(make_rng::<StdRng>())),
@@ -87,6 +108,7 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
             writes: Mutex::new(()),
         },
         state: Arc::downgrade(state),
+        secrets: state.shared.live_secrets.clone(),
         runtime: Handle::current(),
         tasks,
         persistence: Persistence::default(),
@@ -109,7 +131,6 @@ pub async fn install_with_classifier(
     state: &Arc<ServerState>,
     classifier: Option<Arc<dyn ClassifierCompletion>>,
 ) -> Result<Arc<LiveStrategies>, ServerError> {
-    let owned = Arc::clone(state);
     let tasks = state
         .audit_sink
         .parts
@@ -117,28 +138,28 @@ pub async fn install_with_classifier(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let dispatch = dispatcher::get_default(Clone::clone);
+    let _reconcile = state.shared.model_reconcile_lock.lock().await;
+    let owned = Arc::clone(state);
     let tracker = tasks.clone();
-    tasks
-        .spawn_blocking(move || {
-            dispatcher::with_default(&dispatch, || install(&owned, tracker, classifier))
-        })
-        .await
-        .map_err(CatalogError::from)?
-}
-
-fn install(
-    state: &Arc<ServerState>,
-    tasks: TaskTracker,
-    classifier: Option<Arc<dyn ClassifierCompletion>>,
-) -> Result<Arc<LiveStrategies>, ServerError> {
-    let _reconcile = state.shared.model_reconcile_lock.blocking_lock();
-    let router = state.shared.router.get();
-    let mut strategies = live_strategies(state, tasks);
+    let mut strategies = catalog_work(&tasks, move || live_strategies(&owned, tracker)).await?;
     if classifier.is_some() {
         strategies.registration.ports.classifier = classifier;
     }
     let live = Arc::new(strategies);
+    register_catalog(state, &live).await?;
+    if state.shared.strategies.set(Arc::clone(&live)).is_err() {
+        tracing::warn!(
+            "the strategy registration slot is already set; this start's registration was not kept"
+        );
+    }
+    Ok(live)
+}
+
+async fn register_catalog(
+    state: &Arc<ServerState>,
+    live: &Arc<LiveStrategies>,
+) -> Result<(), CatalogError> {
+    let router = state.shared.router.get();
     let mut origin: Vec<usize> = (0..router
         .as_ref()
         .map_or(0, |installed| installed.catalog_snapshot().models.len()))
@@ -147,12 +168,7 @@ fn install(
         let snapshot = router
             .as_ref()
             .map(|installed| installed.catalog_snapshot());
-        let rejected = startup::register(
-            &live.registration,
-            &state.config,
-            snapshot.as_deref(),
-            &origin,
-        )?;
+        let rejected = startup::register(live, state, snapshot, &origin).await?;
         if rejected.is_empty() {
             break;
         }
@@ -161,14 +177,9 @@ fn install(
             .enumerate()
             .filter_map(|(index, label)| (!rejected.contains_key(&index)).then_some(label))
             .collect();
-        remove_rejected(state, &live, &rejected);
+        remove_rejected(state, live, &rejected);
     }
-    if state.shared.strategies.set(Arc::clone(&live)).is_err() {
-        tracing::warn!(
-            "the strategy registration slot is already set; this start's registration was not kept"
-        );
-    }
-    Ok(live)
+    Ok(())
 }
 
 fn remove_rejected(state: &ServerState, live: &LiveStrategies, rejected: &BTreeMap<usize, String>) {

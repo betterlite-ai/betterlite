@@ -4,6 +4,7 @@ use betterlite_config::sections::semantic_router as semantic_section;
 use betterlite_config::types::Config;
 
 use super::complexity::ComplexityDeclaration;
+use super::complexity::gateway::TypesafeSecrets;
 use super::error::RegistrationError;
 use super::registry::StrategyKey;
 use crate::adaptive_classification::config::{AdaptiveRouterConfig, resolve};
@@ -124,6 +125,9 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
     let predictor = &sections.tier_artifact_predictor.deployments;
     let reminders = &sections.classifier_message_text.deployments;
     let capability = &sections.capability_forecast.deployments;
+    let two_solver = &sections.two_solver_classifier.deployments;
+    let jev = &sections.jev_classifier.deployments;
+    let dimensions = &sections.custom_dimensions.deployments;
     ComplexityDeclaration {
         default_model: None,
         configured: scoring.get(index).is_some_and(Option::is_some),
@@ -132,18 +136,11 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
         classification_examples: None,
         settings: entry(&sections.complexity_config.deployments, index),
         tiers: entry(&sections.tier_definitions.deployments, index),
-        dimensions: sections
-            .custom_dimensions
-            .deployments
-            .get(index)
-            .cloned()
-            .unwrap_or_default(),
+        dimensions: dimensions.get(index).cloned().unwrap_or_default(),
         scoring: entry(scoring, index),
         placement: placement
             .get(index)
-            .copied()
-            .flatten()
-            .map(|row| row.config)
+            .and_then(|row| row.map(|settings| settings.config))
             .unwrap_or_default(),
         predictor: predictor.get(index).cloned().flatten(),
         gates: entry(&sections.complexity_placement_gates.deployments, index),
@@ -151,6 +148,9 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
         reminders: reminders.get(index).cloned().flatten(),
         classifier: entry(&sections.llm_classifier.deployments, index),
         capability: capability.get(index).cloned().flatten(),
+        two_solver: two_solver.get(index).cloned().flatten(),
+        jev: jev.get(index).cloned().flatten(),
+        typesafe: TypesafeSecrets::default(),
         sessions: entry(&sections.complexity_sessions.deployments, index),
         turns: entry(&sections.complexity_turn_overrides.deployments, index),
         adaptive: entry(&sections.complexity_adaptive_placement.deployments, index),

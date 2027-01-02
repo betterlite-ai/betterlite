@@ -21,6 +21,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
+use super::gateway_classifiers::secret_reader::EditSecrets;
 use super::{LiveStrategies, adaptive::prepare, participation::participates};
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
@@ -239,6 +240,7 @@ pub fn release(live: &Arc<LiveStrategies>, spec: &DeploymentSpec) {
 #[derive(Default)]
 pub struct Admission {
     staged: Mutex<Option<Declarations>>,
+    pub(super) secrets: EditSecrets,
 }
 
 impl Admission {
@@ -253,18 +255,19 @@ impl Admission {
         }
         // CatalogUpdater removes only the indexed predecessor and appends the candidate, even on restore.
         let replaced = spec.id().and_then(|id| published.id_index.get(id));
-        let rows = published
-            .models
-            .iter()
-            .enumerate()
+        let indexed = published.models.iter().enumerate();
+        let rows = indexed
             .filter(|(index, _)| Some(index) != replaced)
             .chain([(replaced.copied().unwrap_or(published.models.len()), spec)]);
         let current = live.registration.published.load_full();
         let active = participates(published, spec, replaced).then_some(&current.adaptive);
-        let declared = prepare(rows, active)?.checked()?;
-        let Some(candidate) = declared.markers.last() else {
+        let mut declared = prepare(rows, active)?.checked()?;
+        let Some(candidate) = declared.markers.last_mut() else {
             return Ok(());
         };
+        let previous = replaced.and_then(|index| published.models.get(*index));
+        self.secrets
+            .apply(&mut candidate.marker, previous == Some(spec))?;
         drop(live.registration.upsert(None, candidate, &declared.facts)?);
         *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = active.and(Some(declared));
         Ok(())
@@ -275,11 +278,9 @@ impl Admission {
         live: &Arc<LiveStrategies>,
         catalog: &DeploymentCatalog,
     ) -> Result<(), CatalogError> {
-        let staged = self
-            .staged
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let mut slot = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        let staged = slot.take();
+        drop(slot);
         let before = live.registration.published.load_full();
         let declared = match staged {
             Some(prepared) => prepared,

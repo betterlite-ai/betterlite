@@ -1,8 +1,8 @@
-use betterlite_pyhost::callable_handle::CallableHandle;
+use betterlite_pyhost::callable_handle::{CallDeadline, CallableHandle};
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
 use betterlite_secret_managers::custom_interface::{CustomSecretError, CustomSecretOperation};
 use betterlite_secret_managers::secret_contracts::options::{
-    DeleteOptions, SecretOptions, SecretRotation, SecretWrite,
+    DeleteOptions, SecretOptions, SecretRotation, SecretTimeout, SecretWrite,
 };
 use betterlite_secret_managers::secret_contracts::stored_keys::error::StoredKeyError;
 use betterlite_secret_managers::secret_contracts::stored_keys::{StoredKeyMap, StoredKeyWriter};
@@ -44,20 +44,6 @@ async fn call_custom_method(
         .map_err(|error| call_error(operation, error))
 }
 
-fn read_answer(
-    operation: CustomSecretOperation,
-    method: &str,
-    answer: JsonValue,
-) -> Result<Option<SecretString>, CustomSecretError> {
-    if answer.is_null() {
-        return Ok(None);
-    }
-    if let JsonValue::String(text) = answer {
-        return Ok(Some(SecretString::from(text)));
-    }
-    Err(invalid_answer(operation, method, &answer, "str or None"))
-}
-
 fn map_answer(
     operation: CustomSecretOperation,
     method: &str,
@@ -74,23 +60,16 @@ fn map_answer(
 }
 
 enum Call<'borrowed> {
-    Read(&'borrowed str, SecretOptions<'borrowed, StoredKeyMap>),
     Write(SecretWrite<'borrowed, StoredKeyMap>),
     Delete(&'borrowed str, DeleteOptions<'borrowed, StoredKeyMap>),
     Rotate(SecretRotation<'borrowed, StoredKeyMap>),
 }
 
-async fn run<T>(
+async fn run(
     manager: &PythonSecretManager,
     request: Call<'_>,
-    decode: fn(CustomSecretOperation, &str, JsonValue) -> Result<T, CustomSecretError>,
-) -> Result<T, StoredKeyError> {
+) -> Result<StoredKeyMap, StoredKeyError> {
     let (operation, method, keywords) = match request {
-        Call::Read(name, options) => (
-            CustomSecretOperation::AsyncRead,
-            "async_read_secret",
-            named_keywords(name, options.optional_params),
-        ),
         Call::Write(write) => (
             CustomSecretOperation::AsyncWrite,
             "async_write_secret",
@@ -111,14 +90,14 @@ async fn run<T>(
     let answer = call_custom_method(manager, operation, method, keywords)
         .await
         .map_err(StoredKeyError::Custom)?;
-    decode(operation, method, answer).map_err(StoredKeyError::Custom)
+    map_answer(operation, method, answer).map_err(StoredKeyError::Custom)
 }
 
 async fn rotate_request(
     manager: &PythonSecretManager,
     rotation: SecretRotation<'_, StoredKeyMap>,
 ) -> Result<StoredKeyMap, RotationError<StoredKeyError>> {
-    run(manager, Call::Rotate(rotation), map_answer)
+    run(manager, Call::Rotate(rotation))
         .await
         .map_err(|source| RotationError::Operation { source })
 }
@@ -129,14 +108,24 @@ impl StoredKeyWriter for PythonSecretManager {
         secret_name: &'borrowed str,
         options: SecretOptions<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, Option<SecretString>, StoredKeyError> {
-        Box::pin(run(self, Call::Read(secret_name, options), read_answer))
+        let budget = match options.timeout {
+            Some(SecretTimeout::Total(limit)) => self.deadline.min(limit),
+            Some(SecretTimeout::Phases { .. }) | None => self.deadline,
+        };
+        let deadline = CallDeadline::from_now(budget);
+        Box::pin(async move {
+            let params = keywords::stored_params(options.optional_params);
+            self.read(secret_name, params, deadline)
+                .await
+                .map_err(StoredKeyError::Custom)
+        })
     }
 
     fn async_write_secret<'borrowed>(
         &'borrowed self,
         write: SecretWrite<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        Box::pin(run(self, Call::Write(write), map_answer))
+        Box::pin(run(self, Call::Write(write)))
     }
 
     fn async_delete_secret<'borrowed>(
@@ -144,7 +133,7 @@ impl StoredKeyWriter for PythonSecretManager {
         secret_name: &'borrowed str,
         options: DeleteOptions<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        Box::pin(run(self, Call::Delete(secret_name, options), map_answer))
+        Box::pin(run(self, Call::Delete(secret_name, options)))
     }
 
     fn async_rotate_secret<'borrowed>(
