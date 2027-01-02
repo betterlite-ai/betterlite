@@ -40,6 +40,8 @@ fn expand(config: &str) -> String {
         .replace("@513", &"x".repeat(513))
         .replace("@2001", &"x".repeat(2001))
         .replace("@4001", &"x".repeat(4001))
+        .replace(r#""@invalid","#, &"false,".repeat(9000))
+        .replace(r#""@limit""#, &[r#""k""#; 32].join(","))
         .replace(r#""@keywords""#, &[r#""k""#; 33].join(","))
         .replace(r#""@dimensions""#, &[dimension; 17].join(","))
 }
@@ -65,8 +67,12 @@ fn expand(config: &str) -> String {
 #[case::name_length(r#"{"custom_dimensions":[{"name":"@65","weight":1,"keywords":["k"]}]}"#, &[("string_too_long", "custom_dimensions.0.name")])]
 #[case::matcher_lengths(r#"{"custom_dimensions":[{"name":"a","weight":1,"keywords":["","@257"],"patterns":["","@257"]}]}"#, &[("string_too_short", "custom_dimensions.0.keywords.0"), ("string_too_long", "custom_dimensions.0.keywords.1"), ("string_too_short", "custom_dimensions.0.patterns.0"), ("string_too_long", "custom_dimensions.0.patterns.1")])]
 #[case::matcher_counts(r#"{"custom_dimensions":[{"name":"a","weight":1,"keywords":["@keywords"],"patterns":["@keywords"]}]}"#, &[("too_long", "custom_dimensions.0.keywords"), ("too_long", "custom_dimensions.0.patterns")])]
+#[case::matcher_overflow(r#"{"custom_dimensions":[{"name":"a","weight":1,"keywords":["","@keywords"],"patterns":[false,"@keywords"]}]}"#, &[("too_long", "custom_dimensions.0.keywords"), ("too_long", "custom_dimensions.0.patterns")])]
+#[case::matcher_at_limit(r#"{"custom_dimensions":[{"name":"a","weight":1,"keywords":["","@limit"]}]}"#, &[("string_too_short", "custom_dimensions.0.keywords.0")])]
+#[case::discarded_paths(r#"{"custom_dimensions":[{"name":"a","weight":1,"keywords":["@invalid","@keywords"]}]}"#, &[("too_long", "custom_dimensions.0.keywords")])]
 #[case::matcher_rules(r#"{"custom_dimensions":[{"name":"a","weight":1,"keywords":[]},{"name":"a","weight":1,"keywords":[" "]},{"name":"a","weight":1,"keywords":["k"],"patterns":["a+"]}]}"#, &[("value_error", "custom_dimensions.0"), ("value_error", "custom_dimensions.1"), ("value_error", "custom_dimensions.2")])]
 #[case::dimension_count(r#"{"custom_dimensions":["@dimensions"]}"#, &[("too_long", "custom_dimensions")])]
+#[case::dimension_overflow(r#"{"fallback_tier":" ","custom_dimensions":[{},"@dimensions"],"match_threshold":2}"#, &[("value_error", "fallback_tier"), ("too_long", "custom_dimensions"), ("less_than_equal", "match_threshold")])]
 #[case::classifier_kind(r#"{"classifier_type":"other"}"#, &[("literal_error", "classifier_type")])]
 #[case::heuristic_low(r#"{"heuristic_v2_success_threshold":-1}"#, &[("greater_than_equal", "heuristic_v2_success_threshold")])]
 #[case::heuristic_high(r#"{"heuristic_v2_success_threshold":2}"#, &[("less_than_equal", "heuristic_v2_success_threshold")])]

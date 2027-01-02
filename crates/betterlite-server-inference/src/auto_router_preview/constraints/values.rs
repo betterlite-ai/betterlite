@@ -1,5 +1,5 @@
 use super::super::{text, transcode};
-use super::{Collector, Json, JsonObject, Kind, Model};
+use super::{Collector, Json, JsonObject, Kind, Model, schema::Validator};
 use betterlite_config::sections::{
     custom_dimensions::validate_dimension,
     llm_classifier::{ClassifierFallback, ClassifierType, ReasoningEffort, Rubric},
@@ -17,16 +17,18 @@ use betterlite_router::{
 };
 use std::ops::Bound;
 
-pub(super) fn choice(key: &str, input: &Json) -> Option<Kind> {
-    let invalid = match key {
-        "classifier_type" => transcode::<_, ClassifierType>(input).is_err(),
-        "classifier_fallback" => transcode::<_, ClassifierFallback>(input).is_err(),
-        "reasoning_effort" => transcode::<_, ReasoningEffort>(input).is_err(),
-        "classification_rubric" => transcode::<_, Rubric>(input).is_err(),
-        "request_type" => transcode::<_, RequestType>(input).is_err(),
-        _ => !matches!(input, Json::Number(version) if version.as_u64() == Some(1)),
+pub(super) fn choice(validator: Validator, input: &Json) -> Option<Kind> {
+    let invalid = match validator {
+        Validator::ClassifierType => transcode::<_, ClassifierType>(input).is_err(),
+        Validator::ClassifierFallback => transcode::<_, ClassifierFallback>(input).is_err(),
+        Validator::ReasoningEffort => transcode::<_, ReasoningEffort>(input).is_err(),
+        Validator::Rubric => transcode::<_, Rubric>(input).is_err(),
+        Validator::RequestType => transcode::<_, RequestType>(input).is_err(),
+        Validator::ArtifactSchemaVersion => {
+            !matches!(input, Json::Number(version) if version.as_u64() == Some(1))
+        }
     };
-    let choice = matches!(key, "request_type" | "classification_rubric");
+    let choice = matches!(validator, Validator::Rubric | Validator::RequestType);
     invalid.then_some(if choice { Kind::Choice } else { Kind::Literal })
 }
 

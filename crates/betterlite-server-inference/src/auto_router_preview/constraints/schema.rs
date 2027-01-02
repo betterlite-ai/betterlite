@@ -7,6 +7,16 @@ use betterlite_router::two_solver_classifier::config::PROMPT_VERSION;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 #[derive(Clone, Copy)]
+pub(super) enum Validator {
+    ClassifierType,
+    ClassifierFallback,
+    ReasoningEffort,
+    Rubric,
+    RequestType,
+    ArtifactSchemaVersion,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Rule {
     Required(&'static Self),
     Maybe(&'static Self),
@@ -20,7 +30,7 @@ pub(super) enum Rule {
     Boolean,
     Text,
     Number(Kind, Bound<f64>, Bound<f64>),
-    Choice,
+    Choice(Validator),
     Literal(&'static [&'static str]),
     Null,
 }
@@ -62,13 +72,13 @@ models! {
         "reasoning_override_min_score": Maybe(&FLOAT), "token_thresholds": Dictionary, "dimension_weights": Dictionary,
         "custom_dimensions": Rows(Model::Dimension), "code_keywords": Maybe(&List), "reasoning_keywords": Maybe(&List),
         "technical_keywords": Maybe(&List), "custom_technical_keywords": Maybe(&List), "simple_keywords": Maybe(&List),
-        "default_model": Maybe(&Text), "return_raw_model_name": Boolean, "classifier_type": Choice,
+        "default_model": Maybe(&Text), "return_raw_model_name": Boolean, "classifier_type": Choice(Validator::ClassifierType),
         "llm_v2_config": Maybe(&Nested(Model::Joint)), "heuristic_v2_artifact": Union(Model::Artifact,
             "function-after[_statistics_are_unique(), TrainedTierArtifact]", "literal['ultrafeedback']"),
         "heuristic_v2_success_threshold": Maybe(&UNIT), "classifier_llm_config": Maybe(&Nested(Model::Classifier)),
         "capability_classifier_config": Maybe(&Nested(Model::Capability)), "jev_classifier_config": Maybe(&Nested(Model::Jev)),
         "heuristic_first_max_tier": Maybe(&Text), "hybrid_boundary_margin": Maybe(&UNIT), "classifier_plugin": Null,
-        "classifier_plugin_timeout_ms": COUNT, "classifier_fallback": Choice,
+        "classifier_plugin_timeout_ms": COUNT, "classifier_fallback": Choice(Validator::ClassifierFallback),
         "classifier_context_window_size": SIZE, "classifier_context_budget_chars": SIZE,
         "classifier_context_per_turn_chars": Maybe(&COUNT), "classifier_context_include_assistant_turns": Boolean,
         "adaptive": Boolean, "adaptive_weights": Nested(Model::Weights), "tier_distance_penalty": NONNEGATIVE,
@@ -99,9 +109,9 @@ models! {
     }
     Weights (false) { "quality": UNIT, "cost": UNIT }
     Classifier (false) {
-        "model": Required(&Text), "vision": Nested(Model::Vision), "reasoning_effort": Maybe(&Choice),
+        "model": Required(&Text), "vision": Nested(Model::Vision), "reasoning_effort": Maybe(&Choice(Validator::ReasoningEffort)),
         "timeout_ms": Number(Kind::Integer, Unbounded, Unbounded), "circuit_breaker_enabled": Boolean, "circuit_breaker_cooldown_seconds": POSITIVE,
-        "classification_rubric": Maybe(&Choice), "system_prompt": Maybe(&Text),
+        "classification_rubric": Maybe(&Choice(Validator::Rubric)), "system_prompt": Maybe(&Text),
     }
     Vision (false) { "enabled": Boolean, "max_images": LIMIT }
     Jev (true) {
@@ -127,7 +137,7 @@ models! {
     }
     Probability (true) { "slope": Required(&POSITIVE), "intercept": Required(&FLOAT) }
     Artifact (false) {
-        "schema_version": Choice, "global_statistics": Required(&Rows(Model::Global)),
+        "schema_version": Choice(Validator::ArtifactSchemaVersion), "global_statistics": Required(&Rows(Model::Global)),
         "domain_statistics": Rows(Model::Domain), "cohort_statistics": Rows(Model::Cohort),
         "domain_prior_mass": POSITIVE, "cohort_prior_mass": POSITIVE, "routing_threshold": UNIT,
         "datasets": Rows(Model::Dataset), "success_definition": Text, "split_method": Text,
@@ -135,7 +145,7 @@ models! {
     Global (false) { "tier": Required(&TIER), "successes": Required(&NONNEGATIVE), "observations": Required(&POSITIVE) }
     Domain (false) {
         "tier": Required(&TIER), "successes": Required(&NONNEGATIVE), "observations": Required(&POSITIVE),
-        "request_type": Required(&Choice),
+        "request_type": Required(&Choice(Validator::RequestType)),
     }
     Cohort (false) {
         "tier": Required(&TIER), "successes": Required(&NONNEGATIVE), "observations": Required(&POSITIVE),
