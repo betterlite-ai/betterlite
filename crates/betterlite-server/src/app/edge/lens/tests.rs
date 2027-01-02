@@ -81,7 +81,9 @@ use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::Authorized;
 
 mod ambient;
+mod privacy;
 mod refusals;
+mod settlement;
 mod spend;
 
 const MASTER_AUTHORIZATION: &str = "Bearer sk-lens-master";

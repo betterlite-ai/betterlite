@@ -15,6 +15,7 @@ use self::builder::Builder;
 use self::intake::{Received, Source};
 use self::internal_job::JobClient;
 use self::pipeline::{Finish, buffer_denied, deny, finish};
+use self::ports::ProjectionError;
 use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::body_buffering::{max_body_bytes, read_body};
@@ -28,6 +29,10 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Request, header};
 use axum::middleware::Next;
 use axum::response::Response;
+use betterlite_auth::auth_admission::error::{AdmissionFailure, from_central};
+use betterlite_auth::auth_admission::principal::PrincipalRequest;
+use betterlite_auth::auth_errors::conversion::as_proxy_exception;
+use betterlite_auth::auth_errors::handler::HandlerError;
 use betterlite_auth::auth_errors::request_state::{
     DeferredBody, RequestTelemetry, SpanRequest, ensure_parent_span, read_body_deferred,
 };
@@ -37,6 +42,7 @@ use betterlite_auth::auth_route_patterns::canonical::{
     RequestRouteSource, ScopeFields, get_request_route,
 };
 use betterlite_auth::request_body_safety::RequestBodySafety;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::model_registration::JsonObject;
 use opentelemetry::Context;
 use secrecy::SecretString;
@@ -247,4 +253,42 @@ pub(super) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
+}
+
+// A handled budget refusal is already a proxy exception with the configured status.
+fn job_failure(failure: AdmissionFailure) -> StageFailure {
+    let exception = match failure {
+        AdmissionFailure::Route(exception) => exception,
+        AdmissionFailure::Handled(HandlerError::Rejected(raised)) => {
+            Box::new(raised.failure.exception().clone())
+        }
+        AdmissionFailure::EndUser(error) => Box::new(
+            as_proxy_exception(&from_central(*error))
+                .exception()
+                .clone(),
+        ),
+        other @ (AdmissionFailure::Model(_)
+        | AdmissionFailure::Handled(HandlerError::Hook(_) | HandlerError::Identity(_))) => {
+            tracing::error!(%other, "internal authorization failed");
+            return StageFailure::Unhandled;
+        }
+    };
+    StageFailure::AuthAdmission(exception)
+}
+
+// A recovered key needs the same network policy when the chat runner projects it later.
+pub(crate) fn project_principal(
+    state: &ServerState,
+    token: &UserAPIKeyAuth,
+    peer: Option<&str>,
+    scheme: &str,
+    headers: &HeaderMap,
+) -> Result<AuthContext, ProjectionError> {
+    let request = PrincipalRequest {
+        peer,
+        scheme,
+        headers,
+        trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
+    };
+    state.virtual_key_auth.principal.project(&request, token)
 }

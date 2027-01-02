@@ -15,6 +15,8 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::structured::Payload;
+use betterlite_redis::request_batch::lock;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_mcp::lens_billing::completion::{
     BillingError, InternalAuthorizer, OutboundError, ReservationRelease,
 };
@@ -27,6 +29,7 @@ use opentelemetry::context::FutureExt as _;
 use secrecy::SecretString;
 use serde::Deserialize;
 
+use super::chat::analysis_scope;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::budget_services::BudgetReleaser;
 use crate::state::ServerState;
@@ -238,7 +241,15 @@ impl InternalAuthorizer for JobAuthorizer {
         request: &InternalRequest,
         _data: &AnalysisBody<'_>,
     ) -> Result<(), BillingError> {
-        let authorized = self.admit(key_id, request).await?;
+        let mut context = Context::current();
+        if context
+            .get::<ReservationSlot<ReservationHandle>>()
+            .is_none()
+        {
+            context = context.with_value(ReservationSlot::<ReservationHandle>::default());
+        }
+        let admission = self.admit(key_id, request);
+        let authorized = analysis_scope(&self.server, request, context, admission).await?;
         if let Some(reservation) = &authorized.reservation {
             request.reservation.set(reservation.clone());
         }
@@ -255,6 +266,13 @@ pub struct BudgetRelease {
 #[async_trait]
 impl ReservationRelease for BudgetRelease {
     async fn release(&self, reservation: &ReservationHandle) {
+        // A mounted worker already has a cancellation-safe tracked release, awaited before the response.
+        if let Some(slot) = Context::current().get::<ReservationSlot<ReservationHandle>>()
+            && let Some(live) = lock(&slot.0).as_ref()
+            && Arc::ptr_eq(&live.0, &reservation.0)
+        {
+            return;
+        }
         if let Err(error) = self.releaser.release(reservation).await {
             tracing::error!(%error, "the Lens analysis budget reservation could not be released");
         }

@@ -6,7 +6,10 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
+use betterlite_auth::auth_key_validation::request_identity::request_identity;
+use betterlite_auth::budget_counter::CounterEntityType;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
+use betterlite_auth::reservation_settlement::entry::ReservationEntry;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -14,10 +17,12 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::request_batch::lock;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_mcp::lens_billing::completion::{
     BillingError, ChatRunner as _, InternalAuthorizer as _, OutboundError,
 };
 use betterlite_server_mcp::lens_billing::internal_request::CHAT_PATH;
+use opentelemetry::Context;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
@@ -33,9 +38,10 @@ use crate::virtual_key_auth::ports::InternalAdmission;
 
 const ALLOWED_IPS: &str =
     "general_settings:\n  master_key: sk-lens-master\n  allowed_ips:\n    - 10.1.2.3\n";
-const STAMPED: &str = r#"{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","key_alias":"analysis-key","budget_reservation":{"reserved_cost":2.5,"entries":[],"finalized":false,"callback_bound":false,"input_cost":0}}"#;
+pub(super) const STAMPED: &str = r#"{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","key_alias":"analysis-key","budget_reservation":{"reserved_cost":2.5,"entries":[{"counter_key":"key:demo","entity_type":"key","entity_id":"demo"}],"finalized":false,"callback_bound":false,"input_cost":0}}"#;
 // the analysis key id the worker row names, which the stored key carries as its token
-const KEY_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const KEY_HASH: &str =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const UNSTAMPED: &str = r#"{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","key_alias":"analysis-key"}"#;
 
 async fn inherited_chat(State(seen): State<Arc<Mutex<Option<bool>>>>) -> &'static str {
@@ -69,14 +75,14 @@ async fn lens_loopback_chat_runs_the_chat_call_under_the_request_privacy(#[case]
     assert!(!inherited_privacy());
 }
 
-// bind_budget_reservation_to_callbacks after an answer, unbind after a failure, so complete releases only a failed call's
+// A route that produces no spend callback must leave the hold for request cleanup.
 #[rstest]
 #[case::answered(StatusCode::OK, true)]
 #[case::refused(StatusCode::TOO_MANY_REQUESTS, false)]
 #[tokio::test]
-async fn lens_loopback_chat_binds_the_reservation_only_to_an_answered_call(
+async fn lens_http_success_alone_does_not_bind_a_reservation(
     #[case] status: StatusCode,
-    #[case] bound: bool,
+    #[case] success: bool,
 ) {
     let identities = Arc::new(Identities::default());
     let chat = Router::new().route(CHAT_PATH, post(move || async move { (status, COMPLETION) }));
@@ -88,11 +94,12 @@ async fn lens_loopback_chat_binds_the_reservation_only_to_an_answered_call(
     let request = analysis_request();
     let reservation = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
     let mut authorized = identity("analysis-key");
+    authorized.token = key(STAMPED);
     authorized.reservation = Some(reservation.clone());
     identities.park(&request, authorized);
     let answered = runner.run(&request, &ANALYSIS).await;
-    assert_eq!(answered.is_ok(), bound, "{:?}", answered.err());
-    assert_eq!(lock(&reservation.0).callback_bound, bound);
+    assert_eq!(answered.is_ok(), success, "{:?}", answered.err());
+    assert!(!lock(&reservation.0).callback_bound);
 }
 
 // the forced admission's answer, standing in for one that reserved budget and stamped the key; a recovered key comes back, an applied one replaces the caller's
@@ -110,6 +117,25 @@ impl InternalAdmission for StampedAdmission {
         _route: &str,
         _request_data: &JsonObject,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
+        if request_identity(&mut self.key.clone())
+            .reservation
+            .is_some()
+        {
+            let entry = ReservationEntry {
+                counter_key: Some("key:demo".to_owned()),
+                entity_type: CounterEntityType::Key,
+                entity_id: "demo".to_owned(),
+                reserved_cost: None,
+                applied_adjustment: Decimal::ZERO,
+            };
+            let hold = ReservationHandle::new(Decimal::new(25, 1), vec![entry], Decimal::ZERO);
+            Context::map_current(|context| {
+                context
+                    .get::<ReservationSlot<ReservationHandle>>()
+                    .unwrap()
+                    .set(hold);
+            });
+        }
         if self.recovered {
             return Ok(Some(self.key.clone()));
         }
@@ -118,12 +144,12 @@ impl InternalAdmission for StampedAdmission {
     }
 }
 
-fn key(fields: &str) -> UserAPIKeyAuth {
+pub(super) fn key(fields: &str) -> UserAPIKeyAuth {
     let dict: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
     UserAPIKeyAuth::construct(AuthInput::Dict(dict)).unwrap()
 }
 
-fn policy_server(admitted: &str, recovered: bool) -> Arc<ServerState> {
+pub(super) fn policy_server(admitted: &str, recovered: bool) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -232,4 +258,35 @@ async fn lens_bad_internal_uri_preserves_its_source() {
         error,
         BillingError::Outbound(OutboundError::Uri(_))
     ));
+}
+
+#[rstest]
+#[case::name("bad name", "value")]
+#[case::value("x-secret", "private\n")]
+#[tokio::test]
+async fn lens_bad_internal_headers_keep_their_kind_without_exposing_values(
+    #[case] name: &str,
+    #[case] value: &str,
+) {
+    let authorizer = JobAuthorizer {
+        server: state_for(&empty_config()),
+        identities: Arc::new(Identities::default()),
+    };
+    let mut request = analysis_request();
+    request.headers.push((name.to_owned(), value.to_owned()));
+    let failure = authorizer
+        .authorize(KEY_HASH, &request, &ANALYSIS)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.status(), 500);
+    assert!(failure.detail().contains(name));
+    assert!(!failure.detail().contains("private"));
+    let BillingError::Outbound(error) = failure else {
+        panic!("expected an outbound construction failure");
+    };
+    match error {
+        OutboundError::Name { .. } => assert_eq!(name, "bad name"),
+        OutboundError::Value { .. } => assert_eq!(name, "x-secret"),
+        OutboundError::Uri(_) => panic!("the URI is valid"),
+    }
 }

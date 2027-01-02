@@ -8,7 +8,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
-use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_identity::errors::AuthError;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -28,10 +28,12 @@ use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
+use super::settlement::Ledger;
 use super::{ANALYSIS, PEER, analysis_request, identity};
 use crate::app::edge::lens::billing::{Identities, refusal};
 use crate::app::edge::lens::chat::{COST_HEADER, LoopbackChat};
@@ -259,6 +261,10 @@ async fn worker_application(
     let mut server = state_for(&config);
     let slot = Arc::get_mut(&mut server).unwrap();
     slot.auth_key_validation.has_database = true;
+    if config.sections.current_spend.fail_closed_budget_enforcement {
+        let spent = Decimal::new(9, 0);
+        slot.virtual_key_auth.internal_admission = Some(Arc::new(Ledger(Mutex::new(spent))));
+    }
     let resolver: Arc<dyn MasterKeyResolver> = Arc::new(StoredKey(key));
     *slot.master_database_auth.resolver.lock().unwrap() = Some(resolver);
     assert!(
@@ -361,18 +367,6 @@ async fn lens_worker_model_answers_a_provider_429_as_the_proxy_error() {
     StatusCode::PAYMENT_REQUIRED,
     BUDGET_DETAIL
 )]
-#[case::strict_reservation(
-    AuthFailure::Proxy {
-        exception: as_proxy_exception(&AuthFailure::BudgetExceeded {
-            message: "Estimated cost exceeds remaining budget".to_owned(),
-            status_code: Some(422),
-            llm_provider: String::new(),
-        }).exception().clone(),
-        invalid_virtual_key: false,
-    },
-    StatusCode::UNPROCESSABLE_ENTITY,
-    r#"{"error":{"message":"Estimated cost exceeds remaining budget","type":"budget_exceeded","param":null,"code":"422"}}"#
-)]
 #[case::invalid_key(
     AuthFailure::Http {
         detail: "invalid virtual key".to_owned(),
@@ -434,6 +428,23 @@ async fn lens_worker_preserves_configured_call_id_on_rate_limit(#[case] enabled:
         body.contains(r#""litellm_call_id":"call-1""#),
         enabled,
         "{body}"
+    );
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn lens_worker_preserves_strict_reservation_rejection_after_key_validation() {
+    let config = PRICED_CONFIG.replace(
+        "model_list:",
+        "  fail_closed_budget_enforcement: true\nmodel_list:",
+    );
+    let (fixture, application) =
+        worker_application(Ok(analysis_key()), Router::new(), &config).await;
+    let (status, _headers, body) = model_call(application).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body,
+        r#"{"error":{"message":"Budget has been exceeded! Key=demo Current cost: 9.0, Estimated request cost: 2.5, Max budget: 10","type":"budget_exceeded","param":null,"code":"422"}}"#
     );
     fixture.close_async().await.unwrap();
 }

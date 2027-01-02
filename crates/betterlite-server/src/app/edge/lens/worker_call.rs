@@ -5,7 +5,9 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_server_base::error_body::json_error;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
@@ -28,9 +30,15 @@ pub async fn bound_worker_call(request: Request, next: Next) -> Response {
         target: request.extensions().get::<Arc<LoopbackTarget>>().cloned(),
         root_path: request.extensions().get::<RequestRootPath>().cloned(),
     };
-    let scoped = next
-        .run(request)
-        .with_context(Context::current_with_value(call));
+    // The outer release guard outlives the deadline, including cancellation during the Lens budget write.
+    let mut context = Context::current_with_value(call);
+    if let Some(slot) = request
+        .extensions()
+        .get::<ReservationSlot<ReservationHandle>>()
+    {
+        context = context.with_value(slot.clone());
+    }
+    let scoped = next.run(request).with_context(context);
     timeout(WORKER_DEADLINE, scoped)
         .await
         .unwrap_or_else(|_elapsed| {

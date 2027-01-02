@@ -107,6 +107,13 @@ pub(crate) fn inherited_privacy() -> bool {
     })
 }
 
+pub(crate) fn apply_privacy(state: &mut LoggingState) {
+    if inherited_privacy() {
+        let params = &mut state.callback_dynamic_params;
+        params.insert("turn_off_message_logging".to_owned(), Json::Bool(true));
+    }
+}
+
 // the ProxyLogging calls _process_llm_request makes around one route's model call
 pub(crate) struct RouteHooks {
     pub(crate) logging: Arc<ProxyLogging>,
@@ -156,11 +163,7 @@ impl RouteHooks {
     }
 
     pub(crate) fn attach(self, mut output: PreCallOutput) -> (String, Hooked) {
-        // initialize_standard_callback_dynamic_params turns message logging off for an inherited private call
-        if inherited_privacy() {
-            let params = &mut output.logging.callback_dynamic_params;
-            params.insert("turn_off_message_logging".to_owned(), Json::Bool(true));
-        }
+        apply_privacy(&mut output.logging);
         let logged = &output.logging.litellm_call_id;
         let field = output.data.get("litellm_call_id");
         let call_id = field.and_then(JsonValue::as_str);

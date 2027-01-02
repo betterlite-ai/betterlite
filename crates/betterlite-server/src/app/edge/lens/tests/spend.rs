@@ -106,17 +106,21 @@ async fn capture(
     (status, COMPLETION)
 }
 
-fn runner_for(probe: &Arc<SpendProbe>, saved: Capture, status: StatusCode) -> LoopbackChat {
-    let server = state_for(&empty_config());
+pub(super) fn register<T: CallbackLogger + 'static>(server: &ServerState, probe: &Arc<T>) {
     let registered = server.shared.callbacks.write().unwrap().register(
         CallbackIdentity {
             class_name: probe.callback_name().to_owned(),
             attributes: IndexMap::new(),
         },
-        CallbackSink::Logger(Arc::<SpendProbe>::clone(probe)),
+        CallbackSink::Logger(Arc::<T>::clone(probe)),
         CallbackList::Callbacks,
     );
     assert_eq!(registered, Registration::Registered);
+}
+
+fn runner_for(probe: &Arc<SpendProbe>, saved: Capture, status: StatusCode) -> LoopbackChat {
+    let server = state_for(&empty_config());
+    register(&server, probe);
     LoopbackChat {
         chat: Router::new()
             .route(CHAT_PATH, post(capture))

@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -7,14 +8,18 @@ use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, Uri};
 use axum::response::Response;
+use betterlite_auth::auth_key_validation::request_identity::request_identity;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::clickhouse::clickhouse_logging::context::LensInternal;
 use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
 use betterlite_logging::otel::proxy_runtime::slot::{enter_message_slot, seal_logging_context};
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_redis::request_batch::lock;
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_mcp::lens_billing::completion::{
     BillingError, ChatAnswer, ChatRunner, OutboundError,
 };
@@ -26,7 +31,8 @@ use tower::ServiceExt as _;
 use super::billing::{ANSWER_LIMIT, Identities, header_map, refusal};
 use super::worker_call::WorkerCall;
 use crate::state::ServerState;
-use crate::virtual_key_auth::internal_job::project_principal;
+use crate::virtual_key_auth::internal_job::Authorized;
+use crate::virtual_key_auth::project_principal;
 
 pub(crate) const COST_HEADER: &str = "x-litellm-response-cost";
 
@@ -62,6 +68,62 @@ pub(crate) fn outbound(request: &InternalRequest) -> Result<Request<Body>, Outbo
         outbound.extensions_mut().insert(found);
     }
     Ok(outbound)
+}
+
+// A worker can already have a sealed logging slot. Authorization and chat each need the private analysis context.
+pub(super) async fn analysis_scope<F: Future>(
+    server: &ServerState,
+    request: &InternalRequest,
+    context: Context,
+    call: F,
+) -> F::Output {
+    let trace = ProxyTraceSources::new(&server.shared.environment).trace_context();
+    let inherited = context
+        .with_value(*lock(&request.privacy.0))
+        .with_value(LensInternal);
+    enter_message_slot(trace, inherited, async {
+        seal_logging_context(Context::current());
+        call.await
+    })
+    .await
+}
+
+// The key's JSON view deliberately omits its budget stamp. Carry it privately to success logging instead.
+pub(crate) struct ChatReservation {
+    pub handle: ReservationHandle,
+    pub stamp: Json,
+}
+
+fn chat_context(
+    call: &mut Request<Body>,
+    authorized: &mut Authorized,
+) -> Result<Context, BillingError> {
+    let context = Context::current();
+    let Some(handle) = authorized.reservation.as_ref() else {
+        return Ok(context);
+    };
+    let slot = context
+        .get::<ReservationSlot<ReservationHandle>>()
+        .cloned()
+        .unwrap_or_else(|| {
+            let local = ReservationSlot::default();
+            local.set(handle.clone());
+            local
+        });
+    call.extensions_mut().insert(slot);
+    let Some(payload) = request_identity(&mut authorized.token).reservation.as_ref() else {
+        return Ok(context);
+    };
+    let stamp = serde_json::to_string(payload)
+        .and_then(|text| serde_json::from_str(&text))
+        .map_err(|error| BillingError::Http {
+            status: 500,
+            detail: format!("invalid analysis budget reservation: {error}"),
+        })?;
+    Ok(context.with_value(ChatReservation {
+        handle: handle.clone(),
+        stamp,
+    }))
 }
 
 impl LoopbackChat {
@@ -114,13 +176,14 @@ impl ChatRunner for LoopbackChat {
         request: &InternalRequest,
         _data: &AnalysisBody<'_>,
     ) -> Result<ChatAnswer, BillingError> {
-        let Some(authorized) = self.identities.take(request) else {
+        let Some(mut authorized) = self.identities.take(request) else {
             return Err(BillingError::Http {
                 status: 401,
                 detail: "the analysis key was not authorized for this request".to_owned(),
             });
         };
         let mut call = outbound(request)?;
+        let context = chat_context(&mut call, &mut authorized)?;
         let principal = match authorized.principal {
             Some(projected) => projected,
             None => self.recovered_principal(request, call.headers(), &authorized.token)?,
@@ -128,22 +191,11 @@ impl ChatRunner for LoopbackChat {
         call.extensions_mut().insert(Arc::clone(&self.server));
         call.extensions_mut().insert(authorized.token);
         call.extensions_mut().insert(principal);
-        // The worker may already have sealed its context. Both blocking log handlers restore the slot captured by the chat call.
-        let trace = ProxyTraceSources::new(&self.server.shared.environment).trace_context();
-        let inherited =
-            Context::current_with_value(*lock(&request.privacy.0)).with_value(LensInternal);
-        let Ok(reply) = enter_message_slot(trace, inherited, async {
-            seal_logging_context(Context::current());
-            Router::clone(&self.chat).oneshot(call).await
-        })
-        .await;
+        let reply_future = Router::clone(&self.chat).oneshot(call);
+        let Ok(reply) = analysis_scope(&self.server, request, context, reply_future).await;
         // _handle_llm_api_exception raises the route's ProxyException, so the worker answers with the same error
         if !reply.status().is_success() {
             return Err(refusal(reply).await);
-        }
-        // bind_budget_reservation_to_callbacks: the spend callback of a call that answered settles the reservation
-        if let Some(reservation) = &authorized.reservation {
-            lock(&reservation.0).callback_bound = true;
         }
         chat_answer(reply).await
     }
