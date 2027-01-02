@@ -714,14 +714,12 @@ async fn queue_retries_an_upstream_500_on_the_router() {
         "/v1/chat/completions",
         post(move || {
             let attempt = seen.fetch_add(1, Ordering::SeqCst);
-            async move {
-                let status = if attempt == 0 {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                } else {
-                    StatusCode::OK
-                };
-                (status, [(CONTENT_TYPE, "application/json")], CHAT_REPLY)
-            }
+            let status = if attempt == 0 {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::OK
+            };
+            async move { (status, [(CONTENT_TYPE, "application/json")], CHAT_REPLY) }
         }),
     );
     let settings = "router_settings: {num_retries: 1, retry_after: 0}\n";

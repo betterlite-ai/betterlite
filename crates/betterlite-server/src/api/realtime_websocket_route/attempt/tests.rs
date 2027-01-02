@@ -3,7 +3,7 @@
 use super::{Provider, RealtimeAttempt, RelayError, classify, parameters};
 use crate::api::realtime_secret_routes::call::logging_state;
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_calls::websocket_executors::WebsocketAttempt;
+use crate::app::inference::router_calls::websocket_executors::WebsocketAttempt as _;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 use async_trait::async_trait;

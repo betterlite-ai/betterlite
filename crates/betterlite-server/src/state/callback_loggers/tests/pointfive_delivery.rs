@@ -37,7 +37,7 @@ const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model
 const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
 const REDACTED: &str = "redacted-by-litellm";
 const PATIENCE: Duration = Duration::from_secs(20);
-const BODY_LIMIT: usize = 65_536;
+const BODY_LIMIT: usize = 0x0001_0000;
 
 // PointFive's api and its object store on one address; each PUT waits at the gate until the test opens it
 #[derive(Clone)]

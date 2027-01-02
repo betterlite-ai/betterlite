@@ -277,8 +277,8 @@ async fn a_guardrailed_stream_keeps_the_native_frames(
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_native_frames(from_utf8(&body).unwrap(), blocked);
     let scan = capture(scanner).await.unwrap();
-    let scanned: Scanned = serde_json::from_str(&scan.body).unwrap();
-    assert_eq!(scanned.texts, ["Call Ana at 555-0100."]);
+    let payload: Scanned = serde_json::from_str(&scan.body).unwrap();
+    assert_eq!(payload.texts, ["Call Ana at 555-0100."]);
     let sent = capture(gemini).await.unwrap();
     assert!(
         sent.line.contains(":streamGenerateContent"),

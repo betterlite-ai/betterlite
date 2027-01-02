@@ -126,7 +126,10 @@ async fn capture(
     (status, COMPLETION)
 }
 
-pub(super) fn register<T: CallbackLogger + 'static>(server: &ServerState, probe: &Arc<T>) {
+pub(super) fn register<T>(server: &ServerState, probe: &Arc<T>)
+where
+    T: CallbackLogger + 'static,
+{
     let registered = server.shared.callbacks.write().unwrap().register(
         CallbackIdentity {
             class_name: probe.callback_name().to_owned(),

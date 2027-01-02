@@ -103,7 +103,9 @@ impl Tracking {
             }
             if let Some(done) = Context::current().get::<Arc<Completed>>() {
                 *done.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.cache);
-            } else if direct && !chunks.is_empty() {
+                return;
+            }
+            if direct && !chunks.is_empty() {
                 self.finish_direct(chunks).await;
             }
         }

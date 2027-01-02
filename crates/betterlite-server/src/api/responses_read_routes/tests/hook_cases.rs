@@ -491,10 +491,10 @@ async fn delete_on(server: &Arc<ServerState>) -> Answer {
     send(&router_for(state), request).await
 }
 
-pub(super) fn register_logger<Recorder: CallbackLogger + 'static>(
-    server: &ServerState,
-    logger: &Arc<Recorder>,
-) {
+pub(super) fn register_logger<Recorder>(server: &ServerState, logger: &Arc<Recorder>)
+where
+    Recorder: CallbackLogger + 'static,
+{
     let identity = CallbackIdentity {
         class_name: logger.callback_name().to_owned(),
         attributes: IndexMap::new(),
@@ -709,11 +709,14 @@ impl ProxyHooks for StalledHooks {
 
 impl StalledHooks {
     // the inner hook's answer, held once the route reached the stalled hook until the case releases it
-    fn stalled<'call, Output: Send + 'call>(
+    fn stalled<'call, Output>(
         &'call self,
         hook: Stall,
         recorded: BoxFuture<'call, Output>,
-    ) -> BoxFuture<'call, Output> {
+    ) -> BoxFuture<'call, Output>
+    where
+        Output: Send + 'call,
+    {
         if self.stall != hook {
             return recorded;
         }

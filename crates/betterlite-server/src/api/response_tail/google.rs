@@ -55,13 +55,16 @@ impl GoogleStream<'_> {
         }))
     }
 
-    pub(crate) async fn prepare<Source: TailSource>(
+    pub(crate) async fn prepare<Source>(
         &self,
         tail: &Source,
         data: &JsonMap,
         source: SharedSource,
         hidden: JsonMap,
-    ) -> Result<(HeaderMap, Frames), LlmApiFailure> {
+    ) -> Result<(HeaderMap, Frames), LlmApiFailure>
+    where
+        Source: TailSource,
+    {
         let call = tail.tail();
         let cost = hidden.get("response_cost").cloned();
         let custom = success_headers(tail, data, &hidden, cost)?;

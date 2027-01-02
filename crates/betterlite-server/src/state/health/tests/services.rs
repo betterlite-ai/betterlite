@@ -138,18 +138,15 @@ async fn langfuse_probes_the_configured_host_and_timeout(
     let provider = Router::new().route(
         "/api/public/projects",
         get(move || {
-            let first = {
-                let mut count = recorded.lock().unwrap();
-                *count = count.saturating_add(1);
-                *count == 1
+            let mut count = recorded.lock().unwrap();
+            *count = count.saturating_add(1);
+            let status = if *count == 1 {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::OK
             };
             async move {
                 sleep(pause).await;
-                let status = if first {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                } else {
-                    StatusCode::OK
-                };
                 (status, PROJECTS)
             }
         }),

@@ -34,12 +34,15 @@ pub(super) enum Lookup {
 }
 
 // a hit answers from B4302's TranscriptionResponse; anything else calls the provider with the attempt that stores the answer
-pub(super) async fn lookup<Context: AudioContext>(
+pub(super) async fn lookup<Context>(
     provider: &ProviderCall<'_, Context>,
     server: Option<&ServerState>,
     deployment: &ChatDeployment,
     call: &TranscriptionCallInput<'_>,
-) -> Lookup {
+) -> Lookup
+where
+    Context: AudioContext,
+{
     let Some(mut attempt) = transcription_attempt(provider.cache, server, deployment, call).await
     else {
         return Lookup::Call(None);
@@ -60,11 +63,14 @@ pub(super) async fn lookup<Context: AudioContext>(
     }
 }
 
-async fn found_on<Context: AudioContext>(
+async fn found_on<Context>(
     attempt: &mut CacheAttempt,
     provider: &ProviderCall<'_, Context>,
     server: Option<&ServerState>,
-) -> Found {
+) -> Found
+where
+    Context: AudioContext,
+{
     let blanked = server.map(|live| lend(&live.executor.redactor, provider.logging));
     let held = blanked
         .transpose()
@@ -144,12 +150,15 @@ fn keyed_data(call: &TranscriptionCallInput<'_>) -> Option<JsonMap> {
 }
 
 // the hit goes out with the deployment's headers, as every answer of the route does, and no provider headers
-fn served<Context: AudioContext>(
+fn served<Context>(
     body: JsonObject,
     deployment: &ChatDeployment,
     cache_key: Option<String>,
     provider: &ProviderCall<'_, Context>,
-) -> Result<ServedTranscription, serde_json::Error> {
+) -> Result<ServedTranscription, serde_json::Error>
+where
+    Context: AudioContext,
+{
     let response = serde_json::to_value(Json::Object(body))
         .and_then(serde_json::from_value::<TranscriptionResponse>)?;
     Ok(ServedTranscription {

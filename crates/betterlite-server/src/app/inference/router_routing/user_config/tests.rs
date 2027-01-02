@@ -527,8 +527,11 @@ async fn a_speech_answer_lands_in_the_media_the_route_registered() {
     slot.lock().unwrap().take().unwrap();
     let taken = upstream.finish().unwrap();
     assert_eq!(taken.line, "POST /v1/audio/speech HTTP/1.1");
-    let head = taken.head.to_lowercase();
-    assert!(head.contains("authorization: bearer user-key"), "{head}");
+    let headers = taken.head.to_lowercase();
+    assert!(
+        headers.contains("authorization: bearer user-key"),
+        "{headers}"
+    );
     // the user router's copy goes with the call, and the route's own entry stays until it drops its registration
     calls.audio.handoff.get(&held.id).unwrap();
 }
