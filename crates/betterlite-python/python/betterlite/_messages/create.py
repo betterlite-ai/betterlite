@@ -1,6 +1,7 @@
 from collections.abc import Coroutine
 from typing import TypeAlias
 
+from pydantic import JsonValue
 from typing_extensions import TypedDict, Unpack
 
 from betterlite._endpoints.payload import CallValue
@@ -12,8 +13,10 @@ CreateResult: TypeAlias = Result | Coroutine[None, None, Result]
 class MessageKwargs(TypedDict, total=False):
     api_key: str | None
     api_base: str | None
+    cache_control_injection_points: list[JsonValue] | None
     client: CallValue
     custom_llm_provider: str | None
+    enable_prompt_caching: bool | None
     is_async: bool
     litellm_metadata: CallValue
     extra_headers: CallValue
