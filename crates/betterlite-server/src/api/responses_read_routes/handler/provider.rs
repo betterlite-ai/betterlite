@@ -1,30 +1,35 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Mutex, PoisonError};
 
 use axum::Json;
 use axum::extract::Request;
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use self::authorize::authorize;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::request_payload::{RequestJson, request_json};
+use crate::api::response_tail::{finish_body, header_cost, header_input, header_view};
 use crate::api::responses_read_routes::error::{denial_response, internal};
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome,
 };
 use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::app::inference::handler_hooks::with_hidden;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::CustomHeadersInput;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::PreCallInput;
 
 mod authorize;
+mod hooked;
 mod model;
 
 pub(super) async fn provider_flow(
@@ -57,7 +62,7 @@ pub(super) async fn provider_flow(
         Ok(output) => output,
         Err(error) => return state.processor.rejected(error, &auth).await,
     };
-    finish_provider(
+    Box::pin(hooked::finish_provider(
         state,
         ProviderCompletion {
             context: &context,
@@ -65,9 +70,10 @@ pub(super) async fn provider_flow(
             key: &key,
             operation,
             client_model,
+            request_headers: &parts.headers,
         },
         output,
-    )
+    ))
     .await
 }
 
@@ -129,47 +135,7 @@ struct ProviderCompletion<'context> {
     key: &'context MessagesKey,
     operation: ProviderOperation,
     client_model: Option<String>,
-}
-
-async fn finish_provider(
-    state: &ResponsesReadState,
-    completion: ProviderCompletion<'_>,
-    output: PreCallOutput,
-) -> Response {
-    let ProviderCompletion {
-        context,
-        auth,
-        key,
-        operation,
-        client_model,
-    } = completion;
-    let call_id = output.logging.litellm_call_id.clone();
-    // the request's logging object, shared the way a LoggingHandle holds it
-    let logging = Arc::new(Mutex::new(output.logging));
-    let mut data = output.data;
-    // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
-    data.entry(String::from("litellm_call_id"))
-        .or_insert_with(|| JsonValue::String(call_id.clone()));
-    if let Err(error) = authorize(state, context, &mut data, operation) {
-        return state.processor.denied(error, data, auth, logging).await;
-    }
-    let answered = state
-        .processor
-        .invoke(operation, data.clone(), auth, logging);
-    let outcome = match answered.await {
-        Ok(outcome) => outcome,
-        Err(response) => return *response,
-    };
-    body_response(BodyResponse {
-        state,
-        key,
-        call_id: &call_id,
-        context,
-        operation,
-        outcome: &outcome,
-        request_data: data,
-        client_model,
-    })
+    request_headers: &'context HeaderMap,
 }
 
 fn request_data(mut data: JsonMap, response_id: &str, parts: &Parts) -> JsonMap {
@@ -198,47 +164,62 @@ struct BodyResponse<'response> {
     outcome: &'response ProviderOutcome,
     request_data: JsonMap,
     client_model: Option<String>,
+    auth: &'response UserAPIKeyAuth,
+    request_headers: &'response HeaderMap,
+    logging: &'response Mutex<LoggingState>,
 }
 
-fn body_response(input: BodyResponse<'_>) -> Response {
-    let body = response_body(&input);
-    let BodyResponse {
-        state,
-        key,
-        call_id,
-        outcome,
-        request_data,
-        ..
-    } = input;
-    let hidden = &outcome.hidden;
-    let mut extra = Vec::new();
-    if let Some(JsonValue::Object(additional)) = hidden.get("additional_headers") {
-        extra.extend(additional.clone());
-    }
-    let headers_input = CustomHeadersInput {
-        key: key.headers.clone(),
-        call_id: Some(call_id.to_owned()),
-        model_id: (!outcome.model_id.is_empty()).then(|| outcome.model_id.clone()),
-        cache_key: None,
-        api_base: Some(outcome.api_base.clone()),
-        version: Some(state.version.clone()),
-        model_region: key.headers.allowed_model_region.clone(),
-        response_cost: hidden.get("response_cost").cloned(),
-        hidden_params: hidden.clone(),
-        fastest_batch: None,
-        request_data,
-        timeout: None,
-        logging: None,
-        read_timing_from_logging: false,
-        extra,
+async fn body_response(input: &BodyResponse<'_>) -> Response {
+    let body = match response_body(input) {
+        Ok(body) => body,
+        Err(response) => return *response,
     };
-    let headers = custom_headers(&headers_input, state.detailed_timing);
-    let mut response = body;
-    response.headers_mut().extend(headers);
-    response
+    match Box::pin(answer(input, &body)).await {
+        Ok(response) => response,
+        Err(error) => internal(&error.to_string()),
+    }
 }
 
-fn response_body(input: &BodyResponse<'_>) -> Response {
+async fn answer(
+    input: &BodyResponse<'_>,
+    body: &ProviderBody,
+) -> Result<Response, ResponseRewriteError> {
+    let mut sent = hooked::provider_json(body)?;
+    let custom = headers_input(input)?;
+    let mut headers = custom_headers(&custom, input.state.detailed_timing);
+    let data = &input.request_data;
+    if let JsonValue::Object(fields) = &mut sent {
+        finish_body(fields, data);
+    }
+    let hooks = &input.state.hooks;
+    // an input items page is a plain dict, and the typed response or delete result keeps _hidden_params
+    let hidden = (!matches!(body, ProviderBody::InputItems(_))).then_some(&input.outcome.hidden);
+    let view = hidden.map_or_else(|| sent.clone(), |params| with_hidden(sent.clone(), params));
+    let added = hooks.response_headers(data, input.auth, &view, input.request_headers);
+    headers.extend(added.await);
+    let mut response = Json(sent).into_response();
+    response.headers_mut().extend(headers);
+    Ok(response)
+}
+
+fn headers_input(input: &BodyResponse<'_>) -> Result<CustomHeadersInput, ResponseRewriteError> {
+    let outcome = input.outcome;
+    let data = &input.request_data;
+    let cost = header_cost(&outcome.hidden, data);
+    let key = input.key.headers.clone();
+    let mut custom = header_input(key, Some(input.call_id), &outcome.hidden, data, cost);
+    if !outcome.model_id.is_empty() {
+        custom.model_id = Some(outcome.model_id.clone());
+    }
+    custom.api_base = Some(outcome.api_base.clone());
+    custom.version = Some(input.state.version.clone());
+    let held = input.logging.lock().unwrap_or_else(PoisonError::into_inner);
+    custom.logging = Some(header_view(&held)?);
+    drop(held);
+    Ok(custom)
+}
+
+fn response_body(input: &BodyResponse<'_>) -> Result<ProviderBody, Box<Response>> {
     match &input.outcome.body {
         ProviderBody::Response(response) => {
             let mut answer = (**response).clone();
@@ -256,16 +237,16 @@ fn response_body(input: &BodyResponse<'_>) -> Response {
                     .policy
                     .encrypt(&mut answer, &input.context.principal)
                 {
-                    return denial_response(
+                    return Err(Box::new(denial_response(
                         error.to_string(),
                         error.status_code(),
                         Some(input.call_id),
-                    );
+                    )));
                 }
             }
-            Json(answer).into_response()
+            Ok(ProviderBody::Response(Box::new(answer)))
         }
-        ProviderBody::Delete(result) => Json(result.clone()).into_response(),
-        ProviderBody::InputItems(items) => Json(items.clone()).into_response(),
+        ProviderBody::Delete(result) => Ok(ProviderBody::Delete(result.clone())),
+        ProviderBody::InputItems(items) => Ok(ProviderBody::InputItems(items.clone())),
     }
 }

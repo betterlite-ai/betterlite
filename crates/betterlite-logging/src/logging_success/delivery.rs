@@ -2,15 +2,22 @@ use std::sync::Arc;
 
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_http::proxy::UpstreamResponse;
+use indexmap::IndexMap;
+use rust_decimal::Decimal;
 
 use super::assembled::ASYNC_STREAM_RESPONSE_KEY;
 use super::prepare::Prepared;
+use super::recognized::DELETE_CALL_TYPES;
 use super::request_redaction::should_redact_message_logging;
 use super::types::SuccessMode;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest};
 use crate::dynamic_callbacks::DynamicCallback;
+use crate::fields::payload::StandardLoggingPayload;
+use crate::fields::payload::records::{StandardLoggingHiddenParams, StandardLoggingMetadata};
+use crate::fields::status::{LoggingStatus, get_status_fields};
+use crate::fields::timestamps::{Moment, timestamp_seconds};
 use crate::logging_state::LoggingState;
 use crate::logging_state::callbacks::{CallbackKind, should_run_callback};
 use crate::registry::CallbackRegistry;
@@ -57,7 +64,7 @@ pub(super) fn global_loggers(registry: &CallbackRegistry) -> Vec<DynamicCallback
         .collect()
 }
 
-const PROXY_CALLBACK_MARKER: &str = "_PROXY_";
+pub(super) const PROXY_CALLBACK_MARKER: &str = "_PROXY_";
 
 pub(super) fn may_run_callback(state: &LoggingState, logger: &dyn CallbackLogger) -> bool {
     let kind = if logger.callback_name().contains(PROXY_CALLBACK_MARKER) {
@@ -169,4 +176,70 @@ pub(super) fn plan_redaction(
     } else {
         Redaction::None
     }
+}
+
+// LoggerEvent requires a payload even when the logger consumes only SuccessCall or the limiter's admission id.
+macro_rules! delete_event {
+    ($state:ident, $prepared:ident, $call_id:ident; $($absent:ident),+ $(,)?) => {
+        StandardLoggingPayload {
+            $($absent: None,)+
+            id: String::new(),
+            trace_id: String::new(),
+            session_id: String::new(),
+            litellm_call_id: $call_id,
+            call_type: $state.call_type.clone(),
+            stream: $state.stream,
+            response_cost: Decimal::ZERO,
+            status: LoggingStatus::Success,
+            status_fields: get_status_fields(LoggingStatus::Success, None),
+            total_tokens: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            start_time: timestamp_seconds(&Moment::DateTime($prepared.start_time)),
+            end_time: timestamp_seconds(&Moment::DateTime($prepared.end_time)),
+            completion_start_time: timestamp_seconds(&Moment::DateTime($prepared.end_time)),
+            response_time: Decimal::ZERO,
+            model_map_information: IndexMap::new(),
+            model: String::new(),
+            api_base: String::new(),
+            metadata: StandardLoggingMetadata::default(),
+            saved_cache_cost: Decimal::ZERO,
+            request_tags: Vec::new(),
+            model_parameters: IndexMap::new(),
+            hidden_params: StandardLoggingHiddenParams::default(),
+        }
+    };
+}
+
+// A logging hook can change the payload's id or invalidate the build, but the limiter claimed the request's original id.
+pub(super) fn callback_payload(
+    state: &LoggingState,
+    prepared: &Prepared,
+    logger: &dyn CallbackLogger,
+    payload: Option<StandardLoggingPayload>,
+) -> Option<StandardLoggingPayload> {
+    if !DELETE_CALL_TYPES.contains(&state.call_type.as_str()) || state.stream == Some(true) {
+        return payload;
+    }
+    let limiter = matches!(
+        logger.callback_name(),
+        "_PROXY_MaxParallelRequestsHandler_v3" | "_PROXY_DynamicRateLimitHandlerV3"
+    );
+    if let Some(mut built) = payload {
+        if limiter {
+            built.litellm_call_id = Some(state.litellm_call_id.clone());
+        }
+        return Some(built);
+    }
+    if !limiter && !logger.reads_call_details() {
+        return None;
+    }
+    let call_id = limiter.then(|| state.litellm_call_id.clone());
+    Some(delete_event!(state, prepared, call_id;
+        classifier_input, originating_request_masked, cost_breakdown, autorouter_savings,
+        autorouter_savings_estimate, baseline_observation, cost_failure_info, zero_cost_diagnostic,
+        custom_llm_provider, model_id, model_group, cache_hit, cache_key, request_model_access_groups,
+        end_user, requester_ip_address, user_agent, messages, response, error_str, error_information,
+        guardrail_information, standard_built_in_tools_params,
+    ))
 }

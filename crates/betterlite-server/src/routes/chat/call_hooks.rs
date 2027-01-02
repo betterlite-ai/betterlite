@@ -168,7 +168,22 @@ impl RouteHooks {
         F: Future<Output = Result<T, E>>,
     {
         let call_type = HookCallType::Known(self.call_type);
-        let hook = pin!(during_call_hook(&self.logging, data, &self.key, call_type));
+        let answer = Self::during_call(&self.logging, &self.key, call_type, data, call).await?;
+        self.succeeded(call_id);
+        Ok(answer)
+    }
+
+    pub(crate) async fn during_call<T, E, F>(
+        logging: &ProxyLogging,
+        key: &UserAPIKeyAuth,
+        call_type: HookCallType,
+        data: &mut JsonMap,
+        call: F,
+    ) -> Result<T, CallFailure<E>>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        let hook = pin!(during_call_hook(logging, data, key, call_type));
         let dispatched = pin!(call);
         let answer = match select(hook, dispatched).await {
             Either::Left((Ok(()), pending)) => pending.await.map_err(CallFailure::Call)?,
@@ -183,7 +198,6 @@ impl RouteHooks {
             }
             Either::Right((Err(error), _hook)) => return Err(CallFailure::Call(error)),
         };
-        self.succeeded(call_id);
         Ok(answer)
     }
 
