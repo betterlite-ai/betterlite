@@ -11,7 +11,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use futures_util::{TryFutureExt as _, future::try_join};
+use futures_util::{FutureExt as _, TryFutureExt as _, future::try_join};
 
 use self::direct::InteractionDirect;
 use self::tail::{Caller, json_tail, stream_tail};
@@ -34,6 +34,7 @@ use crate::state::ServerState;
 
 const CALL_ID: &str = "litellm_call_id";
 
+#[derive(Clone)]
 pub struct InteractionProcessor {
     state: Arc<ServerState>,
     calls: Arc<RouterCalls>,
@@ -165,7 +166,8 @@ impl InteractionProcessor {
         operation: Operation,
         data: &mut JsonMap,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
-        let logging = caller.logging;
+        let processor = self.clone();
+        let logging = Arc::clone(caller.logging);
         let route_type = <&'static str>::from(operation.route());
         let source = data.clone();
         let admin = auth_is_proxy_admin(caller.key);
@@ -175,13 +177,14 @@ impl InteractionProcessor {
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
         let attempt = move || {
-            let steps = self.steps(route_type, operation, Arc::clone(&key));
-            let source = source.clone();
-            let logging = Arc::clone(logging);
-            async move { steps.call(source, admin, Some(&logging)).await }
+            let steps = processor.steps(route_type, operation, Arc::clone(&key));
+            let body = source.clone();
+            let shared = Arc::clone(&logging);
+            async move { steps.call(body, admin, Some(&shared)).await }
         };
         let reader = self.state.model_read_through.read_through.as_deref();
         let routed = route_with_read_through(model.as_deref(), reader, attempt)
+            .boxed()
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = match operation {
             Operation::Create => HookCallType::Known(CallType::AcreateInteraction),
@@ -192,7 +195,7 @@ impl InteractionProcessor {
         let proxy_logging = &self.state.shared.proxy_logging;
         let during = during_call_hook(proxy_logging, data, caller.key, call_type)
             .map_err(LlmApiFailure::from);
-        let ((), outcome) = try_join(Box::pin(during), Box::pin(routed)).await?;
+        let ((), outcome) = try_join(Box::pin(during), routed).await?;
         Ok(outcome)
     }
 }

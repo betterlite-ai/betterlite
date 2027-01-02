@@ -49,7 +49,7 @@ use super::super::GatewayRouterMessages;
 use super::super::bridge::clients::stream_client;
 use super::super::bridge::logging::message_exception;
 use super::super::port::stream::host_stream;
-use super::bridge_log::{fixture, routed_request, streamed, summary_fixture};
+use super::bridge_log::{self, fixture, streamed, summary_fixture};
 use super::pending::register_pending;
 use super::{
     COMPLETION, GatewayMessagesDispatch, MESSAGE, answer_of, answering, anthropic_config,
@@ -839,7 +839,7 @@ async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_sta
     let failure = error_of(
         run.dispatch
             .dispatch(
-                routed_request(&run.server, extra),
+                bridge_log::routed_request(&run.server, extra),
                 Some(Arc::clone(&run.state)),
             )
             .await,

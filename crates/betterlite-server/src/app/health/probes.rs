@@ -45,6 +45,7 @@ use crate::app::inference::router_calls::text_executors::{
 use crate::app::inference::router_completion::{RouterPortError, chat_target::ChatTarget};
 use crate::app::inference::shadow_eval::sdk_call::direct_target;
 use crate::routes::chat::provider_fields::provider_body;
+use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 use crate::state::health::native::{reply, unclassified};
 
@@ -72,11 +73,9 @@ impl EmbeddingProbeCall for DirectProbes {
                 api_base: text(params, "api_base"),
                 api_key: call.api_key.as_ref(),
             };
-            let found = self
-                .target
-                .rows
-                .with_context(|context| resolve(&original, context))
-                .map_err(unclassified)?;
+            let found =
+                RowInputs::with_context(&self.target.rows, |context| resolve(&original, context))
+                    .map_err(unclassified)?;
             params.insert("model".to_owned(), Json::Text(found.model));
         }
         let key = call.api_key.as_ref();
