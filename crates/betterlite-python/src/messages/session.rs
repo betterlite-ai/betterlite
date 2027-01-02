@@ -56,12 +56,12 @@ pub(crate) struct MessagesCore {
     prompt_caching: Settings,
 }
 
-fn cache_settings(
+pub(crate) fn cache_settings(
     wire: Option<&PromptCaching>,
     environment: &BTreeMap<String, String>,
 ) -> Result<Settings, SessionError> {
     wire.map_or_else(
-        // Router sessions have no Python module settings, so they use the same defaults as the gateway.
+        // A session built without Python settings starts from the gateway's environment defaults.
         || {
             Raw::default()
                 .convert(environment)
@@ -135,7 +135,7 @@ impl MessagesCore {
             provider: Some(ANTHROPIC),
             redactor: &self.host.redactor,
         };
-        match self.dispatch_native(&input).await {
+        match self.dispatch_native(&input, self.prompt_caching).await {
             Ok(outcome) => answer_of(outcome),
             Err(failure) => Err(context.dispatch(&failure)),
         }
@@ -145,6 +145,7 @@ impl MessagesCore {
     pub(crate) async fn dispatch_native(
         &self,
         input: &MessagesDispatchInput,
+        caching: Settings,
     ) -> Result<MessagesNativeCallResult, MessagesDispatchError> {
         let catalogs = CatalogSources {
             patterns: &self.host.patterns,
@@ -155,7 +156,7 @@ impl MessagesCore {
         let cache = CacheInjection {
             host: &self.host,
             keys: &keys,
-            settings: self.prompt_caching,
+            settings: caching,
         };
         let seams = MessagesNativeCallSeams {
             selector: self,

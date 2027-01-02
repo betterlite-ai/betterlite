@@ -103,7 +103,7 @@ async fn each_dispatch_reads_cache_settings_and_ttl() {
     );
     assert!(!first.contains_key("cache_control"));
 
-    *source.lock().unwrap() = ONE_HOUR.to_owned();
+    ONE_HOUR.clone_into(&mut source.lock().unwrap());
     let second = posted(&router, input(SONNET, "{}")).await;
     let system: Json = serde_json::from_str(
         r#"[{"type":"text","text":"be brief","cache_control":{"type":"ephemeral","ttl":"1h"}}]"#,
@@ -138,17 +138,24 @@ async fn either_drop_flag_removes_unsupported_sampling(
 }
 
 #[tokio::test]
-async fn drop_keeps_allowed_temperature_and_drops_unsupported_speed() {
+async fn drop_only_removes_unsupported_parameters() {
     let (router, _) = dispatcher(DROP);
-    let mut request = input(OPUS, "{}");
+    let mut request = input(OPUS, r#"{"speed":"fast"}"#);
     request.request.as_mut().unwrap().temperature = Some(1.0_f64);
     let body = posted(&router, request).await;
+    assert_eq!(body.get("speed"), Some(&Json::Text("fast".to_owned())));
     assert_eq!(
         body.get("temperature"),
         Some(&serde_json::from_str::<Json>("1.0").unwrap())
     );
-    let sonnet = posted(&router, input(SONNET, r#"{"speed":"fast"}"#)).await;
+    let mut ordinary = input(SONNET, r#"{"speed":"fast"}"#);
+    ordinary.request.as_mut().unwrap().temperature = Some(0.5_f64);
+    let sonnet = posted(&router, ordinary).await;
     assert!(!sonnet.contains_key("speed"));
+    assert_eq!(
+        sonnet.get("temperature"),
+        Some(&serde_json::from_str::<Json>("0.5").unwrap())
+    );
 }
 
 #[rstest]
@@ -198,7 +205,8 @@ async fn chat_url_switches_the_openai_bridge_per_dispatch() {
     let request = input("openai/gpt-4o", "{}");
     let first = router.dispatch(request.clone()).await.unwrap();
     assert!(matches!(first.result, MessagesNativeCallResult::Chat(_)));
-    *source.lock().unwrap() = r#"{"settings":{"use_chat_completions_url_for_anthropic_messages":false},"prompt_caching":{"enabled":false}}"#.to_owned();
+    let responses = r#"{"settings":{"use_chat_completions_url_for_anthropic_messages":false},"prompt_caching":{"enabled":false}}"#;
+    responses.clone_into(&mut source.lock().unwrap());
     let second = router.dispatch(request).await.unwrap();
     assert!(matches!(
         second.result,
@@ -215,7 +223,7 @@ async fn chat_url_switches_the_openai_bridge_per_dispatch() {
     r#"{"settings":{"behavior":{"drop_params":"false"}},"prompt_caching":{"enabled":false}}"#,
     "settings.behavior.drop_params"
 )]
-#[case::missing_settings(r#"{"prompt_caching":{"enabled":false}}"#, "settings")]
+#[case::missing_settings(r#"{"prompt_caching":{"enabled":false}}"#, "missing field `settings`")]
 #[case::missing_caching(r#"{"settings":{}}"#, "prompt_caching")]
 #[case::missing_flag(r#"{"settings":{},"prompt_caching":{}}"#, "enabled")]
 #[case::trailing(r#"{"settings":{},"prompt_caching":{"enabled":false}} {}"#, "trailing")]
@@ -227,5 +235,10 @@ async fn invalid_settings_fail_before_dispatch(#[case] wire: &str, #[case] field
     };
     assert_eq!(failure.class, "Exception");
     assert_eq!(failure.status, None);
+    assert!(
+        failure.message.contains("router_settings"),
+        "{}",
+        failure.message
+    );
     assert!(failure.message.contains(field), "{}", failure.message);
 }

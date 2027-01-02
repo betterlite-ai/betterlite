@@ -1,10 +1,13 @@
+pub(super) mod globals;
 mod hidden;
+mod tests;
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::prompt_cache_accounting::Settings;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
-use betterlite_core::api::messages_native_call::records::MessagesForwardCall;
+use betterlite_core::api::messages_native_call::records::{CallSettings, MessagesForwardCall};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
@@ -13,33 +16,59 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::host::ANT
 use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::call_ports::{MessagesDispatchResult, MessagesDispatcher};
 use betterlite_sdk::router_generic::ports::{MessagesCallAnswer, MessagesStreamSource};
+use serde_json::Deserializer;
 
+use self::globals::{SettingsError, SettingsSource, SettingsWire};
 use self::hidden::{hidden_params_of, stamp_hidden};
-use crate::messages::session::MessagesCore;
+use crate::messages::session::{MessagesCore, cache_settings};
 
 const CHAT_UNBUILT: &str = "the chat completions bridge for anthropic messages is not built yet";
 
+pub(crate) struct RouterMessages {
+    pub(crate) core: MessagesCore,
+    pub(crate) settings: Arc<dyn SettingsSource>,
+}
+
+impl RouterMessages {
+    async fn read_settings(&self) -> Result<(CallSettings, Settings), SettingsError> {
+        let text = self.settings.read().await?;
+        let mut decoder = Deserializer::from_str(&text);
+        let wire: SettingsWire = serde_path_to_error::deserialize(&mut decoder)?;
+        decoder.end()?;
+        let caching = cache_settings(Some(&wire.prompt_caching), &self.core.host.environment)?;
+        Ok((wire.settings, caching))
+    }
+}
+
 #[async_trait]
-impl MessagesDispatcher for MessagesCore {
-    #[cfg_attr(test, mutants::skip)]
+impl MessagesDispatcher for RouterMessages {
     async fn dispatch(
         &self,
-        input: MessagesDispatchInput,
+        mut input: MessagesDispatchInput,
     ) -> Result<MessagesDispatchResult, MessagesFailure> {
+        let (settings, caching) = self
+            .read_settings()
+            .await
+            .map_err(|error| MessagesFailure::plain(error.to_string()))?;
+        input.settings = settings;
         let model = input.request.as_ref().map(|request| request.model.clone());
         let typed_base = input
             .request
             .as_ref()
             .and_then(|request| request.api_base.as_deref());
         let hidden = hidden_params_of(&input.forwarded, typed_base);
-        let outcome = self.dispatch_native(&input).await.map_err(|error| {
-            let context = FailureContext {
-                model: model.as_deref().unwrap_or_default(),
-                provider: Some(ANTHROPIC),
-                redactor: &self.host.redactor,
-            };
-            context.dispatch(&error)
-        })?;
+        let outcome = self
+            .core
+            .dispatch_native(&input, caching)
+            .await
+            .map_err(|error| {
+                let context = FailureContext {
+                    model: model.as_deref().unwrap_or_default(),
+                    provider: Some(ANTHROPIC),
+                    redactor: &self.core.host.redactor,
+                };
+                context.dispatch(&error)
+            })?;
         let result = stamp_hidden(outcome, &hidden)?;
         Ok(MessagesDispatchResult {
             result,
@@ -57,7 +86,7 @@ impl MessagesDispatcher for MessagesCore {
 
     #[cfg_attr(test, mutants::skip)]
     fn redactor(&self) -> &Redactor {
-        &self.host.redactor
+        &self.core.host.redactor
     }
 }
 

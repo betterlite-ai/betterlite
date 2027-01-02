@@ -137,6 +137,22 @@ def test_router_auto_summary(
             assert body["thinking"] == {**THINKING, "display": "summarized"}
 
 
+def test_router_settings_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    with MessagesServer() as server, asyncio.Runner() as runner:
+        ours, reference = routers(server)
+        set_modules(monkeypatch, "reasoning_auto_summary", value=False)
+        monkeypatch.setenv(REASONING_AUTO_SUMMARY, "")
+        for router in (ours, reference):
+            body = runner.run(posted(router, server, thinking=THINKING))
+            assert body["thinking"] == THINKING
+        server.calls.clear()
+        monkeypatch.setenv(REASONING_AUTO_SUMMARY, "invalid")
+        with pytest.raises(Exception, match="router_settings") as raised:
+            runner.run(posted(ours, server, thinking=THINKING))
+        assert type(raised.value).__name__ == "Exception"
+        assert server.calls == []
+
+
 def test_router_settings_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     with MessagesServer() as server, asyncio.Runner() as runner:
         pair = routers(server)
