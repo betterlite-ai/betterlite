@@ -1,0 +1,13 @@
+id: B10724
+milestone: R2 bug fixes
+title: The Python Router answers aanthropic_messages as LiteLLM's Router does
+status: todo
+depends_on: [B10723]
+file: tasks/B10724-router-aanthropic-messages.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
