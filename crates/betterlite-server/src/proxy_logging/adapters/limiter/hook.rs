@@ -156,7 +156,15 @@ impl ProxyCallback for V3Hook {
         let Some(GuardrailValue::Text(id)) = call.request_data.get("litellm_call_id") else {
             return items;
         };
-        let Some(mut charge) = self.shared.stashes.take_stream_usage(id) else {
+        let Some(mut charge) = self
+            .shared
+            .stashes
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(id)
+            .and_then(|entry| entry.stream.take())
+        else {
             return items;
         };
         async_stream::stream! {

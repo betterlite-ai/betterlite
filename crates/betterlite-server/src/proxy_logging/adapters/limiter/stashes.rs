@@ -9,7 +9,7 @@ use super::loggers::SuccessUsage;
 // one stash per litellm_call_id, kept until every callback that reads it has settled the request
 #[derive(Default)]
 pub struct RequestStashes {
-    entries: Mutex<BTreeMap<String, StashEntry>>,
+    pub(super) entries: Mutex<BTreeMap<String, StashEntry>>,
 }
 
 impl fmt::Debug for RequestStashes {
@@ -22,8 +22,8 @@ impl fmt::Debug for RequestStashes {
     }
 }
 
-struct StashEntry {
-    stream: Option<Box<SuccessUsage>>,
+pub(super) struct StashEntry {
+    pub(super) stream: Option<Box<SuccessUsage>>,
     slot: RequestStashSlot,
     success_hook: bool,
     success_logger: bool,
@@ -79,11 +79,6 @@ impl RequestStashes {
         if let Some(entry) = entries.get_mut(id) {
             entry.stream = Some(Box::new(usage));
         }
-    }
-
-    pub(super) fn take_stream_usage(&self, id: &str) -> Option<SuccessUsage> {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.get_mut(id)?.stream.take().map(|usage| *usage)
     }
 
     pub fn finish_success(&self, call_id: Option<&str>, hook_side: bool) {
