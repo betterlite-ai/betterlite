@@ -116,11 +116,11 @@ impl Callbacks {
 impl SuccessDeploymentHook for Callbacks {
     async fn success_deployment_hook(
         &self,
-        request: &RequestMap,
+        request_data: &RequestMap,
         response: &Json,
         call_type: &str,
     ) -> Result<Json, PortFailure> {
-        success_deployment_hook(&self.sdk.deployment, request, response, call_type)
+        success_deployment_hook(&self.sdk.deployment, request_data, response, call_type)
             .await
             .map_err(|error| PortFailure {
                 message: error.to_string(),

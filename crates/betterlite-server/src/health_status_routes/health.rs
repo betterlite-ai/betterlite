@@ -282,10 +282,10 @@ fn cycle_deadline(state: &HealthStatusState) -> Duration {
                 return fallback;
             };
             match value.as_f64() {
-                Some(seconds) if seconds > 0.0 => {
+                Some(seconds) if seconds > 0.0_f64 => {
                     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
                 }
-                Some(seconds) if seconds < 0.0 => Duration::ZERO,
+                Some(seconds) if seconds < 0.0_f64 => Duration::ZERO,
                 Some(_) | None => fallback,
             }
         })

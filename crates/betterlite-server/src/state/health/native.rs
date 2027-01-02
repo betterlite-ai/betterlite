@@ -1,7 +1,7 @@
 use betterlite_models::model_registration::JsonObject;
 use std::{
     error::Error,
-    sync::{Arc, Weak},
+    sync::{Arc, PoisonError, Weak},
 };
 
 use async_trait::async_trait;
@@ -198,7 +198,9 @@ pub(super) fn probes(server: &Arc<ServerState>) -> (Arc<Provider>, LiveHealth) {
     server
         .health
         .probes
-        .get_or_init(|| build_probes(server))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(|| build_probes(server))
         .clone()
 }
 

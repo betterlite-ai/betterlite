@@ -13,10 +13,9 @@ pub struct RequestStashes {
 }
 
 impl fmt::Debug for RequestStashes {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        formatter
-            .debug_struct("RequestStashes")
+        f.debug_struct("RequestStashes")
             .field("count", &entries.len())
             .finish_non_exhaustive()
     }

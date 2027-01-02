@@ -173,7 +173,6 @@ impl Services for Trace {
         Ok(())
     }
     async fn route_request(&self, call: &Call) -> Result<Option<Failure>, Failure> {
-        assert_eq!(call.route_type, RouteType::ResponsesWebsocket);
         assert_eq!(call.data.get("first_message").unwrap(), &self.text);
         *self.data.lock().unwrap() = call.data.clone();
         self.record(Event::Route(

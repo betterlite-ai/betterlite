@@ -81,7 +81,7 @@ fn generic_fetch_failure_preserves_the_proxy_status() {
         prompt_id: id.clone(),
         source: fetch,
     };
-    let source = PromptRuntimeError::Compile(PromptOrchestrationError::Compile {
+    let source = PromptRuntimeError::from(PromptOrchestrationError::Compile {
         prompt_id: id,
         source: PromptFactoryError::Generic(compile),
     });
@@ -108,7 +108,7 @@ fn a_missing_repository_template_is_a_request_error() {
         prompt_id: "missing".to_owned(),
         source: BitBucketFailure::Manager(cause),
     };
-    let failure = PromptRuntimeError::Compile(PromptOrchestrationError::Compile {
+    let failure = PromptRuntimeError::from(PromptOrchestrationError::Compile {
         prompt_id: "missing".to_owned(),
         source: PromptFactoryError::BitBucket(compile),
     });
@@ -214,7 +214,7 @@ fn gitlab_repository_failure_is_a_plain_proxy_error() {
         prompt_id: "private".to_owned(),
         source: GetPromptError::Manager(load),
     };
-    let source = PromptRuntimeError::Compile(PromptOrchestrationError::Compile {
+    let source = PromptRuntimeError::from(PromptOrchestrationError::Compile {
         prompt_id: "private".to_owned(),
         source: PromptFactoryError::GitLab(Box::new(cause)),
     });

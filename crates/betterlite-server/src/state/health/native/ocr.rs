@@ -58,13 +58,16 @@ pub(super) fn credentials(
     {
         return Ok(deployment(server, id, params).map(Credentials::Startup));
     }
-    let selected = match snapshot {
-        Some(catalog) => catalog.get_deployment(id),
-        None => match server.shared.router.get() {
-            Some(router) => router.get_deployment(id),
-            None => Ok(None),
+    let selected = snapshot.map_or_else(
+        || {
+            server
+                .shared
+                .router
+                .get()
+                .map_or(Ok(None), |router| router.get_deployment(id))
         },
-    };
+        |catalog| catalog.get_deployment(id),
+    );
     let Some(row) = selected.map_err(|error| ProbeFailure::internal(error.to_string()))? else {
         return Ok(None);
     };

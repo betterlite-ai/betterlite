@@ -70,8 +70,13 @@ enum Hook<'call> {
 
 impl PromptRuntime {
     #[must_use]
-    pub(crate) fn for_server(state: &ServerState) -> &Arc<Self> {
-        state.callback_loggers.prompts.get_or_init(|| {
+    pub(crate) fn for_server(state: &ServerState) -> Arc<Self> {
+        let mut slot = state
+            .callback_loggers
+            .prompts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(slot.get_or_insert_with(|| {
             Arc::new(Self {
                 factory: Arc::clone(&state.callback_loggers.prompt_factory),
                 // The registry holds its resolver, which shares this slot.
@@ -93,7 +98,21 @@ impl PromptRuntime {
                         .clone(),
                 },
             })
-        })
+        }))
+    }
+
+    fn named(
+        &self,
+        configured: &mut BTreeMap<String, Option<FactoryManager>>,
+        name: String,
+    ) -> Option<FactoryManager> {
+        if !PromptArm::try_from(name.as_str()).is_ok_and(PromptArm::custom_prompt_management) {
+            return None;
+        }
+        configured
+            .entry(name)
+            .or_insert_with_key(|key| self.factory.configured(slice::from_ref(key)).pop())
+            .clone()
     }
 
     // Capture callback order and registered managers at the same revision.
@@ -133,19 +152,7 @@ impl PromptRuntime {
                 Callback::Registered(spec, slot) => {
                     Some(self.managers.manager_for(&spec, &slot).await?)
                 }
-                Callback::Named(name) => {
-                    if !PromptArm::try_from(name.as_str())
-                        .is_ok_and(PromptArm::custom_prompt_management)
-                    {
-                        continue;
-                    }
-                    configured
-                        .entry(name)
-                        .or_insert_with_key(|key| {
-                            self.factory.configured(slice::from_ref(key)).pop()
-                        })
-                        .clone()
-                }
+                Callback::Named(name) => self.named(&mut configured, name),
             };
             if let Some(found) = manager
                 && !managers.iter().any(|known| Arc::ptr_eq(known, &found))
@@ -217,6 +224,6 @@ fn merged_options(
 pub fn install_prompt_runtime(state: &Arc<ServerState>) {
     set_prompt_templates(
         &state.shared.proxy_logging,
-        Arc::<PromptRuntime>::clone(PromptRuntime::for_server(state)),
+        PromptRuntime::for_server(state),
     );
 }

@@ -120,17 +120,17 @@ impl ProbeLog {
 }
 
 impl RequestObserver for ProbeLog {
-    fn before_send(&self, url: &Url, headers: &HeaderMap, bytes: &[u8]) {
+    fn before_send(&self, url: &Url, headers: &HeaderMap, body: &[u8]) {
         // A credential exchange on another origin must never become the provider record.
         if let Some(base) = &self.target
             && base.origin() != url.origin()
         {
             return;
         }
-        let Ok(body) = serde_json::from_slice(bytes) else {
+        let Ok(payload) = serde_json::from_slice(body) else {
             return;
         };
-        if self.record(url, headers, body).is_err() {
+        if self.record(url, headers, payload).is_err() {
             tracing::warn!("could not sanitize health probe request");
         }
     }

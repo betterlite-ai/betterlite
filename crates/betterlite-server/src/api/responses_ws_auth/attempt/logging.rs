@@ -85,7 +85,7 @@ impl<'call> Native<'call> {
         });
         let mode = Json::Text("responses_websocket".to_owned());
         let body = RequestMap::from([("mode".to_owned(), mode)]);
-        self.record(PreCall {
+        self.record(&PreCall {
             input: Json::Null,
             model: None,
             additional_args: AdditionalArgs {
@@ -98,7 +98,7 @@ impl<'call> Native<'call> {
             },
         });
     }
-    fn record(&self, call: PreCall) {
+    fn record(&self, call: &PreCall) {
         let server = &self.attempt.server;
         let settings = PreCallSettings::default();
         let privacy = server.config.sections.logging_privacy;
@@ -119,7 +119,7 @@ impl<'call> Native<'call> {
             now: Utc::now().fixed_offset(),
         };
         self.attempt.call.logging.edit(&mut |state| {
-            if let Err(error) = pre_call(state, &call, &env) {
+            if let Err(error) = pre_call(state, call, &env) {
                 tracing::warn!(%error, "Responses websocket pre-call log failed");
             }
         });
@@ -195,7 +195,7 @@ impl WsNativeLogging for Native<'_> {
         outcome
     }
     fn pre_call(&self, input: &str, _api_key: &str) {
-        self.record(PreCall {
+        self.record(&PreCall {
             input: Json::Text(input.to_owned()),
             model: None,
             additional_args: AdditionalArgs::default(),

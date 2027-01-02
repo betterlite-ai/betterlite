@@ -30,9 +30,10 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::OnceCell;
 use tokio::{task::yield_now, time::timeout};
 
 #[tokio::test]
@@ -47,7 +48,7 @@ fn classify_resolution() {
     };
     let error = RelayError::Connect(RealtimeConnectError::Resolution(source));
     assert!(matches!(
-        classify(&error, &OnceLock::new()),
+        classify(&error, &OnceCell::new()),
         ErrorClass::BadRequest(_)
     ));
 }
@@ -61,7 +62,7 @@ fn classify_bedrock(#[case] status: Option<u16>) {
         status,
         source: Box::new(io::Error::other("bedrock")),
     });
-    let gone = OnceLock::new();
+    let gone = OnceCell::new();
     assert_eq!(class_status(&classify(&error, &gone)), status);
     assert!(gone.get().is_none());
 }
@@ -71,7 +72,7 @@ fn classify_bedrock(#[case] status: Option<u16>) {
 #[case::runtime(RealtimeSessionError::UnexpectedClose {close_error:ClientCloseError::Runtime {message:"gone".to_owned()}})]
 #[case::contract(RealtimeSessionError::Contract(RealtimeContractError::Socket(WebSocketError {message:"gone".to_owned()})))]
 fn client_gone_keeps_error(#[case] error: RealtimeSessionError) {
-    let gone = OnceLock::new();
+    let gone = OnceCell::new();
     let class = classify(&RelayError::Session(error), &gone);
     assert_eq!(class_status(&class), None);
     assert_eq!(gone.get(), Some(&class));
@@ -129,7 +130,7 @@ fn session(server: Arc<ServerState>) -> RealtimeAttempt {
         query: IndexMap::new(),
         client_sent_beta: false,
         bedrock_scope: Arc::default(),
-        gone: OnceLock::new(),
+        gone: OnceCell::new(),
     }
 }
 

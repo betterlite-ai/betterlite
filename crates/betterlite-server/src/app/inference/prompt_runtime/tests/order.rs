@@ -45,7 +45,7 @@ use crate::server::application;
 use crate::state::{ServerState, logging_wiring};
 
 pub(super) async fn auto_detect(state: &ServerState, id: &str) -> String {
-    let runtime = PromptRuntime::for_server(state);
+    let runtime = &PromptRuntime::for_server(state);
     let mut data: JsonMap = serde_json::from_str(&format!(r#"{{"model":"gpt-4o","messages":[],"prompt_id":"{id}","prompt_variables":{{"name":"Lin"}}}}"#)).unwrap();
     let mut log = logging_state();
     prepare_chat(runtime, &mut log, &mut data).await.unwrap();
@@ -65,7 +65,7 @@ async fn startup_names_precede_inline_registrations() {
         directory.path().display()
     )).unwrap();
     let (_router, state) = with_config_prompts(&config, None).await;
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 2);
     assert!(
         auto_detect(&state, "greeting")
@@ -222,7 +222,7 @@ async fn phase_callbacks_supply_one_directory_manager(#[case] callbacks: &str) {
     .unwrap();
     let state = started_state(&config).await;
     app::start(&state).await.unwrap();
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
     assert!(auto_detect(&state, "phase").await.contains("Phase Lin"));
     logging_wiring::Slot::wiring(&state)
@@ -260,7 +260,7 @@ async fn router_falls_back_to_generic_with_a_shared_backend_id() {
     register(&state, &inline).await;
     let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"remote","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
     register(&state, &prompt).await;
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let managers = runtime.configured().await.unwrap().managers;
     assert_eq!(managers.len(), 2);
     assert_eq!(managers[0].integration_name(), "dotprompt");
@@ -284,7 +284,7 @@ async fn router_falls_back_to_generic_with_a_shared_backend_id() {
 }
 
 async fn fetch_unrelated(state: &ServerState, listener: &TcpListener) {
-    let runtime = PromptRuntime::for_server(state);
+    let runtime = &PromptRuntime::for_server(state);
     let fields = JsonObject::new();
     let id = Json::Text("unrelated".to_owned());
     let variables = Json::Object(JsonObject::from([(
@@ -326,7 +326,7 @@ async fn a_prefix_winner_leaves_the_callback_directory_cold() {
     add_callback(&state, "dotprompt");
     let path = directory.path().join("greeting.prompt");
     fs::write(&path, "User: Before {{name}}").unwrap();
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let mut log = logging_state();
     let mut data: JsonMap = serde_json::from_str(
         r#"{"model":"litellm_agent/target","messages":[],"prompt_id":"greeting"}"#,
@@ -355,7 +355,7 @@ async fn duplicate_inline_callbacks_keep_the_first_registration(#[case] ignore_m
         .unwrap(),
     );
     register(&state, &second).await;
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
     assert_eq!(auto_detect(&state, "only-second").await, "[]");
     let mut callbacks = RegistryPromptCallbacks {
@@ -384,7 +384,7 @@ async fn failed_prefix_is_initialized_once_per_dispatch(#[case] configured_name:
         add_callback(&state, "gitlab");
     }
     register(&state, &spec("outer", "dotprompt", "Fallback", 1)).await;
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let mut log = logging_state();
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gitlab/writer","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#).unwrap();
     let (logs, guard) = capture_logs(Level::ERROR);
@@ -444,7 +444,7 @@ async fn generic_admission_hides_matching_credentials() {
         .extra
         .insert("timeout".to_owned(), serde_json::from_str("30").unwrap());
     register(&state, &remote).await;
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
     remote.litellm_params.ignore_optional_params = true;
     register(&state, &remote).await;

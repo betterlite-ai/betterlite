@@ -46,7 +46,7 @@ impl<'call> Loan<'call> {
             let mut held = shared.lock().unwrap_or_else(PoisonError::into_inner);
             mem::swap(&mut state, &mut held);
         }
-        Ok(Self { state, slot })
+        Ok(Self { slot, state })
     }
 }
 

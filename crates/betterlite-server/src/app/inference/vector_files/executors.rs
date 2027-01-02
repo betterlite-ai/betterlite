@@ -169,8 +169,11 @@ struct GroupUsage<'call> {
 impl GroupMetadata for GroupUsage<'_> {
     type Error = GroupInfoError<ResolutionError>;
 
-    async fn cached_group_info(&self, group: &str) -> Result<Option<ModelGroupInfo>, Self::Error> {
-        source::model_group_info(self.router, group)
+    async fn cached_group_info(
+        &self,
+        model_group: &str,
+    ) -> Result<Option<ModelGroupInfo>, Self::Error> {
+        source::model_group_info(self.router, model_group)
     }
 }
 

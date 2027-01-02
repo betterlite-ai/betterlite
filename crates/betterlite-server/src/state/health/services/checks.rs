@@ -100,29 +100,7 @@ impl Checks {
             tasks: shared.http.tracker.clone(),
         }
     }
-}
 
-enum DatadogCheck {
-    Logs,
-    Metrics,
-}
-
-impl From<&Checks> for NewRelicDeps {
-    fn from(checks: &Checks) -> Self {
-        Self {
-            agent: None,
-            privacy: Arc::new(checks.privacy),
-            environment: Arc::clone(&checks.environment),
-            clock: system_clock(),
-            ids: Arc::new(SystemUuids),
-            backoff: Arc::new(MetricBackoff::default()),
-            version: Some(PACKAGE_VERSION.to_owned()),
-            failure_counters: Vec::new(),
-        }
-    }
-}
-
-impl Checks {
     async fn check_datadog(
         &self,
         check: DatadogCheck,
@@ -180,6 +158,26 @@ impl Checks {
             },
         )
         .map_err(service_error)
+    }
+}
+
+enum DatadogCheck {
+    Logs,
+    Metrics,
+}
+
+impl From<&Checks> for NewRelicDeps {
+    fn from(checks: &Checks) -> Self {
+        Self {
+            agent: None,
+            privacy: Arc::new(checks.privacy),
+            environment: Arc::clone(&checks.environment),
+            clock: system_clock(),
+            ids: Arc::new(SystemUuids),
+            backoff: Arc::new(MetricBackoff::default()),
+            version: Some(PACKAGE_VERSION.to_owned()),
+            failure_counters: Vec::new(),
+        }
     }
 }
 

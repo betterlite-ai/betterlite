@@ -61,10 +61,11 @@ impl PromptManager<PromptFactoryError> for BlockingManager {
     fn should_run(
         &self,
         prompt_id: Option<&str>,
-        spec: Option<&PromptSpec>,
-        dynamic: &StandardCallbackDynamicParams,
+        prompt_spec: Option<&PromptSpec>,
+        dynamic_callback_params: &StandardCallbackDynamicParams,
     ) -> Result<bool, PromptCheckError> {
-        self.manager.should_run(prompt_id, spec, dynamic)
+        self.manager
+            .should_run(prompt_id, prompt_spec, dynamic_callback_params)
     }
 
     fn get_chat_completion_prompt<'call>(
@@ -164,10 +165,10 @@ impl CompatibleLoggerFactory<PromptFactoryError> for CallFactory {
 
     fn init(&self, name: &str) -> Option<FactoryManager> {
         // A failed configured arm may retry next call, never a second time for this prefix.
-        let manager = match self.configured.get(name) {
-            Some(known) => known.clone(),
-            None => self.factory.init(name),
-        }?;
+        let manager = self
+            .configured
+            .get(name)
+            .map_or_else(|| self.factory.init(name), Clone::clone)?;
         Some(self.files.wrap(manager))
     }
 }

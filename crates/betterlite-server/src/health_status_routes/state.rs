@@ -212,20 +212,20 @@ impl CycleCatalog {
 }
 
 impl HealthRouter for CycleCatalog {
-    fn get_deployment(&self, id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
-        self.with_view(|view| view.get_deployment(id))
+    fn get_deployment(&self, model_id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
+        self.with_view(|view| view.get_deployment(model_id))
     }
 
     fn get_model_list(
         &self,
-        name: Option<&str>,
-        team: Option<&str>,
+        model_name: Option<&str>,
+        team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, LookupFailure> {
-        self.with_view(|view| view.get_model_list(name, team))
+        self.with_view(|view| view.get_model_list(model_name, team_id))
     }
 
-    fn get_model_names(&self, team: Option<&str>) -> Result<Vec<String>, LookupFailure> {
-        self.with_view(|view| view.get_model_names(team))
+    fn get_model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, LookupFailure> {
+        self.with_view(|view| view.get_model_names(team_id))
     }
 
     fn get_model_access_groups(&self) -> Result<AccessGroupMap, LookupFailure> {
@@ -235,11 +235,11 @@ impl HealthRouter for CycleCatalog {
 
 // Connection tests must only get the identity of the row selected by the authorized lookup.
 impl HealthRouter for LiveHealth {
-    fn get_deployment(&self, id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
+    fn get_deployment(&self, model_id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
         let Some(router) = self.router.get() else {
             return Ok(None);
         };
-        let mut found = router.get_deployment(id)?;
+        let mut found = router.get_deployment(model_id)?;
         if let Some(row) = &mut found {
             identify(&self.identity_field, row);
         }
@@ -247,23 +247,23 @@ impl HealthRouter for LiveHealth {
     }
     fn get_model_list(
         &self,
-        name: Option<&str>,
-        team: Option<&str>,
+        model_name: Option<&str>,
+        team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, LookupFailure> {
         let Some(router) = self.router.get() else {
             return Ok(Vec::new());
         };
-        let mut rows = router.get_model_list(name, team)?;
+        let mut rows = router.get_model_list(model_name, team_id)?;
         for row in &mut rows {
             identify(&self.identity_field, row);
         }
         Ok(rows)
     }
-    fn get_model_names(&self, team: Option<&str>) -> Result<Vec<String>, LookupFailure> {
+    fn get_model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, LookupFailure> {
         let Some(router) = self.router.get() else {
             return Ok(Vec::new());
         };
-        router.get_model_names(team)
+        router.get_model_names(team_id)
     }
     fn get_model_access_groups(&self) -> Result<AccessGroupMap, LookupFailure> {
         let Some(router) = self.router.get() else {

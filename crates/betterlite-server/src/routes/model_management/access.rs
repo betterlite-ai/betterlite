@@ -27,12 +27,19 @@ use betterlite_server_management::{
 struct ListingRoles(RoutedStores);
 #[async_trait]
 impl OrgRoles for ListingRoles {
-    async fn is_org_admin(&self, user: &str, organization: &str) -> Result<bool, TeamAccessError> {
+    async fn is_org_admin(
+        &self,
+        user_id: &str,
+        organization_id: &str,
+    ) -> Result<bool, TeamAccessError> {
         let store = self.0.read_target();
-        let session = store.session().await.map_err(|_| TeamAccessError::Denied)?;
-        let lookup = user_table(Some(&session)).find_by_id(user).await;
+        let session = store
+            .session()
+            .await
+            .map_err(|_error| TeamAccessError::Denied)?;
+        let lookup = user_table(Some(&session)).find_by_id(user_id).await;
         let row = lookup.map_err(|_error| TeamAccessError::Denied)?;
-        Ok(holds_org_admin(row.as_ref(), organization))
+        Ok(holds_org_admin(row.as_ref(), organization_id))
     }
 }
 
@@ -110,9 +117,9 @@ impl AccessLookups for RouteAccess<'_> {
             team_id: team.team_id.clone(),
         };
         let stores = self.state.stores.as_ref().ok_or_else(denied)?;
-        let table = team_table(Some(stores.client())).map_err(|_| denied())?;
+        let table = team_table(Some(stores.client())).map_err(|_error| denied())?;
         let lookup = table.find_by_id(&team.team_id);
-        let found = lookup.await.map_err(|_| denied())?;
+        let found = lookup.await.map_err(|_error| denied())?;
         let row = found.ok_or_else(denied)?;
         let caller = TeamCaller::try_from(key).map_err(|_error| denied())?;
         let org_roles = Arc::new(ListingRoles(stores.clone()));

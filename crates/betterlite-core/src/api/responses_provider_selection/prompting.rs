@@ -80,7 +80,13 @@ pub enum PromptRuntimeError {
     #[error("could not initialize prompt logging")]
     Logging(#[from] LoggingStateError),
     #[error("the prompt could not be compiled")]
-    Compile(#[from] PromptOrchestrationError<PromptFactoryError>),
+    Compile(#[source] Box<PromptOrchestrationError<PromptFactoryError>>),
+}
+
+impl From<PromptOrchestrationError<PromptFactoryError>> for PromptRuntimeError {
+    fn from(error: PromptOrchestrationError<PromptFactoryError>) -> Self {
+        Self::Compile(Box::new(error))
+    }
 }
 
 pub const CARRY_UNMATCHED_MESSAGE_POINTS: &str = "_litellm_carry_unmatched_cache_control_points";

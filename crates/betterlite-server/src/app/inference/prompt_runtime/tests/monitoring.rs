@@ -41,9 +41,7 @@ fn monitored(state: &ServerState, alerts: &Arc<Tracking>) -> PreCallHook {
         None,
         Arc::new(CallbackCache::default()),
     );
-    hook.set_prompt_templates(Arc::<PromptRuntime>::clone(PromptRuntime::for_server(
-        state,
-    )));
+    hook.set_prompt_templates(PromptRuntime::for_server(state));
     hook
 }
 

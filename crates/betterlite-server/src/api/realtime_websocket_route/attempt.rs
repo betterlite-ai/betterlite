@@ -26,8 +26,9 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tokio::sync::Mutex;
+use tokio::sync::OnceCell;
 pub(crate) struct RealtimeAttempt {
     pub(super) server: Arc<ServerState>,
     pub(super) provider: Arc<Provider>,
@@ -36,7 +37,7 @@ pub(crate) struct RealtimeAttempt {
     pub(super) query: IndexMap<String, String>,
     pub(super) client_sent_beta: bool,
     pub(super) bedrock_scope: Arc<Mutex<EventScope>>,
-    pub(super) gone: OnceLock<ErrorClass>,
+    pub(super) gone: OnceCell<ErrorClass>,
 }
 #[async_trait]
 impl WebsocketAttempt for RealtimeAttempt {
@@ -74,7 +75,7 @@ impl WebsocketAttempt for RealtimeAttempt {
         result.map_err(|error| classify(&error, &self.gone))
     }
 }
-fn classify(error: &RelayError, gone: &OnceLock<ErrorClass>) -> ErrorClass {
+fn classify(error: &RelayError, gone: &OnceCell<ErrorClass>) -> ErrorClass {
     if let RelayError::Connect(RealtimeConnectError::Resolution(source)) = error {
         return resolution_error(source);
     }

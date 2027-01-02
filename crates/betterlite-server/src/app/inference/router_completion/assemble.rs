@@ -111,7 +111,7 @@ fn base_adapters(
         source: Arc::clone(&source),
         routing: Arc::<RoutingAdapter>::clone(&routing),
         clients: Arc::clone(&clients),
-        compiler: Arc::<PromptRuntime>::clone(PromptRuntime::for_server(state)),
+        compiler: PromptRuntime::for_server(state),
     });
     Ok(Base {
         scheduler: Arc::new(SchedulerAdapter {

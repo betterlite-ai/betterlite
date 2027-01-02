@@ -48,7 +48,7 @@ pub(crate) struct OwnCall {
 }
 
 impl OwnRoute {
-    pub(crate) fn route_type(self) -> RouteType {
+    pub(crate) const fn route_type(self) -> RouteType {
         match self {
             Self::ImageGeneration => RouteType::ImageGeneration,
             Self::Moderation => RouteType::Moderation,

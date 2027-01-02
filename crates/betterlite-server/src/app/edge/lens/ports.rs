@@ -134,9 +134,8 @@ pub struct RouterPrices {
 }
 
 impl Debug for RouterPrices {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RouterPrices")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RouterPrices")
             .field("has_router", &self.router.get().is_some())
             .finish()
     }

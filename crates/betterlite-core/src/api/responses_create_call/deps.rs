@@ -121,7 +121,8 @@ pub const fn prompt_status(error: &PromptRuntimeError) -> u16 {
         | PromptRuntimeError::GitLab(_)
         | PromptRuntimeError::Generic(_) => 500,
         PromptRuntimeError::Arguments(_) | PromptRuntimeError::Variables => 400,
-        PromptRuntimeError::Compile(PromptOrchestrationError::Compile { source, .. }) => {
+        PromptRuntimeError::Compile(error_detail) => {
+            let PromptOrchestrationError::Compile { source, .. } = &**error_detail;
             compile_status(source)
         }
     }
