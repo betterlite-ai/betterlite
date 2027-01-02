@@ -160,15 +160,19 @@ async fn live_identity_stamps_a_changed_environment_base_on_the_next_call() {
         &[(DEEPINFRA_API_KEY, "vault-deepinfra-key")],
         &[DEEPINFRA_API_KEY],
     );
+    let app = routes(&live.state, None).layer(Extension(master_caller()));
+    let body = format!(r#"{{"model":"{DEEPINFRA}","query":"q","documents":["a","b"]}}"#);
     let first = live.upstream(DEEPINFRA_API_BASE, DEEPINFRA_REPLY).await;
     let first_base = format!("http://{}", first.address);
-    let answered = live.exchange(DEEPINFRA, "").await;
+    let call = request("/v1/rerank", &body, Some("request-id"));
+    let answered = app.clone().oneshot(call).await.unwrap();
     let stamped = answered.headers().get("x-litellm-model-api-base");
     assert_eq!(stamped.unwrap().to_str().unwrap(), first_base);
     first.finish().unwrap();
     let second = live.upstream(DEEPINFRA_API_BASE, DEEPINFRA_REPLY).await;
     let second_base = format!("http://{}", second.address);
-    let changed = live.exchange(DEEPINFRA, "").await;
+    let again = request("/v1/rerank", &body, Some("request-id"));
+    let changed = app.oneshot(again).await.unwrap();
     let restamped = changed.headers().get("x-litellm-model-api-base");
     assert_eq!(restamped.unwrap().to_str().unwrap(), second_base);
     second.finish().unwrap();
