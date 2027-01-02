@@ -163,11 +163,18 @@ const fn compile_status(source: &PromptFactoryError) -> u16 {
 
 const fn dotprompt_status(error: &DotpromptError) -> u16 {
     match error {
-        DotpromptError::Compile {
-            source: CompileFailure::Render(RenderError::Template { .. }),
-            ..
-        } => 500,
-        DotpromptError::PromptIdRequired | DotpromptError::Compile { .. } => 400,
+        DotpromptError::Compile { source, .. } => match source {
+            CompileFailure::Render(RenderError::Template { .. }) => 500,
+            CompileFailure::Render(
+                RenderError::NotFound { .. }
+                | RenderError::Validation(_)
+                | RenderError::TemplateTooLarge
+                | RenderError::OutputTooLarge,
+            )
+            | CompileFailure::Manager(_)
+            | CompileFailure::NotFound { .. } => 400,
+        },
+        DotpromptError::PromptIdRequired => 400,
     }
 }
 
