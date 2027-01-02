@@ -14,6 +14,7 @@ use std::error::Error as StdError;
 use std::sync::Arc;
 
 use betterlite_bedrock::agentcore_stream::IdSource;
+use betterlite_bedrock::realtime_events::scope::EventScope;
 use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::realtime_transport::runtime::RealtimeRuntime;
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
@@ -33,6 +34,7 @@ use betterlite_core::api::vertex_chirp::target::AccessTokenResolver;
 use betterlite_core::api::vertex_realtime_factory::VertexRealtimeError;
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use self::direct::{DirectBranch, DirectKind};
@@ -83,6 +85,7 @@ where
     pub verification: Verification,
     pub max_message_size_bytes: usize,
     pub cancellation: CancellationToken,
+    pub bedrock_scope: Arc<Mutex<EventScope>>,
     pub bedrock_runtime: &'deps Runtime,
     pub bedrock_credentials: &'deps Resolver,
     pub ids: Box<dyn IdSource>,

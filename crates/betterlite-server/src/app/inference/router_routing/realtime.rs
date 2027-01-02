@@ -20,7 +20,7 @@ use tokio::task::JoinError;
 
 use super::failure::{class_failure, generic_failure};
 use super::user_config::user_config_router;
-use super::{calls_routing, routed};
+use super::{AgentRoute, calls_routing, routed};
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
@@ -100,12 +100,13 @@ async fn steps(
         .executors
         .executor(route_type)
         .map_err(generic_failure)?;
+    let socket = matches!(route_type, "_arealtime" | "_aresponses_websocket");
     let routing = state
         .shared
         .router_views
         .current()
         .map(|_| calls_routing(route_type, Arc::clone(&state.shared.router), &calls));
-    let parts = MessagesCallParts {
+    let mut parts = MessagesCallParts {
         dispatch: Arc::new(Direct {
             route_type,
             executor,
@@ -114,8 +115,16 @@ async fn steps(
         read_through: None,
         mock: state.config.sections.mock_testing_params,
         user_model: state.shared.cli.user_model.clone(),
-        user_config: user_config_router(state, Some(caller)),
+        user_config: user_config_router(state, Some(Arc::clone(&caller))),
     };
+    if socket {
+        parts.routing = AgentRoute {
+            services: state.jwt_team_authorization.agents.clone(),
+            key: Some(UserAPIKeyAuth::clone(&caller)),
+            bridge: Arc::clone(&parts.dispatch),
+        }
+        .routing(&state.shared, route_type, Arc::clone(&calls.generic), None);
+    }
     Ok(MessagesCallSteps::new(route_type, parts))
 }
 
@@ -140,11 +149,28 @@ pub(crate) async fn send(
     let initial = logging_state(state, name, route_type, &RequestMap::new())
         .map_err(|error| Box::new(error.proxy_exception()))?;
     let logging = Arc::new(Mutex::new(initial));
+    let result = route(state, route_type, &data, auth, &logging).await;
+    let error = match result.and_then(decode) {
+        Ok(answer) => return Ok(answer),
+        Err(error) => error,
+    };
+    let caught = RouteCallError { route_type, error };
+    Err(failed(state, auth, data, caught, &logging).await)
+}
+
+pub(crate) async fn route(
+    state: &Arc<ServerState>,
+    route_type: &'static str,
+    data: &JsonMap,
+    auth: &UserAPIKeyAuth,
+    logging: &Arc<Mutex<LoggingState>>,
+) -> Result<MessagesOutcome, MessagesCallError> {
+    let model = data.get("model").and_then(JsonValue::as_str);
     let reader = state.model_read_through.read_through.as_deref();
     let server = Arc::clone(state);
     let request = data.clone();
     let caller = Arc::new(auth.clone());
-    let shared_log = Arc::clone(&logging);
+    let shared_log = Arc::clone(logging);
     // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
     let retry = move || {
         let routed_server = Arc::clone(&server);
@@ -154,12 +180,7 @@ pub(crate) async fn send(
         async move { attempt(&routed_server, route_type, &body, attempt_key, &attempt_log).await }
     };
     // A read-through can install the first router, so rebuild the steps on the retry.
-    let error = match route_with_read_through(model, reader, retry).boxed().await {
-        Ok(answer) => return Ok(answer),
-        Err(error) => error,
-    };
-    let caught = RouteCallError { route_type, error };
-    Err(failed(state, auth, data, caught, &logging).await)
+    route_with_read_through(model, reader, retry).boxed().await
 }
 
 async fn failed(
@@ -206,10 +227,13 @@ async fn attempt(
     data: &JsonMap,
     caller: Arc<UserAPIKeyAuth>,
     logging: &Arc<Mutex<LoggingState>>,
-) -> Result<UpstreamAnswer, MessagesCallError> {
+) -> Result<MessagesOutcome, MessagesCallError> {
     let proxy_admin = auth_is_proxy_admin(&caller);
     let steps = steps(state, route_type, caller).await?;
-    let outcome = steps.call(data.clone(), proxy_admin, Some(logging)).await?;
+    steps.call(data.clone(), proxy_admin, Some(logging)).await
+}
+
+fn decode(outcome: MessagesOutcome) -> Result<UpstreamAnswer, MessagesCallError> {
     let MessagesOutcome::Message { body, .. } = outcome else {
         return Err(class_failure(&plain_error(
             "a realtime HTTP request returned a stream",
