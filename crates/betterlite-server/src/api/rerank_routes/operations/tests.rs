@@ -73,6 +73,12 @@ async fn watsonx_route_reaches_the_rerank_upstream() {
         .oneshot(request("/v1/rerank", &body, Some("request-id")))
         .await
         .expect("the route answers");
+    // the token fetch and the post share one provider send, and that send is the provider time the overhead leaves out
+    assert!(
+        response
+            .headers()
+            .contains_key("x-litellm-overhead-duration-ms")
+    );
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), 0x0010_0000)
         .await
