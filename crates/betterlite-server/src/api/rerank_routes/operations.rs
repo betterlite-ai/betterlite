@@ -11,7 +11,7 @@ use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_streams::duration::DURATION_KEY;
+use betterlite_logging::logging_streams::duration::record_call_duration;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_operations::choice::{
@@ -25,8 +25,8 @@ use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::token_cache::CredentialCache;
+use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
-use serde_json::Number;
 use uuid::Uuid;
 
 use crate::state::ServerState;
@@ -121,9 +121,9 @@ impl<'call> ProxyOperations<'call> {
             ai_credentials: ai_credentials.as_ref(),
         };
         let clock = self.context.clock;
-        let entered = clock.monotonic();
+        let entered = clock.now();
         let answered = self.vertex_ranking(params).send(request, logging).await;
-        timed(logging, clock.monotonic().saturating_sub(entered));
+        timed(logging, entered, clock.now());
         answered
     }
 
@@ -133,7 +133,7 @@ impl<'call> ProxyOperations<'call> {
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, Box<RawException>> {
         let clock = self.context.clock;
-        let entered = clock.monotonic();
+        let entered = clock.now();
         let sent = watsonx::send(
             &self.context.server.shared.live_secrets,
             &self.client,
@@ -142,7 +142,7 @@ impl<'call> ProxyOperations<'call> {
             logging,
         )
         .await;
-        timed(logging, clock.monotonic().saturating_sub(entered));
+        timed(logging, entered, clock.now());
         sent
     }
 
@@ -160,11 +160,21 @@ impl<'call> ProxyOperations<'call> {
     }
 }
 
-fn timed(logging: &mut LoggingState, took: Duration) {
-    let took_ms = Number::from_f64(took.as_secs_f64().mul_add(1000.0_f64, 0.0_f64));
-    let duration = took_ms.map_or(Json::Null, Json::Number);
-    let details = &mut logging.model_call_details;
-    details.insert(DURATION_KEY.to_owned(), duration);
+fn timed(logging: &mut LoggingState, start: DateTime<FixedOffset>, end: DateTime<FixedOffset>) {
+    if let Err(error) = record_call_duration(logging, start, end) {
+        tracing::warn!(%error, "the rerank timing window could not be recorded");
+        return;
+    }
+    // Callbacks read the call details, but AttemptMetadata reads the state's own parameters.
+    if let Some(Json::Object(params)) = logging.model_call_details.get("litellm_params") {
+        for name in ["metadata", "litellm_metadata"] {
+            if let Some(value) = params.get(name) {
+                logging
+                    .litellm_params
+                    .insert(name.to_owned(), value.clone());
+            }
+        }
+    }
 }
 
 impl RerankOperations for ProxyOperations<'_> {

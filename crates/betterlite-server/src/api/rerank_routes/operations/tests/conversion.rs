@@ -7,7 +7,8 @@ use betterlite_core::api::rerank_provider_plan::dispatch::SendRequest;
 use betterlite_core::api::rerank_provider_plan::selection::SelectedConfig;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use betterlite_logging::logging_streams::duration::DURATION_KEY;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_streams::duration::{DURATION_KEY, TIMING_WINDOWS_KEY};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_contracts::{
@@ -15,27 +16,32 @@ use betterlite_provider::api::rerank_contracts::{
 };
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater as _};
+use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use chrono::{DateTime, FixedOffset};
 use rust_decimal::Decimal;
+use serde_json::Number;
 
 use super::server;
 use crate::api::rerank_routes::operations::{ProxyOperations, RerankContext};
+use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::evals::tests::capture;
+use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::app::inference::route_ports::router_metadata;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 
 struct ConversionClock(AtomicU64);
 
 impl WrapperClock for ConversionClock {
     fn now(&self) -> DateTime<FixedOffset> {
-        let millis = i64::try_from(self.0.load(Ordering::Relaxed)).unwrap();
+        let millis = i64::try_from(self.0.fetch_add(7, Ordering::Relaxed)).unwrap();
         DateTime::from_timestamp_millis(millis)
             .unwrap()
             .fixed_offset()
     }
 
     fn monotonic(&self) -> Duration {
-        Duration::from_millis(self.0.fetch_add(7, Ordering::Relaxed))
+        Duration::from_millis(self.0.load(Ordering::Relaxed))
     }
 }
 
@@ -128,17 +134,59 @@ async fn rerank_provider_time_excludes_both_conversions() {
     let call = request(&url, &params, &headers);
     let mut log =
         logging_state(redactor, "arerank", call.model, "timed", &RequestMap::new()).unwrap();
+    let earlier: RequestMap = serde_json::from_str(
+        r#"{"metadata":{"litellm_received_at":0,"llm_api_timing_windows":[[0.01,0.02]]}}"#,
+    )
+    .unwrap();
+    log.litellm_params.clone_from(&earlier);
+    log.model_call_details
+        .insert("litellm_params".to_owned(), Json::Object(earlier));
     operations
         .send_selected(&clock, call, &mut log)
         .await
         .unwrap();
     capture(upstream).await.unwrap();
-    let Some(Json::Number(elapsed)) = log.model_call_details.get(DURATION_KEY) else {
-        panic!("no provider time");
+    let times = CallTimes {
+        start: DateTime::from_timestamp_millis(0).unwrap().fixed_offset(),
+        end: clock.now(),
     };
+    assert_timings(log, times, &router_metadata(&state).unwrap()).await;
+}
+
+async fn assert_timings(log: LoggingState, times: CallTimes, metadata: &AttemptMetadata) {
+    let details = &log.model_call_details;
     assert_eq!(
-        elapsed.to_string().parse::<Decimal>().unwrap(),
-        Decimal::from(7_u32)
+        details.get(DURATION_KEY),
+        Some(&Json::Number(Number::from(7_u32)))
     );
-    assert_eq!(clock.0.load(Ordering::Relaxed), 314);
+    let expected: Json = serde_json::from_str("[[0.01,0.02],[0.107,0.114]]").unwrap();
+    let Some(Json::Object(params)) = details.get("litellm_params") else {
+        panic!("no callback params");
+    };
+    let Some(Json::Object(fields)) = params.get("metadata") else {
+        panic!("no callback metadata");
+    };
+    assert_eq!(fields.get(TIMING_WINDOWS_KEY), Some(&expected));
+    assert_eq!(log.litellm_params.get("metadata"), params.get("metadata"));
+    let handle = OwnCallLogging::handle(log);
+    let mut hidden = RequestMap::new();
+    let update = MetadataUpdate {
+        logging: Some(&handle),
+        call_type: "arerank",
+        model: None,
+        request: &RequestMap::new(),
+        times,
+        answer: None,
+    };
+    metadata.update(Some(&mut hidden), update).await;
+    let millis = |key: &str| {
+        let Some(Json::Number(number)) = hidden.get(key) else {
+            panic!("missing {key}");
+        };
+        number.to_string().parse::<Decimal>().unwrap()
+    };
+    // Clock reads advance seven milliseconds between pre-call, send, receipt and return.
+    assert_eq!(millis("timing_pre_processing_ms"), Decimal::from(100_u32));
+    assert_eq!(millis("timing_post_processing_ms"), Decimal::from(214_u32));
+    assert_eq!(millis("litellm_overhead_time_ms"), Decimal::from(304_u32));
 }

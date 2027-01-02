@@ -1,9 +1,13 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::extract::Extension;
 use axum::http::StatusCode;
+use betterlite_cache::handler::retrieve::ReplacedRead;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
+use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
@@ -15,6 +19,7 @@ use super::{BILLED, CALL_ID, HEADERS, HIT_ID, ReadClock, cache_request};
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::api::rerank_routes::routes;
+use crate::api::rerank_routes::tests::hosted::server;
 use crate::api::rerank_routes::tests::live_secrets::Live;
 use crate::api::rerank_routes::tests::{PATH, request};
 use crate::app::inference::attempt_logging::own_call::tests::{
@@ -92,4 +97,41 @@ async fn own_log_hit_without_a_provider_logs_failure() {
     let failures = logged.failures();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].call_id.as_deref(), Some(HIT_ID));
+}
+
+struct CachedRank(AtomicBool);
+
+#[async_trait]
+impl ReplacedRead for CachedRank {
+    async fn read(&self, _key: &str, _max_age: Option<i64>) -> Option<CacheValue> {
+        self.0.store(true, Ordering::Relaxed);
+        Some(serde_json::from_str(r#"{"id":"cached","results":[]}"#).unwrap())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_log_cached_lookup_failure_masks_query_credentials() {
+    let state = server("model_list: []\n");
+    cache_locally(&state, false);
+    let cached = Arc::new(CachedRank(AtomicBool::new(false)));
+    let reader: Arc<dyn ReplacedRead> = Arc::<CachedRank>::clone(&cached);
+    state
+        .shared
+        .response_cache
+        .replace_read(Arc::downgrade(&reader));
+    let logged = record_own(&state);
+    let app = routes(&state, None).layer(Extension(master_caller()));
+    let body = r#"{"model":"unregistered-ranker","query":"q","documents":["a","b"],"api_base":"https://rank.invalid/v1?key=fixture-credential"}"#;
+    let replay = app
+        .oneshot(request(PATH, body, Some(HIT_ID)))
+        .await
+        .unwrap();
+    assert!(cached.0.load(Ordering::Relaxed));
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    drain_tasks(&state).await;
+    assert!(logged.successes().is_empty());
+    let failures = logged.failures();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].call_id.as_deref(), Some(HIT_ID));
+    assert_eq!(failures[0].api_base, "https://rank.invalid/v1?key=*****");
 }

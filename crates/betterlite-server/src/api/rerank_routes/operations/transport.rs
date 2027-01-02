@@ -10,7 +10,7 @@ use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::logging_pre_post::env::{LogRecord, LogSink};
+use betterlite_logging::logging_pre_post::env::{LogRecord, LogSink, LoggerFn, PrePostEnv};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
@@ -20,7 +20,8 @@ use betterlite_provider::api::rerank_http::client::{
 };
 use betterlite_provider::api::rerank_http::error::RerankHttpError;
 use betterlite_provider::api::rerank_http::{RerankCall, RerankDeps, rerank};
-use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
+use chrono::{DateTime, FixedOffset};
 
 use super::{ProxyOperations, timed};
 use crate::api::audio_routes::production::support::pre_post_env;
@@ -35,19 +36,26 @@ impl ProxyOperations<'_> {
     where
         Config: BaseRerankConfig,
     {
-        let elapsed = Mutex::new(None);
+        let timing = Mutex::new(Timing::default());
+        let clock = self.context.clock;
+        let pre_call = |_: &Json| {
+            let mut held = timing.lock().unwrap_or_else(PoisonError::into_inner);
+            held.prepared = Some(clock.now());
+            Ok(())
+        };
         let source = Post {
             client: &self.client,
-            clock: self.context.clock,
-            elapsed: &elapsed,
+            clock,
+            timing: &timing,
         };
         let deps = RerankDeps {
             config,
             source: &source,
             supplied: None,
         };
-        let mut env = pre_post_env(self.context.server);
-        env.log = &Silent;
+        let env = self.post_env(&pre_call);
+        let details = &logging.model_call_details;
+        let first = matches!(details.get(FIRST_START), None | Some(Json::Null));
         let mut log = LogContext {
             state: logging,
             env: &env,
@@ -55,10 +63,41 @@ impl ProxyOperations<'_> {
         let mut trace = RerankLogging::default();
         let call = http_call(&request, &mut trace);
         let result = rerank(call, deps, &mut log).await;
-        if let Some(duration) = elapsed.into_inner().unwrap_or_else(PoisonError::into_inner) {
-            timed(logging, duration);
-        }
+        let recorded = timing.into_inner().unwrap_or_else(PoisonError::into_inner);
+        recorded.record(logging, first);
         result.map_err(|error| http_failure(&request, &error))
+    }
+
+    fn post_env<'call>(&'call self, pre_call: LoggerFn<'call>) -> PrePostEnv<'call> {
+        let mut env = pre_post_env(self.context.server);
+        env.log = &Silent;
+        // The provider invokes this hook after transformation and before serializing the POST.
+        env.logger_fn = Some(pre_call);
+        env
+    }
+}
+
+const FIRST_START: &str = "first_api_call_start_time";
+
+#[derive(Default)]
+struct Timing {
+    prepared: Option<DateTime<FixedOffset>>,
+    sent: Option<CallTimes>,
+}
+
+impl Timing {
+    fn record(self, logging: &mut LoggingState, first: bool) {
+        if let Some(time) = self.prepared {
+            let details = &mut logging.model_call_details;
+            let stamp = Json::Text(time.to_rfc3339());
+            if first {
+                details.insert(FIRST_START.to_owned(), stamp.clone());
+            }
+            details.insert("api_call_start_time".to_owned(), stamp);
+        }
+        if let Some(times) = self.sent {
+            timed(logging, times.start, times.end);
+        }
     }
 }
 
@@ -66,7 +105,7 @@ impl ProxyOperations<'_> {
 struct Post<'call> {
     client: &'call ProxiedClient,
     clock: &'call dyn WrapperClock,
-    elapsed: &'call Mutex<Option<Duration>>,
+    timing: &'call Mutex<Timing>,
 }
 
 impl ClientSource for Post<'_> {
@@ -83,10 +122,11 @@ impl RerankTransport for Post<'_> {
         request: RerankHttpRequest,
         logging: Option<&RerankLogging>,
     ) -> Result<UpstreamResponse, RerankSendError> {
-        let start = self.clock.monotonic();
+        let start = self.clock.now();
         let reply = RerankTransport::send(self.client, request, logging).await;
-        let took = self.clock.monotonic().saturating_sub(start);
-        *self.elapsed.lock().unwrap_or_else(PoisonError::into_inner) = Some(took);
+        let end = self.clock.now();
+        let mut held = self.timing.lock().unwrap_or_else(PoisonError::into_inner);
+        held.sent = Some(CallTimes { start, end });
         reply
     }
 }
@@ -123,16 +163,20 @@ fn http_failure<Failure: Error + Send + Sync + 'static>(
     error: &RerankHttpError<Failure>,
 ) -> Box<RawException> {
     let (model, provider) = (request.model, request.provider);
-    let failure = if let RerankHttpError::Provider(raised) = error {
-        provider_failure(
+    let failure = match error {
+        RerankHttpError::Provider(raised) => provider_failure(
             raised.status_code,
             &raised.message,
             model,
             provider,
             "BaseLLMException",
-        )
-    } else {
-        value_failure(&error.to_string(), model, provider)
+        ),
+        RerankHttpError::RequestUrl { .. }
+        | RerankHttpError::HeaderName { .. }
+        | RerankHttpError::HeaderValue { .. }
+        | RerankHttpError::Config(_)
+        | RerankHttpError::Logging(_)
+        | RerankHttpError::Client(_) => value_failure(&error.to_string(), model, provider),
     };
     Box::new(failure)
 }

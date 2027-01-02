@@ -36,6 +36,7 @@ pub(crate) struct OwnEvent {
     pub(crate) overhead: Option<Decimal>,
     pub(crate) response_time: Decimal,
     pub(crate) provider: Option<String>,
+    pub(crate) api_base: String,
     // the payload's model, rebuilt from the state's model and provider
     pub(crate) model: String,
     // model_call_details.litellm_params.custom_llm_provider, the kwargs a CustomLogger reads
@@ -63,6 +64,7 @@ impl From<&LoggerEvent> for OwnEvent {
                 .map(|value| value.0),
             response_time: payload.response_time,
             provider: payload.custom_llm_provider.clone(),
+            api_base: payload.api_base.clone(),
             model: payload.model.clone(),
             params_provider: None,
         }

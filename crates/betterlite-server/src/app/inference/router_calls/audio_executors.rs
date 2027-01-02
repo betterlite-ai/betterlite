@@ -16,20 +16,20 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Deployment
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
+use secrecy::SecretString;
 use uuid::Uuid;
 
 use self::handoff::{Media, UploadHandoff};
-use self::reply::binary::read_speech;
 use self::reply::{Answer, failure};
 use super::error::RouterCallsError;
 use super::{CallExecutors, RouterSeam};
 use crate::api::audio_routes::calls::{
-    AudioCallType, ServedSpeech, TranscriptionCallInput, text_field,
+    AudioCallType, AudioFailure, SpeechCallInput, TranscriptionCallInput, text_field,
 };
 use crate::api::audio_routes::production::ProviderCall;
 use crate::api::audio_routes::speech::speech_input;
@@ -37,7 +37,6 @@ use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
-use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
@@ -110,18 +109,14 @@ impl GenericCallExecutor for AudioExecutor {
         let invoked = self.attempt(&server, picked, &slot, call_type, &mut request);
         let answered = invoked.await;
         let written = slot.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let times = CallTimes {
-            start,
-            end: self.clock.now(),
-        };
         match answered {
             Ok(reply) => {
-                let own = exits.map(|call| (call, OwnCallLogging::handle(written)));
-                reply.finish(self, &request, times, own).await
+                let own = exits.map(|call| (call, written));
+                Box::pin(reply.finish(self, &request, start, own)).await
             }
             Err(error) => {
                 if let Some(call) = exits {
-                    Box::pin(call.failed_call(written, &error, times.end)).await;
+                    Box::pin(call.failed_call(written, &error, self.clock.now())).await;
                 }
                 Err(error)
             }
@@ -229,14 +224,14 @@ impl AudioExecutor {
         match call_type {
             AudioCallType::Speech => {
                 let media = self.speech_media(&mut request.args);
-                let mut input = speech_input(&request.args).map_err(failed)?;
-                input.api_key = input.api_key.or_else(|| media.as_ref()?.api_key.clone());
-                if input.api_key.is_some() {
-                    deployment.api_key.clone_from(&input.api_key);
-                }
+                let input =
+                    speech_request(&request.args, media.as_deref(), &mut deployment.api_key)
+                        .map_err(failed)?;
                 let speech = provider.speech(&deployment, input);
                 let served = Box::pin(speech).await.map_err(failed)?;
-                self.speech_answer(provider, served, media).await
+                let headers = provider.headers.get().cloned();
+                let chat = provider.completion.get().cloned();
+                Ok(Answer::Speech(Box::new(served), headers, media, chat))
             }
             AudioCallType::Transcription => {
                 let missing = || plain_error("the transcription upload is missing");
@@ -255,22 +250,19 @@ impl AudioExecutor {
             }
         }
     }
+}
 
-    async fn speech_answer(
-        &self,
-        provider: &ProviderCall<'_, ServerState>,
-        mut served: ServedSpeech,
-        media: Option<Arc<Media>>,
-    ) -> Result<Answer, GenericError> {
-        let bytes = read_speech(&mut served, self.limit).await?;
-        Ok(Answer::Speech(
-            Box::new(served),
-            bytes,
-            provider.headers.get().cloned(),
-            media,
-            provider.completion.get().cloned(),
-        ))
+fn speech_request<'call>(
+    args: &'call RequestMap,
+    media: Option<&Media>,
+    key: &mut Option<SecretString>,
+) -> Result<SpeechCallInput<'call>, AudioFailure> {
+    let mut input = speech_input(args)?;
+    input.api_key = input.api_key.or_else(|| media?.api_key.clone());
+    if input.api_key.is_some() {
+        key.clone_from(&input.api_key);
     }
+    Ok(input)
 }
 
 fn startup_index(state: &ServerState, id: &str, args: &RequestMap) -> Option<usize> {

@@ -62,12 +62,13 @@ async fn rerank_attempt(
 pub(crate) fn hit_response(
     answer: CachedAnswer,
     cache_key: Option<String>,
-) -> Option<RerankResponse> {
+) -> Option<(RerankResponse, Json)> {
     let AnswerShape::Body(body) = answer.shape else {
         return None;
     };
+    let original = Json::Object(body);
     let decoded =
-        serde_json::to_value(Json::Object(body)).and_then(serde_json::from_value::<RerankResponse>);
+        serde_json::to_value(&original).and_then(serde_json::from_value::<RerankResponse>);
     let mut response = match decoded {
         Ok(response) => response,
         Err(error) => {
@@ -81,7 +82,7 @@ pub(crate) fn hit_response(
             .hidden_params
             .insert("cache_key".to_owned(), Json::Text(key));
     }
-    Some(response)
+    Some((response, original))
 }
 
 pub(super) async fn resolved(

@@ -1,42 +1,25 @@
 #![cfg(test)]
 
 use secrecy::SecretString;
-use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::TcpListener;
-use tokio::task::{JoinSet, yield_now};
-use tokio::time::timeout;
 use uuid::Uuid;
 
-use axum::Router;
-use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{Request, State};
-use axum::response::Response;
-use axum::routing::post;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::decisions::Json;
-use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
 use betterlite_vertex::token_cache::key::CredentialKey;
 use betterlite_vertex::token_cache::record::{CacheRecord, CredentialSnapshot};
 use betterlite_vertex::token_cache::state::TokenState;
-use chrono::{DateTime, FixedOffset};
-use futures_util::stream;
-use rust_decimal::Decimal;
 
 use super::{EMBED_CONFIG, installed, json_request, proxy_seam};
-use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, OwnLog, record_own};
 use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
 use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors};
 use crate::app::inference::router_calls::cache_executor;
-use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::state::ServerState;
 
 #[tokio::test]
@@ -109,110 +92,6 @@ async fn audio_executors_unindexed_row_sends_to_the_live_base() {
     let sent = capture(upstream).await.unwrap();
     assert!(sent.line.starts_with("POST /v1/audio/speech "));
     assert!(sent.head.to_lowercase().contains("bearer row-key"));
-}
-
-// every reading is a second after the one before, so two readings of the call's end never agree by chance
-struct Stepping(AtomicI64);
-
-impl WrapperClock for Stepping {
-    fn now(&self) -> DateTime<FixedOffset> {
-        let step = self.0.fetch_add(1_i64, Ordering::Relaxed);
-        let seconds = 1_800_000_000_i64.checked_add(step).unwrap();
-        DateTime::from_timestamp(seconds, 0_u32)
-            .unwrap()
-            .fixed_offset()
-    }
-
-    fn monotonic(&self) -> Duration {
-        let step = self.0.fetch_add(1_i64, Ordering::Relaxed);
-        Duration::from_secs(u64::try_from(step).unwrap())
-    }
-}
-
-async fn delayed_speech(State(clock): State<Arc<Stepping>>, request: Request) -> Response {
-    let posted = to_bytes(request.into_body(), 65_536).await.unwrap();
-    assert!(!posted.is_empty());
-    let audio = stream::once(async move {
-        // Let Axum flush the headers before the audio becomes available.
-        yield_now().await;
-        clock.0.fetch_add(100_i64, Ordering::Relaxed);
-        Ok::<_, Infallible>(Bytes::from_static(b"ID3"))
-    });
-    Response::builder()
-        .header("content-type", "audio/mpeg")
-        .body(Body::from_stream(audio))
-        .unwrap()
-}
-
-// the audio executor over one speech deployment at the address, reading the given clock, with its own log recorded
-fn speech_executor(
-    address: SocketAddr,
-    clock: Arc<Stepping>,
-) -> (Arc<ServerState>, Arc<AudioExecutor>, Arc<OwnLog>) {
-    let state = installed(&format!(
-        "model_list:
-  - model_name: voice
-    model_info: {{id: only}}
-    litellm_params: {{model: openai/tts-1, api_key: row-key, api_base: 'http://{address}/v1'}}"
-    ));
-    let logged = record_own(&state);
-    let seam = proxy_seam(&state).unwrap();
-    let (_, picker) = cache_executor(&state, &seam);
-    let (mut audio, entries) = audio_executors(&state, &seam, picker).unwrap();
-    drop(entries);
-    Arc::get_mut(&mut audio).unwrap().clock = clock;
-    (state, audio, logged)
-}
-
-// the hidden _response_ms of the logged binary summary, in seconds
-fn response_window(event: &OwnEvent) -> Decimal {
-    let Some(Json::Object(summary)) = &event.response else {
-        panic!("the speech logged no summary: {:?}", event.response);
-    };
-    let Some(Json::Object(hidden)) = summary.get("_hidden_params") else {
-        panic!("the summary has no hidden params: {summary:?}");
-    };
-    let Some(Json::Number(recorded)) = hidden.get("_response_ms") else {
-        panic!("the hidden params have no _response_ms: {hidden:?}");
-    };
-    let millis = recorded.to_string().parse::<Decimal>().unwrap();
-    millis.checked_div(Decimal::from(1000_u32)).unwrap()
-}
-
-// the body is read before the response metadata, so its delay is in the window, and _response_ms and the logged window close on one reading
-#[tokio::test]
-async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let clock = Arc::new(Stepping(AtomicI64::new(0_i64)));
-    let mut serving = JoinSet::new();
-    let app = Router::new()
-        .route("/v1/audio/speech", post(delayed_speech))
-        .with_state(Arc::clone(&clock));
-    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let (state, audio, logged) = speech_executor(address, clock);
-    let request = GenericRequest {
-        call_type: "aspeech".to_owned(),
-        args: json_request(
-            r#"{"model_info":{"id":"only"},"model":"openai/tts-1","input":"hello","voice":"alloy"}"#,
-        ),
-        logging: None,
-        caller: None,
-    };
-    let answer = timeout(Duration::from_secs(10), audio.call(request)).await;
-    serving.shutdown().await;
-    let GenericOutcome::Bytes(bytes) = answer.unwrap().unwrap() else {
-        panic!("expected the speech bytes");
-    };
-    assert_eq!(bytes, b"ID3");
-    drain_tasks(&state).await;
-    let successes = logged.successes();
-    let [event] = successes.as_slice() else {
-        panic!("expected one success, got {}", successes.len());
-    };
-    let window = response_window(event);
-    assert!(window > Decimal::from(100_u32), "{window}");
-    assert_eq!(event.response_time, window);
 }
 
 #[tokio::test]

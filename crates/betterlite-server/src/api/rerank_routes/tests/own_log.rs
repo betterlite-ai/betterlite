@@ -256,9 +256,9 @@ async fn own_log_a_credential_read_counts_as_overhead() {
     let args = rerank_args(&serde_json::from_str(&body).unwrap()).unwrap();
     direct.arerank(args).await.map(|_answer| ()).unwrap();
     drain_tasks(&state).await;
+    capture(upstream).await.unwrap();
     assert_eq!(*recording.reads.lock().unwrap(), ["COHERE_API_KEY"]);
     let successes = logged.successes();
     assert_eq!(successes.len(), 1);
     assert_eq!(successes[0].overhead, Some(Decimal::from(100_000_u32)));
-    capture(upstream).await.unwrap();
 }

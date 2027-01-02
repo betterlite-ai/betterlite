@@ -1,6 +1,11 @@
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use betterlite_core::api::rerank_provider_plan::plan::{RerankException, lookup_failure};
+use betterlite_core::caching::hit_callbacks::context::{
+    CacheHitContext, CacheHitError, record_cache_hit_context,
+};
+use betterlite_core::caching::lookup::json::kwargs_json;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
@@ -21,8 +26,6 @@ use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::route_ports::{HIDDEN_PARAMS, answer_body, router_metadata};
-
-const PROVIDER: &str = "custom_llm_provider";
 
 pub(super) struct Opened<'call> {
     metadata: &'call AttemptMetadata,
@@ -117,14 +120,15 @@ impl DirectRerank {
         call: &mut Opened<'_>,
     ) -> Option<Result<RerankResponse, RerankException>> {
         let lookup = cache?;
-        lookup.logging = Some(Arc::clone(&lent.state));
-        let found = lookup.found().await;
+        // The cache's default hit logger copies the raw base before provider resolution can fail.
         lookup.logging = None;
-        let Found::Hit { answer, cache_key } = found else {
+        let started = self.clock.monotonic();
+        let Found::Hit { answer, cache_key } = lookup.found().await else {
             return None;
         };
         let end = self.clock.now();
-        let mut response = hit_response(answer, cache_key)?;
+        let read = self.clock.monotonic().saturating_sub(started);
+        let (mut response, original) = hit_response(answer, cache_key)?;
         let identity = match resolved(&self.tables, call.model, call.request).await {
             Ok(identity) => identity,
             Err(error) => {
@@ -132,7 +136,10 @@ impl DirectRerank {
                 return Some(Err(lookup_failure(redactor, &error, call.model, "")));
             }
         };
-        stamp_identity(lent, &identity);
+        if let Err(error) = record_hit(lookup, lent, &identity, read, &original) {
+            tracing::warn!(%error, "the cached rerank context could not be recorded");
+            return None;
+        }
         call.replayed = Some((identity.model, end));
         let hidden = &mut response.hidden_params;
         hidden.insert("cache_hit".to_owned(), Json::Bool(true));
@@ -141,19 +148,30 @@ impl DirectRerank {
     }
 }
 
-fn stamp_identity(lent: &LoggingHandle, identity: &ResolvedModel) {
-    let slug = identity.provider.slug().to_owned();
-    let mut state = lent.state.lock().unwrap_or_else(PoisonError::into_inner);
-    let text = Json::Text(slug.clone());
-    state
-        .litellm_params
-        .insert(PROVIDER.to_owned(), text.clone());
-    let details = &mut state.model_call_details;
-    if let Some(Json::Object(params)) = details.get_mut("litellm_params") {
-        params.insert(PROVIDER.to_owned(), text.clone());
+fn record_hit(
+    lookup: &CacheAttempt,
+    handle: &LoggingHandle,
+    identity: &ResolvedModel,
+    read: Duration,
+    original: &Json,
+) -> Result<(), CacheHitError> {
+    let mut kwargs = kwargs_json(&lookup.handler.request_kwargs);
+    let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+    for field in ["api_base", "metadata", "proxy_server_request"] {
+        kwargs.shift_remove(field);
+        if let Some(value) = state.litellm_params.get(field) {
+            kwargs.insert(field.to_owned(), value.clone());
+        }
     }
-    details.insert(PROVIDER.to_owned(), text);
-    details.insert("model".to_owned(), Json::Text(identity.model.clone()));
-    state.custom_llm_provider = Some(slug);
-    state.model.clone_from(&identity.model);
+    let hit = CacheHitContext {
+        model: &identity.model,
+        custom_llm_provider: Some(identity.provider.slug()),
+        preset_cache_key: lookup.handler.preset_cache_key.as_deref(),
+        cache_duration_ms: Some(read.as_secs_f64().mul_add(1000.0_f64, 0.0_f64)),
+        kwargs: &kwargs,
+        cached_result: original,
+        is_async: true,
+        is_embedding: false,
+    };
+    record_cache_hit_context(&mut state, &hit)
 }
