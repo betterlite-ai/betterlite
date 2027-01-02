@@ -7,6 +7,7 @@ use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook as _, CacheControlOutcome, CacheControlRequest,
 };
+use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -19,8 +20,14 @@ use super::{host, json};
 
 const MODEL: &str = "claude-sonnet-4-5";
 const CATALOG: &[u8] = br#"{
-    "claude-sonnet-4-5":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true,"aliases":["claude-live"]},
-    "claude-uncached":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":false},
+    "claude-sonnet-4-5":{
+        "litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true,
+        "aliases":["claude-alias","claude-live","claude-sparse"]
+    },
+    "anthropic/claude-live":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":false},
+    "anthropic/claude-sparse":{"litellm_provider":"anthropic","mode":"chat"},
+    "claude-uncached":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":false,"aliases":["claude-enabled"]},
+    "anthropic/Claude-enabled":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true},
     "custom":{"litellm_provider":"openai","mode":"chat","supports_prompt_cache_breakpoint":true,"aliases":["alternate","anthropic/gpt-5.7"]},
     "gpt-5.6":{"litellm_provider":"openai","mode":"chat","supports_prompt_cache_breakpoint":false}
 }"#;
@@ -53,7 +60,7 @@ fn inject(
     settings: Settings,
     kwargs: &mut Extra,
 ) -> Result<CacheControlOutcome, MessagesExecuteError> {
-    let messages: Vec<Json> = serde_json::from_str(TURNS).unwrap();
+    let messages: Vec<Json> = serde_json::from_str(TURNS).map_err(TransformError::Json)?;
     let system = Json::Text("be brief".to_owned());
     CacheInjection {
         host: &configured_host(),
@@ -120,7 +127,9 @@ fn assert_defaults(outcome: CacheControlOutcome, control: &str) {
 
 #[rstest]
 #[case::canonical(MODEL)]
-#[case::catalog_alias("claude-live")]
+#[case::unexpanded_alias("claude-alias")]
+#[case::qualified_alias_without_flag("claude-sparse")]
+#[case::qualified_alias_enabled("claude-enabled")]
 fn global_ttl_marks_system_and_last_turn(#[case] model: &str) {
     let mut kwargs = Extra::new();
     let outcome = inject(model, ON, &mut kwargs).unwrap();
@@ -145,10 +154,12 @@ fn disabled_leaves_messages_and_system_unchanged() {
     assert!(kwargs.is_empty());
 }
 
-#[test]
-fn unsupported_claude_skips_defaults() {
+#[rstest]
+#[case::canonical("claude-uncached")]
+#[case::qualified_alias_disabled("claude-live")]
+fn unsupported_claude_skips_defaults(#[case] model: &str) {
     let mut kwargs = Extra::new();
-    let outcome = inject("claude-uncached", ON, &mut kwargs).unwrap();
+    let outcome = inject(model, ON, &mut kwargs).unwrap();
     assert_eq!(Json::List(outcome.messages), json(TURNS));
     assert_eq!(outcome.system, Some(Json::Text("be brief".to_owned())));
 }

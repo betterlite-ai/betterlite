@@ -88,12 +88,35 @@ impl CacheFacts for CallFacts<'_> {
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         let mut capabilities = self.host.capabilities(&mut keys, &resolution);
         let request = CapabilityRequest {
-            model: self.catalog_name(model),
+            model,
             custom_llm_provider: Some(provider),
         };
-        // Without live metadata or HF reads the lookup finishes on its first poll.
+        let key = NamedCapability::PromptCaching.key();
+        // Without live metadata or HF reads each lookup finishes on its first poll.
+        let supported = capabilities
+            .supports_factory(&request, key)
+            .now_or_never()
+            .unwrap_or(false);
+        if supported || self.host.map.entries.contains_key(model) {
+            return supported;
+        }
+        // Only an unexpanded alias needs its canonical row, and a qualified opt-out still wins.
+        let Some(canonical) = self.host.catalog.lookup.get(model) else {
+            return false;
+        };
+        if capabilities
+            .is_explicitly_disabled_factory(&request, key)
+            .now_or_never()
+            .unwrap_or(true)
+        {
+            return false;
+        }
+        let fallback = CapabilityRequest {
+            model: canonical,
+            ..request
+        };
         capabilities
-            .supports_factory(&request, NamedCapability::PromptCaching.key())
+            .supports_factory(&fallback, key)
             .now_or_never()
             .unwrap_or(false)
     }
