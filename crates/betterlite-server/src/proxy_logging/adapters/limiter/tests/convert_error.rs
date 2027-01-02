@@ -43,9 +43,17 @@ fn limiter_decision_usage_parse_shapes() {
     assert!(decision_usage(Some(&list)).is_none());
     let bad = support::decision_json(r#"{"prompt_tokens":"bad"}"#);
     assert!(decision_usage(Some(&bad)).is_none());
+    let invalid = support::decision_json(r#"{"prompt_tokens_details":{"cached_tokens":"bad"}}"#);
+    assert!(decision_usage(Some(&invalid)).is_none());
     let good = support::decision_json(COMBINED_USAGE);
     let usage = decision_usage(Some(&good)).expect("the decision usage parses");
     assert_eq!(usage.total_tokens, 4_u64);
+    let details = support::decision_json(
+        r#"{"prompt_tokens_details":{"cached_tokens":null},"input_tokens_details":{"cached_tokens":3}}"#,
+    );
+    let parsed = decision_usage(Some(&details)).unwrap();
+    assert_eq!(parsed.prompt_tokens_details.unwrap().cached_tokens, 0);
+    assert_eq!(parsed.input_tokens_details.unwrap().cached_tokens, 3);
 }
 
 #[test]
@@ -67,6 +75,10 @@ fn limiter_response_usage_reads_nested_usage_only() {
     assert_eq!(usage.total_tokens, 20_u64);
     assert_eq!(usage.prompt_tokens, 5_u64);
     assert_eq!(usage.completion_tokens, 15_u64);
+    let details =
+        support::decision_json(r#"{"usage":{"input_tokens_details":{"cached_tokens":null}}}"#);
+    let parsed = response_usage(Some(&details)).unwrap();
+    assert_eq!(parsed.input_tokens_details.unwrap().cached_tokens, 0);
 }
 
 #[rstest]

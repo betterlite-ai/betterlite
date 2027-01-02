@@ -15,23 +15,28 @@ use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
+use crate::api::llm_api_exception::convert::Raised;
+use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::api::request_intake::{IntakeCaller, replay};
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::prompt_runtime::chat::prepare_prompts;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::request_body_safety::scan_object;
 use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::state::ServerState;
+use betterlite_core::api::responses_create_call::deps::prompt_status;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 use super::batch::{BatchStep, Batched, batch_chat};
 use super::cached::{Cached, cached_chat};
 use super::call_hooks::error::HookSetupError;
 use super::call_hooks::failure::{exception, exception_response};
 use super::call_hooks::{Hooked, RouteHooks};
-use super::failed_call::pre_call_failed;
+use super::failed_call::{pre_call_failed, rendered};
 use super::failure::internal_failure;
 use super::intake::intake_failure;
 use super::provider_fields::{REFUSED_KEYS, provider_body};
@@ -81,9 +86,10 @@ pub(super) async fn called_chat(
     state: &ChatRouteState,
     request: StepRequest,
     (hooks, failure): (RouteHooks, Arc<FailureExit>),
-    output: PreCallOutput,
+    mut output: PreCallOutput,
     started: Instant,
 ) -> Response {
+    let prompt = prepare_prompts(&request.server, &mut output).await;
     let (call_id, attached) = hooks.attach(output);
     let mut stepped_call = CallContext {
         id: &call_id,
@@ -96,6 +102,9 @@ pub(super) async fn called_chat(
         failure: &failure,
         call: &stepped_call,
     };
+    if let Err(error) = prompt {
+        return Box::pin(prompt_failed(error, batch, attached)).await;
+    }
     let hooked = match Box::pin(batch_chat(batch, attached)).await {
         Batched::Answered(response) => return *response,
         Batched::Passed(kept) => *kept,
@@ -104,6 +113,32 @@ pub(super) async fn called_chat(
         Ok(prepared) => Box::pin(routed_chat(state, prepared, &stepped_call)).await,
         Err(response) => *response,
     }
+}
+
+async fn prompt_failed(error: PromptRuntimeError, step: BatchStep<'_>, hooked: Hooked) -> Response {
+    let server = &step.request.server;
+    let call = FailureCall {
+        key: &hooked.hooks.key,
+        data: hooked.data,
+        call_id: Some(step.call.id),
+        model_id: None,
+        version: None,
+        redactor: &step.call.errors.redactor,
+        notices: &server.proxy_diagnostics.notices,
+        timing: server.config.sections.detailed_timing,
+        logging: Some(step.failure.logging(&hooked.logging)),
+    };
+    let failure = LlmApiFailure::from(Raised {
+        status: Some(prompt_status(&error)),
+        message: error.to_string(),
+    });
+    let answer = Box::pin(handle_llm_api_exception(
+        failure,
+        call,
+        &server.shared.proxy_logging,
+    ))
+    .await;
+    rendered(answer, step.call.id, step.call.include_in_body)
 }
 
 // B8801's pre-call step over the request's data; a rejection is the answer

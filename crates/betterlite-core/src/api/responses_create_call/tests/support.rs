@@ -312,6 +312,7 @@ impl AsyncPromptPort for ScriptedPort {
         match &self.answer {
             PortAnswer::Answer(answer) => Ok(answer.clone()),
             PortAnswer::Fail(message) => Err(PromptManagerError {
+                source: None,
                 message: message.clone(),
             }),
         }

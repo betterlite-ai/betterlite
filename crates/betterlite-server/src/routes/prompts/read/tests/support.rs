@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -194,6 +194,8 @@ pub(super) fn registry(specs: Vec<PromptSpec>) -> Arc<RwLock<InMemoryPromptRegis
     Arc::new(RwLock::new(InMemoryPromptRegistry {
         in_memory_prompts,
         prompt_id_to_custom_prompt: IndexMap::new(),
+        registrations: IndexMap::new(),
+        callbacks: Weak::new(),
     }))
 }
 

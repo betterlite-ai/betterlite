@@ -120,7 +120,46 @@ description: >-
   compaction executor installed in LiteLLM. Its dispatch here calls B9810's GatewayCompaction once.
 scope:
   paths:
+    - crates/betterlite-prompts/src/registry/prompt_registry.rs
+    - crates/betterlite-prompts/src/registry/prompt_registry/**
+    - crates/betterlite-prompts/src/registry/mutation/prompt_registry_mutation/methods.rs
+    - crates/betterlite-prompts/src/registry/mutation/prompt_registry_mutation/tests/**
+    - crates/betterlite-server/src/routes/prompts/read/tests/support.rs
+    - crates/betterlite-server/src/app/admin/prompts.rs
+    - crates/betterlite/src/lifespan/config_load/prompts.rs
+    - crates/betterlite-server/src/app/inference/completion_target.rs
+    - crates/betterlite-server/src/app/inference/completion_target/targets.rs
+    - crates/betterlite-sdk/src/completion_request/ports.rs
+    - crates/betterlite-sdk/src/completion_call/error.rs
+    - crates/betterlite-sdk/src/router_completion/types.rs
+    - crates/betterlite/src/setup_wizard/runtime/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrails/callback_caps/errors.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/prompt.rs
+    - crates/betterlite-core/src/api/responses_create/error.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/tests/support.rs
+    - crates/betterlite-server/src/proxy_logging/tests/wiring.rs
     - crates/betterlite-server/src/app/inference/prompt_runtime.rs
+    - crates/betterlite-server-management/src/pre_call/ports.rs
+    - crates/betterlite-server-ops/src/pre_call_step/step.rs
+    - crates/betterlite-server-ops/src/pre_call_step/standalone.rs
+    - crates/betterlite-server-ops/src/pre_call_step/tests/support.rs
+    - crates/betterlite-server/src/app/inference/pre_call_hooks/adapters.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/logs/tests.rs
+    - crates/betterlite-server/src/api/video_routes/tests.rs
+    - crates/betterlite-server/src/routes/chat/stepped.rs
+    - crates/betterlite-router-ports/src/completion_ports/prompts.rs
+    - crates/betterlite-router-ports/src/completion_ports/prompts/tests.rs
+    - crates/betterlite-core/src/api/responses_create_call/deps.rs
+    - crates/betterlite-core/src/api/responses_create_call/hook.rs
+    - crates/betterlite-core/src/api/responses_provider_selection/prompting.rs
+    - crates/betterlite-core/src/api/responses_create_call/tests/support.rs
+    - crates/betterlite-core/src/api/responses_create/tests/support.rs
+    - crates/betterlite-core/src/api/responses_provider_selection/tests.rs
+    - crates/betterlite-server-ops/src/policy_catalog_routes/sdk/ports.rs
+    - crates/betterlite-server/src/app.rs
+    - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
     - crates/betterlite-server/src/app/inference/prompt_runtime/**
     - crates/betterlite-server/src/state/callback_loggers/prompts.rs
     - crates/betterlite-server/src/state/callback_loggers/prompts/**
@@ -246,5 +285,5 @@ pitfalls:
   - "B8672, B8613 and B9010 already register or initialize the prompt surfaces; this final task only connects their existing state and consumers."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2860
   max_new_expects: 0

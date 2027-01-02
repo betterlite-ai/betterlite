@@ -1,16 +1,29 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_rate_limit::request_stash::RequestStashSlot;
 
+use super::loggers::SuccessUsage;
+
 // one stash per litellm_call_id, kept until every callback that reads it has settled the request
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RequestStashes {
-    entries: Mutex<BTreeMap<String, StashEntry>>,
+    pub(super) entries: Mutex<BTreeMap<String, StashEntry>>,
 }
 
-#[derive(Debug)]
-struct StashEntry {
+impl fmt::Debug for RequestStashes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        formatter
+            .debug_struct("RequestStashes")
+            .field("count", &entries.len())
+            .finish_non_exhaustive()
+    }
+}
+
+pub(super) struct StashEntry {
+    pub(super) stream: Option<Box<SuccessUsage>>,
     slot: RequestStashSlot,
     success_hook: bool,
     success_logger: bool,
@@ -33,6 +46,7 @@ impl RequestStashes {
             id.to_owned(),
             StashEntry {
                 slot: slot.clone(),
+                stream: None,
                 success_hook: false,
                 success_logger: false,
             },
@@ -58,6 +72,13 @@ impl RequestStashes {
             .remove(id)
             .map(|entry| entry.slot)
             .unwrap_or_default()
+    }
+
+    pub(super) fn set_stream_usage(&self, id: &str, usage: SuccessUsage) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = entries.get_mut(id) {
+            entry.stream = Some(Box::new(usage));
+        }
     }
 
     pub fn finish_success(&self, call_id: Option<&str>, hook_side: bool) {

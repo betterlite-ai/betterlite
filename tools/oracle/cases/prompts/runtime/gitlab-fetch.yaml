@@ -1,0 +1,52 @@
+name: prompts-runtime-gitlab-fetch
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  prompts:
+    - prompt_id: greeting
+      litellm_params:
+        prompt_id: greeting
+        prompt_integration: gitlab
+        gitlab_config: {project: team/prompts, branch: main, access_token: gitlab-fixture, base_url: '{{upstream}}/api/v4', prompts_path: templates}
+        git_ref: release
+env: {ORACLE_CASE_GROUP: prompts-memory}
+# GitLab retries the file endpoint when the raw endpoint returns 404.
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: oracle-model
+    messages:
+      - {role: user, content: 'and you?'}
+    prompt_id: greeting
+    prompt_variables: {name: Ada}
+upstream:
+  - status: 404
+    headers: {content-type: application/json}
+    body: {message: raw content unavailable}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      content: "---\nmodel: oracle-model\ntemperature: 0.4\n---\nSystem: GitLab {{name}}"
+      encoding: text
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-prompt
+      object: chat.completion
+      created: 1700000100
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello Ada}
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type, private-token]
+  ignore: []

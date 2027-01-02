@@ -30,6 +30,7 @@ use betterlite_models::prompt_spec::{PromptInfo, PromptLiteLLMParams, PromptSpec
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::pipeline::PipelineMode;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
+use betterlite_prompts::registry::prompt_registry::Registration;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::DateTime;
 use indexmap::IndexMap;
@@ -50,7 +51,7 @@ use crate::guardrails::hook_execution::sensitive_route::SensitiveRouting;
 use crate::guardrails::pipeline_execution::PipelineCall;
 use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::pipelines::PreCallPipelines;
-use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
+use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates, ResolvedPrompt};
 use crate::guardrails::pre_call_hook::walk::ports::{
     AlertHooks, EndpointPreCallHook, PreCallMode, PreCallRequest, PreCallServiceEvent,
     PreCallServiceLogging,
@@ -59,6 +60,7 @@ use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::{
     AppliedGuardrailRecorder, MetadataGuardrailRecorder,
 };
+use betterlite_core::api::responses_provider_selection::prompting::PromptManagerError;
 
 #[derive(Default)]
 pub(crate) struct CallLog(Mutex<Vec<String>>);
@@ -767,12 +769,12 @@ impl FakePrompts {
 
 #[async_trait]
 impl PromptTemplates for FakePrompts {
-    fn resolve_prompt_spec(
+    async fn resolve_prompt(
         &self,
         prompt_id: &str,
         version: Option<i64>,
         environment: Option<&str>,
-    ) -> Option<PromptSpec> {
+    ) -> Option<ResolvedPrompt> {
         self.log.push(format!("resolve:{prompt_id}"));
         self.resolutions
             .lock()
@@ -782,17 +784,16 @@ impl PromptTemplates for FakePrompts {
                 version,
                 environment: environment.map(str::to_owned),
             });
-        self.spec.clone()
-    }
-
-    fn prompt_callback(&self, _spec: &PromptSpec) -> Option<PromptManagementClient> {
-        self.callback.clone()
+        Some(ResolvedPrompt {
+            spec: self.spec.clone()?,
+            registration: self.callback.as_ref().map(|_| Registration::default()),
+        })
     }
 
     async fn compile(
         &self,
         request: PromptCompile<'_>,
-    ) -> Result<ChatCompletionPrompt, ProxyHookError> {
+    ) -> Result<ChatCompletionPrompt, PromptManagerError> {
         self.log.push("compile".to_owned());
         self.compiles
             .lock()
@@ -808,7 +809,10 @@ impl PromptTemplates for FakePrompts {
                 request_kwargs: request.request_kwargs.clone(),
             });
         if let Some(message) = self.error {
-            return Err(ProxyHookError::Other(message.to_owned()));
+            return Err(PromptManagerError {
+                source: None,
+                message: message.to_owned(),
+            });
         }
         if self.injects {
             request

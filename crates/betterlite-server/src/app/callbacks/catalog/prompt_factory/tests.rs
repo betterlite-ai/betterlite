@@ -22,11 +22,11 @@ use rstest::rstest;
 use tokio_util::sync::CancellationToken;
 use tracing::Level;
 
-use super::error::PromptFactoryError;
 use super::{INIT_ERROR, PromptLoggerFactory};
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
 
 const REPOSITORIES: &str = "litellm_settings:\n  global_gitlab_config:\n    project: group/prompts\n    access_token: glpat-test\n  global_bitbucket_config:\n    workspace: team\n    repository: prompts\n    access_token: bb-test\n";
 const UNREACHABLE: &str = "litellm_settings:\n  global_gitlab_config:\n    project: group/prompts\n    access_token: glpat-test\n    base_url: http://127.0.0.1:9/api/v4\n  global_bitbucket_config:\n    workspace: team\n    repository: prompts\n    access_token: bb-test\n    \"\": http://127.0.0.1:9/2.0\n";
@@ -366,6 +366,9 @@ async fn a_failed_repository_fetch_widens_into_the_factory_error(#[case] name: &
         PromptFactoryError::Dotprompt(_)
         | PromptFactoryError::Humanloop(_)
         | PromptFactoryError::Langfuse(_)
+        | PromptFactoryError::Generic(_)
+        | PromptFactoryError::Admission(_)
+        | PromptFactoryError::Worker(_)
         | PromptFactoryError::CacheControl(_) => "another manager",
     };
     assert_eq!(widened, name);

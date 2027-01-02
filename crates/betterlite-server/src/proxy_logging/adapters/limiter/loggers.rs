@@ -1,7 +1,13 @@
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::admitted_key::key_identity;
+use betterlite_auth::auth_limit_inputs::account::account_limits;
+use betterlite_auth::key_context::view::token_view;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::rate_limit_usage::TokenRateLimitType;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
@@ -9,6 +15,7 @@ use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_models::call_helpers::metadata::MetadataMap;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::model_descriptors::ModelDescriptorBuilder;
 use betterlite_rate_limit::post_call_settlement::failure_event::FailureEvent;
 use betterlite_rate_limit::post_call_settlement::success_event::SuccessCallback;
@@ -21,7 +28,9 @@ use betterlite_rate_limit::reconciliation_operations::success_event::SuccessResp
 use betterlite_rate_limit::usage_resolution::{ResponseObject, Usage};
 use indexmap::IndexMap;
 
-use crate::proxy_logging::adapters::limiter::convert::{decision_usage, response_usage};
+use crate::proxy_logging::adapters::limiter::convert::{
+    decision_usage, response_usage, usage_from_value,
+};
 use crate::proxy_logging::adapters::limiter::shared::{CLASS_NAME, HookShared, SharedModelGroups};
 
 #[must_use]
@@ -37,44 +46,130 @@ pub struct V3SuccessLogger {
     pub shared: Arc<HookShared>,
 }
 
-impl V3SuccessLogger {
-    async fn log_success(&self, event: &LoggerEvent) {
+pub(super) struct SuccessUsage {
+    call_id: Option<String>,
+    user: Option<String>,
+    model: Option<String>,
+    metadata: MetadataMap,
+    scope: ScopeMetadata,
+    combined_usage: Option<Usage>,
+    response: Option<Usage>,
+}
+
+impl SuccessUsage {
+    fn from_event(event: &LoggerEvent, shared: &HookShared) -> Option<Self> {
         let payload = &event.payload;
-        let call_id = payload.litellm_call_id.as_deref();
-        let slot = self.shared.stashes.slot(call_id);
-        let merged = merged_metadata(event);
-        let scope = scope_metadata(payload, &merged);
-        let combined_usage = decision_usage(payload.metadata.usage_object.as_ref());
-        let response_object =
-            response_usage(payload.response.as_ref()).map(ResponseObject::Mapping);
+        let mut usage = if shared.inline_success.load(Ordering::Acquire) {
+            // Non-streaming successes already settle in the post-call hook.
+            if !event.stream {
+                return None;
+            }
+            let id = payload.litellm_call_id.as_ref()?;
+            let mut entries = shared
+                .stashes
+                .entries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *entries.get_mut(id)?.stream.take()?
+        } else {
+            let metadata = merged_metadata(event);
+            Self {
+                call_id: payload.litellm_call_id.clone(),
+                user: payload.end_user.clone(),
+                model: payload.model_group.clone(),
+                scope: scope_metadata(payload, &metadata),
+                metadata,
+                combined_usage: None,
+                response: None,
+            }
+        };
+        usage.response = response_usage(payload.response.as_ref());
+        if let Some(combined) = decision_usage(payload.metadata.usage_object.as_ref()) {
+            usage.combined_usage = Some(combined);
+        }
+        Some(usage)
+    }
+
+    pub(super) fn from_hook(
+        data: &JsonMap,
+        auth: Option<&UserAPIKeyAuth>,
+        response: &JsonValue,
+    ) -> Self {
+        let metadata = data
+            .get("litellm_metadata")
+            .filter(|value| value.is_object())
+            .or_else(|| data.get("metadata"))
+            .and_then(|value| serde_json::from_value::<MetadataMap>(value.clone()).ok())
+            .unwrap_or_default();
+        let account = auth.map(account_limits).unwrap_or_default();
+        let scope = ScopeMetadata {
+            user_api_key_hash: account.hashed_api_key.map(str::to_owned),
+            user_api_key_user_id: auth
+                .and_then(|key| key_identity(key).user_id)
+                .map(str::to_owned),
+            user_api_key_team_id: account.team_id.map(str::to_owned),
+            user_api_key_org_id: account.org_id.map(str::to_owned),
+            user_api_key_project_id: account.project_id.map(str::to_owned),
+            user_api_key_end_user_id: auth.and_then(|key| token_view(key).end_user_id),
+            agent_id: metadata_text(&metadata, "agent_id"),
+            session_id: metadata_text(&metadata, "session_id"),
+            trace_id: metadata_text(&metadata, "trace_id"),
+        };
+        let text = |field: &str| {
+            data.get(field)
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+        };
+        Self {
+            call_id: text("litellm_call_id"),
+            user: text("user"),
+            model: text("model"),
+            metadata,
+            scope,
+            combined_usage: data
+                .get("combined_usage_object")
+                .cloned()
+                .and_then(usage_from_value),
+            response: response.get("usage").cloned().and_then(usage_from_value),
+        }
+    }
+
+    pub(super) async fn settle(self, shared: &HookShared, stream: bool) {
+        let call_id = self.call_id.as_deref();
+        let slot = shared.stashes.slot(call_id);
+        let response_object = self.response.map(ResponseObject::Mapping);
         let fallback = ResponseObject::Mapping(Usage::default());
         let io_response = response_object.as_ref().unwrap_or(&fallback);
-        let models = model_descriptors(&self.shared);
+        let models = model_descriptors(shared);
         let success_event = SuccessEvent {
             response: response_object
                 .as_ref()
                 .map_or(SuccessResponse::Unmodelled, SuccessResponse::Modelled),
-            combined_usage: combined_usage.as_ref(),
+            combined_usage: self.combined_usage.as_ref(),
             rate_limit_type: TokenRateLimitType::Total,
-            logging: &scope,
-            request_metadata: &merged,
-            request_user: payload.end_user.as_deref(),
-            model_group: payload.model_group.as_deref(),
+            logging: &self.scope,
+            request_metadata: &self.metadata,
+            request_user: self.user.as_deref(),
+            model_group: self.model.as_deref(),
             stash: &slot,
             call_id,
             models: &models,
-            window_size: self.shared.window_size,
+            window_size: shared.window_size,
         };
         let callback = SuccessCallback {
             event: success_event,
             io: IoTokenReconciliation {
                 response: IoTokenResponse::Response(io_response),
-                combined_usage: combined_usage.as_ref(),
-                window_size: self.shared.window_size,
+                combined_usage: self.combined_usage.as_ref(),
+                window_size: shared.window_size,
             },
         };
-        self.shared.settlement().log_success_event(&callback).await;
-        self.shared.stashes.finish_success(call_id, false);
+        shared.settlement().log_success_event(&callback).await;
+        if stream {
+            let _retired = shared.stashes.remove(call_id);
+        } else {
+            shared.stashes.finish_success(call_id, false);
+        }
     }
 }
 
@@ -92,7 +187,9 @@ impl CallbackLogger for V3SuccessLogger {
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.log_success(&event).await;
+        if let Some(usage) = SuccessUsage::from_event(&event, &self.shared) {
+            usage.settle(&self.shared, event.stream).await;
+        }
         Ok(())
     }
 }

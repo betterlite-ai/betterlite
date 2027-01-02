@@ -1,0 +1,6 @@
+task: B117
+deviations:
+  - what: Invalid Dotprompt variables return HTTP 400 during router and proxy prompt compilation.
+    why: A caller can correct an input type mismatch. LiteLLM lets ValueError reach the proxy as a 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/dotprompt/prompt_manager.py#L243-L254
+kept_bugs: []

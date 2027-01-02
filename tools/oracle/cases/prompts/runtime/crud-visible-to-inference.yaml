@@ -1,0 +1,239 @@
+kind: http_scenario
+name: prompts-runtime-crud-visible-to-inference
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+setup:
+  users:
+    - {user_id: prompt-owner}
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /prompts
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        prompt_id: greeting
+        litellm_params:
+          prompt_id: greeting
+          prompt_integration: dotprompt
+          prompt_data:
+            content: 'System: First {{name}}'
+            metadata: {model: oracle-model}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Each database timestamps the write independently.}
+        - {pointer: /updated_at, why: Each database timestamps the write independently.}
+    capture:
+      - {name: created, pointer: /body/prompt_id}
+      - {name: first, pointer: /body/version}
+  - name: read
+    request:
+      method: GET
+      path: /prompts/${capture.created}
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompt_spec/created_at, why: Each database timestamps the write independently.}
+        - {pointer: /prompt_spec/updated_at, why: Each database timestamps the write independently.}
+    capture:
+      - {name: base, pointer: /body/prompt_spec/prompt_id}
+  - name: compile-created
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: ${capture.base}
+        prompt_variables: {name: Ada}
+        prompt_version: ${capture.first}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-prompt
+          object: chat.completion
+          created: 1700000100
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello Ada}
+              finish_reason: stop
+          usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: update
+    request:
+      method: PUT
+      path: /prompts/${capture.base}
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        prompt_id: greeting
+        litellm_params:
+          prompt_id: greeting
+          prompt_integration: dotprompt
+          prompt_data:
+            content: 'System: Second {{name}}'
+            metadata: {model: oracle-model}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Each database timestamps the write independently.}
+        - {pointer: /updated_at, why: Each database timestamps the write independently.}
+    capture:
+      - {name: updated, pointer: /body/prompt_id}
+      - {name: second, pointer: /body/version}
+  - name: compile-updated
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: ${capture.base}
+        prompt_variables: {name: Ada}
+        prompt_version: ${capture.second}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-prompt
+          object: chat.completion
+          created: 1700000100
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello Ada}
+              finish_reason: stop
+          usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: patch
+    request:
+      method: PATCH
+      path: /prompts/${capture.updated}
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        litellm_params:
+          prompt_id: greeting
+          prompt_integration: dotprompt
+          prompt_data:
+            content: 'System: Third {{name}}'
+            metadata: {model: oracle-model}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Each database timestamps the write independently.}
+        - {pointer: /updated_at, why: Each database timestamps the write independently.}
+    capture:
+      - {name: patched, pointer: /body/version}
+  - name: compile-patched
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: ${capture.base}
+        prompt_variables: {name: Ada}
+        prompt_version: ${capture.patched}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-prompt
+          object: chat.completion
+          created: 1700000100
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello Ada}
+              finish_reason: stop
+          usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: delete
+    request:
+      method: DELETE
+      path: /prompts/${capture.base}
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: no-longer-registered
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: ${capture.base}
+        prompt_variables: {name: Ada}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-prompt
+          object: chat.completion
+          created: 1700000100
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello Ada}
+              finish_reason: stop
+          usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []

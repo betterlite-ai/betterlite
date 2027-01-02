@@ -3,8 +3,10 @@ pub mod limiter;
 pub mod prompt_cache;
 pub mod skills;
 
+use crate::app::inference::prompt_runtime::pre_call as logged_hook;
+use betterlite_logging::registry::identity::CallbackIdentity;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -41,7 +43,7 @@ use crate::guardrails::post_call_hooks::success::post_call_success_hook;
 use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::guardrails::pre_call_hook::walk::ports::{
-    AlertHooks, EndpointPreCallHook, PreCallMode, PreCallRequest, PreCallServiceLogging,
+    AlertHooks, EndpointPreCallHook, PreCallMode, PreCallServiceLogging,
 };
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
@@ -53,6 +55,7 @@ use crate::sse_error_frames::exception_detail_parts;
 use crate::stream_chunks::StreamItem;
 
 pub struct LimiterCallbacks {
+    pub before_hooks: Mutex<Vec<CallbackIdentity>>,
     pub success: Arc<dyn CallbackLogger>,
     pub failure: Arc<dyn CallbackLogger>,
     pub proxy_hook: Arc<dyn ProxyCallback>,
@@ -220,17 +223,11 @@ impl ProxyHooks for LiveProxyHooks {
         &'call self,
         call: PreCall<'call>,
     ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
-        Box::pin(self.pre_call.run(
-            Some(call.key),
-            call.data,
-            call.callbacks,
-            PreCallRequest {
-                call_type: call.call_type,
-                mode: PreCallMode::Full,
-                endpoint_type: call.endpoint_type,
-                logging: None,
-            },
-        ))
+        Box::pin(async move {
+            logged_hook::run(&self.pre_call, call, PreCallMode::Full)
+                .await
+                .map_err(ProxyHookError::from)
+        })
     }
 
     fn during_call_hook<'call>(

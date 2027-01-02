@@ -153,10 +153,11 @@ pub(in crate::app::inference) async fn dispatch(
     let started = Instant::now();
     let calls = bounded_calls(picker, &deployment, &request).await?;
     strip_router_fields(&mut request, calls.attempt.bedrock.is_some());
-    let bridge = picker.client.bridge();
+    let mut bridge = picker.client.bridge();
     // Client initialization is bounded separately. Each provider send gets the selected timeout.
     let deadline = Deadline(deployment.timeout);
     let (provider, logging) = handoff::attach(calls, &deployment, log);
+    bridge.2.logging = logging.cloned();
     let usage = provider.executor.mock.usage;
     let mut inner = picker
         .client

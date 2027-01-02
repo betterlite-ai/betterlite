@@ -1,4 +1,3 @@
-pub mod error;
 pub mod gitlab_transport;
 pub mod humanloop;
 pub mod langfuse;
@@ -29,9 +28,9 @@ use betterlite_prompts::orchestration::prompt_orchestration::{
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
-use self::error::PromptFactoryError;
 use super::INIT_ERROR;
 use crate::state::shared::Shared;
+use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
 
 pub const INTEGRATION_NAME: &str = "litellm_agent";
 
@@ -52,7 +51,7 @@ pub enum PromptArm {
 
 impl PromptArm {
     // get_custom_loggers_for_type(CustomPromptManagement): Humanloop, Langfuse and the agent resolver are plain CustomLoggers
-    const fn custom_prompt_management(self) -> bool {
+    pub(crate) const fn custom_prompt_management(self) -> bool {
         match self {
             Self::Dotprompt | Self::Gitlab | Self::Bitbucket | Self::AnthropicCacheControlHook => {
                 true
@@ -72,6 +71,8 @@ pub struct PromptLoggerFactory {
     http: ProxiedClient,
     environment: BTreeMap<String, String>,
     live_secrets: LiveSecrets,
+    // litellm_settings.global_prompt_directory, which the dotprompt arm reads only when it first renders
+    prompt_directory: Option<String>,
     built: Mutex<BTreeMap<PromptArm, FactoryManager>>,
 }
 
@@ -83,6 +84,15 @@ impl PromptLoggerFactory {
         agent: Arc<LitellmAgentResolver>,
         catalog_inputs: CatalogInputs,
     ) -> Self {
+        let prompt_directory = config
+            .sections
+            .prompt_runtime
+            .global_prompt_directory
+            .clone();
+        // proxy_server.py logs that the setting applied, never the path
+        if prompt_directory.is_some() {
+            tracing::info!("the global prompt directory is set");
+        }
         Self {
             agent,
             catalog_inputs,
@@ -90,6 +100,7 @@ impl PromptLoggerFactory {
             http: shared.http.clone(),
             environment: shared.environment.clone(),
             live_secrets: shared.live_secrets.clone(),
+            prompt_directory,
             built: Mutex::new(BTreeMap::new()),
         }
     }

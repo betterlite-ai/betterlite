@@ -93,6 +93,7 @@ impl PromptManagement for Ports {
         _request: PromptRequest,
     ) -> Result<PromptOutcome, PromptManagementError> {
         Err(PromptManagementError {
+            source: None,
             status_code: 400,
             message: "wizard probes have no managed prompt".to_owned(),
         })

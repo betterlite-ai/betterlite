@@ -1,3 +1,21 @@
+use crate::api::responses_provider_selection::prompting::{PromptFactoryError, PromptRuntimeError};
+use betterlite_logging::humanloop::logger::HumanloopError;
+use betterlite_logging::langfuse_prompt_management::LangfusePromptManagementError as LangfuseError;
+use betterlite_models::generic_prompt_api::error::{
+    PromptCompileError, PromptFetchError as FetchError,
+};
+use betterlite_prompts::bitbucket::error::{BitBucketFailure, BitBucketPromptError};
+use betterlite_prompts::bitbucket_prompt_manager::error::ManagerError as BitbucketManager;
+use betterlite_prompts::dotprompt_compilation::compile::{
+    CompileError as DotpromptError, CompileFailure,
+};
+use betterlite_prompts::dotprompt_templates::render::RenderError;
+use betterlite_prompts::gitlab_prompt_compiler::error::{
+    CompileError as GitLabError, GetPromptError,
+};
+use betterlite_prompts::gitlab_templates::error::ManagerError as GitLabManager;
+use betterlite_prompts::orchestration::prompt_orchestration::PromptOrchestrationError;
+
 use std::future::Future;
 use std::pin::Pin;
 
@@ -88,5 +106,73 @@ where
         CreateReturn::Pending(Box::pin(async move {
             create(deps, call, context, log).await.map(Some)
         }))
+    }
+}
+
+#[must_use]
+pub const fn prompt_status(error: &PromptRuntimeError) -> u16 {
+    match error {
+        PromptRuntimeError::Admission(_)
+        | PromptRuntimeError::Worker(_)
+        | PromptRuntimeError::Logging(_)
+        | PromptRuntimeError::UnknownIntegration(_)
+        | PromptRuntimeError::Dotprompt(_)
+        | PromptRuntimeError::BitBucket(_)
+        | PromptRuntimeError::GitLab(_)
+        | PromptRuntimeError::Generic(_) => 500,
+        PromptRuntimeError::Arguments(_) | PromptRuntimeError::Variables => 400,
+        PromptRuntimeError::Compile(PromptOrchestrationError::Compile { source, .. }) => {
+            compile_status(source)
+        }
+    }
+}
+
+const fn compile_status(source: &PromptFactoryError) -> u16 {
+    match source {
+        PromptFactoryError::Worker(_)
+        | PromptFactoryError::Admission(_)
+        | PromptFactoryError::Generic(PromptCompileError::Fetch {
+            source:
+                FetchError::Transport { .. } | FetchError::Status { .. } | FetchError::Parse { .. },
+            ..
+        })
+        | PromptFactoryError::Humanloop(HumanloopError::SecretRead { .. })
+        | PromptFactoryError::Langfuse(
+            LangfuseError::Logger(_) | LangfuseError::Client(_) | LangfuseError::TraceCache(_),
+        ) => 500,
+        PromptFactoryError::Humanloop(HumanloopError::Fetch(_))
+        | PromptFactoryError::Langfuse(LangfuseError::Rest(_))
+        | PromptFactoryError::BitBucket(BitBucketPromptError::Compile {
+            source:
+                BitBucketFailure::Manager(
+                    BitbucketManager::Client(_)
+                    | BitbucketManager::Fetch { .. }
+                    | BitbucketManager::Parse { .. },
+                ),
+            ..
+        }) => 502,
+        PromptFactoryError::GitLab(cause) => gitlab_status(cause),
+        PromptFactoryError::Dotprompt(cause) => match **cause {
+            DotpromptError::Compile {
+                source: CompileFailure::Render(RenderError::Template { .. }),
+                ..
+            } => 500,
+            DotpromptError::PromptIdRequired | DotpromptError::Compile { .. } => 400,
+        },
+        PromptFactoryError::Generic(_)
+        | PromptFactoryError::BitBucket(_)
+        | PromptFactoryError::Humanloop(_)
+        | PromptFactoryError::Langfuse(_)
+        | PromptFactoryError::CacheControl(_) => 400,
+    }
+}
+
+const fn gitlab_status(cause: &GitLabError) -> u16 {
+    match cause {
+        GitLabError::Compile {
+            source: GetPromptError::Manager(GitLabManager::Client(_) | GitLabManager::Load { .. }),
+            ..
+        } => 502,
+        GitLabError::Compile { .. } | GitLabError::PromptIdRequired => 400,
     }
 }

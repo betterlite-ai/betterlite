@@ -8,6 +8,7 @@ use super::{
     file_search::{self, RouteSearches},
     mcp_calls,
 };
+use crate::app::inference::prompt_runtime::responses::Responses;
 use crate::shared_ports::vector_search::ServerVectorSearch;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -20,7 +21,6 @@ use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::ResponsesCreateDeps;
 use betterlite_core::api::responses_create::execute::has_file_search_tool;
 use betterlite_core::api::responses_create::interception::CreateInterception;
-use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
 use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use betterlite_core::api::responses_create_http::service::{
@@ -195,19 +195,20 @@ impl Provider {
                 provider: call.custom_llm_provider.clone().unwrap_or_default(),
                 model: call.model.clone(),
             })?;
-        let deps = self.create_deps(&configs, &continuation, &policy, gateway.as_ref());
-        let answer = aresponses(
-            &AsyncCreateDeps {
-                resolver: self,
-                lookup: &configs,
-                prompts: None,
-            },
-            &CreateExecution { deps: &deps },
-            discovery.as_ref().map_or(request, |app| &app.call),
-            (),
-            log,
-        )
-        .await?;
+        let env = log.env;
+        let prompts = Responses::for_call(&self.server, log);
+        let mut deps = self.create_deps(&configs, &continuation, &policy, gateway.as_ref());
+        deps.prompts = Some(&prompts);
+        let preparation = AsyncCreateDeps {
+            resolver: self,
+            lookup: &configs,
+            prompts: Some(&prompts),
+        };
+        let execution = CreateExecution { deps: &deps };
+        let prepared = discovery.as_ref().map_or(request, |app| &app.call);
+        let answer = prompts
+            .invoke(&preparation, &execution, prepared, env)
+            .await?;
         Ok(transport::bounded(match discovery {
             Some(app) => app.interleave(answer),
             None => answer,

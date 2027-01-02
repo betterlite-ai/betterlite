@@ -32,7 +32,7 @@ pub const fn cap_endpoint(endpoint: EndpointType) -> CapEndpoint {
 pub fn decision_usage(value: Option<&Json>) -> Option<Usage> {
     let decision = value?;
     let encoded = serde_json::to_value(decision).ok()?;
-    usage_from_value(&encoded)
+    usage_from_value(encoded)
 }
 
 #[must_use]
@@ -40,18 +40,23 @@ pub fn response_usage(response: Option<&Json>) -> Option<Usage> {
     let Json::Object(fields) = response? else {
         return None;
     };
-    let Some(Json::Object(usage)) = fields.get("usage") else {
-        return None;
-    };
-    let encoded = serde_json::to_value(Json::Object(usage.clone())).ok()?;
-    usage_from_value(&encoded)
+    decision_usage(fields.get("usage"))
 }
 
-fn usage_from_value(value: &JsonValue) -> Option<Usage> {
-    let JsonValue::Object(_) = value else {
+pub(super) fn usage_from_value(mut usage: JsonValue) -> Option<Usage> {
+    let JsonValue::Object(_) = usage else {
         return None;
     };
-    serde_json::from_value(value.clone()).ok()
+    // Stream assembly serializes an omitted cache count as null.
+    for key in ["prompt_tokens_details", "input_tokens_details"] {
+        if let Some(cached @ JsonValue::Null) = usage
+            .get_mut(key)
+            .and_then(|details| details.get_mut("cached_tokens"))
+        {
+            *cached = JsonValue::from(0_u64);
+        }
+    }
+    serde_json::from_value(usage).ok()
 }
 
 // LiteLLM's batch_response_view: a dict needs id and status strings and object "batch"

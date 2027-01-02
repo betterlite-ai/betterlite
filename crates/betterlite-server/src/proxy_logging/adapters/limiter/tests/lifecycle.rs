@@ -1,3 +1,11 @@
+use super::{LimiterLoggers, register_phased_loggers};
+use crate::guardrails::callback_caps::caps::IteratorKind;
+use crate::guardrails::proxy_stream_wrapper::env::IteratorCall;
+use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, UpstreamError};
+use crate::guardrails::unified_stream::StreamOutput;
+use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
+use futures_util::{StreamExt as _, stream};
+
 #[tokio::test]
 async fn limiter_post_call_success_merges_rate_limit_headers() {
     let fixture = support::limiter_fixture();
@@ -239,6 +247,72 @@ fn limiter_register_limiter_loggers_registers_each_identity_once() {
     );
 }
 
+#[rstest]
+#[case::full(0, true)]
+#[case::only_success(1, false)]
+#[case::both(2, false)]
+#[tokio::test]
+async fn limiter_settles_success_once_at_callback_capacity(
+    #[case] capacity: usize,
+    #[case] inline: bool,
+) {
+    let fixture = support::limiter_fixture();
+    let mut registry = CallbackRegistry::new(capacity);
+    let loggers = LimiterLoggers::V3(&fixture.set.callbacks);
+    register_phased_loggers(&mut registry, loggers);
+    register_phased_loggers(&mut registry, loggers);
+    let auth = support::limited_auth();
+    let mut data = admit(&fixture, &auth, "charged", 10).await;
+    assert_eq!(fixture.cache.active_slots(), 1);
+    fixture.cache.clear_increments();
+    let response = support::json_value(RESPONSE_USAGE);
+    let _updated = success_hook(&fixture, &mut data, &auth, response).await;
+    assert_eq!(fixture.set.stashes.is_empty(), inline);
+    if !inline {
+        assert!(fixture.cache.increments().is_empty());
+        log_event(
+            &fixture,
+            true,
+            usage_event(Some("charged"), Some(RESPONSE_USAGE), None),
+        )
+        .await;
+    }
+    assert!(fixture.set.stashes.is_empty());
+    assert_eq!(fixture.cache.active_slots(), 0);
+    let ops = fixture.cache.increments();
+    assert_eq!(ops.len(), 2);
+    assert_key_and_model_usage(&ops, "key-1", 10.0_f64, 20.0_f64);
+}
+
+#[rstest]
+#[case::plain(COMBINED_USAGE)]
+#[case::null_cache_count(r#"{"prompt_tokens":1,"completion_tokens":3,"total_tokens":4,"prompt_tokens_details":{"audio_tokens":1,"cached_tokens":null}}"#)]
+#[tokio::test]
+async fn limiter_uses_combined_usage_and_session_when_the_logger_is_full(#[case] usage: &str) {
+    let fixture = support::limiter_fixture();
+    let mut registry = CallbackRegistry::new(0);
+    register_phased_loggers(&mut registry, LimiterLoggers::V3(&fixture.set.callbacks));
+    let auth = support::limited_auth();
+    let mut data = admit(&fixture, &auth, "session", 10).await;
+    data.insert(
+        "combined_usage_object".to_owned(),
+        support::json_value(usage),
+    );
+    data.insert(
+        "litellm_metadata".to_owned(),
+        support::json_value(r#"{"agent_id":"editor","session_id":"draft"}"#),
+    );
+    fixture.cache.clear_increments();
+    let _updated = success_hook(&fixture, &mut data, &auth, support::json_value("{}")).await;
+    assert!(fixture.set.stashes.is_empty());
+    let ops = fixture.cache.increments();
+    assert_key_and_model_usage(&ops, "key-1", -6.0_f64, 4.0_f64);
+    assert_eq!(
+        increment(&ops, "{agent_session:editor:draft}:tokens"),
+        (4.0_f64, Some(60))
+    );
+}
+
 #[tokio::test]
 async fn limiter_parallel_limiter_port_releases_installed_stash() {
     let harness = testing::proxy_logging().expect("the test logging builds");
@@ -350,4 +424,91 @@ async fn limiter_batch_post_call_ignores_non_batch_response() {
         .batch_enqueued_reservation
         .is_some();
     assert!(has_reservation);
+}
+
+async fn admit_capped_stream() -> (support::LimiterFixture, JsonMap, UserAPIKeyAuth) {
+    let fixture = support::limiter_fixture();
+    let mut registry = CallbackRegistry::new(0);
+    register_phased_loggers(&mut registry, LimiterLoggers::V3(&fixture.set.callbacks));
+    let proxy = &fixture.set.callbacks.proxy_hook;
+    assert!(!proxy.overrides().streaming.iterator);
+    let auth = support::limited_auth();
+    let mut data = support::data(
+        r#"{"model":"gpt-test","max_tokens":10,"stream":true,"litellm_call_id":"stream"}"#,
+    );
+    let _admitted = proxy
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Acompletion))
+        .await
+        .unwrap();
+    fixture.cache.clear_increments();
+    (fixture, data, auth)
+}
+
+#[rstest]
+#[case::complete(false)]
+#[case::interrupted(true)]
+#[tokio::test]
+async fn limiter_waits_for_stream_success_at_capacity(#[case] interrupted: bool) {
+    let (fixture, mut data, auth) = admit_capped_stream().await;
+    let proxy = &fixture.set.callbacks.proxy_hook;
+    let mut request: RequestData = serde_json::from_str(r#"{"litellm_call_id":"stream"}"#).unwrap();
+    let key = BTreeMap::new();
+    let call = IteratorCall {
+        user_api_key_dict: &key,
+        request_data: &mut request,
+        kind: IteratorKind::Override,
+        buffer_until_moderated_default: false,
+    };
+    let chunk = StreamItem::Json(serde_json::from_str(RESPONSE_USAGE).unwrap());
+    let mut items = vec![Ok(chunk.clone())];
+    if interrupted {
+        items.push(Err(StreamWrapError::from(UpstreamError {
+            message: "provider failed".to_owned(),
+        })));
+    }
+    let mut output = proxy.iterator_hook(stream::iter(items).boxed(), call);
+    assert_eq!(
+        output.next().await.unwrap().unwrap(),
+        StreamOutput::Item(chunk)
+    );
+    assert_eq!(fixture.cache.active_slots(), 1);
+    if interrupted {
+        let _failure = output.next().await.unwrap().unwrap_err();
+        assert!(output.next().await.is_none());
+        assert!(fixture.cache.increments().is_empty());
+        let reply = failure_hook(&fixture, &mut data, &auth).await;
+        assert!(matches!(reply, FailureReply::Original));
+    } else {
+        assert!(output.next().await.is_none());
+        assert!(fixture.cache.increments().is_empty());
+        settle_repeated_success(&fixture).await;
+    }
+    assert!(fixture.set.stashes.is_empty());
+    assert_eq!(fixture.cache.active_slots(), 0);
+}
+
+async fn settle_repeated_success(fixture: &support::LimiterFixture) {
+    let mut event = usage_event(Some("stream"), Some(RESPONSE_USAGE), None);
+    event.stream = true;
+    let logger = &fixture.set.callbacks.success;
+    let completed = Arc::new(event);
+    logger
+        .async_log_success_event(Arc::clone(&completed))
+        .await
+        .unwrap();
+    logger.async_log_success_event(completed).await.unwrap();
+    let ops = fixture.cache.increments();
+    assert_eq!(ops.len(), 2);
+    assert_key_and_model_usage(&ops, "key-1", 10.0_f64, 20.0_f64);
+}
+
+#[tokio::test]
+async fn limiter_stream_logger_alone_retires_the_completed_stash() {
+    let fixture = support::limiter_fixture();
+    let _data = admit(&fixture, &support::limited_auth(), "stream", 10).await;
+    let mut event = usage_event(Some("stream"), Some(RESPONSE_USAGE), None);
+    event.stream = true;
+    log_event(&fixture, true, event).await;
+    assert!(fixture.set.stashes.is_empty());
+    assert_eq!(fixture.cache.active_slots(), 0);
 }

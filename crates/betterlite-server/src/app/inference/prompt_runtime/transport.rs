@@ -1,0 +1,63 @@
+use std::future::Future;
+use std::io;
+
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_models::generic_prompt_api::request::{
+    PromptApiRequest, PromptApiResponse, PromptApiTransport,
+};
+use futures_executor::block_on;
+use http::Method;
+use http::header::{HeaderMap, HeaderName, HeaderValue};
+use secrecy::ExposeSecret as _;
+use url::Url;
+
+// generic_prompt_management's httpx client on the server's shared outbound client
+pub struct GenericPromptTransport {
+    pub client: ProxiedClient,
+}
+
+impl PromptApiTransport for GenericPromptTransport {
+    type Error = io::Error;
+
+    // The sync manager runs on the bounded blocking pool, with Tokio already driving its hook.
+    fn get(&self, request: &PromptApiRequest) -> Result<PromptApiResponse, io::Error> {
+        block_on(self.get_async(request))
+    }
+
+    fn get_async(
+        &self,
+        request: &PromptApiRequest,
+    ) -> impl Future<Output = Result<PromptApiResponse, io::Error>> + Send {
+        let outbound = outbound(request);
+        async move {
+            let response = self
+                .client
+                .send_buffered(outbound?)
+                .await
+                .map_err(io::Error::other)?;
+            Ok(PromptApiResponse {
+                status: response.status,
+                body: response.body,
+            })
+        }
+    }
+}
+
+pub(super) fn outbound(request: &PromptApiRequest) -> Result<OutboundRequest, io::Error> {
+    let mut headers = HeaderMap::new();
+    for (name, secret) in &request.headers {
+        let mut value = HeaderValue::try_from(secret.expose_secret()).map_err(io::Error::other)?;
+        value.set_sensitive(true);
+        let header = HeaderName::from_bytes(name.as_bytes()).map_err(io::Error::other)?;
+        headers.insert(header, value);
+    }
+    Ok(OutboundRequest {
+        method: Method::GET,
+        url: Url::parse(&request.url).map_err(io::Error::other)?,
+        query: request.query.clone(),
+        headers,
+        body: RequestBody::Empty,
+        deadline: request.timeout,
+    })
+}

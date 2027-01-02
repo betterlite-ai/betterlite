@@ -1,0 +1,36 @@
+name: prompts-runtime-schema-error
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  prompts:
+    - prompt_id: greeting
+      litellm_params:
+        prompt_id: greeting
+        prompt_integration: dotprompt
+        prompt_data:
+          content: 'System: Greet {{name}}'
+          metadata:
+            model: oracle-model
+            input:
+              schema: {name: {type: integer}}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: oracle-model
+    messages:
+      - {role: user, content: 'and you?'}
+    prompt_id: greeting
+    prompt_variables: {name: Ada}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: The gateways describe the error in their own words.}

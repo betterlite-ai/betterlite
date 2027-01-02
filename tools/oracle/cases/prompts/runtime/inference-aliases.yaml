@@ -1,0 +1,256 @@
+kind: http_scenario
+name: prompts-runtime-inference-aliases
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  prompts:
+    - prompt_id: greeting
+      litellm_params:
+        prompt_id: greeting
+        prompt_integration: dotprompt
+        prompt_data:
+          content: 'System: Greet {{name}}'
+          metadata: {model: oracle-model}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+setup: {}
+steps:
+  - name: v1-chat
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-prompt
+          object: chat.completion
+          created: 1700000100
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello Ada}
+              finish_reason: stop
+          usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: chat
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-prompt
+          object: chat.completion
+          created: 1700000100
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello Ada}
+              finish_reason: stop
+          usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: engines-chat
+    request:
+      method: POST
+      path: /engines/oracle-model/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-prompt
+          object: chat.completion
+          created: 1700000100
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello Ada}
+              finish_reason: stop
+          usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: deployment-chat
+    request:
+      method: POST
+      path: /openai/deployments/oracle-model/chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-prompt
+          object: chat.completion
+          created: 1700000100
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: hello Ada}
+              finish_reason: stop
+          usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: v1-responses
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        input: Hello there
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_greeting
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: gpt-4o-mini
+          output:
+            - type: message
+              id: msg_answer
+              status: completed
+              role: assistant
+              content:
+                - type: output_text
+                  text: hello
+                  annotations: []
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: Each gateway encrypts the response id with a fresh nonce.}
+  - name: responses
+    request:
+      method: POST
+      path: /responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        input: Hello there
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_greeting
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: gpt-4o-mini
+          output:
+            - type: message
+              id: msg_answer
+              status: completed
+              role: assistant
+              content:
+                - type: output_text
+                  text: hello
+                  annotations: []
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: Each gateway encrypts the response id with a fresh nonce.}
+  - name: openai-responses
+    request:
+      method: POST
+      path: /openai/v1/responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: oracle-model
+        input: Hello there
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_greeting
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: gpt-4o-mini
+          output:
+            - type: message
+              id: msg_answer
+              status: completed
+              role: assistant
+              content:
+                - type: output_text
+                  text: hello
+                  annotations: []
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: Each gateway encrypts the response id with a fresh nonce.}

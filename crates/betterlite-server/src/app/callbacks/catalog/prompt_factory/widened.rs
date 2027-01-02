@@ -8,7 +8,7 @@ use betterlite_prompts::orchestration::prompt_orchestration::{
     PromptOrchestrationError,
 };
 
-use super::error::PromptFactoryError;
+use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
 
 // a merged manager behind the factory's one error type; both hooks reach the manager's own overrides
 pub struct Widened<Backend> {

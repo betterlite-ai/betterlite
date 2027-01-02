@@ -130,7 +130,8 @@ where
     // the SDK dispatch keys a router attempt by its model_info.id, so the one-deployment dispatch answers to it
     deployment.model_id = dispatch_model_id(&request, &deployment.model_id);
     let deadline = Deadline(deployment.timeout);
-    let bridge = client.bridge();
+    let mut bridge = client.bridge();
+    bridge.2.logging = logging.cloned();
     let calls = headed_calls(&client.calls, &request);
     let inner = client.target(deployment, &bridge, &deadline, calls)?;
     let attempt = match kind {

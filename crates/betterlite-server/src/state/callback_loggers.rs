@@ -2,14 +2,16 @@ pub mod prompts;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::app::callbacks::catalog::prompt_factory::PromptLoggerFactory;
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
 use crate::app::callbacks::telemetry::TelemetryError;
 use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
+use crate::app::inference::prompt_runtime::PromptRuntime;
 use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
@@ -64,6 +66,10 @@ pub struct Slot {
     pub(crate) catalog: Arc<LoggerCatalog>,
     // the two dynamic limiter builds, which hooks::hook_for and this resolver share
     pub(crate) limiters: Arc<LimiterHandlers>,
+    // the prompt managers' one factory, so every inference path reuses the managers it built
+    pub(crate) prompt_factory: Arc<PromptLoggerFactory>,
+    startup_prompts: Arc<prompts::StartupPrompts>,
+    pub(crate) prompts: Arc<OnceLock<Arc<PromptRuntime>>>,
     server: Arc<ServerLoggers>,
 }
 
@@ -149,6 +155,8 @@ impl Slot {
                 aws: Arc::new(shared.aws_credentials.clone()),
             },
         };
+        let callbacks = CallbackLoggers::new(config, shared);
+        let prompt_factory = prompts::prompt_factory(config, shared, &callbacks, &sources.inputs);
         let transport = management.as_ref().ok().and_then(Option::as_deref);
         let (catalog, runtime, legacy) = catalog(sources, shared, transport, otel_v2_enabled);
         Self {
@@ -158,8 +166,11 @@ impl Slot {
             otel_v2_enabled,
             catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
+            prompt_factory,
+            startup_prompts: Arc::new(prompts::StartupPrompts::defer(shared)),
+            prompts: Arc::default(),
             server: Arc::new(ServerLoggers {
-                callbacks: CallbackLoggers::new(config, shared),
+                callbacks,
                 agent: Arc::new(HookLogger { name: AGENT_NAME }),
                 // CallbackLoggers already reports errors reading the embedded table.
                 compatible: CompatibleCallbacks::embedded().unwrap_or_default(),
@@ -171,6 +182,7 @@ impl Slot {
 
     #[must_use]
     pub fn resolver(&self) -> Arc<dyn LoggerResolver> {
+        self.startup_prompts.schedule();
         Arc::new(Self {
             management: self.management.as_ref().map(Arc::clone),
             legacy_logger: self.legacy_logger.as_ref().map(Arc::clone),
@@ -178,6 +190,9 @@ impl Slot {
             runtime: self.runtime.clone(),
             catalog: Arc::clone(&self.catalog),
             limiters: Arc::clone(&self.limiters),
+            prompt_factory: Arc::clone(&self.prompt_factory),
+            startup_prompts: Arc::clone(&self.startup_prompts),
+            prompts: Arc::clone(&self.prompts),
             server: Arc::clone(&self.server),
         })
     }

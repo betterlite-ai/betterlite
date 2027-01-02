@@ -98,6 +98,8 @@ pub fn into_call_error(
 ) -> CallError {
     let (status, message) = if let CompletionCallError::Dispatch(source) = error {
         dispatch_parts(source)
+    } else if let CompletionCallError::Request(CompletionRequestError::PromptHook(prompt)) = error {
+        (Some(prompt.status_code), prompt.message.clone())
     } else {
         (status_of(error), error.to_string())
     };

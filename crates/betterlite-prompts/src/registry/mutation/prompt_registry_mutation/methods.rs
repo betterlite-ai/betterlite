@@ -57,7 +57,7 @@ impl PromptRegistryMutation for InMemoryPromptRegistry {
             return Ok(existing.clone());
         }
         let (parsed_prompt, callback) = build_prompt_callback(prompt)?;
-        callbacks.add_litellm_callback(&callback);
+        self.notify_registration(&registry_key, &parsed_prompt, &callback, callbacks);
         self.in_memory_prompts
             .insert(registry_key.clone(), parsed_prompt.clone());
         self.prompt_id_to_custom_prompt
@@ -73,12 +73,8 @@ impl PromptRegistryMutation for InMemoryPromptRegistry {
     ) -> Result<PromptSpec, PromptRegistryError> {
         let (parsed_prompt, new_callback) = build_prompt_callback(prompt)?;
         let registry_key = registry_key_for_prompt(&parsed_prompt);
-        let stale_callback = self.prompt_id_to_custom_prompt.shift_remove(&registry_key);
-        self.in_memory_prompts.shift_remove(&registry_key);
-        if let Some(stale) = stale_callback {
-            callbacks.remove_callback_from_all_lists(&stale);
-        }
-        callbacks.add_litellm_callback(&new_callback);
+        self.unregister(&registry_key, callbacks);
+        self.notify_registration(&registry_key, &parsed_prompt, &new_callback, callbacks);
         self.in_memory_prompts
             .insert(registry_key.clone(), parsed_prompt.clone());
         self.prompt_id_to_custom_prompt
@@ -105,11 +101,7 @@ impl PromptRegistryMutation for InMemoryPromptRegistry {
     }
 
     fn remove_prompt(&mut self, registry_key: &str, callbacks: &mut dyn PromptCallbackManager) {
-        self.in_memory_prompts.shift_remove(registry_key);
-        let stale_callback = self.prompt_id_to_custom_prompt.shift_remove(registry_key);
-        if let Some(stale) = stale_callback {
-            callbacks.remove_callback_from_all_lists(&stale);
-        }
+        self.unregister(registry_key, callbacks);
     }
 
     fn delete_prompts_by_base_id(
@@ -150,7 +142,7 @@ pub(crate) fn same_litellm_params(left: &PromptLiteLLMParams, right: &PromptLite
 }
 
 // LiteLLM's == compares the api key strings; the key stays secret, so it is compared in constant time
-fn same_api_key(left: Option<&SecretString>, right: Option<&SecretString>) -> bool {
+pub(crate) fn same_api_key(left: Option<&SecretString>, right: Option<&SecretString>) -> bool {
     match (left, right) {
         (None, None) => true,
         (Some(left_key), Some(right_key)) => bool::from(

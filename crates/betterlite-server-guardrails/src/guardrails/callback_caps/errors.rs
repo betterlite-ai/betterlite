@@ -1,3 +1,5 @@
+use betterlite_core::api::responses_create_call::deps::prompt_status;
+use betterlite_core::api::responses_provider_selection::prompting::PromptManagerError;
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -54,6 +56,29 @@ pub enum ProxyHookError {
     Provider { status: u16, message: String },
     #[error("{0}")]
     Other(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PreCallHookError {
+    #[error("{0}")]
+    Prompt(#[from] PromptManagerError),
+    #[error("{0}")]
+    Hook(#[from] ProxyHookError),
+}
+
+impl From<PreCallHookError> for ProxyHookError {
+    fn from(error: PreCallHookError) -> Self {
+        match error {
+            PreCallHookError::Hook(hook) => hook,
+            PreCallHookError::Prompt(prompt) => match prompt.source {
+                Some(source) => Self::Http {
+                    status: prompt_status(&source),
+                    detail: source.to_string(),
+                },
+                None => Self::Other(prompt.message),
+            },
+        }
+    }
 }
 
 impl From<ProxyException> for ProxyHookError {

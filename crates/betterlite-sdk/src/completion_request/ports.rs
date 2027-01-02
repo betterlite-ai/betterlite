@@ -4,6 +4,7 @@ use super::error::{CompletionRequestError, PricingFailure};
 use async_trait::async_trait;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_core::api::chat_response_stream_tools::fields::object;
+use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 use betterlite_core::responses_bridge::ResponsesBridgeCapabilities;
 use betterlite_models::controls::call_params::CallParams;
 use betterlite_models::decisions::Json;
@@ -67,6 +68,8 @@ pub struct PromptOutcome {
 #[derive(Debug, Error)]
 #[error("{message}")]
 pub struct PromptManagementError {
+    #[source]
+    pub source: Option<Box<PromptRuntimeError>>,
     pub status_code: u16,
     pub message: String,
 }

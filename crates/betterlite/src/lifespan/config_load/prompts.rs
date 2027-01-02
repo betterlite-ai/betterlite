@@ -1,14 +1,12 @@
 use std::path::Path;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::types::Config;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
-use betterlite_logging::registry::phases::CallbackList;
-use betterlite_logging::registry::sink::CallbackSink;
-use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
-use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_prompts::registry::prompt_registry::{
+    InMemoryPromptRegistry, RegistryPromptCallbacks,
+};
 use betterlite_prompts::startup_init::init::init_prompts;
 use indexmap::IndexMap;
 use tokio::sync::{Mutex, RwLock as AsyncRwLock};
@@ -16,61 +14,17 @@ use tokio::sync::{Mutex, RwLock as AsyncRwLock};
 use super::error::ConfigLoadError;
 use crate::db_object_sync::prompts::Prompts;
 
-const PROMPT_CALLBACK_CLASS: &str = "CustomPromptManagement";
-
-pub struct RegistryPromptCallbacks {
-    pub registry: Arc<RwLock<CallbackRegistry>>,
-}
-
-fn callback_identity(callback: &PromptManagementClient) -> CallbackIdentity {
-    let mut attributes = IndexMap::new();
-    if let Some(prompt_id) = &callback.prompt_id {
-        attributes.insert("prompt_id".to_owned(), Attribute::Text(prompt_id.clone()));
-    }
-    if let Some(model) = &callback.prompt_template_model {
-        attributes.insert(
-            "prompt_template_model".to_owned(),
-            Attribute::Text(model.clone()),
-        );
-    }
-    CallbackIdentity {
-        class_name: PROMPT_CALLBACK_CLASS.to_owned(),
-        attributes,
-    }
-}
-
-impl PromptCallbackManager for RegistryPromptCallbacks {
-    fn add_litellm_callback(&mut self, callback: &PromptManagementClient) {
-        let identity = callback_identity(callback);
-        let mut registry = self
-            .registry
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let _outcome = registry.register(identity, CallbackSink::Tracing, CallbackList::Callbacks);
-    }
-
-    fn remove_callback_from_all_lists(&mut self, callback: &PromptManagementClient) {
-        let identity = callback_identity(callback);
-        let mut registry = self
-            .registry
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        for list in [
-            CallbackList::Callbacks,
-            CallbackList::Success,
-            CallbackList::Failure,
-        ] {
-            let _removed = registry.remove_from_list(&identity, list);
-        }
-    }
-}
-
 pub async fn load_prompts(
     config: &Config,
     config_file_path: Option<&Path>,
     callbacks: Arc<RwLock<CallbackRegistry>>,
 ) -> Result<Prompts, ConfigLoadError> {
-    let registry = Arc::new(AsyncRwLock::new(InMemoryPromptRegistry::default()));
+    let registry = Arc::new(AsyncRwLock::new(InMemoryPromptRegistry {
+        callbacks: Arc::downgrade(&callbacks),
+        registrations: IndexMap::new(),
+        in_memory_prompts: IndexMap::new(),
+        prompt_id_to_custom_prompt: IndexMap::new(),
+    }));
     let manager = RegistryPromptCallbacks {
         registry: callbacks,
     };

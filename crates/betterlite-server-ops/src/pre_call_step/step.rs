@@ -103,16 +103,25 @@ impl<K: PreCallKey> PreCallStep<K> {
         self.ports.compression.arm(&mut final_data).await;
         record_tags(&final_data, tags_before);
         prefetch(self, &final_data);
-        let mut local = Some(logging);
-        let slot = input.request.extensions.get::<HookLog>();
-        if let Some(log) = slot {
-            *log.0.lock().unwrap_or_else(PoisonError::into_inner) = local.take();
-        }
-        final_data = self.run_hook(final_data, input).await?;
+        let slot = input
+            .request
+            .extensions
+            .get::<HookLog>()
+            .cloned()
+            .unwrap_or_default();
+        *slot.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
+        let context = if final_data.contains_key("prompt_id") {
+            Context::current_with_value(slot.clone())
+        } else {
+            Context::current()
+        };
+        final_data = self
+            .run_hook(final_data, input)
+            .with_context(context)
+            .await?;
         check_added_tags(self, &final_data, input, tags_before).await?;
         attach(self, &mut final_data, input).await;
-        let mut guard = slot.map(|log| log.0.lock().unwrap_or_else(PoisonError::into_inner));
-        let pending = guard.as_deref_mut().unwrap_or(&mut local);
+        let mut pending = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = pending.take().ok_or_else(|| PreCallError {
             failure: internal(String::from("Missing pre-call logging state")),
             data: final_data.clone(),

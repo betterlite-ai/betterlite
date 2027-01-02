@@ -9,11 +9,19 @@ config: |
         model: openai/playground-upstream
         api_base: "{{upstream}}"
         api_key: oracle-key
-# The agent row stays inactive for this pod's environment, as in model-create-success: betterlite's /model/new reload has no serving router yet, so the chat through the agent and the picker's page listing wait for it and for B117's prompt runtime.
 env:
   STORE_MODEL_IN_DB: "true"
   LITELLM_ENVIRONMENT: production
-upstream: []
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-billing
+      object: chat.completion
+      created: 1700000100
+      model: playground-upstream
+      choices: [{index: 0, message: {role: assistant, content: Billing help}, finish_reason: stop}]
+      usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
 database:
   seed:
     users: [{user_id: ui-admin}]
@@ -32,7 +40,7 @@ steps:
           temperature: 0.7
           max_tokens: 4096
           tools: []
-        model_info: {supported_environments: [staging]}
+        model_info: {supported_environments: [production]}
     captures: [{name: agent, source: {body: {pointer: /model_id}}}]
     compare: &row
       headers: [content-type]
@@ -85,10 +93,23 @@ steps:
         model_info:
           id: "{{capture:agent:raw}}"
           db_model: true
-          supported_environments: [staging]
+          supported_environments: [production]
     compare: *row
   - request: {method: GET, path: *readback, headers: *session, body: null}
     compare: *read
+  # The active agent must route to playground-model with the edited billing instruction.
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: *session
+      body:
+        model: support-agent
+        messages: [{role: user, content: Explain my invoice}]
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
   # Delete agent: the stored row goes by its id, and the picker's read finds nothing
   - request:
       method: POST

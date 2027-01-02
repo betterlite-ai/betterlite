@@ -1,0 +1,3 @@
+litellm_settings:
+  callbacks: [dotprompt]
+  global_prompt_directory: "."

@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use betterlite_models::prompt_contracts::PromptManagementClient;
-use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
+use betterlite_prompts::registry::prompt_registry::RegistryPromptCallbacks;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use tokio::sync::Mutex;
 
@@ -35,20 +34,9 @@ pub(crate) fn mount_prompts(router: Router, state: &Arc<ServerState>) -> Router 
     let PromptRouters { read, write } = PromptRouters::from_registry(
         Arc::clone(&shared.prompts),
         table,
-        Arc::new(Mutex::new(CallbackEvents)),
+        Arc::new(Mutex::new(RegistryPromptCallbacks {
+            registry: Arc::clone(&shared.callbacks),
+        })),
     );
     router.merge(read).merge(write)
-}
-
-// The shared prompt registry owns the live clients. Keep their contents out of the tracing sink.
-struct CallbackEvents;
-
-impl PromptCallbackManager for CallbackEvents {
-    fn add_litellm_callback(&mut self, _callback: &PromptManagementClient) {
-        tracing::debug!("registered prompt callback");
-    }
-
-    fn remove_callback_from_all_lists(&mut self, _callback: &PromptManagementClient) {
-        tracing::debug!("removed prompt callback");
-    }
 }

@@ -1,8 +1,13 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
+use indexmap::IndexMap;
 
 use super::ANSWER;
 use crate::proxy_logging::failure_ports::tests::record_failures;
@@ -19,6 +24,47 @@ const CUT_STREAM: &str = concat!(
     r#"data: {"error":{"message":"boom","type":"server_error","code":500}}"#,
     "\n\n"
 );
+
+#[tokio::test]
+async fn callback_only_prompt_failure_runs_the_failure_and_header_hooks() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("age.prompt"),
+        "---\ninput:\n  schema:\n    age: integer\n---\nUser: Age {{age}}",
+    )
+    .unwrap();
+    let config = format!(
+        "litellm_settings:\n  global_prompt_directory: '{}'\n",
+        directory.path().display()
+    );
+    let (app, state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, &config).await;
+    let identity = CallbackIdentity {
+        class_name: "dotprompt".to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let _registered = state.shared.callbacks.write().unwrap().register(
+        identity,
+        CallbackSink::Tracing,
+        CallbackList::Callbacks,
+    );
+    test.hooks.set_headers(BTreeMap::from([(
+        "x-prompt-failed".to_owned(),
+        "yes".to_owned(),
+    )]));
+    let request = posted(
+        "/v1/chat/completions",
+        r#"{"model":"routed","messages":[{"role":"user","content":"Hi"}],"prompt_id":"age","prompt_variables":{"age":"invalid"}}"#,
+    );
+    let exchange = exchanged(app, request, upstream).await;
+    assert_eq!(exchange.status, StatusCode::BAD_REQUEST);
+    assert!(exchange.sent.is_empty());
+    assert_eq!(exchange.headers["x-prompt-failed"], "yes");
+    assert_eq!(test.hooks.calls().failures, 1);
+    assert_eq!(test.hooks.failure_logging().len(), 1);
+    drain_tasks(&state).await;
+}
 
 #[tokio::test]
 async fn chat_failure_log_upstream_500_logs_once_and_runs_the_failure_hook_once() {

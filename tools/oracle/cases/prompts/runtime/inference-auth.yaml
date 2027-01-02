@@ -1,0 +1,56 @@
+kind: http_scenario
+name: prompts-runtime-inference-auth
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  prompts:
+    - prompt_id: greeting
+      litellm_params:
+        prompt_id: greeting
+        prompt_integration: generic_prompt_management
+        api_base: '{{upstream}}'
+        api_key: generic-fixture
+        provider_specific_query_params: {team: docs, locale: en}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+setup: {}
+steps:
+  - name: chat-without-a-key
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json}
+      body:
+        model: oracle-model
+        messages:
+          - {role: user, content: 'and you?'}
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: The gateways describe the error in their own words.}
+  - name: responses-without-a-key
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {content-type: application/json}
+      body:
+        model: oracle-model
+        input: Hello there
+        prompt_id: greeting
+        prompt_variables: {name: Ada}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: The gateways describe the error in their own words.}
