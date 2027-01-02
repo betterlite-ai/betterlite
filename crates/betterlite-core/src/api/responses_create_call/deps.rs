@@ -108,7 +108,7 @@ where
 }
 
 #[must_use]
-pub fn prompt_status(error: &PromptRuntimeError) -> u16 {
+pub const fn prompt_status(error: &PromptRuntimeError) -> u16 {
     match error {
         PromptRuntimeError::Admission(_)
         | PromptRuntimeError::Worker(_)
@@ -125,7 +125,7 @@ pub fn prompt_status(error: &PromptRuntimeError) -> u16 {
     }
 }
 
-fn compile_status(source: &PromptFactoryError) -> u16 {
+const fn compile_status(source: &PromptFactoryError) -> u16 {
     match source {
         PromptFactoryError::Worker(_)
         | PromptFactoryError::Admission(_)
@@ -161,7 +161,7 @@ fn compile_status(source: &PromptFactoryError) -> u16 {
     }
 }
 
-fn dotprompt_status(error: &DotpromptError) -> u16 {
+const fn dotprompt_status(error: &DotpromptError) -> u16 {
     match error {
         DotpromptError::Compile {
             source: CompileFailure::Render(RenderError::Template { .. }),
@@ -171,7 +171,7 @@ fn dotprompt_status(error: &DotpromptError) -> u16 {
     }
 }
 
-fn gitlab_status(cause: &GitLabError) -> u16 {
+const fn gitlab_status(cause: &GitLabError) -> u16 {
     match cause {
         GitLabError::Compile {
             source: GetPromptError::Manager(GitLabManager::Client(_) | GitLabManager::Load { .. }),
