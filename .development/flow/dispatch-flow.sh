@@ -323,6 +323,9 @@ result=$(bash "${P}/pr-watch.sh" "${pr}" merge)
 case "${result}" in
   *"merged as"*)
     cd "${main}" || exit 5
+    # a Claude agent's socat relay can outlive its run with its cwd in the checkout, and that live process would keep the merged checkout
+    relay="[s]ocat UNIX-LISTEN:${worktrees}/tmp/${id}/claude-http-"
+    pkill -f -- "${relay}" && timeout 10 pidwait -f -- "${relay}"
     # find fails on other users' unreadable /proc/*/cwd links, so only its output counts
     if ! status=$(git -C "${worktree}" status --porcelain) || [[ -n "${status}" ]] ||
       ! worktree_branch=$(git -C "${worktree}" branch --show-current) || [[ "${worktree_branch}" != "${branch}" ]] ||
