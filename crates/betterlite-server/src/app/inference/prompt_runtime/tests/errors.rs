@@ -4,8 +4,11 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
+#[rstest]
+#[case::invalid_variable("---\ninput:\n  schema:\n    age: integer\n---\nUser: {{age}}", 400)]
+#[case::malformed_template("User: {{ private", 500)]
 #[tokio::test]
-async fn sdk_maps_the_typed_compile_failure() {
+async fn sdk_maps_the_typed_compile_failure(#[case] template: &str, #[case] status: u16) {
     use crate::app::inference::completion_target::Client;
     use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
     use betterlite_sdk::completion_call::error::{CompletionCallError, into_call_error};
@@ -13,8 +16,7 @@ async fn sdk_maps_the_typed_compile_failure() {
     use betterlite_sdk::completion_request::ports::{PromptManagement as _, PromptRequest};
     let state = configured(NO_PROMPTS);
     let mut prompt = greeting("Private");
-    prompt.litellm_params.dotprompt_content =
-        Some("---\ninput:\n  schema:\n    age: integer\n---\nUser: {{age}}".to_owned());
+    prompt.litellm_params.dotprompt_content = Some(template.to_owned());
     register(&state, &prompt).await;
     let client = Client::from_server(&state).unwrap();
     let (_, _, port) = client.bridge();
@@ -35,11 +37,13 @@ async fn sdk_maps_the_typed_compile_failure() {
         error.source.as_deref(),
         Some(PromptRuntimeError::Compile(_))
     ));
-    assert_eq!(error.status_code, 400);
+    assert_eq!(error.status_code, status);
     let failure = CompletionCallError::Request(CompletionRequestError::PromptHook(error));
     let mapped = into_call_error(&failure, "gpt-4", "openai", &state.redactor);
-    assert_eq!(mapped.class.metadata().status_code, 400);
-    assert!(!mapped.to_string().contains("greeting"));
+    assert_eq!(mapped.class.metadata().status_code, status);
+    let message = mapped.to_string();
+    assert!(!message.contains("greeting"));
+    assert!(!message.contains("private"));
 }
 
 #[test]
