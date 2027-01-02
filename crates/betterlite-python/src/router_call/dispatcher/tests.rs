@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::loader::startup::process_environment;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_http_fixture::reply::reply;
@@ -35,11 +36,17 @@ const KEEP: &str =
 const SYSTEM: &str = r#"[{"type":"text","text":"be brief"}]"#;
 const TURNS: &str = r#"[{"role":"user","content":"hi"}]"#;
 
-pub(crate) struct TestSettings(Arc<Mutex<String>>);
+struct TestSettings(Arc<Mutex<String>>);
 
-impl Default for TestSettings {
-    fn default() -> Self {
-        Self(Arc::new(Mutex::new(OFF.to_owned())))
+// Native executor tests dispatch mock requests without an installed Python package.
+impl From<MessagesCore> for RouterMessages {
+    fn from(core: MessagesCore) -> Self {
+        let source = Arc::new(Mutex::new(OFF.to_owned()));
+        Self {
+            core,
+            settings: Arc::new(TestSettings(source)),
+            environment: Box::new(process_environment),
+        }
     }
 }
 

@@ -1,6 +1,6 @@
-pub(super) mod globals;
+mod globals;
 mod hidden;
-pub(super) mod tests;
+mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,9 +35,9 @@ use crate::messages::session::{MessagesCore, cache_settings};
 const CHAT_UNBUILT: &str = "the chat completions bridge for anthropic messages is not built yet";
 
 pub(crate) struct RouterMessages {
-    pub(crate) core: MessagesCore,
-    pub(crate) settings: Arc<dyn SettingsSource>,
-    pub(crate) environment: Box<dyn Fn() -> BTreeMap<String, String> + Send + Sync>,
+    core: MessagesCore,
+    settings: Arc<dyn SettingsSource>,
+    environment: Box<dyn Fn() -> BTreeMap<String, String> + Send + Sync>,
 }
 
 impl RouterMessages {
@@ -134,6 +134,21 @@ impl MessagesDispatcher for RouterMessages {
     #[cfg_attr(test, mutants::skip)]
     fn redactor(&self) -> &Redactor {
         &self.core.host.redactor
+    }
+}
+
+#[cfg(not(test))]
+impl From<MessagesCore> for RouterMessages {
+    fn from(core: MessagesCore) -> Self {
+        use betterlite_config::loader::startup::process_environment;
+
+        use self::globals::PackageSettings;
+
+        Self {
+            core,
+            settings: Arc::new(PackageSettings::default()),
+            environment: Box::new(process_environment),
+        }
     }
 }
 
