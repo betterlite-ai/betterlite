@@ -24,7 +24,7 @@ config: |-
       litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
     - model_name: strong
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
-env: {}
+env: {TYPESAFE_API_KEY: sk-typesafe, TYPESAFE_API_BASE: "{{upstream}}"}
 setup:
   users: [{user_id: preview-owner}]
   keys:
@@ -197,11 +197,26 @@ steps:
           jev_classifier_config: {deployment_name: decision}
           tiers: {SIMPLE: fast, MEDIUM: strong}
     capture: [{name: jev, pointer: /body/routed_model}]
-    upstream:
+    upstream: &verdict
       - status: 200
         headers: {content-type: application/json}
         body:
           model: jev-latest
           answers: {tier: {type: choice, choice: MEDIUM, confidence: 0.9, probabilities: {SIMPLE: 0.1, MEDIUM: 0.9}}}
           usage: {input_tokens: 30, output_tokens: 1}
+    compare: *complete
+
+  - name: consult-configured-jev-service
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: Compare two implementations of a parser.
+        complexity_router_config:
+          classifier_type: jev
+          jev_classifier_config: {model: jev-latest}
+          tiers: {SIMPLE: fast, MEDIUM: strong}
+    capture: [{name: direct, pointer: /body/routed_model}]
+    upstream: *verdict
     compare: *complete
