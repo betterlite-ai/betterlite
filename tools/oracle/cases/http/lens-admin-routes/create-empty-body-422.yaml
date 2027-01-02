@@ -1,0 +1,12 @@
+# FastAPI validates the LensSettings body after the key check, so a create without a body answers 422.
+name: lens-admin-routes-create-empty-body-422
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /lens
+  headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "betterlite reports the validation type, loc and msg without pydantic's input and ctx"}]}

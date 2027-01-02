@@ -14,6 +14,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use futures_util::FutureExt as _;
 use thiserror::Error;
 
 use super::agents::AgentRoute;
@@ -193,7 +194,9 @@ pub(crate) async fn route_plan(
             Box::pin(planned.check(&routed_body)).await
         }
     };
-    route_with_read_through(model, reader, attempt).await
+    route_with_read_through(model, reader, attempt)
+        .boxed()
+        .await
 }
 
 struct Planned<'plan> {

@@ -1,0 +1,18 @@
+# A model the live router names passes validate_model, and the create then needs the repository, which answers 503.
+name: lens-admin-routes-create-known-model-without-database-503
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /lens
+  headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
+  body: {name: Known model review, model: lens-review, context: Replies answer the question that was asked.}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

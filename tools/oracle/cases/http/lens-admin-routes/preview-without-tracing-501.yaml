@@ -1,0 +1,12 @@
+# A valid preview needs the trace source reader, which answers 501 while tracing is off.
+name: lens-admin-routes-preview-without-tracing-501
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /lens/preview/sample
+  headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
+  body: {settings: {name: Preview review, model: lens-review, context: Replies answer the question that was asked.}}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

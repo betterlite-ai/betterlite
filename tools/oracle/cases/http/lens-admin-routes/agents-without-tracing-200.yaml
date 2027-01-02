@@ -1,0 +1,12 @@
+# Without a tracing store the agent list is empty.
+name: lens-admin-routes-agents-without-tracing-200
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /lens/agents
+  headers: {authorization: Bearer sk-lens-admin-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
