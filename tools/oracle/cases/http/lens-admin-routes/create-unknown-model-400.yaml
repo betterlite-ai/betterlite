@@ -1,0 +1,12 @@
+# Without a model_list LiteLLM has no llm_router, so validate_model refuses every model before the repository is read.
+name: lens-admin-routes-create-unknown-model-400
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /lens
+  headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
+  body: {name: Unknown model review, model: lens-unconfigured, context: Replies answer the question that was asked.}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

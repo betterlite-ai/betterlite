@@ -1,0 +1,12 @@
+# The worker routes sit outside user_api_key_auth, so a claim without a credential gets HTTPBearer's own 401.
+name: lens-worker-routes-claim-without-bearer
+config: |
+  general_settings: {master_key: sk-lens-worker-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: "/lens/worker/claim?protocol_version=2"
+  headers: {}
+  body: null
+compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}

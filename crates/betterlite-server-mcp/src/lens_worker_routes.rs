@@ -20,8 +20,8 @@ use crate::lens_worker_routes::model::Inference;
 
 // B4503's routes state plus the analysis bundle lens_inference::analyze reaches, both injected by the mount
 pub struct WorkerRoutesState<Db, Store = NoStorage> {
-    pub(crate) routes: LensRoutesState<Db, Store>,
-    pub(crate) inference: Inference,
+    pub routes: LensRoutesState<Db, Store>,
+    pub inference: Inference,
 }
 
 impl<Db, Store: Clone> Clone for WorkerRoutesState<Db, Store> {

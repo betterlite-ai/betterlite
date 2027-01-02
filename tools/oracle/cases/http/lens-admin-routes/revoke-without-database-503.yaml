@@ -1,0 +1,12 @@
+# Revoking a worker looks it up in the repository, which answers 503 without a database.
+name: lens-admin-routes-revoke-without-database-503
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: DELETE
+  path: /lens/workers/worker-oracle
+  headers: {authorization: Bearer sk-lens-admin-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

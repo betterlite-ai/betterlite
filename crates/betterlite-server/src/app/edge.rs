@@ -28,7 +28,9 @@ use crate::state::ServerState;
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let directory = route_directory::router();
     let guarded = route_directory::with_public_auth(directory, state);
-    router.merge(guarded)
+    // the administration routes depend on user_api_key_auth, so they sit inside the key layers routes.rs adds
+    let admin = lens::admin_router(state).unwrap_or_default();
+    router.merge(admin).merge(guarded)
 }
 
 pub(crate) fn docs_urls(environment: &BTreeMap<String, String>) -> DocsUrls {
@@ -62,7 +64,9 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let document =
         openapi::document_router(resolved.openapi_url.as_deref(), &server_root_path, &title);
     let public = router.merge(providers_routes()).merge(docs).merge(document);
-    let with_metrics = metrics::mount(public, state);
+    // worker_auth checks the worker's own bearer token, so no virtual key layer may run before it
+    let with_workers = public.merge(lens::worker_router(state).unwrap_or_default());
+    let with_metrics = metrics::mount(with_workers, state);
     ui::mount(with_metrics, &environment, &server_root_path)
 }
 

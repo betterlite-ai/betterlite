@@ -1,0 +1,12 @@
+# analysis_key_id must be a lowercase sha256 hex digest, checked before the key or the repository is read.
+name: lens-admin-routes-register-bad-key-id-422
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /lens/workers/register
+  headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
+  body: {analysis_key_id: not-a-key-hash, name: Oracle worker}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "betterlite reports the validation type, loc and msg without pydantic's input and ctx"}]}

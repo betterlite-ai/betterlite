@@ -1,0 +1,12 @@
+# A well-formed billing key update looks the worker up in the repository, which answers 503 without a database.
+name: lens-admin-routes-billing-key-without-database-503
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: PUT
+  path: /lens/workers/worker-oracle/billing-key
+  headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
+  body: {analysis_key_id: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
