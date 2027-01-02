@@ -6,15 +6,14 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{HeaderMap, Method, Request, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri};
 use axum::response::Response;
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::clickhouse::clickhouse_logging::context::LensInternal;
-use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
+use betterlite_logging::otel::plumbing::context::context_slots::RequestTraceContext;
 use betterlite_logging::otel::proxy_runtime::slot::{enter_message_slot, seal_logging_context};
-use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_redis::request_batch::lock;
@@ -28,7 +27,7 @@ use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
 use opentelemetry::Context;
 use tower::ServiceExt as _;
 
-use super::billing::{ANSWER_LIMIT, Identities, header_map, refusal};
+use super::billing::{ANSWER_LIMIT, Identities, PendingChat, refusal};
 use super::worker_call::WorkerCall;
 use crate::spend::log_payload::convert::column_json;
 use crate::state::ServerState;
@@ -42,6 +41,34 @@ pub struct LoopbackChat {
     pub chat: Router,
     pub server: Arc<ServerState>,
     pub identities: Arc<Identities>,
+}
+
+pub(crate) fn header_map(request: &InternalRequest) -> Result<HeaderMap, OutboundError> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in &request.headers {
+        let header =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|source| OutboundError::Name {
+                name: name.clone(),
+                source,
+            })?;
+        let text = HeaderValue::from_str(value).map_err(|source| OutboundError::Value {
+            name: name.clone(),
+            source,
+        })?;
+        headers.append(header, text);
+    }
+    Ok(headers)
+}
+
+pub(super) fn internal_uri(request: &InternalRequest) -> Result<Uri, OutboundError> {
+    // the scheme and server LiteLLM's internal Request carries, so the principal projection reads the worker's scheme
+    let (host, port) = &request.server;
+    Uri::builder()
+        .scheme(request.scheme.as_str())
+        .authority(format!("{host}:{port}"))
+        .path_and_query(CHAT_PATH)
+        .build()
+        .map_err(OutboundError::Uri)
 }
 
 pub(crate) fn outbound(request: &InternalRequest) -> Result<Request<Body>, OutboundError> {
@@ -73,12 +100,11 @@ pub(crate) fn outbound(request: &InternalRequest) -> Result<Request<Body>, Outbo
 
 // A worker can already have a sealed logging slot. Authorization and chat each need the private analysis context.
 pub(super) async fn analysis_scope<F: Future>(
-    server: &ServerState,
+    trace: RequestTraceContext,
     request: &InternalRequest,
     context: Context,
     call: F,
 ) -> F::Output {
-    let trace = ProxyTraceSources::new(&server.shared.environment).trace_context();
     let inherited = context
         .with_value(*lock(&request.privacy.0))
         .with_value(LensInternal);
@@ -173,7 +199,11 @@ impl ChatRunner for LoopbackChat {
         request: &InternalRequest,
         _data: &AnalysisBody<'_>,
     ) -> Result<ChatAnswer, BillingError> {
-        let Some(mut authorized) = self.identities.take(request) else {
+        let Some(PendingChat {
+            mut authorized,
+            trace,
+        }) = self.identities.take(request)
+        else {
             return Err(BillingError::Http {
                 status: 401,
                 detail: "the analysis key was not authorized for this request".to_owned(),
@@ -189,7 +219,7 @@ impl ChatRunner for LoopbackChat {
         call.extensions_mut().insert(authorized.token);
         call.extensions_mut().insert(principal);
         let reply_future = Router::clone(&self.chat).oneshot(call);
-        let Ok(reply) = analysis_scope(&self.server, request, context, reply_future).await;
+        let Ok(reply) = analysis_scope(trace, request, context, reply_future).await;
         // _handle_llm_api_exception raises the route's ProxyException, so the worker answers with the same error
         if !reply.status().is_success() {
             return Err(refusal(reply).await);

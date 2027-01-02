@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
 use axum::response::Response;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -13,15 +12,18 @@ use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_error::envelope::is_unsafe_header_name;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_privacy::PrivacyContext;
+use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
+use betterlite_logging::otel::plumbing::context::context_slots::RequestTraceContext;
+use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::structured::Payload;
 use betterlite_redis::request_batch::lock;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_mcp::lens_billing::completion::{
-    BillingError, InternalAuthorizer, OutboundError, ReservationRelease,
+    BillingError, InternalAuthorizer, ReservationRelease,
 };
 use betterlite_server_mcp::lens_billing::internal_request::{
-    CHAT_PATH, ClientIp, Incoming, InternalRequest, RequestBuildError,
+    ClientIp, Incoming, InternalRequest, RequestBuildError,
 };
 use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
 use opentelemetry::Context;
@@ -29,7 +31,7 @@ use opentelemetry::context::FutureExt as _;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::chat::analysis_scope;
+use super::chat::{analysis_scope, header_map, internal_uri};
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::budget_services::BudgetReleaser;
 use crate::state::ServerState;
@@ -113,21 +115,26 @@ pub(crate) async fn refusal(reply: Response) -> BillingError {
     }
 }
 
+pub struct PendingChat {
+    pub authorized: Authorized,
+    pub trace: RequestTraceContext,
+}
+
 // the Lens ports hand the runner no identity, so the authorizer parks it under the request's own privacy cell
 #[derive(Default)]
 pub struct Identities {
-    pub(super) held: Mutex<Vec<(Weak<Mutex<PrivacyContext>>, Authorized)>>,
+    pub(super) held: Mutex<Vec<(Weak<Mutex<PrivacyContext>>, PendingChat)>>,
 }
 
 impl Identities {
-    pub fn park(&self, request: &InternalRequest, authorized: Authorized) {
+    pub fn park(&self, request: &InternalRequest, pending: PendingChat) {
         let mut held = lock(&self.held);
         // an entry whose worker request ended without a chat call is dropped here, so the list only holds live requests
         held.retain(|(owner, _)| owner.strong_count() > 0);
-        held.push((Arc::downgrade(&request.privacy.0), authorized));
+        held.push((Arc::downgrade(&request.privacy.0), pending));
     }
 
-    pub fn take(&self, request: &InternalRequest) -> Option<Authorized> {
+    pub fn take(&self, request: &InternalRequest) -> Option<PendingChat> {
         let mut held = lock(&self.held);
         let position = held.iter().position(|(owner, _)| {
             owner
@@ -136,34 +143,6 @@ impl Identities {
         })?;
         Some(held.swap_remove(position).1)
     }
-}
-
-pub(crate) fn header_map(request: &InternalRequest) -> Result<HeaderMap, OutboundError> {
-    let mut headers = HeaderMap::new();
-    for (name, value) in &request.headers {
-        let header =
-            HeaderName::from_bytes(name.as_bytes()).map_err(|source| OutboundError::Name {
-                name: name.clone(),
-                source,
-            })?;
-        let text = HeaderValue::from_str(value).map_err(|source| OutboundError::Value {
-            name: name.clone(),
-            source,
-        })?;
-        headers.append(header, text);
-    }
-    Ok(headers)
-}
-
-fn internal_uri(request: &InternalRequest) -> Result<Uri, OutboundError> {
-    // the scheme and server LiteLLM's internal Request carries, so the principal projection reads the worker's scheme
-    let (host, port) = &request.server;
-    Uri::builder()
-        .scheme(request.scheme.as_str())
-        .authority(format!("{host}:{port}"))
-        .path_and_query(CHAT_PATH)
-        .build()
-        .map_err(OutboundError::Uri)
 }
 
 // authorize_internal_virtual_key: the stored key hash, the in-process request and its body
@@ -249,13 +228,21 @@ impl InternalAuthorizer for JobAuthorizer {
         if context.get::<KeySlot>().is_none() {
             context = context.with_value(KeySlot::default());
         }
-        let admission = self.admit(key_id, request);
-        let authorized = analysis_scope(&self.server, request, context, admission).await?;
-        if let Some(reservation) = &authorized.reservation {
-            request.reservation.set(reservation.clone());
-        }
-        self.identities.park(request, authorized);
-        Ok(())
+        let sources = ProxyTraceSources::new(&self.server.shared.environment);
+        analysis_scope(sources.trace_context(), request, context, async {
+            let authorized = self.admit(key_id, request).await?;
+            if let Some(reservation) = &authorized.reservation {
+                request.reservation.set(reservation.clone());
+            }
+            // Capture the key's destinations before leaving the private authorization slot.
+            let pending = PendingChat {
+                authorized,
+                trace: sources.trace_context(),
+            };
+            self.identities.park(request, pending);
+            Ok(())
+        })
+        .await
     }
 }
 

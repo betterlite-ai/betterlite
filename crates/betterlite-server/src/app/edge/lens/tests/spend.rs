@@ -21,16 +21,22 @@ use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
-use betterlite_server_mcp::lens_billing::completion::ChatRunner as _;
+use betterlite_server_mcp::lens_billing::completion::{ChatRunner as _, InternalAuthorizer as _};
 use betterlite_server_mcp::lens_billing::internal_request::CHAT_PATH;
 use chrono::Utc;
 use indexmap::IndexMap;
 use opentelemetry::Context;
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use rstest::rstest;
 use tokio::sync::OnceCell;
 
+use super::ambient::{KEY_HASH, policy_server};
 use super::{ANALYSIS, COMPLETION, analysis_request, identity};
-use crate::app::edge::lens::billing::Identities;
+use crate::app::callbacks::tenant_destinations::tests::support::{
+    RecordingSinks, TENANT_A, allowed_hosts, attach, build_adapter, build_runtime, end_span, flush,
+    langfuse_endpoint, langfuse_entry, logging, operator_filter, operator_provider, setup,
+};
+use crate::app::edge::lens::billing::{Identities, JobAuthorizer};
 use crate::app::edge::lens::chat::LoopbackChat;
 use crate::app::edge::lens::{inference, routes_state};
 use crate::app::inference::failure_logging::FailureExit;
@@ -97,6 +103,20 @@ impl CallbackLogger for SpendProbe {
 
 type Capture = Arc<Mutex<Option<Arc<Mutex<LoggingState>>>>>;
 
+struct TraceProbe(SdkTracerProvider);
+
+#[async_trait]
+impl CallbackLogger for TraceProbe {
+    fn callback_name(&self) -> &'static str {
+        "lens_tenant_trace_probe"
+    }
+
+    async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        end_span(&self.0, "analysis");
+        Ok(())
+    }
+}
+
 async fn capture(
     State((saved, status)): State<(Capture, StatusCode)>,
     Extension(server): Extension<Arc<ServerState>>,
@@ -128,6 +148,69 @@ fn runner_for(probe: &Arc<SpendProbe>, saved: Capture, status: StatusCode) -> Lo
         server,
         identities: Arc::new(Identities::default()),
     }
+}
+
+async fn log_authorized_chat(server: &Arc<ServerState>) {
+    let identities = Arc::new(Identities::default());
+    let authorizer = JobAuthorizer {
+        server: Arc::clone(server),
+        identities: Arc::clone(&identities),
+    };
+    let saved: Capture = Arc::new(Mutex::new(None));
+    let runner = LoopbackChat {
+        chat: Router::new()
+            .route(CHAT_PATH, post(capture))
+            .with_state((Arc::clone(&saved), StatusCode::OK)),
+        server: Arc::clone(server),
+        identities,
+    };
+    let request = analysis_request();
+    authorizer
+        .authorize(KEY_HASH, &request, &ANALYSIS)
+        .await
+        .unwrap();
+    runner.run(&request, &ANALYSIS).await.unwrap();
+    let logged = saved.lock().unwrap().take().unwrap();
+    let reply = chat_reply(COMPLETION.as_bytes(), Utc::now().fixed_offset()).unwrap();
+    SuccessExit::for_server(server)
+        .unwrap()
+        .log_full_reply(&logged, reply);
+    drain_tasks(server).await;
+}
+
+#[tokio::test]
+async fn lens_analysis_spans_follow_the_authenticated_tenant_otlp_override() {
+    let runtime = build_runtime();
+    let sinks = RecordingSinks::new();
+    let fan_out = attach(&runtime, &sinks);
+    let operator = InMemorySpanExporter::default();
+    let provider = operator_provider(operator_filter(&runtime, &operator), &fan_out);
+    let metadata = logging(&langfuse_entry(TENANT_A, "pk-a", "sk-a"));
+    let admitted = format!(r#"{{"token":"{KEY_HASH}","metadata":{metadata}}}"#);
+    let mut server = policy_server(&admitted, false);
+    let adapter = build_adapter(&runtime, setup(allowed_hosts(&[TENANT_A])));
+    Arc::get_mut(&mut server)
+        .unwrap()
+        .auth_admission
+        .destinations = Some(adapter);
+    register(&server, &Arc::new(TraceProbe(provider.clone())));
+    request_slot_scope(async {
+        seal_logging_context(Context::current());
+        log_authorized_chat(&server).await;
+        end_span(&provider, "ordinary");
+    })
+    .await;
+    flush(&fan_out);
+    let spans = sinks.spans(&langfuse_endpoint(TENANT_A));
+    let [analysis] = spans.as_slice() else {
+        panic!("expected exactly one span at the tenant exporter");
+    };
+    assert_eq!(analysis.name.as_ref(), "analysis");
+    let exported = operator.get_finished_spans().unwrap();
+    let [ordinary] = exported.as_slice() else {
+        panic!("expected exactly one span at the operator exporter");
+    };
+    assert_eq!(ordinary.name.as_ref(), "ordinary");
 }
 
 // Dispatch after the analysis has returned, when neither its future nor its caller can supply a marker.

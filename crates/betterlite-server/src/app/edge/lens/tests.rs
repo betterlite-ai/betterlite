@@ -26,6 +26,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::lens_repository::database::{Database as _, DatabaseError};
 use betterlite_logging::logging_privacy::PrivacyContext;
+use betterlite_logging::otel::plumbing::context::context_slots::RequestTraceContext;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::response::ChatResponse;
@@ -62,8 +63,8 @@ use tokio_postgres::{Config as PostgresConfig, NoTls};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::billing::{BudgetRelease, Identities, JobAuthorizer, TrustedClientIp, header_map};
-use super::chat::{COST_HEADER, LoopbackChat, outbound};
+use super::billing::{BudgetRelease, Identities, JobAuthorizer, PendingChat, TrustedClientIp};
+use super::chat::{COST_HEADER, LoopbackChat, header_map, outbound};
 use super::database::PoolDatabase;
 use super::keys::{StoreKeys, lens_key, store_error};
 use super::ports::{ProviderCosts, RandomIds, RouterModels, RouterPrices, SystemClock, deployment};
@@ -150,12 +151,15 @@ fn analysis_request() -> InternalRequest {
     build_request(&ANALYSIS, &incoming, &client_ip).unwrap()
 }
 
-fn identity(alias: &str) -> Authorized {
+fn identity(alias: &str) -> PendingChat {
     let fields = BTreeMap::from([("key_alias".to_owned(), JsonData::String(alias.to_owned()))]);
-    Authorized {
-        token: UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
-        principal: None,
-        reservation: None,
+    PendingChat {
+        authorized: Authorized {
+            token: UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
+            principal: None,
+            reservation: None,
+        },
+        trace: RequestTraceContext::default(),
     }
 }
 
@@ -437,14 +441,14 @@ fn lens_identities_hand_each_request_its_own_key() {
     identities.park(&second, identity("second-key"));
     let taken = identities.take(&second).unwrap();
     assert!(
-        serde_json::to_string(&taken.token)
+        serde_json::to_string(&taken.authorized.token)
             .unwrap()
             .contains("second-key")
     );
     assert!(identities.take(&second).is_none());
     let kept = identities.take(&first).unwrap();
     assert!(
-        serde_json::to_string(&kept.token)
+        serde_json::to_string(&kept.authorized.token)
             .unwrap()
             .contains("first-key")
     );

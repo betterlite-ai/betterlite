@@ -93,10 +93,10 @@ async fn lens_http_success_alone_does_not_bind_a_reservation(
     };
     let request = analysis_request();
     let reservation = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
-    let mut authorized = identity("analysis-key");
-    authorized.token = key(STAMPED);
-    authorized.reservation = Some(reservation.clone());
-    identities.park(&request, authorized);
+    let mut pending = identity("analysis-key");
+    pending.authorized.token = key(STAMPED);
+    pending.authorized.reservation = Some(reservation.clone());
+    identities.park(&request, pending);
     let answered = runner.run(&request, &ANALYSIS).await;
     assert_eq!(answered.is_ok(), success, "{:?}", answered.err());
     assert!(!lock(&reservation.0).callback_bound);
@@ -223,7 +223,7 @@ async fn lens_job_authorizer_hands_the_stamped_reservation_to_the_request(
         .authorize(KEY_HASH, &request, &ANALYSIS)
         .await
         .unwrap();
-    let parked = identities.take(&request).unwrap();
+    let parked = identities.take(&request).unwrap().authorized;
     // an applied key is projected with the worker's client as its peer; a recovered one is projected later by the runner
     let client = parked
         .principal
