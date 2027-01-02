@@ -15,6 +15,8 @@ config: |-
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-judge}
     - model_name: judge
       litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: decision
+      litellm_params: {model: typesafe/jev-latest, api_base: "{{upstream}}", api_key: sk-decision}
     - model_name: vectors
       model_info: {mode: embedding}
       litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}", api_key: sk-vectors}
@@ -153,4 +155,53 @@ steps:
           tiers: {NON_REASONING: fast, SIMPLE: fast, MEDIUM: fast, COMPLEX: strong, REASONING: strong}
           tier_model_configs: {}
     upstream: *classifier
+    compare: *complete
+  - name: compare-two-solvers
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: Compare two implementations of a parser.
+        complexity_router_config:
+          classifier_type: llm_v2
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: fast, REASONING: strong}
+          llm_v2_config: {efficient_profile: fast, capable_profile: strong, harness: tools, max_quality_gap: 0.1}
+    capture: [{name: solver, pointer: /body/routed_model}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-preview-solver
+          object: chat.completion
+          created: 1700000000
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message:
+                role: assistant
+                content: '{"crux":"parser behavior","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"edge cases","p_solve":0.86},"capable":{"likely_failure":"performance","p_solve":0.9}}}'
+              finish_reason: stop
+          usage: {prompt_tokens: 100, completion_tokens: 5, total_tokens: 105}
+    compare: *complete
+  - name: consult-deployed-jev-classifier
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: Compare two implementations of a parser.
+        complexity_router_config:
+          classifier_type: jev
+          jev_classifier_config: {deployment_name: decision}
+          tiers: {SIMPLE: fast, MEDIUM: strong}
+    capture: [{name: jev, pointer: /body/routed_model}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: jev-latest
+          answers: {tier: {type: choice, choice: MEDIUM, confidence: 0.9, probabilities: {SIMPLE: 0.1, MEDIUM: 0.9}}}
+          usage: {input_tokens: 30, output_tokens: 1}
     compare: *complete
