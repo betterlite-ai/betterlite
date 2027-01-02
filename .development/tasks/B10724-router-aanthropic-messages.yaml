@@ -1,0 +1,42 @@
+id: B10724
+title: The Python Router answers aanthropic_messages as LiteLLM's Router does
+description: >-
+  LiteLLM's Router sets `aanthropic_messages` and `anthropic_messages` to the same factory over litellm.anthropic_messages (router.py L1913-L1914), so code written against it can await either name. betterlite's Router defines only `async def anthropic_messages` (crates/betterlite-python/python/betterlite/_router/calls.py L245), and `router.aanthropic_messages(...)` raises AttributeError. Of the 108 attributes LiteLLM's `_initialize_core_endpoints` sets (router.py L1910-L2221), this is the only one betterlite's Router lacks.
+
+
+  The fix is one class attribute. calls.py is at the 300-line limit, so the alias goes into the Router class body in crates/betterlite-python/python/betterlite/_router/__init__.py (299 lines), right after `_normalize_strategy`: `aanthropic_messages = RouterCalls.anthropic_messages`. It binds as a method, so both names run the same code and stay one definition.
+
+
+  Tests. crates/betterlite-python/tests/test_router_messages_settings.py gains test_router_async_alias. It builds both Routers with `routers(server)`, awaits `aanthropic_messages(model=GROUP, messages=..., max_tokens=MAX_TOKENS)` on each, and checks that each call reached the server with the same body as an `anthropic_messages` call on the same Router and that both answers carry the same content. The ReferenceRouter Protocol gains an `aanthropic_messages` method with the same signature as its `anthropic_messages`. The file's other tests and the native router messages tests keep passing.
+scope:
+  paths:
+  - crates/betterlite-python/python/betterlite/_router/__init__.py
+  - crates/betterlite-python/tests/test_router_messages_settings.py
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1910-L1914
+  why: Router.aanthropic_messages and Router.anthropic_messages are the same factory over litellm.anthropic_messages.
+dod:
+- text: "A betterlite Router answers aanthropic_messages with the same code as anthropic_messages, one definition under two names, and an aanthropic_messages call sends LiteLLM's Router's body and returns its content."
+  proof: [python-calls, no-copies]
+checks:
+  optional: []
+  commands:
+  - id: python-calls
+    why: router.aanthropic_messages is missing, sends a body that differs from LiteLLM's Router, or a Router messages call broke
+    run: grep -q '^    aanthropic_messages = RouterCalls.anthropic_messages$' crates/betterlite-python/python/betterlite/_router/__init__.py && grep -q '^def test_router_async_alias' crates/betterlite-python/tests/test_router_messages_settings.py && uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_messages_settings.py crates/betterlite-python/tests/test_native_router_call.py -k 'router_ or messages or priority or bad_model'
+  - id: no-copies
+    why: aanthropic_messages became a second method body instead of the alias
+    run: test -z "$(grep -rn 'def aanthropic_messages' crates/betterlite-python/python/betterlite)"
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The Router's video executors reading keys and drop_params once at build: a separate gap on another seam."
+- "The module api_key and api_base a direct messages call sends: unchanged, as B10723 left it."
+pitfalls:
+- "Don't add a second async def: calls.py is at the 300-line limit, and a copied body would drift from anthropic_messages. The class attribute in the Router body is the whole fix."
+- "The ReferenceRouter Protocol types LiteLLM's Router for mypy strict; add aanthropic_messages there, or the reference call fails the type check."
+review_level: standard
+budget:
+  max_changed_lines: 120
+  max_new_expects: 0
