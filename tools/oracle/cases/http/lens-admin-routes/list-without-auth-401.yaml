@@ -1,0 +1,12 @@
+# The administration routes depend on user_api_key_auth, so a request without a key never reaches the Lens handler.
+name: lens-admin-routes-list-without-auth-401
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /lens
+  headers: {}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own authentication message}]}

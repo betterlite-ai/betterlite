@@ -1,5 +1,6 @@
 pub(crate) mod error;
 pub(crate) mod failure;
+pub(crate) mod message_logging;
 pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -38,6 +39,7 @@ use crate::proxy_logging::state::route_hooks::{
 use crate::state::ServerState;
 
 use self::error::HookSetupError;
+use self::message_logging::{apply_privacy, inherited_privacy};
 
 // what ended a hooked call: the during-call hook, or the call itself
 pub(crate) enum CallFailure<E> {
@@ -76,7 +78,7 @@ pub(crate) async fn dispatch_call(
         now: SystemTime::now,
         id: Uuid::new_v4,
         deadline: None,
-        privacy: false,
+        privacy: inherited_privacy(),
     });
     if let (Operation::Chat(_), Some(step)) = (&operation, &hooked) {
         step.prepare_chat_log();
@@ -143,7 +145,8 @@ impl RouteHooks {
         }
     }
 
-    pub(crate) fn attach(self, output: PreCallOutput) -> (String, Hooked) {
+    pub(crate) fn attach(self, mut output: PreCallOutput) -> (String, Hooked) {
+        apply_privacy(&mut output.logging);
         let logged = &output.logging.litellm_call_id;
         let field = output.data.get("litellm_call_id");
         let call_id = field.and_then(JsonValue::as_str);

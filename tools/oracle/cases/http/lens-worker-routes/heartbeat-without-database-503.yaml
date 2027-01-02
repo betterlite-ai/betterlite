@@ -1,0 +1,12 @@
+# The heartbeat authenticates the worker first, so it answers 503 without a database.
+name: lens-worker-routes-heartbeat-without-database-503
+config: |
+  general_settings: {master_key: sk-lens-worker-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /lens/worker/lens-oracle/job-oracle/heartbeat
+  headers: {authorization: Bearer lens-oracle-worker-token}
+  body: null
+compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}

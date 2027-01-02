@@ -1,6 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use opentelemetry::Context;
+
+// The logger has its own LensAnalysis, so the chat call marks its saved logging context.
+pub struct LensInternal;
+
 #[derive(Clone, Debug, Default)]
 pub struct LensAnalysis {
     active: Arc<AtomicBool>,
@@ -9,8 +14,8 @@ pub struct LensAnalysis {
 impl LensAnalysis {
     #[must_use]
     pub fn is_lens_analysis(&self) -> bool {
-        // the scope lives on this injected context, so every caller sharing the context sees it
         self.active.load(Ordering::SeqCst)
+            || Context::map_current(|context| context.get::<LensInternal>().is_some())
     }
 
     #[must_use]

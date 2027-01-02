@@ -16,9 +16,12 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http_fixture::server::Serving;
+use betterlite_logging::logging_privacy::PrivacyContext;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::FutureExt as _;
+use opentelemetry::Context;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -28,6 +31,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::failure::{RaisedAt, clause_exception, hook_exception};
+use super::message_logging::inherited_privacy;
 use super::{CallFailure, RouteHooks, request_data};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::ports::RequestStatus;
@@ -427,6 +431,45 @@ async fn state_keeps_the_step_identity() {
     let shared = Arc::clone(&step.logging);
     assert_eq!(shared.lock().unwrap().litellm_call_id, "client-call");
     assert_eq!(Arc::strong_count(&shared), 2);
+}
+
+#[rstest]
+#[case::inherited_private(true, Some(Json::Bool(true)))]
+#[case::inherited_public(false, None)]
+#[tokio::test]
+async fn attach_turns_message_logging_off_for_an_inherited_private_call(
+    #[case] disabled: bool,
+    #[case] expected: Option<Json>,
+) {
+    let (_app, state, test) =
+        hooked_app("openai/gpt-4o-mini", "127.0.0.1:9".parse().unwrap(), "").await;
+    let hooks = hooked(&test, &TaskTracker::new());
+    let (parts, _body) = posted("/v1/chat/completions", "").into_parts();
+    let output = pre_call_step(&state)
+        .pre_call(PreCallInput {
+            data: object(json!({"model":"routed", "messages":[]})),
+            request: &parts,
+            key: &hooks.key,
+            route_type: RouteType::Completion,
+            version: None,
+            model: None,
+            skip_guardrails: false,
+        })
+        .await
+        .unwrap();
+    let inherited = PrivacyContext {
+        message_logging_disabled: disabled,
+    };
+    let guard = Context::current_with_value(inherited).attach();
+    assert_eq!(inherited_privacy(), disabled);
+    let (_id, step) = hooks.attach(output);
+    drop(guard);
+    assert!(!inherited_privacy());
+    let logging = step.logging.lock().unwrap();
+    let flag = logging
+        .callback_dynamic_params
+        .get("turn_off_message_logging");
+    assert_eq!(flag, expected.as_ref());
 }
 
 #[test]
