@@ -1,14 +1,11 @@
 use std::collections::BTreeMap;
 
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_models::decisions::Json;
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use tokio_util::task::TaskTracker;
 
-use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::failure::PreCallFailure;
 
 use super::super::error::pre_call_failure;
-use super::super::success::{ImageHooks as _, PassthroughHooks, now_seconds};
+use super::super::success::now_seconds;
 use super::super::{ImageOperation, operation};
 
 #[test]
@@ -50,19 +47,6 @@ fn now_seconds_is_the_wall_clock() {
     assert!(now > 1_700_000_000, "now_seconds returned {now}");
 }
 
-#[tokio::test]
-async fn passthrough_hooks_schedule_success_and_keep_the_body() {
-    let tracker = TaskTracker::new();
-    PassthroughHooks.success_status("call", Some(&tracker));
-    assert_eq!(tracker.len(), 1);
-    let body = Json::Bool(true);
-    let kept = PassthroughHooks
-        .post_success(&JsonMap::new(), body.clone(), None)
-        .await
-        .expect("the passthrough hook keeps the body");
-    assert_eq!(kept, body);
-}
-
 #[test]
 fn proxy_failures_keep_their_carried_type() {
     let carried = pre_call_failure(&proxy_error("custom_error", ExceptionCode::Status(400)));
@@ -80,17 +64,14 @@ fn proxy_failures_keep_their_carried_type() {
     assert_eq!(untyped.code.as_deref(), Some("500"));
 }
 
-fn proxy_error(error_type: &str, code: ExceptionCode) -> PreCallError {
-    PreCallError {
-        data: JsonMap::new(),
-        failure: PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
-            message: String::from("refused"),
-            error_type: error_type.to_owned(),
-            param: None,
-            code,
-            headers: BTreeMap::new(),
-            openai_code: None,
-            provider_specific_fields: BTreeMap::new(),
-        }))),
-    }
+fn proxy_error(error_type: &str, code: ExceptionCode) -> PreCallFailure {
+    PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
+        message: String::from("refused"),
+        error_type: error_type.to_owned(),
+        param: None,
+        code,
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })))
 }

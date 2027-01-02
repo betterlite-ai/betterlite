@@ -3,6 +3,8 @@ use betterlite_models::decisions::Json;
 use super::types::SuccessResult;
 
 pub const MCP_TOOL_CALL_TYPE: &str = "call_mcp_tool";
+// their DeleteResponseResult is a model LiteLLM's logging neither recognizes nor takes for a dict
+pub(super) const DELETE_CALL_TYPES: [&str; 2] = ["delete_responses", "adelete_responses"];
 
 const VECTOR_STORE_SEARCH_OBJECT: &str = "vector_store.search_results.page";
 const SEARCH_OBJECT: &str = "search";

@@ -1,5 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
@@ -8,17 +10,30 @@ use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::response_id_codecs::response::build_response_id;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as SentRequest;
-use betterlite_http_fixture::server::{Serving, serve_each};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
+use scopeguard::guard;
+use tokio::sync::Notify;
+use tokio::task::yield_now;
+use tokio::time::timeout;
 
 use super::harness::{
     Answer, CANCEL_BODY, DELETE_REJECTED, GET_BODY, PROVIDER_BUSY, config, error_member,
     no_cache_store, provider_request, read_state, routed_state, router_for, send,
 };
+use super::hook_cases::{Stall, StalledHooks, install_v3_limiter, refusal, register_logger};
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
+use crate::app::inference::handler_hooks::tests::{PausedFailure, WritingHooks};
+use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::RecordingProxyHooks;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::state::ServerState;
 
 // the provider's own header and a rate limit header, each with a value no other fixture uses
 const PROVIDER_HEADERS: [(&str, &str); 3] = [
@@ -40,12 +55,8 @@ fn groups(first: SocketAddr, second: SocketAddr, settings: &str) -> String {
 }
 
 // the read routes over an installed router, with no completion_model, so only the body or the id names a model
-fn rig(
-    first: &Serving<Vec<SentRequest>>,
-    second: &Serving<Vec<SentRequest>>,
-    settings: &str,
-) -> Router {
-    let server = routed_state(&config(&groups(first.address, second.address, settings)));
+fn routed(first: SocketAddr, second: SocketAddr, settings: &str) -> (Arc<ServerState>, Router) {
+    let server = routed_state(&config(&groups(first, second, settings)));
     let processor: Arc<dyn ResponsesProcessor> = Arc::new(ServerProcessor {
         state: Arc::clone(&server),
     });
@@ -55,7 +66,15 @@ fn rig(
         processor,
         no_cache_store(),
     );
-    router_for(state)
+    (server, router_for(state))
+}
+
+fn rig(
+    first: &Serving<Vec<SentRequest>>,
+    second: &Serving<Vec<SentRequest>>,
+    settings: &str,
+) -> Router {
+    routed(first.address, second.address, settings).1
 }
 
 fn upstream(answers: &[(&str, &[(&str, &str)], &str)]) -> Serving<Vec<SentRequest>> {
@@ -257,6 +276,122 @@ async fn router_read_retries_then_falls_back_and_keeps_the_served_model() {
     assert_eq!(answer.header("x-litellm-max-retries").as_deref(), Some("1"));
     assert_eq!(first.finish().unwrap().len(), 2);
     assert_eq!(second.finish().unwrap().len(), 2);
+}
+
+// the during-call hook refuses while the provider still holds the request, so the dropped call hands the route's own logging object back
+#[tokio::test]
+async fn router_read_refused_mid_call_hands_the_failure_hook_the_routes_logging_state() {
+    let first = upstream(&[]);
+    let json: &[(&str, &str)] = &[("content-type", "application/json")];
+    let held = serve(reply("200 fixture", json, GET_BODY), Duration::from_secs(2)).unwrap();
+    let (server, router) = routed(first.address, held.address, NO_RETRIES);
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_during(Err(ProxyHookError::Http {
+        status: 403,
+        detail: String::from("refused mid call"),
+    }));
+    let slow = ScriptedHooks {
+        inner: Arc::clone(&hooks),
+        during_delay: Duration::from_millis(300),
+        guardrail_entry: None,
+    };
+    install_hooks_service(&server.shared.proxy_logging, Arc::new(slow));
+    let path = format!("/v1/responses/{}", second_id());
+    let answer = read(&router, Method::GET, &path, "{}", &master_caller()).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    drain_tasks(&server).await;
+    let handed = hooks.failure_logging();
+    assert_eq!(handed.len(), 1);
+    let details = handed[0].details();
+    assert!(details.start_time.is_some());
+    // the provider's pre_call stamped the first handoff on the route's state, which the executor's placeholder never had
+    assert!(details.first_api_call_start_time.is_some());
+    assert!(first.finish().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_hooks_a_refusal_during_attempt_logging_stays_cancellable() {
+    let first = upstream(&[]);
+    let second = upstream(&[("404 fixture", &PROVIDER_HEADERS, FAILED)]);
+    let (server, router) = routed(first.address, second.address, NO_RETRIES);
+    let logger = Arc::new(PausedFailure::default());
+    register_logger(&server, &logger);
+    let _limiter_hook = install_v3_limiter(&server);
+    let logging = &server.shared.proxy_logging;
+    let limiter = logging.limiter.get().unwrap();
+    let _claimed = limiter.stashes.claim(Some("routed-call"));
+    let _dynamic = logging.dynamic_stashes.claim(Some("routed-call"));
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_during(Err(refusal()));
+    let writing = WritingHooks {
+        inner: Arc::clone(&hooks),
+        wait_for_log: Some(Arc::clone(&logger.entered)),
+        metadata: JsonMap::new(),
+    };
+    install_hooks_service(logging, Arc::new(writing));
+    let release = guard(&logger.release, Notify::notify_one);
+    let request = server.shared.http.tracker.spawn(async move {
+        let path = format!("/v1/responses/{}", second_id());
+        read(&router, Method::GET, &path, "{}", &master_caller()).await
+    });
+    timeout(Duration::from_secs(10), async {
+        while hooks.calls().during.is_empty() {
+            yield_now().await;
+        }
+        assert!(!logging.dynamic_stashes.is_empty());
+        request.abort();
+        assert!(matches!(request.await, Err(error) if error.is_cancelled()));
+        while !limiter.stashes.is_empty() || !logging.dynamic_stashes.is_empty() {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(release);
+    drain_tasks(&server).await;
+}
+
+// the refusal comes ready only while the provider's 404 holds the proxy failure hook, and the released hook still runs once and answers the 404
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_hooks_a_provider_404_beside_a_slow_refusal_logs_one_failure() {
+    let first = upstream(&[]);
+    let second = upstream(&[("404 fixture", &PROVIDER_HEADERS, FAILED)]);
+    let (server, router) = routed(first.address, second.address, NO_RETRIES);
+    let logger = Arc::new(PausedFailure::default());
+    register_logger(&server, &logger);
+    // one release lets the first failure event through, and a second event would stall the drain below
+    logger.release.notify_one();
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_during(Err(refusal()));
+    let refusal_ready = Arc::new(Notify::new());
+    let gated = WritingHooks {
+        inner: Arc::clone(&hooks),
+        wait_for_log: Some(Arc::clone(&refusal_ready)),
+        metadata: JsonMap::new(),
+    };
+    let (reached, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let paused = StalledHooks {
+        inner: Arc::new(gated),
+        stall: Stall::Failure,
+        reached: Arc::clone(&reached),
+        release: Arc::clone(&release),
+    };
+    install_hooks_service(&server.shared.proxy_logging, Arc::new(paused));
+    let request = server.shared.http.tracker.spawn(async move {
+        let path = format!("/v1/responses/{}", second_id());
+        read(&router, Method::GET, &path, "{}", &master_caller()).await
+    });
+    let limit = Duration::from_secs(10);
+    timeout(limit, reached.notified()).await.unwrap();
+    refusal_ready.notify_one();
+    yield_now().await;
+    release.notify_one();
+    let answer = timeout(limit, request).await.unwrap().unwrap();
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    drain_tasks(&server).await;
+    assert_eq!(hooks.calls().failures, 1);
+    assert_eq!(logger.failures.load(Ordering::Acquire), 1);
+    assert!(first.finish().unwrap().is_empty());
 }
 
 // an ordinary GET is a management call priced at zero, and the key's allowed region rides on the answer
