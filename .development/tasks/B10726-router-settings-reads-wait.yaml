@@ -1,0 +1,47 @@
+id: B10726
+title: Python Router messages calls wait for a settings slot instead of failing past 16 in flight
+description: >-
+  B10723 reads the package's settings on every Router messages dispatch through PackageSettings::run (crates/betterlite-python/src/router_call/dispatcher/globals.rs L63-L76). It takes a permit from a 16-slot semaphore with `try_acquire_owned()`, so while 16 reads are in flight the next dispatch fails at once with SettingsError::Busy, and Python sees a plain Exception "router_settings is overloaded". LiteLLM's Router reads the module attributes on every attempt with no limit (router.py L5334-L5387), so a burst of 17 or more concurrent `await router.anthropic_messages(...)` calls runs every call there.
+
+
+  The 16-thread bound on spawn_blocking stays, since it keeps a GIL wait from taking the blocking pool. Only the admission changes: the 17th read waits for a slot.
+
+
+  1. globals.rs. `run` takes its permit with `Arc::clone(&self.slots).acquire_owned().await?`, and the permit still moves into the blocking job, so a cancelled caller keeps holding its slot until Python returns. SettingsError::Busy(#[from] TryAcquireError) becomes `Closed(#[from] AcquireError)` with the message "router_settings slots are closed", and the import changes to `tokio::sync::{AcquireError, Semaphore}`. Nothing closes the semaphore today, so the variant only types the Result.
+
+  2. crates/betterlite-python/src/router_call/dispatcher/tests.rs. full_settings_reader_rejects_dispatch_with_a_plain_exception (L319-L333) becomes full_settings_reader_waits_for_a_slot. It occupies all 16 slots with `try_acquire_many_owned(16)`, starts `reader.run(|| Ok(OFF.to_owned()))`, checks with `now_or_never` that the read is still pending, drops the occupied permits, and then awaits the read under a 5-second `timeout` and checks it returns OFF. A job closure needs no Python, so the test runs without an interpreter; a dispatch would fail there with NoInterpreter unless it carries a mock response (dispatcher.rs L48-L58). cancelled_reader_holds_capacity_until_the_job_finishes (L335-L358) keeps its shape, with the Busy assertion replaced: a second `reader.run(|| Ok(OFF.to_owned()))` started while the cancelled job holds the last slot is still pending, and returns OFF under the timeout once `release.send(())` lets the first job finish.
+
+  3. docs/deviations/B10723.yaml. Its one row records the fail-fast limit, with cancellation as the reason. Waiting keeps that guarantee, since a cancelled waiter never starts a job and each started job still holds its slot until it returns, so the row goes: `deviations: []`, `kept_bugs: []` stays.
+scope:
+  paths:
+  - crates/betterlite-python/src/router_call/dispatcher/globals.rs
+  - crates/betterlite-python/src/router_call/dispatcher/tests.rs
+  - docs/deviations/B10723.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5334-L5387
+  why: Each attempt awaits litellm.anthropic_messages with the module attributes read then, with no cap on calls in flight.
+dod:
+- text: "A settings read that finds all 16 slots taken waits and then returns, a cancelled read still holds its slot until its job returns, and no Router messages dispatch fails with router_settings is overloaded, so B10723's deviation row for that limit is gone."
+  proof: [router-dispatch, no-overload]
+checks:
+  optional: []
+  commands:
+  - id: router-dispatch
+    why: a settings read still fails or hangs when every slot is taken, or the cancelled read frees its slot before Python returns
+    run: grep -q 'acquire_owned().await' crates/betterlite-python/src/router_call/dispatcher/globals.rs && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::dispatcher::tests::/)'
+  - id: no-overload
+    why: the fail-fast admission, its error text or its deviation row is still there
+    run: test -z "$(grep -rn 'try_acquire_owned\|TryAcquireError\|router_settings is overloaded' crates/betterlite-python/src docs/deviations/B10723.yaml)"
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The Router's video calls reading settings per call: issue 41's task, which will reuse this reader."
+pitfalls:
+- "now_or_never takes the future by value, so pin it first (`let mut read = Box::pin(reader.run(...))`) and poll `(&mut read).now_or_never()`; awaiting a second fresh call would test a different read."
+- "Keep the permit inside the spawn_blocking closure. Taking it in the async part and dropping it there would free the slot when a caller is cancelled while Python still runs, and the bound would leak threads again."
+- "Give the waiting test a timeout, so a dispatch that never gets its slot fails the test instead of hanging the run."
+review_level: standard
+budget:
+  max_changed_lines: 150
+  max_new_expects: 0

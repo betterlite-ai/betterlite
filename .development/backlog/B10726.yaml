@@ -1,0 +1,13 @@
+id: B10726
+milestone: R2 bug fixes
+title: Python Router messages calls wait for a settings slot instead of failing past 16 in flight
+status: todo
+depends_on: [B10723]
+file: tasks/B10726-router-settings-reads-wait.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
