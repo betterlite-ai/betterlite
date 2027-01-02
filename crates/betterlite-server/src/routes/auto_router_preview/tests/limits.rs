@@ -21,7 +21,9 @@ async fn auto_router_preview_boundaries() {
     assert!(
         matches!(&exact, Error::Fields(issues) | Error::Sections { issues, .. } if issues.len() == 65)
     );
-    let body = failure(exact).into_body();
+    let response_at_limit = failure(exact);
+    assert_eq!(response_at_limit.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = response_at_limit.into_body();
     assert_eq!(to_bytes(body, MAX_BYTES).await.unwrap().len(), MAX_BYTES);
     let over = tier_errors(64, remaining.saturating_add(1));
     assert!(matches!(over, Error::Invalid(PreviewError::TooLarge)));

@@ -44,6 +44,7 @@ fn expand(config: &str) -> String {
         .replace(r#""@limit""#, &[r#""k""#; 32].join(","))
         .replace(r#""@keywords""#, &[r#""k""#; 33].join(","))
         .replace(r#""@dimensions""#, &[dimension; 17].join(","))
+        .replace(r#""@dimension_limit""#, &[dimension; 16].join(","))
 }
 
 #[rstest]
@@ -187,6 +188,8 @@ fn expand(config: &str) -> String {
 #[case::plugins_adaptive(r#"{"plugins":[{}],"adaptive":true}"#, &[("none_required", "plugins")])]
 #[case::stall(r#"{"stall_escalation_enabled":true,"session_affinity":true}"#, &[("value_error", "")])]
 #[case::placement(r#"{"tiers":{"SIMPLE":{"model_name":"a","litellm_params":{"adaptive":true}}}}"#, &[("value_error", "")])]
+#[case::dimensions_at_limit(r#"{"custom_dimensions":[{"name":"bad","weight":0,"keywords":["k"]},"@dimension_limit"]}"#, &[("greater_than", "custom_dimensions.0.weight")])]
+#[case::mixed_choices(r#"{"classifier_type":"llm","classifier_fallback":"bad","classifier_llm_config":{"model":"judge","reasoning_effort":"bad","classification_rubric":"bad"}}"#, &[("literal_error", "classifier_llm_config.reasoning_effort"), ("enum", "classifier_llm_config.classification_rubric"), ("literal_error", "classifier_fallback")])]
 #[tokio::test]
 async fn auto_router_preview_boundaries(#[case] config: &str, #[case] issues: &[(&str, &str)]) {
     let fields = expand(config);
