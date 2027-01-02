@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_rate_limit::limiter_records::ModelGroupResolver;
@@ -16,6 +17,7 @@ pub struct HookShared {
     pub batch_store: Arc<dyn BatchEnqueuedTokenStore>,
     pub window_size: i64,
     pub stashes: Arc<RequestStashes>,
+    pub inline_success: AtomicBool,
 }
 
 impl HookShared {

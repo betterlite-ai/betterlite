@@ -47,7 +47,7 @@ pub fn response_usage(response: Option<&Json>) -> Option<Usage> {
     usage_from_value(&encoded)
 }
 
-fn usage_from_value(value: &JsonValue) -> Option<Usage> {
+pub(super) fn usage_from_value(value: &JsonValue) -> Option<Usage> {
     let JsonValue::Object(_) = value else {
         return None;
     };

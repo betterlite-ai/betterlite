@@ -21,11 +21,13 @@ mod support_guardrails;
 pub(crate) mod tests;
 
 use betterlite_logging::registry::identity::CallbackIdentity;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::live::registered_loggers;
+use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
@@ -58,6 +60,7 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
             batch_store: Arc::clone(&self.batch_store),
             window_size: self.window_size,
             stashes: Arc::clone(stashes),
+            inline_success: AtomicBool::new(false),
         });
         let hook = Arc::new(V3Hook {
             shared: Arc::clone(&shared),
@@ -117,6 +120,15 @@ pub(crate) fn register_phased_loggers(
             let failure = logger_identity("failure");
             let success_sink = CallbackSink::Logger(Arc::clone(&callbacks.success));
             let _success_reg = registry.register(success, success_sink, list);
+            // Capacity is checked before duplicates, so a skipped registration can still be active.
+            let inline = !registered_loggers(registry, CallbackPhase::Success)
+                .iter()
+                .any(|logger| Arc::ptr_eq(logger, &callbacks.success));
+            callbacks
+                .release
+                .shared
+                .inline_success
+                .store(inline, Ordering::Release);
             let failure_sink = CallbackSink::Logger(Arc::clone(&callbacks.failure));
             let _failure_reg = registry.register(failure, failure_sink, list);
         }

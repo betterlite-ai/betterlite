@@ -6,6 +6,10 @@ use std::fs;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::routing::post;
+use axum::{Router, serve};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
@@ -21,13 +25,16 @@ use futures_util::future::join;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use super::{NO_PROMPTS, configured, register, serve_prompt, spec};
 use crate::app;
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::prompt_runtime::PromptRuntime;
+use crate::app::inference::tests::booted_proxy::{ANSWER, CHAT, CONFIG, read};
 use crate::app::tests::started_state;
 use crate::routes::tests::executor_and_shared;
 use crate::server::application;
@@ -53,7 +60,7 @@ async fn startup_names_precede_inline_registrations() {
         "litellm_settings:\n  callbacks: [dotprompt]\n  global_prompt_directory: '{}'\nprompts:\n  - prompt_id: outer\n    litellm_params:\n      prompt_integration: dotprompt\n      prompt_id: greeting\n      dotprompt_content: 'User: Inline {{{{name}}}}'\n",
         directory.path().display()
     )).unwrap();
-    let state = with_config_prompts(&config, None).await;
+    let (_router, state) = with_config_prompts(&config, None).await;
     let runtime = PromptRuntime::for_server(&state);
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 2);
     assert!(
@@ -70,10 +77,42 @@ async fn startup_names_precede_inline_registrations() {
 
 #[tokio::test]
 async fn startup_prompts_take_the_last_slot_before_proxy_hooks() {
-    let config = ConfigLoader {lookup: BTreeMap::<String, String>::new()}.load(
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut source = CONFIG.replace("{{upstream}}", &format!("http://{address}/v1"));
+    source.push_str(
         "prompts:\n  - prompt_id: outer\n    litellm_params:\n      prompt_integration: dotprompt\n      prompt_id: greeting\n      dotprompt_content: 'User: Inline {{name}}'\n",
-    ).unwrap();
-    let control = started_state(&config).await;
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let capacity = last_prompt_slot(&config).await;
+    let (router, state) = with_config_prompts(&config, Some(capacity)).await;
+    assert!(auto_detect(&state, "greeting").await.contains("Inline Lin"));
+    let admitted = state
+        .shared
+        .callbacks
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .to_vec();
+    assert_eq!(admitted.len(), capacity);
+    assert!(!admitted.contains(&logger_identity("success")));
+    let limiter = state.shared.proxy_logging.limiter.get().unwrap();
+    assert!(limiter.stashes.is_empty());
+    chat_with_last_slot(listener, router, &state).await;
+    assert!(limiter.stashes.is_empty());
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+async fn last_prompt_slot(config: &Config) -> usize {
+    let control = started_state(config).await;
     let before_limiter = control
         .shared
         .callbacks
@@ -88,26 +127,39 @@ async fn startup_prompts_take_the_last_slot_before_proxy_hooks() {
         .pipeline
         .stop()
         .await;
-    let capacity = before_limiter.checked_add(1).unwrap();
-    let state = with_config_prompts(&config, Some(capacity)).await;
-    assert!(auto_detect(&state, "greeting").await.contains("Inline Lin"));
-    let admitted = state
-        .shared
-        .callbacks
-        .read()
-        .unwrap()
-        .list_identities(CallbackList::Callbacks)
-        .to_vec();
-    assert_eq!(admitted.len(), capacity);
-    assert!(!admitted.contains(&logger_identity("success")));
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
+    before_limiter.checked_add(1).unwrap()
 }
 
-async fn with_config_prompts(config: &Config, capacity: Option<usize>) -> Arc<ServerState> {
+async fn chat_with_last_slot(listener: TcpListener, router: Router, state: &ServerState) {
+    let stashes = Arc::clone(&state.shared.proxy_logging.limiter.get().unwrap().stashes);
+    let provider = Router::new().route(
+        CHAT,
+        post(move |body: String| async move {
+            assert!(!stashes.is_empty());
+            assert!(body.contains("Inline Lin"), "{body}");
+            ([(header::CONTENT_TYPE, "application/json")], ANSWER)
+        }),
+    );
+    let mut upstream = JoinSet::new();
+    upstream.spawn(async move {
+        serve(listener, provider).await.unwrap();
+    });
+    let body = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Hi"}],"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#;
+    let request = Request::post(CHAT)
+        .header(header::AUTHORIZATION, "Bearer sk-priority-master")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let answer = read(router.oneshot(request).await.unwrap()).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    assert!(answer.text.contains("Hello."));
+    upstream.shutdown().await;
+}
+
+async fn with_config_prompts(
+    config: &Config,
+    capacity: Option<usize>,
+) -> (Router, Arc<ServerState>) {
     let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
     if let Some(limit) = capacity {
         shared.callbacks = Arc::new(RwLock::new(CallbackRegistry::new(limit)));
@@ -125,11 +177,11 @@ async fn with_config_prompts(config: &Config, capacity: Option<usize>) -> Arc<Se
     )
     .unwrap();
     drop(prompts);
-    let (_router, state) = application(config, executor, Arc::new(shared), &TaskTracker::new())
+    let (router, state) = application(config, executor, Arc::new(shared), &TaskTracker::new())
         .await
         .unwrap();
     app::start(&state).await.unwrap();
-    state
+    (router, state)
 }
 
 #[rstest]

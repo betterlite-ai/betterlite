@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
@@ -11,7 +12,6 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::post_call_settlement::failure_hook::FailureHook;
 use betterlite_rate_limit::post_call_settlement::success_hook::SuccessHook;
 use betterlite_rate_limit::request_stash::RequestStashSlot;
-use betterlite_rate_limit::usage_resolution::Usage;
 use betterlite_server_ops::hooks::rate_limit_pre_call::{
     LimiterSelection, RateLimitGateRequest, RateLimitPreCallGate, RequestRateLimitState,
 };
@@ -24,9 +24,10 @@ use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
 use crate::proxy_logging::adapters::limiter::convert::{
     batch_response_view, cap_endpoint, hidden_additional_headers, response_has_hidden_params,
-    write_hidden_headers,
+    usage_from_value, write_hidden_headers,
 };
 use crate::proxy_logging::adapters::limiter::error::{ConvertError, gate_error, proxy_error};
+use crate::proxy_logging::adapters::limiter::loggers::SuccessUsage;
 use crate::proxy_logging::adapters::limiter::shared::{CLASS_NAME, HookShared};
 
 // _PROXY_MaxParallelRequestsHandler_v3: one object is both the proxy callback and the endpoint pre-call hook
@@ -122,7 +123,7 @@ impl ProxyCallback for V3Hook {
     async fn post_call_success(
         &self,
         data: &mut JsonMap,
-        _user_api_key_dict: Option<&UserAPIKeyAuth>,
+        user_api_key_dict: Option<&UserAPIKeyAuth>,
         response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
         let call_id = data
@@ -133,6 +134,10 @@ impl ProxyCallback for V3Hook {
         let mut updated = response;
         self.settle_success(&slot, call_id.as_deref(), &mut updated)
             .await;
+        if self.shared.inline_success.load(Ordering::Acquire) {
+            let usage = SuccessUsage::from_hook(data, user_api_key_dict, &updated);
+            usage.settle(&self.shared).await;
+        }
         self.shared.stashes.finish_success(call_id.as_deref(), true);
         Ok(Some(updated))
     }
@@ -149,12 +154,9 @@ impl ProxyCallback for V3Hook {
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
         let slot = self.shared.stashes.remove(call_id.as_deref());
-        let combined = request_data.get("combined_usage_object").and_then(|value| {
-            let JsonValue::Object(_) = value else {
-                return None;
-            };
-            serde_json::from_value::<Usage>(value.clone()).ok()
-        });
+        let combined = request_data
+            .get("combined_usage_object")
+            .and_then(usage_from_value);
         let event = FailureHook {
             stash: &slot,
             combined_usage: combined.as_ref(),

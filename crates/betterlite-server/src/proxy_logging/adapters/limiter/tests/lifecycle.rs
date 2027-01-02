@@ -239,6 +239,71 @@ fn limiter_register_limiter_loggers_registers_each_identity_once() {
     );
 }
 
+#[rstest]
+#[case::full(0, true)]
+#[case::only_success(1, false)]
+#[case::both(2, false)]
+#[tokio::test]
+async fn limiter_settles_success_once_at_callback_capacity(
+    #[case] capacity: usize,
+    #[case] inline: bool,
+) {
+    use super::{LimiterLoggers, register_phased_loggers};
+    let fixture = support::limiter_fixture();
+    let mut registry = CallbackRegistry::new(capacity);
+    let loggers = LimiterLoggers::V3(&fixture.set.callbacks);
+    register_phased_loggers(&mut registry, loggers);
+    register_phased_loggers(&mut registry, loggers);
+    let auth = support::limited_auth();
+    let mut data = admit(&fixture, &auth, "charged", 10).await;
+    assert_eq!(fixture.cache.active_slots(), 1);
+    fixture.cache.clear_increments();
+    let response = support::json_value(RESPONSE_USAGE);
+    let _updated = success_hook(&fixture, &mut data, &auth, response).await;
+    assert_eq!(fixture.set.stashes.is_empty(), inline);
+    if !inline {
+        assert!(fixture.cache.increments().is_empty());
+        log_event(
+            &fixture,
+            true,
+            usage_event(Some("charged"), Some(RESPONSE_USAGE), None),
+        )
+        .await;
+    }
+    assert!(fixture.set.stashes.is_empty());
+    assert_eq!(fixture.cache.active_slots(), 0);
+    let ops = fixture.cache.increments();
+    assert_eq!(ops.len(), 2);
+    assert_key_and_model_usage(&ops, "key-1", 10.0_f64, 20.0_f64);
+}
+
+#[tokio::test]
+async fn limiter_uses_combined_usage_and_session_when_the_logger_is_full() {
+    use super::{LimiterLoggers, register_phased_loggers};
+    let fixture = support::limiter_fixture();
+    let mut registry = CallbackRegistry::new(0);
+    register_phased_loggers(&mut registry, LimiterLoggers::V3(&fixture.set.callbacks));
+    let auth = support::limited_auth();
+    let mut data = admit(&fixture, &auth, "session", 10).await;
+    data.insert(
+        "combined_usage_object".to_owned(),
+        support::json_value(COMBINED_USAGE),
+    );
+    data.insert(
+        "litellm_metadata".to_owned(),
+        support::json_value(r#"{"agent_id":"editor","session_id":"draft"}"#),
+    );
+    fixture.cache.clear_increments();
+    let _updated = success_hook(&fixture, &mut data, &auth, support::json_value("{}")).await;
+    assert!(fixture.set.stashes.is_empty());
+    let ops = fixture.cache.increments();
+    assert_key_and_model_usage(&ops, "key-1", -6.0_f64, 4.0_f64);
+    assert_eq!(
+        increment(&ops, "{agent_session:editor:draft}:tokens"),
+        (4.0_f64, Some(60))
+    );
+}
+
 #[tokio::test]
 async fn limiter_parallel_limiter_port_releases_installed_stash() {
     let harness = testing::proxy_logging().expect("the test logging builds");
