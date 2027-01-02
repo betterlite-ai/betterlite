@@ -284,8 +284,11 @@ async fn limiter_settles_success_once_at_callback_capacity(
     assert_key_and_model_usage(&ops, "key-1", 10.0_f64, 20.0_f64);
 }
 
+#[rstest]
+#[case::plain(COMBINED_USAGE)]
+#[case::null_cache_count(r#"{"prompt_tokens":1,"completion_tokens":3,"total_tokens":4,"prompt_tokens_details":{"audio_tokens":1,"cached_tokens":null}}"#)]
 #[tokio::test]
-async fn limiter_uses_combined_usage_and_session_when_the_logger_is_full() {
+async fn limiter_uses_combined_usage_and_session_when_the_logger_is_full(#[case] usage: &str) {
     let fixture = support::limiter_fixture();
     let mut registry = CallbackRegistry::new(0);
     register_phased_loggers(&mut registry, LimiterLoggers::V3(&fixture.set.callbacks));
@@ -293,7 +296,7 @@ async fn limiter_uses_combined_usage_and_session_when_the_logger_is_full() {
     let mut data = admit(&fixture, &auth, "session", 10).await;
     data.insert(
         "combined_usage_object".to_owned(),
-        support::json_value(COMBINED_USAGE),
+        support::json_value(usage),
     );
     data.insert(
         "litellm_metadata".to_owned(),

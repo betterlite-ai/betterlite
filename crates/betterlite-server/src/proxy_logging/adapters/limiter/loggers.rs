@@ -126,8 +126,11 @@ impl SuccessUsage {
             model: text("model"),
             metadata,
             scope,
-            combined_usage: data.get("combined_usage_object").and_then(usage_from_value),
-            response: response.get("usage").and_then(usage_from_value),
+            combined_usage: data
+                .get("combined_usage_object")
+                .cloned()
+                .and_then(usage_from_value),
+            response: response.get("usage").cloned().and_then(usage_from_value),
         }
     }
 

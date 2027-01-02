@@ -157,6 +157,7 @@ impl ProxyCallback for V3Hook {
         let slot = self.shared.stashes.remove(call_id.as_deref());
         let combined = request_data
             .get("combined_usage_object")
+            .cloned()
             .and_then(usage_from_value);
         let event = FailureHook {
             stash: &slot,
