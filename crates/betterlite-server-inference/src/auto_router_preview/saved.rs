@@ -49,7 +49,7 @@ pub async fn resolve(
         return Err(Error::WrongKind);
     }
     let config = object(params.get(CONFIG_FIELD)).ok_or(Error::WrongKind)?;
-    request.config = transcode(config).map_err(|_error| Error::WrongKind)?;
+    request.config = Some(transcode(config)?);
     request.check()?;
     request.default_model = text(params.get(DEFAULT_MODEL_FIELD)).map(str::to_owned);
     request.router_name = row.model_name;

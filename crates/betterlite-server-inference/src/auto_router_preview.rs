@@ -48,7 +48,8 @@ pub struct Request {
     #[serde(skip)]
     pub jev: Option<Box<sections::jev_classifier::Config>>,
     #[serde(rename = "complexity_router_config", skip_serializing)]
-    pub config: Settings,
+    #[serde(default, with = "serde_with::rust::unwrap_or_skip")]
+    pub config: Option<Settings>,
     #[serde(default = "default_router_name", skip_serializing)]
     pub router_name: String,
     #[serde(skip_serializing)]
@@ -85,11 +86,9 @@ fn project(rows: &mut [JsonObject]) -> Result<(), BodyError> {
         });
         match fields.get_mut("content") {
             None | Some(Json::Null | Json::Text(_)) => {}
-            Some(Json::List(parts)) => {
-                parts.retain(
-                    |part| matches!(part, Json::Object(block) if text(block.get("type")).is_some()),
-                );
-            }
+            Some(Json::List(parts)) => parts.retain(
+                |part| matches!(part, Json::Object(block) if text(block.get("type")).is_some()),
+            ),
             Some(Json::Bool(_) | Json::Number(_) | Json::Object(_)) => {
                 return Err(issue("content must be a string, a list of blocks, or null"));
             }
@@ -127,6 +126,7 @@ impl Request {
     pub fn fields(&self) -> JsonObject {
         self.config
             .iter()
+            .flatten()
             .map(|(key, value)| (key.clone(), Json::from(value.clone())))
             .collect()
     }
@@ -139,9 +139,6 @@ impl Request {
 
     fn check(&mut self) -> Result<(), Error> {
         let solver = document::validate(self)?;
-        self.config
-            .retain(|_, value| !matches!(value, TierParam::Value(Json::Null)));
-        merge_params(&mut self.config)?;
         let kind = solver.classifier.classifier_type;
         if !router_preview_validation::validate(self.fields()).valid
             || kind == ClassifierType::Custom

@@ -6,7 +6,7 @@ use super::{capability_forecast, two_solver_classifier};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_router::{
     capability_classifier::validation::{validate_prompt_policy, validate_tiers},
-    strategy_registration::error::RegistrationError,
+    strategy_registration::error::RegistrationError as PolicyError,
     tier_definitions::checks::{ClassifierFallback, ClassifierKind},
     tier_definitions::model::TierSet,
     two_solver_classifier::validation::{RouterInputs, validate_router},
@@ -27,15 +27,11 @@ pub(crate) fn policy(request: &mut Request) -> Result<(), Error> {
         return Ok(());
     };
     let fields = request.fields();
-    let tiers = auto_router_preview::pools(&request.config)?;
-    validate_solver(&solver, &fields, &tiers).map_err(|cause| Error::Policy(Box::new(cause)))
+    let tiers = auto_router_preview::pools(request.config.as_ref().ok_or(Error::InvalidConfig)?)?;
+    validate(&solver, &fields, &tiers).map_err(|cause| Error::Policy(Box::new(cause)))
 }
 
-fn validate_solver(
-    solver: &Solver,
-    fields: &JsonObject,
-    tiers: &TierSet,
-) -> Result<(), RegistrationError> {
+fn validate(solver: &Solver, fields: &JsonObject, tiers: &TierSet) -> Result<(), PolicyError> {
     let prompt = text(fields.get("classification_prompt"));
     let examples = text(fields.get("classification_examples"));
     let classifier = &solver.classifier;

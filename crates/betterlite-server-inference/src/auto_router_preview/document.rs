@@ -1,4 +1,7 @@
-use super::{CONFIG_FIELD, Error, Json, PreviewError, Request, Solver, constraints, transcode};
+use super::constraints::{self, Kind, LocPart};
+use super::{
+    CONFIG_FIELD, Error, Json, PreviewError, Request, Solver, TierParam, merge_params, transcode,
+};
 use betterlite_config::{
     loader::{ConfigError, EnvironmentLookup},
     sections::{self, Section, llm_classifier::Raw},
@@ -39,6 +42,10 @@ macro_rules! validate_sections {
 }
 impl Document {
     fn validate(mut self, request: &mut Request, config: &Json) -> Result<Solver, Error> {
+        let Some(settings) = &mut request.config else {
+            let path = ["body", CONFIG_FIELD].map(|key| LocPart::Field(key.to_owned()));
+            return Err(Error::Fields(vec![Kind::Missing.at(Vec::from(path))], None));
+        };
         validate_sections! {self: classifier_context, classifier_message_text, complexity_config,
         router_compaction, routing_plugins, custom_dimensions}
         let mut jev = self.section::<sections::jev_classifier::Raw>();
@@ -60,9 +67,10 @@ impl Document {
                 let pair = [("tier", Json::Text(rule.tier)), ("keywords", words)];
                 rows.push(BTreeMap::from(pair));
             }
-            let key = "keyword_tier_rules".to_owned();
-            request.config.insert(key, transcode(&rows)?);
+            settings.insert("keyword_tier_rules".to_owned(), transcode(&rows)?);
         }
+        settings.retain(|_, value| !matches!(value, TierParam::Value(Json::Null)));
+        merge_params(settings)?;
         Ok(Solver {
             classifier: classifiers.pop().flatten().unwrap_or_default(),
             capability: cap.deployments.pop().flatten(),

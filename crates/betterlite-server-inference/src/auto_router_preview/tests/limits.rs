@@ -12,7 +12,7 @@ fn auto_router_preview_boundaries() {
     assert_eq!(custom.default_model.as_deref(), Some("m"));
     assert_eq!(custom.saved_model_id.as_deref(), Some("id"));
     assert_eq!(custom.team_id.as_deref(), Some("t"));
-    assert!(custom.config.is_empty());
+    assert!(custom.config.unwrap().is_empty());
     body.push(b' ');
     let error = route_probe(&body).unwrap_err();
     assert!(matches!(error, Error::Invalid(PreviewError::TooLarge)));
