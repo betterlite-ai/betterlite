@@ -87,12 +87,14 @@ impl MessagesDispatch for Direct {
     }
 }
 
-fn steps(
+async fn steps(
     state: &Arc<ServerState>,
     route_type: &'static str,
     caller: Arc<UserAPIKeyAuth>,
-    calls: &RouterCalls,
 ) -> Result<MessagesCallSteps, MessagesCallError> {
+    let calls = request_calls(state)
+        .await
+        .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
     let executor = calls
         .call_types
         .executors
@@ -103,9 +105,7 @@ fn steps(
         .shared
         .router_views
         .current()
-        .filter(|_| !socket)
-        .map(|_| calls_routing(route_type, Arc::clone(&state.shared.router), calls));
-    let key = socket.then(|| UserAPIKeyAuth::clone(&caller));
+        .map(|_| calls_routing(route_type, Arc::clone(&state.shared.router), &calls));
     let mut parts = MessagesCallParts {
         dispatch: Arc::new(Direct {
             route_type,
@@ -115,12 +115,12 @@ fn steps(
         read_through: None,
         mock: state.config.sections.mock_testing_params,
         user_model: state.shared.cli.user_model.clone(),
-        user_config: user_config_router(state, Some(caller)),
+        user_config: user_config_router(state, Some(Arc::clone(&caller))),
     };
     if socket {
         parts.routing = AgentRoute {
             services: state.jwt_team_authorization.agents.clone(),
-            key,
+            key: Some(UserAPIKeyAuth::clone(&caller)),
             bridge: Arc::clone(&parts.dispatch),
         }
         .routing(&state.shared, route_type, Arc::clone(&calls.generic), None);
@@ -149,7 +149,8 @@ pub(crate) async fn send(
     let initial = logging_state(state, name, route_type, &RequestMap::new())
         .map_err(|error| Box::new(error.proxy_exception()))?;
     let logging = Arc::new(Mutex::new(initial));
-    let error = match attempt(state, route_type, &data, auth, &logging).await {
+    let result = route(state, route_type, &data, auth, &logging).await;
+    let error = match result.and_then(decode) {
         Ok(answer) => return Ok(answer),
         Err(error) => error,
     };
@@ -158,8 +159,8 @@ pub(crate) async fn send(
 }
 
 pub(crate) async fn route(
-    (calls, route_type): (RouterCalls, &'static str),
     state: &Arc<ServerState>,
+    route_type: &'static str,
     data: &JsonMap,
     auth: &UserAPIKeyAuth,
     logging: &Arc<Mutex<LoggingState>>,
@@ -168,16 +169,15 @@ pub(crate) async fn route(
     let reader = state.model_read_through.read_through.as_deref();
     let server = Arc::clone(state);
     let request = data.clone();
-    let proxy_admin = auth_is_proxy_admin(auth);
     let caller = Arc::new(auth.clone());
     let shared_log = Arc::clone(logging);
     // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
     let retry = move || {
+        let routed_server = Arc::clone(&server);
         let body = request.clone();
         let attempt_log = Arc::clone(&shared_log);
         let attempt_key = Arc::clone(&caller);
-        let steps = steps(&server, route_type, attempt_key, &calls);
-        async move { steps?.call(body, proxy_admin, Some(&attempt_log)).await }
+        async move { attempt(&routed_server, route_type, &body, attempt_key, &attempt_log).await }
     };
     // A read-through can install the first router, so rebuild the steps on the retry.
     route_with_read_through(model, reader, retry).boxed().await
@@ -225,13 +225,15 @@ async fn attempt(
     state: &Arc<ServerState>,
     route_type: &'static str,
     data: &JsonMap,
-    auth: &UserAPIKeyAuth,
+    caller: Arc<UserAPIKeyAuth>,
     logging: &Arc<Mutex<LoggingState>>,
-) -> Result<UpstreamAnswer, MessagesCallError> {
-    let calls = request_calls(state)
-        .await
-        .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
-    let outcome = route((calls, route_type), state, data, auth, logging).await?;
+) -> Result<MessagesOutcome, MessagesCallError> {
+    let proxy_admin = auth_is_proxy_admin(&caller);
+    let steps = steps(state, route_type, caller).await?;
+    steps.call(data.clone(), proxy_admin, Some(logging)).await
+}
+
+fn decode(outcome: MessagesOutcome) -> Result<UpstreamAnswer, MessagesCallError> {
     let MessagesOutcome::Message { body, .. } = outcome else {
         return Err(class_failure(&plain_error(
             "a realtime HTTP request returned a stream",

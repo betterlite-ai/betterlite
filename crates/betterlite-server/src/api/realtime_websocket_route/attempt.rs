@@ -13,13 +13,15 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::realtime_events::scope::EventScope;
 use betterlite_core::api::realtime_backend_transport::protocol::ClientHandle;
 use betterlite_core::api::realtime_connect::{
-    RealtimeConnectCall, RealtimeConnectError, RealtimeConnectParams,
+    RealtimeConnectCall, RealtimeConnectError, RealtimeConnectParams as Params,
 };
-use betterlite_core::api::realtime_contracts::error::RealtimeContractError;
+use betterlite_core::api::realtime_contracts::error::RealtimeContractError::Socket;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
-use betterlite_models::decisions::Json;
+use betterlite_models::{decisions::Json, resolution::ResolutionError};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
+use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError::{
+    Bedrock, Close, Contract, UnexpectedClose,
+};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
 use indexmap::IndexMap;
@@ -73,34 +75,27 @@ impl WebsocketAttempt for RealtimeAttempt {
     }
 }
 fn classify(error: &RelayError, gone: &OnceLock<ErrorClass>) -> ErrorClass {
-    let message = error.to_string();
-    if let RelayError::Connect(RealtimeConnectError::Resolution(_)) = error {
-        return ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(message, None, "")));
+    if let RelayError::Connect(RealtimeConnectError::Resolution(source)) = error {
+        return resolution_error(source);
     }
-    if let RelayError::Session(RealtimeSessionError::Bedrock { status, .. }) = error {
+    let message = error.to_string();
+    if let RelayError::Session(Bedrock { status, .. }) = error {
         return provider_error(&message, *status);
     }
     let class = plain_error(&message);
-    if matches!(
-        error,
-        RelayError::Session(
-            RealtimeSessionError::Close(_)
-                | RealtimeSessionError::UnexpectedClose { .. }
-                | RealtimeSessionError::Contract(RealtimeContractError::Socket(_))
-        )
-    ) {
+    if let RelayError::Session(Close(_) | UnexpectedClose { .. } | Contract(Socket(_))) = error {
         let _first = gone.set(class.clone());
     }
     class
 }
-fn parameters(
-    args: &RequestMap,
-    row: &ChatDeployment,
-) -> Result<RealtimeConnectParams, ErrorClass> {
+pub(crate) fn resolution_error(error: &ResolutionError) -> ErrorClass {
+    let message = error.to_string();
+    let details = ResponseDetails::for_provider(message, None, "");
+    ErrorClass::BadRequest(Box::new(details))
+}
+fn parameters(args: &RequestMap, row: &ChatDeployment) -> Result<Params, ErrorClass> {
     let mut params = connection_options(args)?;
-    if params.api_key.is_none() {
-        params.api_key.clone_from(&row.api_key);
-    }
+    params.api_key = params.api_key.or_else(|| row.api_key.clone());
     if params.vertex_project.is_none() && params.vertex_ai_project.is_none() {
         params.vertex_project.clone_from(&row.vertex_project);
     }
@@ -124,7 +119,7 @@ const FIELDS: &str = "\
     aws_secret_access_key aws_session_token aws_role_name aws_session_name aws_profile_name \
     aws_web_identity_token aws_sts_endpoint aws_bedrock_runtime_endpoint aws_external_id \
     aws_session_tags";
-pub(super) fn connection_options(args: &RequestMap) -> Result<RealtimeConnectParams, ErrorClass> {
+pub(super) fn connection_options(args: &RequestMap) -> Result<Params, ErrorClass> {
     let options: RequestMap = FIELDS
         .split_ascii_whitespace()
         .filter_map(|field| Some((field.to_owned(), args.get(field)?.clone())))

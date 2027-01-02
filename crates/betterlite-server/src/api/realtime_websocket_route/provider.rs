@@ -31,10 +31,6 @@ use betterlite_logging::logging_success::ports::SuccessCost;
 use betterlite_logging::payload::emit::{EmitSettings, PRINT_PAYLOAD_ENV, StdoutEmitter};
 use betterlite_logging::payload::lifecycle::{LoggingLifecycle, LoggingLifecycleConfig};
 use betterlite_logging::worker::{LoggingWorker, WorkerError, WorkerSettings};
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_provider::api::realtime_provider_configs::arm::RealtimeProviderConfig;
 use betterlite_provider::api::realtime_provider_configs::{
     ProviderRealtimeConfigs, ProviderRealtimeSettings,
@@ -70,6 +66,8 @@ pub(super) enum RelayError {
     Connect(#[from] RealtimeConnectError<VertexTokenError>),
     #[error(transparent)]
     Session(#[from] RealtimeSessionError),
+    #[error("missing websocket router calls")]
+    MissingCalls,
 }
 
 pub(super) struct Provider {
@@ -134,7 +132,7 @@ impl Provider {
         let server = &attempt.server;
         let connection = match self.connect(server, &mut state, call).await {
             Ok(connection) => connection,
-            Err(error) => return Some((state, Err(RelayError::Connect(error)))),
+            Err(error) => return Some((state, Err(error))),
         };
         let trace_id = state.litellm_trace_id.clone();
         let worker = match LoggingWorker::start(WorkerSettings::default()) {
@@ -152,8 +150,12 @@ impl Provider {
             runtime: SdkRuntime::new(AwsDuplexClient::from_proxied(&server.shared.http)),
         };
         let deps = context.deps(attempt, ports);
-        let configs = self.dispatch.configs.as_ref();
-        let outcome = Box::pin(run_realtime_session(connection, configs, deps)).await;
+        let outcome = Box::pin(run_realtime_session(
+            connection,
+            self.dispatch.configs.as_ref(),
+            deps,
+        ))
+        .await;
         let _report = worker.stop().await;
         Some((logging.take_state()?, outcome.map_err(RelayError::Session)))
     }
@@ -163,22 +165,17 @@ impl Provider {
         server: &ServerState,
         state: &mut LoggingState,
         call: &RealtimeConnectCall<'_>,
-    ) -> Result<RealtimeConnection<RealtimeProviderConfig>, RealtimeConnectError<VertexTokenError>>
-    {
-        let resolution = ResolutionContext {
-            catalog: &server.shared.model_cost.load().catalog,
-            known_model_names: &self.known,
-            custom_providers: &BTreeSet::new(),
-            environment: &self.dispatch.environment,
-            registry: JSONProviderRegistry::load(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
-        };
+    ) -> Result<RealtimeConnection<RealtimeProviderConfig>, RelayError> {
+        let shared = &server.shared;
+        let calls = shared.router_calls.get().ok_or(RelayError::MissingCalls)?;
+        let rows = &calls.picker.rows;
+        let snapshot = rows.model_cost.load();
+        let resolution = rows.context(&snapshot, &self.known, &self.dispatch.environment);
         let sources = ConnectSources {
             settings: &self.settings,
             secrets: &server.shared.live_secrets,
         };
-        arealtime(&self.dispatch, sources, state, &resolution, call).await
+        Ok(arealtime(&self.dispatch, sources, state, &resolution, call).await?)
     }
 
     fn log_ports(

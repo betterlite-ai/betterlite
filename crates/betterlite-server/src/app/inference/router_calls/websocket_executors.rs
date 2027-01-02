@@ -114,8 +114,7 @@ impl<T: WebsocketAttempt> GenericCallExecutor for Executor<T> {
             None | Some(Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_)) => None,
         };
         let picker = self.0.picker.as_ref();
-        let outcome = session.run(request.args, picker, &handle).await;
-        if let Err(mut class) = outcome {
+        if let Err(mut class) = session.run(request.args, picker, &handle).await {
             attempts.failed(&handle, &class, None, started).await;
             if let ErrorClass::Unclassified(context) = &mut class {
                 context.num_retries = retries;
@@ -143,27 +142,22 @@ pub(crate) async fn websocket<T: WebsocketAttempt>(
     let calls = request_calls(state)
         .await
         .map_err(|error| internal(error.to_string()))?;
-    let id = logging
-        .lock()
-        .map_err(|error| internal(error.to_string()))?
-        .litellm_call_id
-        .clone();
-    let entries = Arc::clone(&calls.websockets);
-    let guard = T::handoff(&entries).insert(&id, attempt);
+    let guard = {
+        let locked = logging.lock();
+        let log = locked.map_err(|error| internal(error.to_string()))?;
+        T::handoff(&calls.websockets).insert(&log.litellm_call_id, attempt)
+    };
     data.insert("websocket".to_owned(), JsonValue::String(guard.key.clone()));
-    let outcome = route((calls, T::NAME), state, &data, key, &logging).await;
-    drop(guard);
-    outcome
+    route(state, T::NAME, &data, key, &logging)
+        .await
         .map(|_| ())
         .map_err(|error| websocket_failure(SelectionError::Route(Box::new(error))))
 }
 pub(crate) fn provider_error(message: &str, status: Option<u16>) -> ErrorClass {
     match (status, plain_error(message)) {
-        (Some(status), ErrorClass::Unclassified(context)) => {
-            ErrorClass::Api(Box::new(ApiDetails {
-                status,
-                context: *context,
-            }))
+        (Some(status), ErrorClass::Unclassified(details)) => {
+            let context = *details;
+            ErrorClass::Api(Box::new(ApiDetails { status, context }))
         }
         (_, class) => class,
     }
@@ -194,19 +188,15 @@ impl GenericFallbacks for SessionWalks {
         if !matches!(name, Some(RealtimeAttempt::NAME | ResponsesAttempt::NAME)) {
             return self.owned.run(run, attempt).await;
         }
-        let _acknowledgement = self
-            .engine
-            .run(run, Arc::new(SessionCall(attempt)))
-            .await
-            .map_err(|error| GenericError::from(error.class))?;
-        Ok(GenericOutcome::Json(Json::Object(RequestMap::new())))
+        let result = self.engine.run(run, Arc::new(SessionCall(attempt))).await;
+        result
+            .map(|_| GenericOutcome::Json(Json::Object(RequestMap::new())))
+            .map_err(|error| GenericError::from(error.class))
     }
 }
 fn retry_failure(failure: AttemptFailure) -> RetryFailure {
-    let class = failure.error.class();
-    let count = class.metadata().retry.num_retries;
-    let mut error = RouterError::from(class);
-    error.num_retries = count.map(i64::from);
+    let mut error = RouterError::from(failure.error.class());
+    error.num_retries = error.class.metadata().retry.num_retries.map(i64::from);
     let mut retry = RetryFailure::from(error);
     retry.pre_routing = failure.stamps;
     if let GenericError::Failed(details) = failure.error {

@@ -104,12 +104,9 @@ model_list:
     if let Some(key) = environment {
         lookup.insert(key.to_owned(), "environment-key".to_owned());
     }
-    let config = ConfigLoader {
-        lookup: lookup.clone(),
-    }
-    .load(&source)
-    .unwrap();
-    let mut state = state_in(&config, lookup);
+    let variables = lookup.clone();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let mut state = state_in(&config, variables);
     Arc::get_mut(&mut state).unwrap().azure_runtime.sources = Some(Arc::new(azure::Issuer));
     assert!(install_router(&state, false));
     state
@@ -356,17 +353,38 @@ async fn walk_azure_grant_error() {
 }
 
 #[rstest]
-#[case::global_key("api_key: global-key", "", "Bearer global-key", Some("global-key"))]
+#[case::global_key(
+    "azure/gpt-4o",
+    "api_key: global-key",
+    "",
+    "Bearer global-key",
+    Some("global-key")
+)]
+#[case::azure_ai(
+    "azure_ai/gpt-4o",
+    "api_key: global-key",
+    "",
+    "Bearer provider-key",
+    Some("provider-key")
+)]
 #[case::openai_key(
+    "azure/gpt-4o",
     "openai_key: global-openai",
     "",
     "Bearer global-openai",
     Some("global-openai")
 )]
-#[case::vault("", "", "Bearer live-token", None)]
-#[case::explicit_token("", ", azure_ad_token: explicit", "Bearer explicit", None)]
+#[case::vault("azure/gpt-4o", "", "", "Bearer live-token", None)]
+#[case::explicit_token(
+    "azure/gpt-4o",
+    "",
+    ", azure_ad_token: explicit",
+    "Bearer explicit",
+    None
+)]
 #[tokio::test]
 async fn walk_azure_key_precedence(
+    #[case] model: &str,
     #[case] global: &str,
     #[case] params: &str,
     #[case] bearer: &str,
@@ -375,11 +393,8 @@ async fn walk_azure_key_precedence(
     let mut tasks = JoinSet::new();
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = upstream.local_addr().unwrap();
-    let (state, reader) = azure_state(address, global, params);
-    assert!(install_router(&state, false));
-    let app = router(state, Router::new(), Router::new());
-    let mut client = connect("/v1/responses?model=primary", app, &mut tasks, "beta").await;
-    client.send(Message::text(FIRST)).await.unwrap();
+    let (state, reader) = azure_state(address, model, global, params);
+    let _client = start_primary(state, &mut tasks).await;
     let (stream, _) = timeout(LIMIT, upstream.accept()).await.unwrap().unwrap();
     inspect_azure(stream, bearer, key).await;
     let requested = reader
@@ -394,6 +409,7 @@ async fn walk_azure_key_precedence(
 
 fn azure_state(
     address: SocketAddr,
+    model: &str,
     global: &str,
     params: &str,
 ) -> (Arc<ServerState>, Arc<RecordingReader>) {
@@ -402,11 +418,58 @@ fn azure_state(
 litellm_settings: {{{global}}}
 model_list:
   - model_name: primary
-    litellm_params: {{model: azure/gpt-4o, api_base: http://{address}{params}}}"
+    litellm_params: {{model: {model}, api_base: http://{address}/openai/v1/responses{params}}}"
     );
     let state = state_from(&source, &BTreeMap::new());
     let reader = install_secret(&state, "AZURE_AD_TOKEN", "live-token");
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert("AZURE_AI_API_KEY".to_owned(), "provider-key".to_owned());
     (state, reader)
+}
+
+async fn start_primary(state: Arc<ServerState>, tasks: &mut JoinSet<()>) -> Client {
+    assert!(install_router(&state, false));
+    let app = router(state, Router::new(), Router::new());
+    let mut client = connect("/v1/responses?model=primary", app, tasks, "beta").await;
+    client.send(Message::text(FIRST)).await.unwrap();
+    client
+}
+
+#[tokio::test]
+async fn walk_unknown_provider_no_retry() {
+    let mut tasks = JoinSet::new();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = upstream.local_addr().unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-fixed}}
+router_settings: {{num_retries: 2}}
+model_list:
+  - model_name: primary
+    litellm_params: {{model: vendor-model, custom_llm_provider: openai, api_base: http://{address}}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    let mut client = start_primary(Arc::clone(&state), &mut tasks).await;
+    let frame: JsonObject =
+        serde_json::from_str(receive(&mut client).await.to_text().unwrap()).unwrap();
+    assert_eq!(frame.get("type"), Some(&Json::Text("error".to_owned())));
+    assert_count(&frame, "status", 400);
+    let Some(Json::Object(error)) = frame.get("error") else {
+        panic!("missing websocket error")
+    };
+    assert_eq!(
+        error.get("type"),
+        Some(&Json::Text("invalid_request_error".to_owned()))
+    );
+    let calls = state.shared.router_calls.get().unwrap();
+    {
+        let counts = calls.completion.counters.lock().unwrap();
+        assert_eq!(counts.get("vendor-model").unwrap().total, 1);
+    }
+    assert!(upstream.accept().now_or_never().is_none());
+    tasks.shutdown().await;
 }
 
 fn install_secret(state: &ServerState, key: &str, value: &str) -> Arc<RecordingReader> {
@@ -459,10 +522,7 @@ model_list:
     let first = state.executor.deployments.first().unwrap();
     assert!(first.api_key.is_some());
     let _reader = install_secret(&state, "OPENAI_API_KEY", "managed-key");
-    assert!(install_router(&state, false));
-    let app = router(state, Router::new(), Router::new());
-    let mut client = connect("/v1/responses?model=primary", app, &mut tasks, "beta").await;
-    client.send(Message::text(FIRST)).await.unwrap();
+    let mut client = start_primary(state, &mut tasks).await;
     let (stream, _) = timeout(LIMIT, upstream.accept()).await.unwrap().unwrap();
     let mut captured = None;
     let mut backend = accept_hdr_async(stream, CaptureRequest(&mut captured))
@@ -576,12 +636,8 @@ const FAILED: &str = r#"{"type":"response.failed","response":{"error":{"type":"i
 #[tokio::test]
 async fn walk_native_logging(#[case] fail: bool, #[case] event: &str) {
     let mut tasks = JoinSet::new();
-    let Session {
-        state,
-        stream,
-        mut client,
-        ..
-    } = open(&mut tasks, OPENAI, Some(0)).await;
+    let session = open(&mut tasks, OPENAI, Some(0)).await;
+    let (state, stream, mut client) = (session.state, session.stream, session.client);
     let attempt = active(&state);
     assert_pre_call(&attempt);
     let mut backend = accept_async(stream).await.unwrap();
