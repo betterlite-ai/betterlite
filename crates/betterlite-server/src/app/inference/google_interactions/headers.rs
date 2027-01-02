@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error;
 
 use betterlite_core::api::interactions::create::error::InteractionCreateError;
 use betterlite_core::api::interactions::get::error::InteractionGetError;
@@ -45,9 +46,12 @@ impl Failure {
     }
 }
 
-fn lifecycle<Settlement: std::error::Error + Send + Sync + 'static>(
+fn lifecycle<Settlement>(
     failure: &InteractionLifecycleError<GoogleInteractionError, Settlement>,
-) -> Option<ResponseHeaders> {
+) -> Option<ResponseHeaders>
+where
+    Settlement: Error + Send + Sync + 'static,
+{
     match failure {
         InteractionLifecycleError::Transport(error) => status_headers(error),
         InteractionLifecycleError::Provider(error) => provider_headers(error),

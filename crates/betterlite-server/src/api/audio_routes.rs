@@ -16,7 +16,7 @@ mod steps;
 pub(crate) mod tests;
 mod transcription;
 mod transcription_form;
-mod upload;
+pub(crate) mod upload;
 #[derive(Clone)]
 pub(crate) struct AudioState {
     pub(crate) config: Arc<Config>,

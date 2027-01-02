@@ -10,9 +10,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{
-    GenericCallExecutor as _, GenericOutcome, GenericRequest,
-};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 
 use super::{FailureExit, interaction_executors};
 use crate::app::inference::router_calls::CallExecutors;

@@ -208,20 +208,18 @@ pub(super) async fn direct(
     // the row's params came from this request, and the provider attempt below remaps them, as apply_model clears them on a routed call
     deployment.request_params = DeploymentRequestParams::default();
     // the OpenAI preparation a routed call gets (drops, reasoning, the provider hooks' inputs) rides in the context
+    let client = picker.client.as_ref();
     let provider = Box::pin(ProviderAttempt::new(
         &mut deployment,
         &mut request,
-        &picker.client.calls,
+        &client.calls,
         Some(deadline.0),
     ))
     .await
     .map_err(|error| error.classify(&deployment.litellm_model))?;
     let context = Context::current_with_value(Arc::new(provider));
-    let picked = Picked {
-        client: &picker.client,
-        deployment,
-    };
-    call_target(&picked, request, logging, kind)
+    let target = Picked { client, deployment };
+    call_target(&target, request, logging, kind)
         .with_context(context)
         .await
 }

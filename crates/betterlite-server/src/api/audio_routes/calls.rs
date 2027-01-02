@@ -15,7 +15,7 @@ use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::speech::request::SpeechOptions;
+use betterlite_openai::{openai_base_config::Object, speech::request::SpeechOptions};
 use betterlite_router::routing_timeouts::plan::{RequestTimeouts, select_timeouts};
 use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::stream::BoxStream;
@@ -44,6 +44,7 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) custom_llm_provider: Option<String>,
     pub(crate) options: SpeechOptions,
     pub(crate) timeouts: RequestTimeouts,
+    pub(crate) metadata: Option<Object>,
 }
 pub(super) struct SpeechRoute<'deployment> {
     pub(super) submission: Option<&'deployment str>,

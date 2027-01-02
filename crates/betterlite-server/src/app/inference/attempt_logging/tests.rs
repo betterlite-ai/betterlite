@@ -18,7 +18,7 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use rstest::rstest;
 
-use super::{AttemptLogging, exception_facts, record_attempt};
+use super::{AttemptLogging, exception_facts, record_attempt, stamp_state};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_completion::chat_target::tests::delivery;
@@ -116,6 +116,47 @@ fn stamp_writes_the_picked_deployment_onto_the_state() {
 
 fn request(json: &str) -> RequestMap {
     serde_json::from_str(json).unwrap()
+}
+
+// a call's own state, which no handle wraps yet, gets what the locked stamp writes on the request's object
+#[rstest]
+#[case::embedding("aembedding")]
+#[case::image_generation("aimage_generation")]
+#[case::moderation("amoderation")]
+#[case::rerank("arerank")]
+#[case::speech("aspeech")]
+#[case::transcription("atranscription")]
+fn stamp_state_writes_the_fields_the_locked_stamp_writes(#[case] call_type: &str) {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let request = attempt();
+    let locked = logging(0.0);
+    attempts.stamp(&locked, &request, Some(call_type)).unwrap();
+    let bare = Arc::try_unwrap(logging(0.0).state).ok().unwrap();
+    let mut state = bare.into_inner().unwrap();
+    stamp_state(&mut state, &request, Some(call_type)).unwrap();
+    let stamped = locked.state.lock().unwrap();
+    assert_eq!(state.model, stamped.model);
+    assert_eq!(state.litellm_params, stamped.litellm_params);
+    let written = &state.litellm_params;
+    assert_eq!(written.get("model_info"), request.get("model_info"));
+    let Some(Json::Object(metadata)) = written.get("metadata") else {
+        panic!("the attempt's metadata is not written");
+    };
+    assert_eq!(metadata.get("model_group"), Some(&text("embed")));
+    let deployment = text("openai/text-embedding-3-small");
+    assert_eq!(metadata.get("deployment"), Some(&deployment));
+}
+
+#[rstest]
+#[case::model_no_text(r#"{"model":1}"#, "aspeech")]
+#[case::unknown_call_type(ATTEMPT, "anot_a_call")]
+fn stamp_state_refuses_what_the_locked_stamp_refuses(#[case] json: &str, #[case] call_type: &str) {
+    let handle = logging(0.0);
+    let mut state = handle.state.lock().unwrap();
+    let Err(_refused) = stamp_state(&mut state, &request(json), Some(call_type)) else {
+        panic!("{call_type} stamped {json}");
+    };
+    assert_eq!(state.model, "gpt-4o");
 }
 
 // a direct vector store call: no model, so update_environment_variables keeps the object's own

@@ -1,9 +1,9 @@
 #![cfg(test)]
 
 use secrecy::SecretString;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use betterlite_http_fixture::reply::reply;
@@ -16,9 +16,11 @@ use betterlite_vertex::token_cache::record::{CacheRecord, CredentialSnapshot};
 use betterlite_vertex::token_cache::state::TokenState;
 
 use super::{EMBED_CONFIG, installed, json_request, proxy_seam};
+use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
 use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors};
 use crate::app::inference::router_calls::cache_executor;
+use crate::state::ServerState;
 
 #[tokio::test]
 async fn audio_executors_use_startup_id() {
@@ -27,16 +29,7 @@ async fn audio_executors_use_startup_id() {
         Duration::ZERO,
     )
     .unwrap();
-    let state = installed(&format!(
-        "model_list:
-  - model_name: voice
-    model_info: {{id: first}}
-    litellm_params: {{model: openai/tts-1, api_key: unused, api_base: http://127.0.0.1:1}}
-  - model_name: voice
-    model_info: {{id: second}}
-    litellm_params: {{model: openai/tts-1, api_key: second-key, api_base: 'http://{}/v1'}}",
-        upstream.address
-    ));
+    let state = two_deployments(upstream.address);
     let seam = proxy_seam(&state).unwrap();
     let (_, picker) = cache_executor(&state, &seam);
     let (_audio, entries) = audio_executors(&state, &seam, picker).unwrap();
@@ -58,7 +51,7 @@ async fn audio_executors_use_startup_id() {
         panic!("expected the speech bytes");
     };
     assert_eq!(bytes, b"ID3");
-    let sent = upstream.finish().unwrap();
+    let sent = capture(upstream).await.unwrap();
     assert!(sent.head.to_lowercase().contains("bearer second-key"));
     assert!(sent.body.contains("alloy"));
     assert!(sent.body.contains("hello"));
@@ -96,9 +89,7 @@ async fn audio_executors_unindexed_row_sends_to_the_live_base() {
         panic!("expected the speech bytes");
     };
     assert_eq!(bytes, b"ID3");
-    let mut finishing = JoinSet::new();
-    finishing.spawn_blocking(move || upstream.finish());
-    let sent = finishing.join_next().await.unwrap().unwrap().unwrap();
+    let sent = capture(upstream).await.unwrap();
     assert!(sent.line.starts_with("POST /v1/audio/speech "));
     assert!(sent.head.to_lowercase().contains("bearer row-key"));
 }
@@ -168,4 +159,16 @@ impl AudioExecutor {
         self.mint
             .store_record(key, CacheRecord::Legacy { credential });
     }
+}
+
+fn two_deployments(address: SocketAddr) -> Arc<ServerState> {
+    installed(&format!(
+        "model_list:
+  - model_name: voice
+    model_info: {{id: first}}
+    litellm_params: {{model: openai/tts-1, api_key: unused, api_base: http://127.0.0.1:1}}
+  - model_name: voice
+    model_info: {{id: second}}
+    litellm_params: {{model: openai/tts-1, api_key: second-key, api_base: 'http://{address}/v1'}}"
+    ))
 }

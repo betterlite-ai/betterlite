@@ -1,0 +1,43 @@
+use std::sync::{Mutex, PoisonError};
+
+use betterlite_context::non_default_params::Params;
+use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_provider::api::transcription_http::config::{ClientRequest, ClientSource};
+
+use super::super::support::lend;
+use super::ServerTranscription;
+use super::error::DispatchFailure;
+
+impl ServerTranscription<'_> {
+    pub(super) fn lent(&self) -> Result<LoggingState, DispatchFailure> {
+        lend(&self.state.executor.redactor, self.logging).map_err(|error| {
+            DispatchFailure::Provider {
+                status: None,
+                message: error.to_string(),
+            }
+        })
+    }
+}
+
+impl ClientSource for ServerTranscription<'_> {
+    type Client = ProxiedClient;
+    fn client(&self, _request: ClientRequest<'_>) -> Result<ProxiedClient, ClientError> {
+        Ok(self.state.shared.client.clone())
+    }
+}
+
+pub(super) fn stamped_kwargs(
+    logging: &Mutex<LoggingState>,
+    params: &mut Params,
+) -> Result<(), serde_json::Error> {
+    let held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    for name in ["litellm_call_id", "model_info", "metadata"] {
+        if let Some(value) = held.litellm_params.get(name) {
+            let kwarg = serde_json::to_value(value).and_then(serde_json::from_value)?;
+            params.insert(name.to_owned(), kwarg);
+        }
+    }
+    Ok(())
+}

@@ -12,7 +12,7 @@ use tokio_util::task::TaskTracker;
 const MAILBOX_WAIT: Duration = Duration::from_secs(5_u64);
 // one conversation may not outlast the adapter's own SMTP_TIMEOUT by much, nor read more than a small message
 const CONVERSATION_WAIT: Duration = Duration::from_secs(10_u64);
-const MAX_CONVERSATION_BYTES: u64 = 262_144_u64;
+const MAX_CONVERSATION_BYTES: u64 = 0x0004_0000_u64;
 const MAX_TRANSCRIPT_LINES: usize = 4_096_usize;
 
 // a local SMTP peer that accepts every command and keeps each line it reads

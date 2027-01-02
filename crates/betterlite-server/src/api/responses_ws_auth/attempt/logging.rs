@@ -203,7 +203,7 @@ impl WsNativeLogging for Native<'_> {
     }
     fn record_input_messages(&self, messages: &[RequestMap]) {
         self.attempt.call.logging.edit(&mut |state| {
-            update_messages(state, messages.iter().cloned().map(Json::Object).collect())
+            update_messages(state, messages.iter().cloned().map(Json::Object).collect());
         });
     }
     fn dispatch_success(&self, messages: Vec<RequestMap>, prefer_async: bool) {

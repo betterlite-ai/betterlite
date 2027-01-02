@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 
 use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
 use rstest::rstest;
 use serde_json::Number;
+use uuid::Uuid;
 
-use crate::api::rerank_routes::direct::json_text;
+use super::hosted::server;
 use crate::api::rerank_routes::success::hidden_text;
+use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::pre_call::route_type::RouteType;
 
 use super::{BODY, PATH, exchange, harness, header, request, response};
 
@@ -117,13 +121,18 @@ async fn an_additional_header_reaches_the_client() {
     );
 }
 
-#[test]
-fn the_call_id_reads_only_a_text_value() {
-    assert_eq!(
-        json_text(&Json::Text(String::from("call-1"))),
-        Some(String::from("call-1"))
-    );
-    assert_eq!(json_text(&Json::Null), None);
+#[tokio::test]
+async fn the_call_id_reads_only_a_text_value() {
+    let state = server("model_list: []\n");
+    let logging = OwnCallLogging::for_server(&state).unwrap();
+    let mut args: RequestMap = serde_json::from_str(BODY).unwrap();
+    args.insert("litellm_call_id".to_owned(), text("call-1"));
+    let named = logging.state(&args, RouteType::Rerank).unwrap();
+    assert_eq!(named.litellm_call_id, "call-1");
+    args.insert("litellm_call_id".to_owned(), Json::Null);
+    let fresh = logging.state(&args, RouteType::Rerank).unwrap();
+    let id = Uuid::parse_str(&fresh.litellm_call_id).unwrap();
+    assert_eq!(id.get_version_num(), 4_usize);
 }
 
 #[test]

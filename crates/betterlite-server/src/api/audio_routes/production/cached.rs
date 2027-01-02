@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
@@ -12,6 +14,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::super::calls::{ServedTranscription, TranscriptionCallInput};
 use super::super::upload::NoFiles;
+use super::support::lend;
 use super::{AudioContext, ProviderCall};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::AnswerShape;
@@ -19,7 +22,10 @@ use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{CacheStepSlot, Found, cache_step};
 use crate::state::ServerState;
 
+mod tests;
+
 const METADATA: &str = "metadata";
+const MODEL_INFO: &str = "model_info";
 
 // what atranscription's client decorator found before the provider call
 pub(super) enum Lookup {
@@ -28,17 +34,21 @@ pub(super) enum Lookup {
 }
 
 // a hit answers from B4302's TranscriptionResponse; anything else calls the provider with the attempt that stores the answer
-pub(super) async fn lookup<Context: AudioContext>(
+pub(super) async fn lookup<Context>(
     provider: &ProviderCall<'_, Context>,
     server: Option<&ServerState>,
     deployment: &ChatDeployment,
     call: &TranscriptionCallInput<'_>,
-) -> Lookup {
+) -> Lookup
+where
+    Context: AudioContext,
+{
     let Some(mut attempt) = transcription_attempt(provider.cache, server, deployment, call).await
     else {
         return Lookup::Call(None);
     };
-    let Found::Hit { answer, cache_key } = attempt.found().await else {
+    let found = found_on(&mut attempt, provider, server).await;
+    let Found::Hit { answer, cache_key } = found else {
         return Lookup::Call(Some(attempt));
     };
     let AnswerShape::Body(body) = answer.shape else {
@@ -51,6 +61,46 @@ pub(super) async fn lookup<Context: AudioContext>(
             Lookup::Call(Some(attempt))
         }
     }
+}
+
+async fn found_on<Context>(
+    attempt: &mut CacheAttempt,
+    provider: &ProviderCall<'_, Context>,
+    server: Option<&ServerState>,
+) -> Found
+where
+    Context: AudioContext,
+{
+    let blanked = server.map(|live| lend(&live.executor.redactor, provider.logging));
+    let held = blanked
+        .transpose()
+        .inspect_err(|error| tracing::warn!(%error, "the transcription lookup lent no state"))
+        .ok()
+        .flatten();
+    // the hit rewrites model_info from the formed kwargs, which carry none, so the picked deployment's is kept
+    let stamped = held
+        .as_ref()
+        .and_then(|state| state.litellm_params.get(MODEL_INFO).cloned());
+    let lent = held.map(|state| Arc::new(Mutex::new(state)));
+    attempt.logging.clone_from(&lent);
+    let found = attempt.found().await;
+    attempt.logging = None;
+    let Some(back) = lent.and_then(Arc::into_inner) else {
+        return found;
+    };
+    let mut state = back.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if let (Found::Hit { .. }, Some(info)) = (&found, stamped) {
+        state.litellm_params.insert(MODEL_INFO.to_owned(), info);
+        let params = Json::Object(state.litellm_params.clone());
+        state
+            .model_call_details
+            .insert("litellm_params".to_owned(), params);
+    }
+    *provider
+        .logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = state;
+    found
 }
 
 async fn transcription_attempt(
@@ -100,12 +150,15 @@ fn keyed_data(call: &TranscriptionCallInput<'_>) -> Option<JsonMap> {
 }
 
 // the hit goes out with the deployment's headers, as every answer of the route does, and no provider headers
-fn served<Context: AudioContext>(
+fn served<Context>(
     body: JsonObject,
     deployment: &ChatDeployment,
     cache_key: Option<String>,
     provider: &ProviderCall<'_, Context>,
-) -> Result<ServedTranscription, serde_json::Error> {
+) -> Result<ServedTranscription, serde_json::Error>
+where
+    Context: AudioContext,
+{
     let response = serde_json::to_value(Json::Object(body))
         .and_then(serde_json::from_value::<TranscriptionResponse>)?;
     Ok(ServedTranscription {

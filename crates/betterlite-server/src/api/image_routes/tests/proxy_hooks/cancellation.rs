@@ -86,8 +86,8 @@ async fn proxy_hooks_drop_during_edit() {
         .register_limiter_loggers(&mut wiring.success.registry.write().unwrap());
     logger.release.notify_one();
     let request = Box::pin(app.oneshot(edit_posted()));
-    let logged = Box::pin(logger.entered.notified());
-    let result = timeout(Duration::from_secs(10), select(request, logged))
+    let entered = Box::pin(logger.entered.notified());
+    let result = timeout(Duration::from_secs(10), select(request, entered))
         .await
         .unwrap();
     let Either::Right(((), stalled)) = result else {

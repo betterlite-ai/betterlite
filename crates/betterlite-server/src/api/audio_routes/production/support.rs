@@ -14,7 +14,8 @@ use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::mem;
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::OnceCell;
 
 use betterlite_logging::logging_pre_post::env::{
@@ -29,6 +30,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::api::rerank_operations::logging;
+use betterlite_redact::secret::Redactor;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -131,21 +133,7 @@ fn environment(state: &ServerState) -> BTreeMap<String, String> {
     environment
 }
 
-pub(super) fn call_logging(
-    state: &ServerState,
-    call_type: &str,
-    model: &str,
-) -> Result<LoggingState, LoggingStateError> {
-    logging::logging_state(
-        &state.executor.redactor,
-        call_type,
-        model,
-        "",
-        &IndexMap::new(),
-    )
-}
-
-pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
+pub(crate) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
     PrePostEnv {
         debug: DebugSettings::default(),
         globals: GlobalFlags::default(),
@@ -160,6 +148,16 @@ pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
         logger_fn: None,
         now: Utc::now().fixed_offset(),
     }
+}
+
+// a handler awaits with the call's state borrowed mutably, so the shared slot holds a blank state until the handler puts the call's back
+pub(super) fn lend(
+    redactor: &Redactor,
+    slot: &Mutex<LoggingState>,
+) -> Result<LoggingState, LoggingStateError> {
+    let blank = logging::logging_state(redactor, "", "", "", &IndexMap::new())?;
+    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(mem::replace(&mut *held, blank))
 }
 
 pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {
@@ -207,23 +205,36 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         Context::server(&self.executor)
     }
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        let (provider, row) = self.standalone(call.model)?;
+        let logging = self.unlogged("aspeech", call.model)?;
+        let (provider, row) = self.standalone(call.model, &logging)?;
         Box::pin(provider.speech(row, call)).await
     }
     async fn transcription(
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        let (provider, row) = self.standalone(call.model)?;
+        let logging = self.unlogged("atranscription", call.model)?;
+        let (provider, row) = self.standalone(call.model, &logging)?;
         provider.transcription(row, call).await
     }
 }
 
 impl<Context: AudioContext> ProductionCalls<Context> {
-    fn standalone(
-        &self,
+    fn unlogged(&self, call_type: &str, model: &str) -> Result<Mutex<LoggingState>, AudioFailure> {
+        let (executor, _) = self.executor.resources();
+        let redactor = &executor.redactor;
+        logging::logging_state(redactor, call_type, model, "", &IndexMap::new())
+            .map(Mutex::new)
+            .map_err(|error| {
+                AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+            })
+    }
+
+    fn standalone<'call>(
+        &'call self,
         model: &str,
-    ) -> Result<(ProviderCall<'_, Context>, &ChatDeployment), AudioFailure> {
+        logging: &'call Mutex<LoggingState>,
+    ) -> Result<(ProviderCall<'call, Context>, &'call ChatDeployment), AudioFailure> {
         let Some((index, row)) = self.executor.bound(model) else {
             let message = format!("no model_list entry is named {model}");
             let field = Some("model".to_owned());
@@ -238,6 +249,7 @@ impl<Context: AudioContext> ProductionCalls<Context> {
             cache: &self.cache,
             headers: OnceCell::new(),
             completion: OnceCell::new(),
+            logging,
         };
         Ok((provider, row))
     }

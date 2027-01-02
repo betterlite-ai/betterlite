@@ -18,7 +18,7 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::router_core::headers;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_completion::types::Deployment;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 
 use self::reply::Shape;
 use crate::api::realtime_secret_routes::call::logging_state;
@@ -102,12 +102,9 @@ impl ScheduledChat {
         data: &JsonMap,
         stream: bool,
     ) -> Result<QueueAnswer, ErrorClass> {
-        let router = self
-            .state
-            .shared
-            .router
-            .get()
-            .ok_or_else(|| self.failure(CommonProxyErrors::NoLlmRouter.as_str()))?;
+        let Some(router) = self.state.shared.router.get() else {
+            return Err(self.failure(CommonProxyErrors::NoLlmRouter.as_str()));
+        };
         let catalog = router.catalog_snapshot();
         let calls = request_calls(&self.state)
             .await
@@ -130,18 +127,28 @@ impl ScheduledChat {
             correlation: Arc::default(),
             deferred: Arc::default(),
         };
-        let routed = calls
+        let completion = calls
             .completion
             .acompletion(request, Some(&handle), Some(&key));
-        let answer = Box::pin(routed).await.map_err(|error| error.class)?;
+        let answer = Box::pin(completion).await.map_err(|error| error.class)?;
+        self.queue_answer(&calls, &catalog, model, answer)
+    }
+
+    fn queue_answer(
+        &self,
+        calls: &RouterCalls,
+        catalog: &Arc<DeploymentCatalog>,
+        model: &str,
+        answer: AsyncAnswer,
+    ) -> Result<QueueAnswer, ErrorClass> {
         let tracker = &self.state.shared.http.tracker;
         let outcome = completion_outcome(answer, tracker, &self.state.redactor)
             .map_err(|error| self.failure(&error))?;
         match outcome {
             MessagesOutcome::Message { body, hidden } => {
                 let served = Served {
-                    calls: &calls,
-                    catalog: &catalog,
+                    calls,
+                    catalog,
                     model,
                 };
                 let shape = self.served_shape(&served, &hidden)?;

@@ -26,7 +26,7 @@ use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingUpdate};
 pub(super) const FIXTURE_WAIT: Duration = Duration::from_secs(5_u64);
 // a held provider reply outlasts every wait a test makes for it, and answers 504 if nobody releases it
 const HOLD_WAIT: Duration = Duration::from_secs(15_u64);
-const MAX_WEBHOOK_BODY: usize = 1_048_576_usize;
+const MAX_WEBHOOK_BODY: usize = 0x0010_0000_usize;
 
 #[derive(Debug)]
 pub(super) struct Captured {

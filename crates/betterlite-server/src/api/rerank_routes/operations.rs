@@ -11,20 +11,21 @@ use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_streams::duration::record_call_duration;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use betterlite_provider::api::rerank_contracts::BaseRerankConfig;
 use betterlite_provider::api::rerank_operations::choice::{
     FamilyChoice, family_choice, map_with, optional_params, refusal, watsonx,
 };
-use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
 use betterlite_provider::embedding_rerank_providers::rerank::environment_key::send_key;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
 use betterlite_provider::vertex_media_dispatch::rerank::Ranking;
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::token_cache::CredentialCache;
+use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 use uuid::Uuid;
 
@@ -38,6 +39,7 @@ mod dashscope;
 pub(super) mod hosted;
 mod hosted_family;
 mod together;
+mod transport;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
@@ -47,6 +49,7 @@ pub(crate) struct RerankContext<'call> {
     pub(crate) server: &'call ServerState,
     pub(crate) redactor: &'call Redactor,
     pub(crate) vertex_mint: &'call CredentialCache,
+    pub(crate) clock: &'call dyn WrapperClock,
 }
 
 pub(crate) struct ProxyOperations<'call> {
@@ -117,7 +120,30 @@ impl<'call> ProxyOperations<'call> {
             credentials: credentials.as_ref(),
             ai_credentials: ai_credentials.as_ref(),
         };
-        self.vertex_ranking(params).send(request, logging).await
+        let clock = self.context.clock;
+        let entered = clock.now();
+        let answered = self.vertex_ranking(params).send(request, logging).await;
+        timed(logging, entered, clock.now());
+        answered
+    }
+
+    async fn send_watsonx(
+        &self,
+        request: SendRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, Box<RawException>> {
+        let clock = self.context.clock;
+        let entered = clock.now();
+        let sent = watsonx::send(
+            &self.context.server.shared.live_secrets,
+            &self.client,
+            self.context.redactor,
+            request,
+            logging,
+        )
+        .await;
+        timed(logging, entered, clock.now());
+        sent
     }
 
     async fn send_family(
@@ -132,24 +158,22 @@ impl<'call> ProxyOperations<'call> {
         let config = self.family(kind, key);
         self.send_selected(&config, request, logging).await
     }
+}
 
-    async fn send_selected<Config>(
-        &self,
-        config: &Config,
-        request: SendRequest<'_>,
-        logging: &mut LoggingState,
-    ) -> Result<RerankResponse, Box<RawException>>
-    where
-        Config: BaseRerankConfig,
-    {
-        send_via(
-            config,
-            request,
-            logging,
-            &self.client,
-            self.context.redactor,
-        )
-        .await
+fn timed(logging: &mut LoggingState, start: DateTime<FixedOffset>, end: DateTime<FixedOffset>) {
+    if let Err(error) = record_call_duration(logging, start, end) {
+        tracing::warn!(%error, "the rerank timing window could not be recorded");
+        return;
+    }
+    // Callbacks read the call details, but AttemptMetadata reads the state's own parameters.
+    if let Some(Json::Object(params)) = logging.model_call_details.get("litellm_params") {
+        for name in ["metadata", "litellm_metadata"] {
+            if let Some(value) = params.get(name) {
+                logging
+                    .litellm_params
+                    .insert(name.to_owned(), value.clone());
+            }
+        }
     }
 }
 
@@ -207,14 +231,7 @@ impl RerankOperations for ProxyOperations<'_> {
             return self.send_vertex(request, logging).await;
         }
         if request.config == SelectedConfig::Watsonx {
-            return watsonx::send(
-                &self.context.server.shared.live_secrets,
-                &self.client,
-                self.context.redactor,
-                request,
-                logging,
-            )
-            .await;
+            return self.send_watsonx(request, logging).await;
         }
         match family_choice(request.config, provider) {
             FamilyChoice::Family(kind) => self.send_family(kind, request, logging).await,
