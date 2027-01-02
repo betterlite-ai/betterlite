@@ -511,6 +511,7 @@ async fn own_log_a_jev_decisions_call_logs_once_as_adecisions_under_a_fresh_id(
 ) {
     let primary = upstream(status, body);
     let backup = upstream("200 OK", SYSTEMONE);
+    let api_base = format!("http://{}/v1/systemone", primary.address);
     let state = jev_installed(primary.address, backup.address);
     let logged = record_own(&state);
     let answer = adecisions(&state).await;
@@ -522,5 +523,7 @@ async fn own_log_a_jev_decisions_call_logs_once_as_adecisions_under_a_fresh_id(
     assert_eq!((successes.len(), failures.len()), counts);
     let events: Vec<&OwnEvent> = successes.iter().chain(failures.iter()).collect();
     assert_eq!(events[0].call_type, "adecisions");
+    assert_eq!(events[0].provider.as_deref(), Some("typesafe"));
+    assert_eq!(events[0].api_base, api_base);
     Uuid::parse_str(events[0].call_id.as_deref().unwrap()).unwrap();
 }
