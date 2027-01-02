@@ -730,36 +730,6 @@ async fn lens_worker_call_scopes_the_gateway_parts_to_the_request() {
     assert_eq!(body.as_ref(), b"/lens-root true");
 }
 
-#[rstest]
-#[case::plain_text(StatusCode::BAD_GATEWAY, "upstream down", 502, "upstream down")]
-#[case::not_a_completion(StatusCode::OK, r#"{"id":1}"#, 500, "")]
-#[tokio::test]
-async fn lens_loopback_chat_maps_a_refused_call(
-    #[case] status: StatusCode,
-    #[case] reply: &'static str,
-    #[case] expected_status: u16,
-    #[case] expected_detail: &str,
-) {
-    let identities = Arc::new(Identities::default());
-    let chat = Router::new().route(CHAT_PATH, post(move || async move { (status, reply) }));
-    let runner = LoopbackChat {
-        chat,
-        server: state_for(&empty_config()),
-        identities: Arc::clone(&identities),
-    };
-    let request = analysis_request();
-    identities.park(&request, identity("analysis-key"));
-    let refused = runner.run(&request, &ANALYSIS).await.err();
-    assert!(
-        matches!(
-            &refused,
-            Some(BillingError::Http { status: mapped, detail })
-                if *mapped == expected_status && detail.contains(expected_detail)
-        ),
-        "{refused:?}"
-    );
-}
-
 // the chat router production builds answers an unconfigured model itself, so the runner reaches the real route
 #[tokio::test]
 async fn lens_loopback_chat_reaches_the_production_chat_route() {

@@ -32,6 +32,7 @@ use super::worker_call::WorkerCall;
 use crate::spend::log_payload::convert::column_json;
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::Authorized;
+use crate::virtual_key_auth::ports::ProjectionError;
 use crate::virtual_key_auth::project_principal;
 
 pub(crate) const COST_HEADER: &str = "x-litellm-response-cost";
@@ -160,12 +161,8 @@ impl LoopbackChat {
             .client
             .as_ref()
             .map(|(address, _port)| address.as_str());
-        project_principal(&self.server, token, peer, &request.scheme, headers).map_err(|error| {
-            BillingError::Http {
-                status: 500,
-                detail: error.to_string(),
-            }
-        })
+        project_principal(&self.server, token, peer, &request.scheme, headers)
+            .map_err(|ProjectionError| BillingError::Principal)
     }
 }
 
@@ -177,15 +174,9 @@ async fn chat_answer(reply: Response) -> Result<ChatAnswer, BillingError> {
         .map(str::to_owned);
     let body = to_bytes(reply.into_body(), ANSWER_LIMIT)
         .await
-        .map_err(|error| BillingError::Http {
-            status: 500,
-            detail: error.to_string(),
-        })?;
+        .map_err(BillingError::Read)?;
     let response =
-        serde_json::from_slice::<ChatResponse>(&body).map_err(|error| BillingError::Http {
-            status: 500,
-            detail: error.to_string(),
-        })?;
+        serde_json::from_slice::<ChatResponse>(&body).map_err(BillingError::Completion)?;
     Ok(ChatAnswer {
         response,
         billed_cost,

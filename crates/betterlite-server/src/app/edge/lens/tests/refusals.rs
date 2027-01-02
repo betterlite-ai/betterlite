@@ -126,13 +126,60 @@ async fn lens_refusal_keeps_a_reply_without_an_envelope_as_text() {
     );
     let unreadable =
         refusal((StatusCode::BAD_GATEWAY, vec![0_u8; 16_777_217]).into_response()).await;
-    assert!(
-        matches!(unreadable, BillingError::Http { status: 500, .. }),
-        "{unreadable:?}"
+    assert_eq!(unreadable.status(), 500);
+    assert_eq!(
+        unreadable.detail(),
+        "the chat response body could not be read"
     );
+    assert!(matches!(unreadable, BillingError::Read(_)));
     let invalid = refusal((StatusCode::BAD_GATEWAY, vec![0xff_u8]).into_response()).await;
     assert_eq!(invalid.status(), 500);
-    assert!(invalid.detail().contains("UTF-8"));
+    assert_eq!(invalid.detail(), "the chat error body is not UTF-8");
+    assert!(matches!(invalid, BillingError::Encoding(_)));
+}
+
+async fn chat_refusal(status: StatusCode, body: &'static str) -> BillingError {
+    let identities = Arc::new(Identities::default());
+    let chat = Router::new().route(
+        CHAT_PATH,
+        post(move || async move { refused_reply(status, body) }),
+    );
+    let runner = LoopbackChat {
+        chat,
+        server: state_for(&empty_config()),
+        identities: Arc::clone(&identities),
+    };
+    let request = analysis_request();
+    identities.park(&request, identity("analysis-key"));
+    match runner.run(&request, &ANALYSIS).await {
+        Ok(_) => panic!("expected the analysis chat to fail"),
+        Err(error) => error,
+    }
+}
+
+#[rstest]
+#[case::plain_text(StatusCode::BAD_GATEWAY, "upstream down", 502, "upstream down")]
+#[case::not_a_completion(
+    StatusCode::OK,
+    r#"{"id":1}"#,
+    500,
+    "the chat response is not a valid completion"
+)]
+#[tokio::test]
+async fn lens_loopback_chat_maps_a_refused_call(
+    #[case] status: StatusCode,
+    #[case] reply: &'static str,
+    #[case] expected_status: u16,
+    #[case] expected_detail: &str,
+) {
+    let refused = chat_refusal(status, reply).await;
+    assert_eq!(refused.status(), expected_status);
+    assert_eq!(refused.detail(), expected_detail);
+    if status.is_success() {
+        assert!(matches!(refused, BillingError::Completion(_)));
+    } else {
+        assert!(matches!(refused, BillingError::Http { .. }));
+    }
 }
 
 // billing.py turns every chat failure into a ProxyException before its except BudgetExceededError, so no 402 here
@@ -146,24 +193,12 @@ async fn lens_loopback_chat_hands_a_refused_call_back_as_the_proxy_error(
     #[case] expected_status: u16,
     #[case] expected_type: &str,
 ) {
-    let identities = Arc::new(Identities::default());
-    let chat = Router::new().route(
-        CHAT_PATH,
-        post(move || async move { refused_reply(status, body) }),
-    );
-    let runner = LoopbackChat {
-        chat,
-        server: state_for(&empty_config()),
-        identities: Arc::clone(&identities),
-    };
-    let request = analysis_request();
-    identities.park(&request, identity("analysis-key"));
-    let refused = runner.run(&request, &ANALYSIS).await.err();
-    let Some(BillingError::Proxy {
+    let refused = chat_refusal(status, body).await;
+    let BillingError::Proxy {
         status: mapped,
         exception,
         ..
-    }) = refused
+    } = refused
     else {
         panic!("a proxy error: {refused:?}");
     };

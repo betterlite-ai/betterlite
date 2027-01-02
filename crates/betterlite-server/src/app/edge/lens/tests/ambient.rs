@@ -6,6 +6,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
+use betterlite_auth::auth_admission::principal::PrincipalRequest;
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::budget_counter::CounterEntityType;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
@@ -17,6 +18,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::request_batch::lock;
+use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_mcp::lens_billing::completion::{
     BillingError, ChatRunner as _, InternalAuthorizer as _, OutboundError,
@@ -34,7 +36,7 @@ use crate::auth::auth_identity::StageFailure;
 use crate::routes::chat::call_hooks::inherited_privacy;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
-use crate::virtual_key_auth::ports::InternalAdmission;
+use crate::virtual_key_auth::ports::{InternalAdmission, PrincipalProjection, ProjectionError};
 
 const ALLOWED_IPS: &str =
     "general_settings:\n  master_key: sk-lens-master\n  allowed_ips:\n    - 10.1.2.3\n";
@@ -289,4 +291,49 @@ async fn lens_bad_internal_headers_keep_their_kind_without_exposing_values(
         OutboundError::Value { .. } => assert_eq!(name, "x-secret"),
         OutboundError::Uri(_) => panic!("the URI is valid"),
     }
+}
+
+struct UnavailablePrincipal;
+
+impl PrincipalProjection for UnavailablePrincipal {
+    fn project(
+        &self,
+        _request: &PrincipalRequest<'_>,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<AuthContext, ProjectionError> {
+        Err(ProjectionError)
+    }
+}
+
+#[tokio::test]
+async fn lens_recovered_key_reports_a_failed_principal_projection() {
+    let identities = Arc::new(Identities::default());
+    let mut server = policy_server(UNSTAMPED, true);
+    Arc::get_mut(&mut server)
+        .unwrap()
+        .virtual_key_auth
+        .principal = Arc::new(UnavailablePrincipal);
+    let authorizer = JobAuthorizer {
+        server: Arc::clone(&server),
+        identities: Arc::clone(&identities),
+    };
+    let request = analysis_request();
+    authorizer
+        .authorize(KEY_HASH, &request, &ANALYSIS)
+        .await
+        .unwrap();
+    let runner = LoopbackChat {
+        chat: Router::new(),
+        server,
+        identities,
+    };
+    let Err(error) = runner.run(&request, &ANALYSIS).await else {
+        panic!("expected the recovered key to fail projection");
+    };
+    assert_eq!(error.status(), 500);
+    assert_eq!(
+        error.detail(),
+        "the request principal could not be projected"
+    );
+    assert!(matches!(error, BillingError::Principal));
 }

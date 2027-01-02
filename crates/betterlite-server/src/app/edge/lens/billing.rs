@@ -79,12 +79,7 @@ pub(crate) async fn refusal(reply: Response) -> BillingError {
     let headers = response_headers(&reply);
     let body = match to_bytes(reply.into_body(), ANSWER_LIMIT).await {
         Ok(body) => body,
-        Err(error) => {
-            return BillingError::Http {
-                status: 500,
-                detail: error.to_string(),
-            };
-        }
+        Err(error) => return BillingError::Read(error),
     };
     let Ok(envelope) = serde_json::from_slice::<ErrorEnvelope>(&body) else {
         return match str::from_utf8(&body) {
@@ -92,10 +87,7 @@ pub(crate) async fn refusal(reply: Response) -> BillingError {
                 status,
                 detail: text.to_owned(),
             },
-            Err(_invalid) => BillingError::Http {
-                status: 500,
-                detail: "the chat error body is not UTF-8".to_owned(),
-            },
+            Err(error) => BillingError::Encoding(error),
         };
     };
     let fields = envelope.error;

@@ -1,7 +1,8 @@
-use std::str::FromStr as _;
+use std::str::{FromStr as _, Utf8Error};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::Error as BodyError;
 use axum::http::Error as HttpError;
 use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -55,6 +56,14 @@ pub enum BillingError {
     Outbound(#[from] OutboundError),
     #[error("the in-process request could not be built: {0}")]
     Request(#[from] RequestBuildError),
+    #[error("the request principal could not be projected")]
+    Principal,
+    #[error("the chat response body could not be read")]
+    Read(#[source] BodyError),
+    #[error("the chat response is not a valid completion")]
+    Completion(#[source] serde_json::Error),
+    #[error("the chat error body is not UTF-8")]
+    Encoding(#[source] Utf8Error),
     #[error("the billed cost header is not a decimal: {value}")]
     BilledCost { value: String },
 }
@@ -65,7 +74,13 @@ impl BillingError {
         match self {
             Self::BudgetExceeded => 402,
             Self::Http { status, .. } | Self::Proxy { status, .. } => *status,
-            Self::Outbound(_) | Self::Request(_) | Self::BilledCost { .. } => 500,
+            Self::Outbound(_)
+            | Self::Request(_)
+            | Self::Principal
+            | Self::Read(_)
+            | Self::Completion(_)
+            | Self::Encoding(_)
+            | Self::BilledCost { .. } => 500,
         }
     }
 
@@ -75,7 +90,13 @@ impl BillingError {
             Self::BudgetExceeded => BUDGET_DETAIL.to_owned(),
             Self::Http { detail, .. } => detail.clone(),
             Self::Proxy { exception, .. } => exception.message.clone(),
-            Self::Outbound(_) | Self::Request(_) | Self::BilledCost { .. } => self.to_string(),
+            Self::Outbound(_)
+            | Self::Request(_)
+            | Self::Principal
+            | Self::Read(_)
+            | Self::Completion(_)
+            | Self::Encoding(_)
+            | Self::BilledCost { .. } => self.to_string(),
         }
     }
 }
