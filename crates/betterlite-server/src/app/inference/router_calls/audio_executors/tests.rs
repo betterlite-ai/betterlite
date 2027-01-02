@@ -1,16 +1,21 @@
 #![cfg(test)]
 
 use secrecy::SecretString;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::timeout;
 use uuid::Uuid;
 
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{Request, State};
+use axum::response::Response;
+use axum::routing::post;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
@@ -22,10 +27,12 @@ use betterlite_vertex::token_cache::key::CredentialKey;
 use betterlite_vertex::token_cache::record::{CacheRecord, CredentialSnapshot};
 use betterlite_vertex::token_cache::state::TokenState;
 use chrono::{DateTime, FixedOffset};
+use futures_util::stream;
 use rust_decimal::Decimal;
 
 use super::{EMBED_CONFIG, installed, json_request, proxy_seam};
 use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, OwnLog, record_own};
+use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
 use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors};
 use crate::app::inference::router_calls::cache_executor;
@@ -39,16 +46,7 @@ async fn audio_executors_use_startup_id() {
         Duration::ZERO,
     )
     .unwrap();
-    let state = installed(&format!(
-        "model_list:
-  - model_name: voice
-    model_info: {{id: first}}
-    litellm_params: {{model: openai/tts-1, api_key: unused, api_base: http://127.0.0.1:1}}
-  - model_name: voice
-    model_info: {{id: second}}
-    litellm_params: {{model: openai/tts-1, api_key: second-key, api_base: 'http://{}/v1'}}",
-        upstream.address
-    ));
+    let state = two_deployments(upstream.address);
     let seam = proxy_seam(&state).unwrap();
     let (_, picker) = cache_executor(&state, &seam);
     let (_audio, entries) = audio_executors(&state, &seam, picker).unwrap();
@@ -70,7 +68,7 @@ async fn audio_executors_use_startup_id() {
         panic!("expected the speech bytes");
     };
     assert_eq!(bytes, b"ID3");
-    let sent = upstream.finish().unwrap();
+    let sent = capture(upstream).await.unwrap();
     assert!(sent.head.to_lowercase().contains("bearer second-key"));
     assert!(sent.body.contains("alloy"));
     assert!(sent.body.contains("hello"));
@@ -108,9 +106,7 @@ async fn audio_executors_unindexed_row_sends_to_the_live_base() {
         panic!("expected the speech bytes");
     };
     assert_eq!(bytes, b"ID3");
-    let mut finishing = JoinSet::new();
-    finishing.spawn_blocking(move || upstream.finish());
-    let sent = finishing.join_next().await.unwrap().unwrap().unwrap();
+    let sent = capture(upstream).await.unwrap();
     assert!(sent.line.starts_with("POST /v1/audio/speech "));
     assert!(sent.head.to_lowercase().contains("bearer row-key"));
 }
@@ -133,21 +129,19 @@ impl WrapperClock for Stepping {
     }
 }
 
-// a speech upstream that reads the request head, sends its own, moves the clock a hundred seconds on, then sends the body
-async fn delayed_speech(listener: TcpListener, clock: Arc<Stepping>) {
-    let (mut stream, _peer) = listener.accept().await.unwrap();
-    let mut head = Vec::new();
-    let mut chunk = [0_u8; 1024];
-    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
-        let read = stream.read(&mut chunk).await.unwrap();
-        assert!(read > 0, "the client closed before its request head");
-        head.extend_from_slice(chunk.get(..read).unwrap());
-    }
-    let answer = b"HTTP/1.1 200 OK\r\ncontent-type: audio/mpeg\r\ncontent-length: 3\r\n\r\n";
-    stream.write_all(answer).await.unwrap();
-    sleep(Duration::from_millis(200)).await;
-    clock.0.fetch_add(100_i64, Ordering::Relaxed);
-    stream.write_all(b"ID3").await.unwrap();
+async fn delayed_speech(State(clock): State<Arc<Stepping>>, request: Request) -> Response {
+    let posted = to_bytes(request.into_body(), 65_536).await.unwrap();
+    assert!(!posted.is_empty());
+    let audio = stream::once(async move {
+        // Let Axum flush the headers before the audio becomes available.
+        yield_now().await;
+        clock.0.fetch_add(100_i64, Ordering::Relaxed);
+        Ok::<_, Infallible>(Bytes::from_static(b"ID3"))
+    });
+    Response::builder()
+        .header("content-type", "audio/mpeg")
+        .body(Body::from_stream(audio))
+        .unwrap()
 }
 
 // the audio executor over one speech deployment at the address, reading the given clock, with its own log recorded
@@ -192,8 +186,10 @@ async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
     let address = listener.local_addr().unwrap();
     let clock = Arc::new(Stepping(AtomicI64::new(0_i64)));
     let mut serving = JoinSet::new();
-    let upstream = delayed_speech(listener, Arc::clone(&clock));
-    serving.spawn(timeout(Duration::from_secs(10), upstream));
+    let app = Router::new()
+        .route("/v1/audio/speech", post(delayed_speech))
+        .with_state(Arc::clone(&clock));
+    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (state, audio, logged) = speech_executor(address, clock);
     let request = GenericRequest {
         call_type: "aspeech".to_owned(),
@@ -203,12 +199,12 @@ async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
         logging: None,
         caller: None,
     };
-    let GenericOutcome::Bytes(bytes) = audio.call(request).await.unwrap() else {
+    let answer = timeout(Duration::from_secs(10), audio.call(request)).await;
+    serving.shutdown().await;
+    let GenericOutcome::Bytes(bytes) = answer.unwrap().unwrap() else {
         panic!("expected the speech bytes");
     };
     assert_eq!(bytes, b"ID3");
-    let served = timeout(Duration::from_secs(10), serving.join_next()).await;
-    served.unwrap().unwrap().unwrap().unwrap();
     drain_tasks(&state).await;
     let successes = logged.successes();
     let [event] = successes.as_slice() else {
@@ -284,4 +280,16 @@ impl AudioExecutor {
         self.mint
             .store_record(key, CacheRecord::Legacy { credential });
     }
+}
+
+fn two_deployments(address: SocketAddr) -> Arc<ServerState> {
+    installed(&format!(
+        "model_list:
+  - model_name: voice
+    model_info: {{id: first}}
+    litellm_params: {{model: openai/tts-1, api_key: unused, api_base: http://127.0.0.1:1}}
+  - model_name: voice
+    model_info: {{id: second}}
+    litellm_params: {{model: openai/tts-1, api_key: second-key, api_base: 'http://{address}/v1'}}"
+    ))
 }

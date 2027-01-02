@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod conversion;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -8,7 +10,7 @@ use std::time::Duration;
 
 use axum::body::to_bytes;
 use axum::extract::Extension;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -24,12 +26,19 @@ use uuid::Uuid;
 use super::together::decode_reply;
 use crate::api::rerank_routes::routes;
 use crate::api::rerank_routes::tests::{error_body, error_text, indices, request};
+use crate::app::inference::evals::tests::capture;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 fn server() -> Arc<ServerState> {
-    let environment = BTreeMap::from([(String::from("WATSONX_TOKEN"), String::from("envtoken"))]);
+    let environment = BTreeMap::from([
+        (String::from("WATSONX_TOKEN"), String::from("envtoken")),
+        (
+            String::from("LITELLM_DETAILED_TIMING"),
+            String::from("true"),
+        ),
+    ]);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
@@ -56,6 +65,14 @@ fn server() -> Arc<ServerState> {
     ))
 }
 
+fn assert_timing(headers: &HeaderMap, timed: bool) {
+    assert_eq!(
+        headers.contains_key("x-litellm-overhead-duration-ms"),
+        timed
+    );
+    assert_eq!(headers.contains_key("x-litellm-timing-llm-api-ms"), timed);
+}
+
 #[tokio::test]
 async fn watsonx_route_reaches_the_rerank_upstream() {
     let answer = reply(
@@ -74,15 +91,14 @@ async fn watsonx_route_reaches_the_rerank_upstream() {
         .await
         .expect("the route answers");
     // the token fetch and the post share one provider send, and that send is the provider time the overhead leaves out
-    let timing = response.headers();
-    assert!(timing.contains_key("x-litellm-overhead-duration-ms"));
+    assert_timing(response.headers(), true);
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), 0x0010_0000)
         .await
         .expect("the body reads");
     assert_eq!(status, 200);
     assert_eq!(indices(&bytes), vec![1, 0]);
-    let sent = serving.finish().expect("the upstream request");
+    let sent = capture(serving).await.expect("the upstream request");
     assert!(
         sent.line
             .starts_with("POST /ml/v1/text/rerank?version=2024-03-13 "),
@@ -117,15 +133,7 @@ async fn together_route_uses_its_wire_contract() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     // Together's own handler posts without a logging object, so no provider time and no overhead go out
-    let timing = response.headers();
-    assert!(
-        !timing.contains_key("x-litellm-overhead-duration-ms"),
-        "{timing:?}"
-    );
-    assert!(
-        !timing.contains_key("x-litellm-timing-llm-api-ms"),
-        "{timing:?}"
-    );
+    assert_timing(response.headers(), false);
     let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     let actual: Json = serde_json::from_slice(&bytes).unwrap();
     let expected: Json = serde_json::from_str(
@@ -133,7 +141,7 @@ async fn together_route_uses_its_wire_contract() {
     )
     .unwrap();
     assert_eq!(actual, expected);
-    let sent = serving.finish().unwrap();
+    let sent = capture(serving).await.unwrap();
     assert_eq!(sent.line, "POST /v1/rerank HTTP/1.1");
     let headers = sent.head.to_ascii_lowercase();
     assert!(headers.contains("authorization: bearer sk-together\r\n"));
@@ -168,7 +176,7 @@ async fn together_route_requires_upstream_ok(#[case] status: &str, #[case] expec
         .await
         .unwrap();
     assert_eq!(response.status(), expected);
-    let sent = serving.finish().unwrap();
+    let sent = capture(serving).await.unwrap();
     assert_eq!(sent.line, "POST /rerank HTTP/1.1");
 }
 
@@ -189,7 +197,10 @@ async fn together_route_rejects_max_chunks_before_transport() {
     let error = error_body(&bytes);
     assert_eq!(error_text(&error, "code"), "400");
     assert!(error_text(&error, "message").contains("max_chunks_per_doc"));
-    assert!(matches!(serving.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(
+        capture(serving).await,
+        Err(FixtureError::NoRequest)
+    ));
 }
 
 #[rstest]

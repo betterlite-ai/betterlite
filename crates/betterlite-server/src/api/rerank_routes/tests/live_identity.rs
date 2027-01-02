@@ -11,6 +11,7 @@ use tower::ServiceExt as _;
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::live_identity::LiveIdentity;
 use crate::api::rerank_routes::routes;
+use crate::app::inference::evals::tests::capture;
 use crate::state::ServerState;
 
 use super::hosted::loaded;
@@ -168,12 +169,12 @@ async fn live_identity_stamps_a_changed_environment_base_on_the_next_call() {
     let answered = app.clone().oneshot(call).await.unwrap();
     let stamped = answered.headers().get("x-litellm-model-api-base");
     assert_eq!(stamped.unwrap().to_str().unwrap(), first_base);
-    first.finish().unwrap();
+    capture(first).await.unwrap();
     let second = live.upstream(DEEPINFRA_API_BASE, DEEPINFRA_REPLY).await;
     let second_base = format!("http://{}", second.address);
     let again = request("/v1/rerank", &body, Some("request-id"));
     let changed = app.oneshot(again).await.unwrap();
     let restamped = changed.headers().get("x-litellm-model-api-base");
     assert_eq!(restamped.unwrap().to_str().unwrap(), second_base);
-    second.finish().unwrap();
+    capture(second).await.unwrap();
 }

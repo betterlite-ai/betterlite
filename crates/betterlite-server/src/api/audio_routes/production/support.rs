@@ -133,7 +133,7 @@ fn environment(state: &ServerState) -> BTreeMap<String, String> {
     environment
 }
 
-pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
+pub(crate) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
     PrePostEnv {
         debug: DebugSettings::default(),
         globals: GlobalFlags::default(),

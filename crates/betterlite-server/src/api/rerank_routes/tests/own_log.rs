@@ -1,3 +1,6 @@
+mod cache_hits;
+
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,10 +26,12 @@ use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::api::rerank_routes::routes;
 use crate::app::inference::attempt_logging::own_call::tests::{
-    cache_locally, cache_written, hit_and_miss, record_own, said,
+    OwnLog, cache_locally, cache_written, hit_and_miss, record_own, said,
 };
+use crate::app::inference::evals::tests::capture;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged};
 use crate::routes::rerank::routes as routed_routes;
+use crate::state::ServerState;
 
 const CALL_ID: &str = "rerank-call";
 const HIT_ID: &str = "rerank-hit";
@@ -87,25 +92,7 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
     #[case] model_id: Option<&str>,
 ) {
     let upstream = serve(reply("200 OK", &HEADERS, BILLED), Duration::ZERO).unwrap();
-    let base = format!("http://{}/v1/rerank", upstream.address);
-    let (state, body) = if routed {
-        let (_app, state, _test) = gateway(upstream.address);
-        (
-            state,
-            r#"{"model":"rank","query":"q","documents":["a","b"]}"#.to_owned(),
-        )
-    } else {
-        // a bare model names its provider in the body, and the hit logs the provider get_llm_provider reads from it
-        let named = if model.contains('/') {
-            ""
-        } else {
-            r#","custom_llm_provider":"cohere""#
-        };
-        let direct = format!(
-            r#"{{"model":"{model}","query":"q","documents":["a","b"],"api_key":"sk-test","api_base":"{base}"{named}}}"#
-        );
-        (server("model_list: []\n"), direct)
-    };
+    let (state, body) = cache_request(upstream.address, routed, model);
     cache_locally(&state, routed);
     let app = if routed {
         routed_routes(&state).layer(Extension(master_caller()))
@@ -131,6 +118,32 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert!(exchange.headers.contains_key("x-litellm-cache-key"));
     drain_tasks(&state).await;
+    assert_cached(&logged, model, provider, routed);
+}
+
+fn cache_request(address: SocketAddr, routed: bool, model: &str) -> (Arc<ServerState>, String) {
+    let base = format!("http://{address}/v1/rerank");
+    if routed {
+        let (_app, state, _test) = gateway(address);
+        (
+            state,
+            r#"{"model":"rank","query":"q","documents":["a","b"]}"#.to_owned(),
+        )
+    } else {
+        // a bare model names its provider in the body, and the hit logs the provider get_llm_provider reads from it
+        let named = if model.contains('/') {
+            ""
+        } else {
+            r#","custom_llm_provider":"cohere""#
+        };
+        let direct = format!(
+            r#"{{"model":"{model}","query":"q","documents":["a","b"],"api_key":"sk-test","api_base":"{base}"{named}}}"#
+        );
+        (server("model_list: []\n"), direct)
+    }
+}
+
+fn assert_cached(logged: &OwnLog, model: &str, provider: &str, routed: bool) {
     let successes = logged.successes();
     let (hit, miss) = hit_and_miss(&successes);
     assert_eq!(miss.call_id.as_deref(), Some(CALL_ID));
@@ -247,5 +260,5 @@ async fn own_log_a_credential_read_counts_as_overhead() {
     let successes = logged.successes();
     assert_eq!(successes.len(), 1);
     assert_eq!(successes[0].overhead, Some(Decimal::from(100_000_u32)));
-    upstream.finish().unwrap();
+    capture(upstream).await.unwrap();
 }

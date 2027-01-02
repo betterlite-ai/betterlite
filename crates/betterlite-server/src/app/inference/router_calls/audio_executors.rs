@@ -1,17 +1,19 @@
 pub(super) mod clients;
 pub(crate) mod handoff;
 mod reply;
-mod resolve;
+mod setup;
 
+use std::slice;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
 use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
+use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
-use betterlite_provider::api::rerank_operations::logging::logging_state;
+use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
@@ -19,8 +21,6 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
-use chrono::{DateTime, FixedOffset};
-use indexmap::IndexMap;
 use uuid::Uuid;
 
 use self::handoff::{Media, UploadHandoff};
@@ -28,16 +28,20 @@ use self::reply::binary::read_speech;
 use self::reply::{Answer, failure};
 use super::error::RouterCallsError;
 use super::{CallExecutors, RouterSeam};
-use crate::api::audio_routes::calls::{AudioCallType, TranscriptionCallInput, text_field};
+use crate::api::audio_routes::calls::{
+    AudioCallType, ServedSpeech, TranscriptionCallInput, text_field,
+};
 use crate::api::audio_routes::production::ProviderCall;
 use crate::api::audio_routes::speech::speech_input;
-use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot, OwnRoute};
+use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+use crate::server::chat_setup::vertex_embedding::{apply_pins, vertex_credential_cache};
 use crate::state::ServerState;
 
 pub(crate) const MEDIA_KEY: &str = "_litellm_audio_key";
@@ -126,46 +130,6 @@ impl GenericCallExecutor for AudioExecutor {
 }
 
 impl AudioExecutor {
-    async fn setup(
-        &self,
-        server: &ServerState,
-        request: &mut GenericRequest,
-        call_type: AudioCallType,
-        start: DateTime<FixedOffset>,
-    ) -> Result<((ChatDeployment, bool), Option<OwnCall>, LoggingState), GenericError> {
-        let route = match call_type {
-            AudioCallType::Speech => OwnRoute::Speech,
-            AudioCallType::Transcription => OwnRoute::Transcription,
-        };
-        if route == OwnRoute::Transcription && request.logging.is_none() {
-            self.handoff.stamp_checksum(&mut request.args);
-        }
-        let opening = self.own.open_unhanded(&self.state, request, route, start);
-        let opened = opening.await?;
-        let picked = match self.resolve(request, call_type).await {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                if let Some((call, state)) = opened {
-                    Box::pin(call.failed_call(state, &error, self.clock.now())).await;
-                }
-                return Err(error);
-            }
-        };
-        let (exits, logging) = match opened {
-            Some((call, state)) => (Some(call), state),
-            // the caller's logging object logs this attempt, so the handlers write onto a state nothing logs
-            None => {
-                let redactor = &server.executor.redactor;
-                let model = &picked.0.litellm_model;
-                let blank =
-                    logging_state(redactor, &request.call_type, model, "", &IndexMap::new());
-                let unlogged = blank.map_err(|error| plain_error(&error.to_string()))?;
-                (None, unlogged)
-            }
-        };
-        Ok((picked, exits, logging))
-    }
-
     async fn attempt(
         &self,
         state: &ServerState,
@@ -195,6 +159,49 @@ impl AudioExecutor {
             logging,
         };
         self.invoke(&provider, deployment, call_type, request).await
+    }
+
+    // get_llm_provider runs per transcription() and speech() call, so each attempt reads its defaults live
+    async fn pick(&self, params: &RequestMap) -> Result<ChatDeployment, GenericError> {
+        let picked = attempt_deployment(&self.picker, params.clone(), AttemptCall::Audio).await;
+        let deployment = picked.and_then(|(ready, arguments)| ready.pick(&arguments));
+        deployment.map_err(|error| GenericError::from(error.class))
+    }
+
+    async fn resolve(
+        &self,
+        request: &mut GenericRequest,
+        call_type: AudioCallType,
+    ) -> Result<(ChatDeployment, bool), GenericError> {
+        let args = &mut request.args;
+        let mut deployment = self.pick(args).await?;
+        let shared = text_field(args, "api_base").is_some_and(|base| !base.is_empty())
+            && !deployment.api_base.is_empty();
+        if call_type == AudioCallType::Speech
+            && let Some(Json::Object(fields)) = args.shift_remove(clients::OVERRIDES)
+        {
+            let switch = text_field(&fields, "custom_llm_provider")
+                .filter(|name| !name.is_empty() && *name != Provider::slug(&deployment));
+            if !shared && switch.is_some() {
+                args.shift_remove("api_key");
+                args.shift_remove("extra_headers");
+            }
+            let native = matches!(
+                switch,
+                Some("mistral" | "vertex_ai" | "vertex_ai_beta" | "openai")
+            );
+            args.extend(fields);
+            if native {
+                args.insert("_betterlite_startup_index".to_owned(), Json::Null);
+                deployment = self.pick(args).await?;
+            }
+        }
+        if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {
+            let mut pins = VertexPins::default();
+            pins.deployments.push(PinParams(args.clone()));
+            apply_pins(slice::from_mut(&mut deployment), &pins);
+        }
+        Ok((deployment, shared))
     }
 
     fn speech_media(&self, args: &mut RequestMap) -> Option<Arc<Media>> {
@@ -228,15 +235,8 @@ impl AudioExecutor {
                     deployment.api_key.clone_from(&input.api_key);
                 }
                 let speech = provider.speech(&deployment, input);
-                let mut served = Box::pin(speech).await.map_err(failed)?;
-                let bytes = read_speech(&mut served, self.limit).await?;
-                Ok(Answer::Speech(
-                    Box::new(served),
-                    bytes,
-                    provider.headers.get().cloned(),
-                    media,
-                    provider.completion.get().cloned(),
-                ))
+                let served = Box::pin(speech).await.map_err(failed)?;
+                self.speech_answer(provider, served, media).await
             }
             AudioCallType::Transcription => {
                 let missing = || plain_error("the transcription upload is missing");
@@ -254,6 +254,22 @@ impl AudioExecutor {
                 Ok(Answer::Transcript(Box::new(served), slot))
             }
         }
+    }
+
+    async fn speech_answer(
+        &self,
+        provider: &ProviderCall<'_, ServerState>,
+        mut served: ServedSpeech,
+        media: Option<Arc<Media>>,
+    ) -> Result<Answer, GenericError> {
+        let bytes = read_speech(&mut served, self.limit).await?;
+        Ok(Answer::Speech(
+            Box::new(served),
+            bytes,
+            provider.headers.get().cloned(),
+            media,
+            provider.completion.get().cloned(),
+        ))
     }
 }
 

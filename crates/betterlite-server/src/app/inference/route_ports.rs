@@ -12,6 +12,8 @@ use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::message::set_class_message;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -22,7 +24,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
-use crate::api::rerank_routes::direct::{DirectRerank, HIDDEN_PARAMS, answer_body};
+use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -36,6 +38,7 @@ use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
 const ARERANK: &str = "arerank";
+pub(crate) const HIDDEN_PARAMS: &str = "_hidden_params";
 
 // DirectRerank's own logging object drives the router's deployment callbacks, so the cooldown lands before the router picks a retry
 struct RerankExecutor {
@@ -180,6 +183,16 @@ impl RerankTarget {
             .await;
         built.as_ref()
     }
+}
+
+// the record as the provider code built it, its hidden params where update_answer lifts them out
+pub(crate) fn answer_body(response: &RerankResponse) -> Result<Json, CallError> {
+    let mut fields: JsonObject = serde_json::to_value(response)
+        .and_then(serde_json::from_value)
+        .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
+    let hidden: JsonObject = response.hidden_params.clone().into_iter().collect();
+    fields.insert(String::from(HIDDEN_PARAMS), Json::Object(hidden));
+    Ok(Json::Object(fields))
 }
 
 // LiteLLM raises PermissionDeniedError with an empty provider for a fully blocked model.

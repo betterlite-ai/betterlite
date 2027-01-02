@@ -4,6 +4,7 @@ use betterlite_http_fixture::server::Serving;
 
 use crate::api::rerank_routes::tests::error_body;
 use crate::api::rerank_routes::tests::live_secrets::{Live, assert_body, authorization, provider};
+use crate::app::inference::evals::tests::capture;
 
 const REPLY: &str = r#"{"id":"dash-1","results":[{"index":1,"relevance_score":0.2},{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#;
 const FAMILY_NAMES: [&str; 6] = [
@@ -43,7 +44,7 @@ async fn a_dashscope_call_key_and_base_post_the_qwen3_body_to_reranks() {
     );
     let (status, bytes) = live.rerank("dashscope/qwen3-rerank", &extra).await;
     assert_eq!(status, 200, "{:?}", error_body(&bytes));
-    let sent = serving.finish().expect("the upstream request");
+    let sent = capture(serving).await.expect("the upstream request");
     assert!(sent.line.starts_with("POST /reranks "), "{}", sent.line);
     assert!(
         sent.head
@@ -72,7 +73,7 @@ async fn a_qwencloud_call_without_a_key_reads_the_brand_key_then_its_rerank_base
     );
     let (status, bytes) = live.rerank("qwencloud/qwen3-rerank", "").await;
     assert_eq!(status, 200, "{:?}", error_body(&bytes));
-    let sent = serving.finish().expect("the upstream request");
+    let sent = capture(serving).await.expect("the upstream request");
     assert!(sent.line.starts_with("POST /v1/reranks "), "{}", sent.line);
     assert!(
         sent.head
@@ -85,6 +86,7 @@ async fn a_qwencloud_call_without_a_key_reads_the_brand_key_then_its_rerank_base
     assert_eq!(
         live.reads(),
         [
+            "QWENCLOUD_API_KEY",
             "QWENCLOUD_API_KEY",
             "QWENCLOUD_API_BASE_RERANK",
             "QWENCLOUD_API_KEY"

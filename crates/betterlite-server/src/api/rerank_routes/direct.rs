@@ -15,12 +15,10 @@ use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
-use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
@@ -57,7 +55,6 @@ pub(crate) struct DirectRerank {
     api_base: RuntimeApiBase,
 }
 
-pub(crate) const HIDDEN_PARAMS: &str = "_hidden_params";
 const ARERANK: &str = "arerank";
 
 impl DirectRerank {
@@ -129,31 +126,30 @@ impl DirectRerank {
         request.insert("model".to_owned(), Json::Text(model.clone()));
         let (mut call, opened_state) = self.opened(&model, &request).await?;
         let lent = OwnCallLogging::handle(opened_state);
-        if let Some(lookup) = cache.as_deref_mut()
-            && let Some(mut response) = self
-                .looked_up(lookup, handed.unwrap_or(&lent), &mut call)
-                .await
-        {
-            self.served(call, lent, &mut response, handed).await?;
-            return Ok(response);
-        }
-        let held = Arc::try_unwrap(lent.state).map_err(|_held| {
-            logging_failure(&model, "the cache lookup kept the call's logging object")
-        })?;
-        let mut state = held.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let mut response = match self.provider_rerank(args, &mut state).await {
+        let log = handed.unwrap_or(&lent);
+        let cached = self.looked_up(cache.as_deref_mut(), log, &mut call).await;
+        let (result, handle) = if let Some(hit) = cached {
+            cache = None;
+            (hit, lent)
+        } else {
+            let held = Arc::try_unwrap(lent.state).map_err(|_held| {
+                logging_failure(&model, "the cache lookup kept the call's logging object")
+            })?;
+            let mut state = held.into_inner().unwrap_or_else(PoisonError::into_inner);
+            let sent = self.provider_rerank(args, &mut state).await;
+            (sent, OwnCallLogging::handle(state))
+        };
+        let mut response = match result {
             Ok(response) => response,
             Err(exception) => {
                 let mut class = exception.class.clone();
                 set_class_message(&mut class, exception.message.clone());
-                let handle = OwnCallLogging::handle(state);
                 call.own
                     .failed(handle, &class, None, self.clock.now())
                     .await;
                 return Err(exception);
             }
         };
-        let handle = OwnCallLogging::handle(state);
         self.served(call, handle, &mut response, handed).await?;
         store_rerank(cache.as_deref(), &response);
         Ok(response)
@@ -193,15 +189,6 @@ impl DirectRerank {
         };
         arerank(&async_plan, args, logging).await
     }
-}
-
-pub(crate) fn answer_body(response: &RerankResponse) -> Result<Json, CallError> {
-    let mut fields: JsonObject = serde_json::to_value(response)
-        .and_then(serde_json::from_value)
-        .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
-    let hidden: JsonObject = response.hidden_params.clone().into_iter().collect();
-    fields.insert(String::from(HIDDEN_PARAMS), Json::Object(hidden));
-    Ok(Json::Object(fields))
 }
 
 // LiteLLM applies the YAML environment_variables to the process before serving, so the rerank provider reads them too

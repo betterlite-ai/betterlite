@@ -14,11 +14,9 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_streams::duration::DURATION_KEY;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use betterlite_provider::api::rerank_contracts::BaseRerankConfig;
 use betterlite_provider::api::rerank_operations::choice::{
     FamilyChoice, family_choice, map_with, optional_params, refusal, watsonx,
 };
-use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
 use betterlite_provider::embedding_rerank_providers::rerank::environment_key::send_key;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
@@ -41,6 +39,7 @@ mod dashscope;
 pub(super) mod hosted;
 mod hosted_family;
 mod together;
+mod transport;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
@@ -121,10 +120,30 @@ impl<'call> ProxyOperations<'call> {
             credentials: credentials.as_ref(),
             ai_credentials: ai_credentials.as_ref(),
         };
-        let entered = self.context.clock.monotonic();
+        let clock = self.context.clock;
+        let entered = clock.monotonic();
         let answered = self.vertex_ranking(params).send(request, logging).await;
-        timed(logging, self.context.clock, entered);
+        timed(logging, clock.monotonic().saturating_sub(entered));
         answered
+    }
+
+    async fn send_watsonx(
+        &self,
+        request: SendRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, Box<RawException>> {
+        let clock = self.context.clock;
+        let entered = clock.monotonic();
+        let sent = watsonx::send(
+            &self.context.server.shared.live_secrets,
+            &self.client,
+            self.context.redactor,
+            request,
+            logging,
+        )
+        .await;
+        timed(logging, clock.monotonic().saturating_sub(entered));
+        sent
     }
 
     async fn send_family(
@@ -139,27 +158,9 @@ impl<'call> ProxyOperations<'call> {
         let config = self.family(kind, key);
         self.send_selected(&config, request, logging).await
     }
-
-    async fn send_selected<Config>(
-        &self,
-        config: &Config,
-        request: SendRequest<'_>,
-        logging: &mut LoggingState,
-    ) -> Result<RerankResponse, Box<RawException>>
-    where
-        Config: BaseRerankConfig,
-    {
-        let entered = self.context.clock.monotonic();
-        let client = &self.client;
-        let answered = send_via(config, request, logging, client, self.context.redactor).await;
-        timed(logging, self.context.clock, entered);
-        answered
-    }
 }
 
-// track_llm_api_timing over the provider send, so the credential lookup and the mapping before it stay overhead
-fn timed(logging: &mut LoggingState, clock: &dyn WrapperClock, entered: Duration) {
-    let took = clock.monotonic().saturating_sub(entered);
+fn timed(logging: &mut LoggingState, took: Duration) {
     let took_ms = Number::from_f64(took.as_secs_f64().mul_add(1000.0_f64, 0.0_f64));
     let duration = took_ms.map_or(Json::Null, Json::Number);
     let details = &mut logging.model_call_details;
@@ -220,17 +221,7 @@ impl RerankOperations for ProxyOperations<'_> {
             return self.send_vertex(request, logging).await;
         }
         if request.config == SelectedConfig::Watsonx {
-            let entered = self.context.clock.monotonic();
-            let sent = watsonx::send(
-                &self.context.server.shared.live_secrets,
-                &self.client,
-                self.context.redactor,
-                request,
-                logging,
-            )
-            .await;
-            timed(logging, self.context.clock, entered);
-            return sent;
+            return self.send_watsonx(request, logging).await;
         }
         match family_choice(request.config, provider) {
             FamilyChoice::Family(kind) => self.send_family(kind, request, logging).await,

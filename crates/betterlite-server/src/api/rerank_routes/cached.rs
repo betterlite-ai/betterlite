@@ -3,7 +3,9 @@ use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
-use betterlite_core::api::rerank_provider_plan::plan::{RerankException, RerankIdentity as _};
+use betterlite_core::api::rerank_provider_plan::plan::{
+    IdentityError, RerankException, RerankIdentity as _,
+};
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionRequest, ResolvedModel};
@@ -86,7 +88,7 @@ pub(super) async fn resolved(
     tables: &Arc<IdentityTables>,
     model: &str,
     request: &RequestMap,
-) -> Option<ResolvedModel> {
+) -> Result<ResolvedModel, IdentityError> {
     let api_key = request
         .get("api_key")
         .and_then(as_text)
@@ -101,7 +103,7 @@ pub(super) async fn resolved(
         snapshot: tables.model_cost.load(),
         tables: Arc::clone(tables),
     };
-    identity.resolve(&provider).await.ok()
+    identity.resolve(&provider).await
 }
 
 // set_hidden_params: get_api_base over the answer's model, get_llm_provider's live base first when the call names none
