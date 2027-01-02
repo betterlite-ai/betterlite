@@ -32,7 +32,6 @@ pub(in crate::app::inference::router_calls::audio_executors) async fn read_speec
     bytes.map_err(|error| GenericError::from(plain_error(&error.to_string())))
 }
 
-// the route relays the bytes the call read, and a handed-off speech keeps them for the route to replay
 pub(super) fn replayed(
     speech: ServedSpeech,
     bytes: Vec<u8>,
@@ -50,7 +49,6 @@ pub(super) fn replayed(
     GenericOutcome::Json(answer)
 }
 
-// the logging summary LiteLLM writes for a binary answer, with the answer's hidden params
 pub(super) fn binary_summary(content_type: Option<&str>, length: usize, answer: &Json) -> Json {
     let mut summary = JsonObject::new();
     summary.insert("object".to_owned(), Json::Text("binary".to_owned()));

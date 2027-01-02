@@ -4,7 +4,6 @@ use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_fa
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
-// the exception LiteLLM's exception_type raises, with the class's provider, code and rate limit facts and the provider's headers
 pub(super) fn exception_facts(
     class: &ErrorClass,
     headers: Option<&ResponseHeaders>,

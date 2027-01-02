@@ -95,7 +95,6 @@ fn write_attempt(
     stamp_state(&mut state, request, call_type)
 }
 
-// the attempt's litellm_params on a state no other task holds yet, as the locked stamp writes them
 pub(crate) fn stamp_state(
     state: &mut LoggingState,
     request: &RequestMap,

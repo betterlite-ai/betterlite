@@ -25,7 +25,6 @@ pub struct SlotClassifierRouter {
 }
 
 impl SlotClassifierRouter {
-    // the exits are built over the live state on each call, since only a weak reference is held
     fn calls(&self) -> Result<(RouterCalls, OwnCallLogging), ClassifierRouterError> {
         let state = self
             .state
@@ -43,7 +42,6 @@ impl ClassifierRouter for SlotClassifierRouter {
     async fn acompletion(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let refused = |error: ClassifierRouterError| RouterError::from(error.to_string());
         let (calls, logging) = self.calls().map_err(refused)?;
-        // the router calls' injected clock; the image executor holds the shared one
         let started = calls.images.clock.now();
         let handle = logging
             .start(&request)

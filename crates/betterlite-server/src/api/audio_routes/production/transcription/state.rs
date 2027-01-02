@@ -29,7 +29,6 @@ impl ClientSource for ServerTranscription<'_> {
     }
 }
 
-// the router's kwargs carry the caller's metadata, model_info and call id, and the service's update writes its kwargs back onto the state
 pub(super) fn stamped_kwargs(
     logging: &Mutex<LoggingState>,
     params: &mut Params,

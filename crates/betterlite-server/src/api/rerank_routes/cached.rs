@@ -3,20 +3,23 @@ use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
-use betterlite_core::api::rerank_provider_plan::plan::RerankException;
+use betterlite_core::api::rerank_provider_plan::plan::{RerankException, RerankIdentity as _};
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::{ResolutionRequest, ResolvedModel, resolve};
+use betterlite_models::resolution::{ResolutionRequest, ResolvedModel};
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
+use secrecy::SecretString;
+use std::sync::Arc;
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::cache_step;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 
+use super::live_identity::{IdentityTables, LiveIdentity};
 use super::{RerankCache, RerankRouteState};
 
 // litellm.arerank(**data) under the client decorator: a hit answers without the provider, a miss stores its answer
@@ -79,31 +82,38 @@ pub(crate) fn hit_response(
     Some(response)
 }
 
-// get_llm_provider over the call's model, provider and api_base: the caching handler's hit reads this identity
-pub(crate) fn resolved(
-    lookup: &RuntimeApiBase,
+pub(super) async fn resolved(
+    tables: &Arc<IdentityTables>,
     model: &str,
     request: &RequestMap,
 ) -> Option<ResolvedModel> {
+    let api_key = request
+        .get("api_key")
+        .and_then(as_text)
+        .map(SecretString::from);
     let provider = ResolutionRequest {
         model,
         custom_llm_provider: request.get("custom_llm_provider").and_then(as_text),
         api_base: request.get("api_base").and_then(as_text),
-        api_key: None,
+        api_key: api_key.as_ref(),
     };
-    let snapshot = lookup.tables.model_cost.load();
-    resolve(&provider, &lookup.tables.context(&snapshot)).ok()
+    let identity = LiveIdentity {
+        snapshot: tables.model_cost.load(),
+        tables: Arc::clone(tables),
+    };
+    identity.resolve(&provider).await.ok()
 }
 
-// set_hidden_params: get_api_base over the model the answer came from, the call's own on a provider answer
+// set_hidden_params: get_api_base over the answer's model, get_llm_provider's live base first when the call names none
 pub(crate) fn stamp_deployment(
     response: &mut RerankResponse,
     lookup: &RuntimeApiBase,
     model: &str,
     request: &RequestMap,
+    live: Option<String>,
 ) {
     let hidden = &mut response.hidden_params;
-    if let Some(api_base) = lookup.api_base(model, request) {
+    if let Some(api_base) = live.or_else(|| lookup.api_base(model, request)) {
         hidden.insert("api_base".to_owned(), Json::Text(api_base));
     }
     if let Some(Json::Object(info)) = request.get("model_info")

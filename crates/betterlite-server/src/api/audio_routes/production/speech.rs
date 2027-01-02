@@ -90,7 +90,6 @@ where
     Ok(served(audio, deployment, eden))
 }
 
-// a submission target runs the async speech service; both write the call's own logging object
 struct Leg<'call> {
     submission: Option<&'call str>,
     logging: &'call StdMutex<LoggingState>,

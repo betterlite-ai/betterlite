@@ -106,7 +106,6 @@ impl CallTarget for RerankTarget {
         ARERANK
     }
 
-    // DirectRerank stamps the answer's metadata before its own object logs it, on a hit as on a miss
     async fn call(
         &self,
         request: RequestMap,
@@ -150,7 +149,6 @@ impl RerankTarget {
     async fn cache_attempt(&self, request: &RequestMap) -> Option<Box<CacheAttempt>> {
         self.direct.server.shared.response_cache.get()?;
         let step = self.step().await?;
-        // the call's own object, or the router's handed one, is lent to the lookup
         step.begin_formed(FormedCall {
             call_type: CachingSupportedCallType::Arerank,
             args: request,

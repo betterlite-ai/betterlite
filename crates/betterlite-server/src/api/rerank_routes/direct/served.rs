@@ -1,6 +1,7 @@
 use std::sync::{Arc, PoisonError};
 
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
@@ -22,14 +23,12 @@ use crate::app::inference::route_ports::router_metadata;
 
 const PROVIDER: &str = "custom_llm_provider";
 
-// the call's own object and the metadata step, opened before the cache lookup and the provider
 pub(super) struct Opened<'call> {
     metadata: &'call AttemptMetadata,
     pub(super) own: OwnCall,
     model: &'call str,
     request: &'call RequestMap,
     start: DateTime<FixedOffset>,
-    // get_llm_provider's bare model on a cache replay, the one its set_hidden_params reads
     replayed: Option<String>,
 }
 
@@ -61,7 +60,6 @@ impl DirectRerank {
         Ok((call, state))
     }
 
-    // set_hidden_params and update_response_metadata on the object the call logs on, then the success exit over the body it stamped
     pub(super) async fn served(
         &self,
         call: Opened<'_>,
@@ -71,7 +69,14 @@ impl DirectRerank {
     ) -> Result<(), RerankException> {
         let end = self.clock.now();
         let stamped = call.replayed.as_deref().unwrap_or(call.model);
-        stamp_deployment(response, &self.api_base, stamped, call.request);
+        let named = ["api_base", "base_url"].map(|key| call.request.get(key).and_then(as_text));
+        let live = if named == [None, None] {
+            let found = resolved(&self.tables, stamped, call.request).await;
+            found.and_then(|identity| identity.api_base)
+        } else {
+            None
+        };
+        stamp_deployment(response, &self.api_base, stamped, call.request, live);
         let update = MetadataUpdate {
             logging: Some(handed.unwrap_or(&handle)),
             call_type: ARERANK,
@@ -97,7 +102,6 @@ impl DirectRerank {
         Ok(())
     }
 
-    // _async_get_cache over the lent object: a hit records its read and the call's own provider there and answers without the provider
     pub(super) async fn looked_up(
         &self,
         lookup: &mut CacheAttempt,
@@ -111,7 +115,7 @@ impl DirectRerank {
             return None;
         };
         let mut response = hit_response(answer, cache_key)?;
-        if let Some(identity) = resolved(&self.api_base, call.model, call.request) {
+        if let Some(identity) = resolved(&self.tables, call.model, call.request).await {
             let slug = identity.provider.slug().to_owned();
             let mut state = lent.state.lock().unwrap_or_else(PoisonError::into_inner);
             let text = Json::Text(slug.clone());

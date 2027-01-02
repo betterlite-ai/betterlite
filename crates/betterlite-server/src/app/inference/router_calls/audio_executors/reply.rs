@@ -59,7 +59,6 @@ impl Answer {
         times: CallTimes,
         own: Option<(OwnCall, LoggingHandle)>,
     ) -> Result<GenericOutcome, GenericError> {
-        // update_response_metadata reads the call's own object, where the lookup recorded a hit
         let logged = own.as_ref().map(|(_call, handle)| handle);
         let update = MetadataUpdate {
             logging: request.logging.as_ref().or(logged),
@@ -98,7 +97,6 @@ impl Answer {
         Ok(replayed(*speech, bytes, media, result))
     }
 
-    // the body the success exit logs: LiteLLM's binary summary for speech, the answer itself for a transcript
     fn logged(&self, result: &Json) -> Json {
         match self {
             Self::Speech(speech, bytes, ..) => {

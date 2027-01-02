@@ -101,7 +101,6 @@ pub(crate) struct RerankRouteState {
 pub(crate) struct RerankCache {
     pub(crate) slot: CacheStepSlot,
     pub(crate) server: Arc<ServerState>,
-    // the SDK call whose own object logs a hit
     pub(crate) direct: Arc<DirectRerank>,
 }
 

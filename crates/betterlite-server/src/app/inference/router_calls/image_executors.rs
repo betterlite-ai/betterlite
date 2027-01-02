@@ -68,7 +68,6 @@ pub(super) fn image_executors(
         provider: provider(state, seam),
         own: OwnCallLoggingSlot::default(),
     });
-    // A generation's own logging object drives the router's deployment callbacks, as an edit's request object does.
     let entries: CallExecutors = vec![
         (GENERATE.to_owned(), Arc::<ImageExecutor>::clone(&images)),
         (EDIT.to_owned(), Arc::<ImageExecutor>::clone(&images)),

@@ -52,10 +52,8 @@ pub(crate) struct DirectRerank {
     pub(super) tables: Arc<IdentityTables>,
     vertex_mint: CredentialCache,
     own: OwnCallLoggingSlot,
-    // update_response_metadata over the server's cost service, built on the first call
     metadata: OnceCell<AttemptMetadata>,
-    clock: Arc<dyn WrapperClock>,
-    // get_api_base over the call's kwargs, the api_base set_hidden_params writes
+    pub(super) clock: Arc<dyn WrapperClock>,
     api_base: RuntimeApiBase,
 }
 
@@ -67,13 +65,6 @@ impl DirectRerank {
         let config = &state.config;
         let provider = &config.sections.embedding_provider_settings;
         let environment = environment(state);
-        // get_llm_provider reads the provider's base from the environment, the config's variables included
-        let api_base = RuntimeApiBase {
-            tables: CatalogTables {
-                environment: environment.clone(),
-                ..CatalogTables::new(Arc::clone(&state.shared.model_cost))
-            },
-        };
         Self {
             server: Arc::clone(state),
             settings: RerankSettings {
@@ -96,7 +87,9 @@ impl DirectRerank {
             clock: Arc::new(Runtime {
                 start: Instant::now(),
             }),
-            api_base,
+            api_base: RuntimeApiBase {
+                tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
+            },
         }
     }
 }
@@ -132,7 +125,6 @@ impl DirectRerank {
         handed: Option<&LoggingHandle>,
         mut cache: Option<Box<CacheAttempt>>,
     ) -> Result<RerankResponse, RerankException> {
-        // the kwargs @client sees: query, documents and the other named arguments beside the rest
         let (model, mut request) = router_request(args.clone());
         request.insert("model".to_owned(), Json::Text(model.clone()));
         let (mut call, opened_state) = self.opened(&model, &request).await?;
@@ -203,7 +195,6 @@ impl DirectRerank {
     }
 }
 
-// the record as the provider code built it, its hidden params where update_answer lifts them out
 pub(crate) fn answer_body(response: &RerankResponse) -> Result<Json, CallError> {
     let mut fields: JsonObject = serde_json::to_value(response)
         .and_then(serde_json::from_value)

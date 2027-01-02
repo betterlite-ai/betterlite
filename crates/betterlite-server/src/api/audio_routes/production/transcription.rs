@@ -180,7 +180,6 @@ fn request<'upload>(
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
     headers: &'deps OnceCell<ResponseHeaders>,
-    // the call's own logging object, which each provider's pre-call and post-call logs write
     logging: &'deps Mutex<LoggingState>,
     mappers: &'deps SpeechProviderMappers,
     model: &'deps str,

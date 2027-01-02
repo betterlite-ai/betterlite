@@ -18,7 +18,6 @@ pub(crate) enum OwnCallError {
     Stamp(#[source] CallError),
 }
 
-// the SDK's callers take a CallError, so the typed cause becomes its message only here
 impl From<OwnCallError> for CallError {
     fn from(error: OwnCallError) -> Self {
         match error {

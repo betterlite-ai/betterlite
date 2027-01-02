@@ -30,7 +30,6 @@ use crate::state::ServerState;
 #[derive(Default)]
 pub(crate) struct OwnCallLoggingSlot(OnceCell<Arc<OwnCallLogging>>);
 
-// the calls that log on a state of their own, each with the call type its object logs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnRoute {
     ImageGeneration,
@@ -42,7 +41,6 @@ pub(crate) enum OwnRoute {
     Responses,
 }
 
-// the exits of the logging object the @client wrapper builds for one call no caller handed one
 pub(crate) struct OwnCall {
     pub(crate) logging: Arc<OwnCallLogging>,
     started: DateTime<FixedOffset>,
@@ -61,7 +59,6 @@ impl OwnRoute {
         }
     }
 
-    // function_setup's messages branch for the call type; acompletion keeps the messages the state builder read
     fn messages(self, request: &RequestMap) -> Option<Messages> {
         let field = |name: &str| match request.get(name) {
             Some(Json::Text(text)) => Some(Messages::Text(text.clone())),
@@ -92,7 +89,6 @@ impl OwnRoute {
         }
     }
 
-    // the request's turn_off_message_logging and callback keys, the wrapper's start and the logged input, before the stamp copies them into the details
     pub(crate) fn prepare(
         self,
         state: &mut LoggingState,
@@ -130,7 +126,6 @@ impl OwnRoute {
 }
 
 impl OwnCallLoggingSlot {
-    // @client builds the object only for a router call whose caller handed it none
     pub(crate) async fn open_unhanded(
         &self,
         server: &Weak<ServerState>,
@@ -189,7 +184,6 @@ impl OwnCall {
             .await;
     }
 
-    // a router call's failure, with the headers of the provider that answered it
     pub(crate) async fn failed_call(
         self,
         state: LoggingState,

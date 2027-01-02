@@ -79,7 +79,6 @@ pub(super) fn audio_executors(
         },
         own: OwnCallLoggingSlot::default(),
     });
-    // each call's own logging object drives the router's deployment callbacks
     let observed: Arc<dyn GenericCallExecutor> = Arc::<AudioExecutor>::clone(&audio);
     let entries = vec![
         (SPEECH.to_owned(), Arc::clone(&observed)),
@@ -127,7 +126,6 @@ impl GenericCallExecutor for AudioExecutor {
 }
 
 impl AudioExecutor {
-    // function_setup builds the call's own object before the router picks, so a pick that fails logs on it
     async fn setup(
         &self,
         server: &ServerState,

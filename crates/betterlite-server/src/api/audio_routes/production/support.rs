@@ -220,7 +220,6 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
 }
 
 impl<Context: AudioContext> ProductionCalls<Context> {
-    // a call without a server has no logging wiring, so its handlers write a state nothing logs
     fn unlogged(&self, call_type: &str, model: &str) -> Result<Mutex<LoggingState>, AudioFailure> {
         let (executor, _) = self.executor.resources();
         let redactor = &executor.redactor;

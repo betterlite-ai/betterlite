@@ -60,7 +60,6 @@ pub(super) async fn lookup<Context: AudioContext>(
     }
 }
 
-// _async_get_cache records a hit on the call's own object, lent out around the read and put back after it
 async fn found_on<Context: AudioContext>(
     attempt: &mut CacheAttempt,
     provider: &ProviderCall<'_, Context>,
