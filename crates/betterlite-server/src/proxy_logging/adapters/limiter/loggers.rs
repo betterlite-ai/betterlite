@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
+use crate::guardrails::unified_stream::StreamOutput;
 use async_trait::async_trait;
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::key_context::view::token_view;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::rate_limit_usage::TokenRateLimitType;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
@@ -25,6 +28,7 @@ use betterlite_rate_limit::reconciliation_operations::scope_targets::ScopeMetada
 use betterlite_rate_limit::reconciliation_operations::success_event::SuccessEvent;
 use betterlite_rate_limit::reconciliation_operations::success_event::SuccessResponse;
 use betterlite_rate_limit::usage_resolution::{ResponseObject, Usage};
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use indexmap::IndexMap;
 
 use crate::proxy_logging::adapters::limiter::convert::{
@@ -45,24 +49,24 @@ pub struct V3SuccessLogger {
     pub shared: Arc<HookShared>,
 }
 
-pub(super) struct SuccessUsage<'call> {
-    call_id: Option<&'call str>,
-    user: Option<&'call str>,
-    model: Option<&'call str>,
+pub(super) struct SuccessUsage {
+    call_id: Option<String>,
+    user: Option<String>,
+    model: Option<String>,
     metadata: MetadataMap,
     scope: ScopeMetadata,
     combined_usage: Option<Usage>,
     response: Option<Usage>,
 }
 
-impl<'call> SuccessUsage<'call> {
-    fn from_event(event: &'call LoggerEvent) -> Self {
+impl SuccessUsage {
+    fn from_event(event: &LoggerEvent) -> Self {
         let payload = &event.payload;
         let metadata = merged_metadata(event);
         Self {
-            call_id: payload.litellm_call_id.as_deref(),
-            user: payload.end_user.as_deref(),
-            model: payload.model_group.as_deref(),
+            call_id: payload.litellm_call_id.clone(),
+            user: payload.end_user.clone(),
+            model: payload.model_group.clone(),
             scope: scope_metadata(payload, &metadata),
             metadata,
             combined_usage: decision_usage(payload.metadata.usage_object.as_ref()),
@@ -71,7 +75,7 @@ impl<'call> SuccessUsage<'call> {
     }
 
     pub(super) fn from_hook(
-        data: &'call JsonMap,
+        data: &JsonMap,
         auth: Option<&UserAPIKeyAuth>,
         response: &JsonValue,
     ) -> Self {
@@ -95,10 +99,15 @@ impl<'call> SuccessUsage<'call> {
             session_id: metadata_text(&metadata, "session_id"),
             trace_id: metadata_text(&metadata, "trace_id"),
         };
+        let text = |field: &str| {
+            data.get(field)
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+        };
         Self {
-            call_id: data.get("litellm_call_id").and_then(JsonValue::as_str),
-            user: data.get("user").and_then(JsonValue::as_str),
-            model: data.get("model").and_then(JsonValue::as_str),
+            call_id: text("litellm_call_id"),
+            user: text("user"),
+            model: text("model"),
             metadata,
             scope,
             combined_usage: data.get("combined_usage_object").and_then(usage_from_value),
@@ -106,8 +115,18 @@ impl<'call> SuccessUsage<'call> {
         }
     }
 
-    pub(super) async fn settle(self, shared: &HookShared) {
-        let slot = shared.stashes.slot(self.call_id);
+    pub(super) fn record_chunk(&mut self, output: &StreamOutput) {
+        if let StreamOutput::Item(StreamItem::Json(GuardrailValue::Object(fields))) = output
+            && let Some(GuardrailValue::Object(raw)) = fields.get("usage")
+            && let Ok(tokens) = convert(raw)
+        {
+            self.response = Some(tokens);
+        }
+    }
+
+    pub(super) async fn settle(self, shared: &HookShared, stream: bool) {
+        let call_id = self.call_id.as_deref();
+        let slot = shared.stashes.slot(call_id);
         let response_object = self.response.map(ResponseObject::Mapping);
         let fallback = ResponseObject::Mapping(Usage::default());
         let io_response = response_object.as_ref().unwrap_or(&fallback);
@@ -120,10 +139,10 @@ impl<'call> SuccessUsage<'call> {
             rate_limit_type: TokenRateLimitType::Total,
             logging: &self.scope,
             request_metadata: &self.metadata,
-            request_user: self.user,
-            model_group: self.model,
+            request_user: self.user.as_deref(),
+            model_group: self.model.as_deref(),
             stash: &slot,
-            call_id: self.call_id,
+            call_id,
             models: &models,
             window_size: shared.window_size,
         };
@@ -136,7 +155,11 @@ impl<'call> SuccessUsage<'call> {
             },
         };
         shared.settlement().log_success_event(&callback).await;
-        shared.stashes.finish_success(self.call_id, false);
+        if stream {
+            let _retired = shared.stashes.remove(call_id);
+        } else {
+            shared.stashes.finish_success(call_id, false);
+        }
     }
 }
 
@@ -154,7 +177,9 @@ impl CallbackLogger for V3SuccessLogger {
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        SuccessUsage::from_event(&event).settle(&self.shared).await;
+        SuccessUsage::from_event(&event)
+            .settle(&self.shared, event.stream)
+            .await;
         Ok(())
     }
 }

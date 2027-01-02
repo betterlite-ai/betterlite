@@ -1,3 +1,11 @@
+use super::{LimiterLoggers, register_phased_loggers};
+use crate::guardrails::callback_caps::caps::IteratorKind;
+use crate::guardrails::proxy_stream_wrapper::env::IteratorCall;
+use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, UpstreamError};
+use crate::guardrails::unified_stream::StreamOutput;
+use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
+use futures_util::{StreamExt as _, stream};
+
 #[tokio::test]
 async fn limiter_post_call_success_merges_rate_limit_headers() {
     let fixture = support::limiter_fixture();
@@ -248,7 +256,6 @@ async fn limiter_settles_success_once_at_callback_capacity(
     #[case] capacity: usize,
     #[case] inline: bool,
 ) {
-    use super::{LimiterLoggers, register_phased_loggers};
     let fixture = support::limiter_fixture();
     let mut registry = CallbackRegistry::new(capacity);
     let loggers = LimiterLoggers::V3(&fixture.set.callbacks);
@@ -279,7 +286,6 @@ async fn limiter_settles_success_once_at_callback_capacity(
 
 #[tokio::test]
 async fn limiter_uses_combined_usage_and_session_when_the_logger_is_full() {
-    use super::{LimiterLoggers, register_phased_loggers};
     let fixture = support::limiter_fixture();
     let mut registry = CallbackRegistry::new(0);
     register_phased_loggers(&mut registry, LimiterLoggers::V3(&fixture.set.callbacks));
@@ -415,4 +421,75 @@ async fn limiter_batch_post_call_ignores_non_batch_response() {
         .batch_enqueued_reservation
         .is_some();
     assert!(has_reservation);
+}
+
+async fn admit_capped_stream() -> (support::LimiterFixture, JsonMap, UserAPIKeyAuth) {
+    let fixture = support::limiter_fixture();
+    let mut registry = CallbackRegistry::new(0);
+    register_phased_loggers(&mut registry, LimiterLoggers::V3(&fixture.set.callbacks));
+    let proxy = &fixture.set.callbacks.proxy_hook;
+    assert!(proxy.overrides().streaming.iterator);
+    let auth = support::limited_auth();
+    let mut data = support::data(
+        r#"{"model":"gpt-test","max_tokens":10,"stream":true,"litellm_call_id":"stream"}"#,
+    );
+    let _admitted = proxy
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Acompletion))
+        .await
+        .unwrap();
+    fixture.cache.clear_increments();
+    (fixture, data, auth)
+}
+
+#[rstest]
+#[case::complete(false)]
+#[case::interrupted(true)]
+#[tokio::test]
+async fn limiter_settles_a_stream_without_a_success_logger_at_eof(#[case] interrupted: bool) {
+    let (fixture, mut data, auth) = admit_capped_stream().await;
+    let proxy = &fixture.set.callbacks.proxy_hook;
+    let mut request: RequestData = serde_json::from_str(r#"{"litellm_call_id":"stream"}"#).unwrap();
+    let key = BTreeMap::new();
+    let call = IteratorCall {
+        user_api_key_dict: &key,
+        request_data: &mut request,
+        kind: IteratorKind::Override,
+        buffer_until_moderated_default: false,
+    };
+    let chunk = StreamItem::Json(serde_json::from_str(RESPONSE_USAGE).unwrap());
+    let mut items = vec![Ok(chunk.clone())];
+    if interrupted {
+        items.push(Err(StreamWrapError::from(UpstreamError {
+            message: "provider failed".to_owned(),
+        })));
+    }
+    let mut output = proxy.iterator_hook(stream::iter(items).boxed(), call);
+    assert_eq!(
+        output.next().await.unwrap().unwrap(),
+        StreamOutput::Item(chunk)
+    );
+    assert_eq!(fixture.cache.active_slots(), 1);
+    if interrupted {
+        let _failure = output.next().await.unwrap().unwrap_err();
+        assert!(output.next().await.is_none());
+        assert!(fixture.cache.increments().is_empty());
+        let reply = failure_hook(&fixture, &mut data, &auth).await;
+        assert!(matches!(reply, FailureReply::Original));
+    } else {
+        assert!(output.next().await.is_none());
+        assert_key_and_model_usage(&fixture.cache.increments(), "key-1", 10.0_f64, 20.0_f64);
+    }
+    assert!(fixture.set.stashes.is_empty());
+    assert_eq!(fixture.cache.active_slots(), 0);
+}
+
+#[tokio::test]
+async fn limiter_stream_logger_alone_retires_the_completed_stash() {
+    let fixture = support::limiter_fixture();
+    let _data = admit(&fixture, &support::limited_auth(), "stream", 10).await;
+    let mut event = usage_event(Some("stream"), Some(RESPONSE_USAGE), None);
+    event.stream = true;
+    log_event(&fixture, true, event).await;
+    assert!(fixture.set.stashes.is_empty());
+    assert_eq!(fixture.cache.active_slots(), 0);
 }

@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
+use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::rate_limit_usage::TokenRateLimitType;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -15,10 +17,11 @@ use betterlite_rate_limit::request_stash::RequestStashSlot;
 use betterlite_server_ops::hooks::rate_limit_pre_call::{
     LimiterSelection, RateLimitGateRequest, RateLimitPreCallGate, RequestRateLimitState,
 };
+use futures_util::StreamExt as _;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    FailureReply, GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
+    FailureReply, GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback, pass_through,
 };
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
@@ -75,6 +78,7 @@ impl EndpointPreCallHook for V3Hook {
         let JsonValue::Object(updated) = encoded else {
             return Err(write_error(ConvertError::Shape));
         };
+        self.retain_stream_usage(&updated, user_api_key_dict);
         *data = updated;
         Ok(PreCallReturn::Unchanged)
     }
@@ -87,6 +91,7 @@ impl ProxyCallback for V3Hook {
         hooks.request.pre_call = true;
         hooks.post_call.success = true;
         hooks.post_call.failure = true;
+        hooks.streaming.iterator = self.shared.inline_success.load(Ordering::Acquire);
         hooks
     }
 
@@ -136,10 +141,39 @@ impl ProxyCallback for V3Hook {
             .await;
         if self.shared.inline_success.load(Ordering::Acquire) {
             let usage = SuccessUsage::from_hook(data, user_api_key_dict, &updated);
-            usage.settle(&self.shared).await;
+            usage.settle(&self.shared, false).await;
         }
         self.shared.stashes.finish_success(call_id.as_deref(), true);
         Ok(Some(updated))
+    }
+
+    fn iterator_hook<'stream>(
+        &'stream self,
+        source: ItemStream<'stream>,
+        call: IteratorCall<'stream>,
+    ) -> HookStream<'stream> {
+        let mut items = pass_through(source);
+        let Some(GuardrailValue::Text(id)) = call.request_data.get("litellm_call_id") else {
+            return items;
+        };
+        let Some(mut charge) = self.shared.stashes.take_stream_usage(id) else {
+            return items;
+        };
+        async_stream::stream! {
+            while let Some(item) = items.next().await {
+                let output = match item {
+                    Ok(output) => output,
+                    Err(error) => {
+                        yield Err(error);
+                        return;
+                    }
+                };
+                charge.record_chunk(&output);
+                yield Ok(output);
+            }
+            charge.settle(&self.shared, true).await;
+        }
+        .boxed()
     }
 
     async fn post_call_failure(
@@ -172,6 +206,17 @@ impl ProxyCallback for V3Hook {
 }
 
 impl V3Hook {
+    // Successful streams bypass the non-streaming post-call hook.
+    fn retain_stream_usage(&self, data: &JsonMap, auth: &UserAPIKeyAuth) {
+        if self.shared.inline_success.load(Ordering::Acquire)
+            && data.get("stream").and_then(JsonValue::as_bool) == Some(true)
+            && let Some(id) = data.get("litellm_call_id").and_then(JsonValue::as_str)
+        {
+            let charge = SuccessUsage::from_hook(data, Some(auth), &JsonValue::Null);
+            self.shared.stashes.set_stream_usage(id, charge);
+        }
+    }
+
     async fn settle_success(
         &self,
         slot: &RequestStashSlot,
