@@ -827,7 +827,9 @@ async fn an_unscoped_sdk_call_keeps_its_inputs(#[case] asynchronous: bool) {
     assert_eq!(outcome.non_default_params, params);
 }
 
-async fn serve_prompt(listener: &TcpListener, state: &ServerState, greeting: &str) {
+const GREETING_QUERY: &str = "prompt_id=greeting&team=docs";
+
+async fn serve_prompt(listener: &TcpListener, state: &ServerState, greeting: &str, query: &str) {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
     let (mut connection, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new((&mut connection).take(4096));
@@ -835,17 +837,19 @@ async fn serve_prompt(listener: &TcpListener, state: &ServerState, greeting: &st
     while !received.ends_with("\r\n\r\n") {
         assert_ne!(reader.read_line(&mut received).await.unwrap(), 0);
     }
-    let request = received.to_ascii_lowercase();
-    assert!(request.starts_with("get /beta/litellm_prompt_management?"));
-    assert!(request.contains("authorization: bearer repository"));
-    assert!(request.contains("team=docs"));
+    assert!(received.starts_with(&format!("GET /beta/litellm_prompt_management?{query} ")));
+    assert!(
+        received
+            .lines()
+            .any(|line| line.split_once(':').is_some_and(|(name, value)| {
+                name.eq_ignore_ascii_case("authorization") && value.trim() == "Bearer repository"
+            }))
+    );
     let registry = state.shared.prompts.try_write().unwrap();
-    if registry
+    if !registry
         .in_memory_prompts
         .contains_key("remote::development")
     {
-        assert!(request.contains("prompt_id=unrelated"), "{request}");
-    } else {
         assert_eq!(registry.in_memory_prompts.len(), 1);
     }
     drop(registry);
@@ -865,7 +869,7 @@ async fn remote_fetch_releases_registry_and_reuses_the_cached_template() {
     let runtime = PromptRuntime::for_server(&state);
     let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"greeting","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
     register(&state, &prompt).await;
-    let serve = serve_prompt(&listener, &state, "Hello");
+    let serve = serve_prompt(&listener, &state, "Hello", GREETING_QUERY);
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#).unwrap();
     let mut log = logging_state();
     let call_type = HookCallType::Known(CallType::Acompletion);
@@ -911,5 +915,6 @@ async fn registered_file_uses_the_configured_directory() {
 mod errors;
 mod order;
 mod registrations;
+mod streams;
 
 mod monitoring;

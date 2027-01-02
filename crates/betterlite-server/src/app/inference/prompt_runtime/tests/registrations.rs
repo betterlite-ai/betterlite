@@ -25,8 +25,8 @@ use tower::ServiceExt as _;
 
 use super::order::auto_detect;
 use super::{
-    NO_PROMPTS, add_callback, configured, greeting, register, registration, render, serve_prompt,
-    spec,
+    GREETING_QUERY, NO_PROMPTS, add_callback, configured, greeting, register, registration, render,
+    serve_prompt, spec,
 };
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::prompt_runtime::PromptRuntime;
@@ -110,7 +110,7 @@ async fn fetch_greeting(state: &ServerState, listener: &TcpListener, expected: &
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#).unwrap();
     let call_type = HookCallType::Known(CallType::Acompletion);
     let prepare = process_prompt_template(&mut data, &mut log, call_type, runtime.as_ref());
-    let backend = serve_prompt(listener, state, expected);
+    let backend = serve_prompt(listener, state, expected, GREETING_QUERY);
     let ((), result) = timeout(Duration::from_secs(5), join(backend, prepare))
         .await
         .unwrap();
@@ -138,7 +138,7 @@ async fn deleting_one_generic_prompt_preserves_the_other_credential() {
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 2);
     write_prompt(&app, Method::DELETE, "/prompts/first", String::new()).await;
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
-    let backend = serve_prompt(&listener, &state, "Survived");
+    let backend = serve_prompt(&listener, &state, "Survived", "prompt_id=greeting");
     let inference = auto_detect(&state, "greeting");
     let ((), messages) = timeout(Duration::from_secs(5), join(backend, inference))
         .await

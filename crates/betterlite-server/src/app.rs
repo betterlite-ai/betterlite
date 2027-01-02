@@ -21,6 +21,7 @@ use crate::app::inference::prompt_runtime::install_prompt_runtime;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::mcp::state::McpState;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
+use crate::proxy_logging::adapters::limiter::install_stream_fallback;
 use crate::server::ServerError;
 use crate::state::ServerState;
 
@@ -67,6 +68,7 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     agents::start(state).await;
     cache_secrets::start(state).await;
     callbacks::start(state).await?;
+    install_stream_fallback(state)?;
     // the prompt hook reads the callback slot callbacks::start filled
     state.shared.prompts.write().await.callbacks = Arc::downgrade(&state.shared.callbacks);
     install_prompt_runtime(state);

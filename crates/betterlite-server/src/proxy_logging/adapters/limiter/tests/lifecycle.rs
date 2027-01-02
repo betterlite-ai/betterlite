@@ -428,7 +428,7 @@ async fn admit_capped_stream() -> (support::LimiterFixture, JsonMap, UserAPIKeyA
     let mut registry = CallbackRegistry::new(0);
     register_phased_loggers(&mut registry, LimiterLoggers::V3(&fixture.set.callbacks));
     let proxy = &fixture.set.callbacks.proxy_hook;
-    assert!(proxy.overrides().streaming.iterator);
+    assert!(!proxy.overrides().streaming.iterator);
     let auth = support::limited_auth();
     let mut data = support::data(
         r#"{"model":"gpt-test","max_tokens":10,"stream":true,"litellm_call_id":"stream"}"#,
@@ -445,7 +445,7 @@ async fn admit_capped_stream() -> (support::LimiterFixture, JsonMap, UserAPIKeyA
 #[case::complete(false)]
 #[case::interrupted(true)]
 #[tokio::test]
-async fn limiter_settles_a_stream_without_a_success_logger_at_eof(#[case] interrupted: bool) {
+async fn limiter_waits_for_stream_success_at_capacity(#[case] interrupted: bool) {
     let (fixture, mut data, auth) = admit_capped_stream().await;
     let proxy = &fixture.set.callbacks.proxy_hook;
     let mut request: RequestData = serde_json::from_str(r#"{"litellm_call_id":"stream"}"#).unwrap();
@@ -477,10 +477,26 @@ async fn limiter_settles_a_stream_without_a_success_logger_at_eof(#[case] interr
         assert!(matches!(reply, FailureReply::Original));
     } else {
         assert!(output.next().await.is_none());
-        assert_key_and_model_usage(&fixture.cache.increments(), "key-1", 10.0_f64, 20.0_f64);
+        assert!(fixture.cache.increments().is_empty());
+        settle_repeated_success(&fixture).await;
     }
     assert!(fixture.set.stashes.is_empty());
     assert_eq!(fixture.cache.active_slots(), 0);
+}
+
+async fn settle_repeated_success(fixture: &support::LimiterFixture) {
+    let mut event = usage_event(Some("stream"), Some(RESPONSE_USAGE), None);
+    event.stream = true;
+    let logger = &fixture.set.callbacks.success;
+    let completed = Arc::new(event);
+    logger
+        .async_log_success_event(Arc::clone(&completed))
+        .await
+        .unwrap();
+    logger.async_log_success_event(completed).await.unwrap();
+    let ops = fixture.cache.increments();
+    assert_eq!(ops.len(), 2);
+    assert_key_and_model_usage(&ops, "key-1", 10.0_f64, 20.0_f64);
 }
 
 #[tokio::test]

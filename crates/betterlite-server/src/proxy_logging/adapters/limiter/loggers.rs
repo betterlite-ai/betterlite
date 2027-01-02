@@ -1,15 +1,13 @@
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 
-use crate::guardrails::unified_stream::StreamOutput;
 use async_trait::async_trait;
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::key_context::view::token_view;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::rate_limit_usage::TokenRateLimitType;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
@@ -28,7 +26,6 @@ use betterlite_rate_limit::reconciliation_operations::scope_targets::ScopeMetada
 use betterlite_rate_limit::reconciliation_operations::success_event::SuccessEvent;
 use betterlite_rate_limit::reconciliation_operations::success_event::SuccessResponse;
 use betterlite_rate_limit::usage_resolution::{ResponseObject, Usage};
-use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use indexmap::IndexMap;
 
 use crate::proxy_logging::adapters::limiter::convert::{
@@ -60,18 +57,37 @@ pub(super) struct SuccessUsage {
 }
 
 impl SuccessUsage {
-    fn from_event(event: &LoggerEvent) -> Self {
+    fn from_event(event: &LoggerEvent, shared: &HookShared) -> Option<Self> {
         let payload = &event.payload;
-        let metadata = merged_metadata(event);
-        Self {
-            call_id: payload.litellm_call_id.clone(),
-            user: payload.end_user.clone(),
-            model: payload.model_group.clone(),
-            scope: scope_metadata(payload, &metadata),
-            metadata,
-            combined_usage: decision_usage(payload.metadata.usage_object.as_ref()),
-            response: response_usage(payload.response.as_ref()),
+        let mut usage = if shared.inline_success.load(Ordering::Acquire) {
+            // Non-streaming successes already settle in the post-call hook.
+            if !event.stream {
+                return None;
+            }
+            let id = payload.litellm_call_id.as_ref()?;
+            let mut entries = shared
+                .stashes
+                .entries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *entries.get_mut(id)?.stream.take()?
+        } else {
+            let metadata = merged_metadata(event);
+            Self {
+                call_id: payload.litellm_call_id.clone(),
+                user: payload.end_user.clone(),
+                model: payload.model_group.clone(),
+                scope: scope_metadata(payload, &metadata),
+                metadata,
+                combined_usage: None,
+                response: None,
+            }
+        };
+        usage.response = response_usage(payload.response.as_ref());
+        if let Some(combined) = decision_usage(payload.metadata.usage_object.as_ref()) {
+            usage.combined_usage = Some(combined);
         }
+        Some(usage)
     }
 
     pub(super) fn from_hook(
@@ -112,15 +128,6 @@ impl SuccessUsage {
             scope,
             combined_usage: data.get("combined_usage_object").and_then(usage_from_value),
             response: response.get("usage").and_then(usage_from_value),
-        }
-    }
-
-    pub(super) fn record_chunk(&mut self, output: &StreamOutput) {
-        if let StreamOutput::Item(StreamItem::Json(GuardrailValue::Object(fields))) = output
-            && let Some(GuardrailValue::Object(raw)) = fields.get("usage")
-            && let Ok(tokens) = convert(raw)
-        {
-            self.response = Some(tokens);
         }
     }
 
@@ -177,9 +184,9 @@ impl CallbackLogger for V3SuccessLogger {
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        SuccessUsage::from_event(&event)
-            .settle(&self.shared, event.stream)
-            .await;
+        if let Some(usage) = SuccessUsage::from_event(&event, &self.shared) {
+            usage.settle(&self.shared, event.stream).await;
+        }
         Ok(())
     }
 }

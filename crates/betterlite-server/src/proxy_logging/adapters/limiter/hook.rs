@@ -2,10 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
-use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::rate_limit_usage::TokenRateLimitType;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -17,11 +15,10 @@ use betterlite_rate_limit::request_stash::RequestStashSlot;
 use betterlite_server_ops::hooks::rate_limit_pre_call::{
     LimiterSelection, RateLimitGateRequest, RateLimitPreCallGate, RequestRateLimitState,
 };
-use futures_util::StreamExt as _;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    FailureReply, GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback, pass_through,
+    FailureReply, GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
@@ -91,7 +88,6 @@ impl ProxyCallback for V3Hook {
         hooks.request.pre_call = true;
         hooks.post_call.success = true;
         hooks.post_call.failure = true;
-        hooks.streaming.iterator = self.shared.inline_success.load(Ordering::Acquire);
         hooks
     }
 
@@ -145,43 +141,6 @@ impl ProxyCallback for V3Hook {
         }
         self.shared.stashes.finish_success(call_id.as_deref(), true);
         Ok(Some(updated))
-    }
-
-    fn iterator_hook<'stream>(
-        &'stream self,
-        source: ItemStream<'stream>,
-        call: IteratorCall<'stream>,
-    ) -> HookStream<'stream> {
-        let mut items = pass_through(source);
-        let Some(GuardrailValue::Text(id)) = call.request_data.get("litellm_call_id") else {
-            return items;
-        };
-        let Some(mut charge) = self
-            .shared
-            .stashes
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(id)
-            .and_then(|entry| entry.stream.take())
-        else {
-            return items;
-        };
-        async_stream::stream! {
-            while let Some(item) = items.next().await {
-                let output = match item {
-                    Ok(output) => output,
-                    Err(error) => {
-                        yield Err(error);
-                        return;
-                    }
-                };
-                charge.record_chunk(&output);
-                yield Ok(output);
-            }
-            charge.settle(&self.shared, true).await;
-        }
-        .boxed()
     }
 
     async fn post_call_failure(

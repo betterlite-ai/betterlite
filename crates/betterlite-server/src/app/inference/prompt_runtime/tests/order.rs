@@ -12,6 +12,8 @@ use axum::routing::post;
 use axum::{Router, serve};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
+use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -21,6 +23,7 @@ use betterlite_prompts::registry::prompt_registry_helpers::registry_key_for_prom
 use betterlite_prompts::startup_init::init::init_prompts;
 use betterlite_router::prompt_dispatch::ports::CompilePromptCall;
 use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
+use betterlite_vertex::gemini_response::logging::transform;
 use futures_util::future::join;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -78,8 +81,24 @@ async fn startup_names_precede_inline_registrations() {
 #[tokio::test]
 async fn startup_prompts_take_the_last_slot_before_proxy_hooks() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut source = CONFIG.replace("{{upstream}}", &format!("http://{address}/v1"));
+    let upstream = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (router, state) = at_capacity(&upstream).await;
+    let limiter = state.shared.proxy_logging.limiter.get().unwrap();
+    assert!(limiter.stashes.is_empty());
+    chat_with_last_slot(listener, router, &state).await;
+    assert!(limiter.stashes.is_empty());
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+pub(super) async fn at_capacity(upstream: &str) -> (Router, Arc<ServerState>) {
+    let mut source = CONFIG.replace("{{upstream}}", upstream).replace(
+        "general_settings:",
+        "general_settings:\n  always_include_stream_usage: false",
+    );
     source.push_str(
         "prompts:\n  - prompt_id: outer\n    litellm_params:\n      prompt_integration: dotprompt\n      prompt_id: greeting\n      dotprompt_content: 'User: Inline {{name}}'\n",
     );
@@ -100,15 +119,7 @@ async fn startup_prompts_take_the_last_slot_before_proxy_hooks() {
         .to_vec();
     assert_eq!(admitted.len(), capacity);
     assert!(!admitted.contains(&logger_identity("success")));
-    let limiter = state.shared.proxy_logging.limiter.get().unwrap();
-    assert!(limiter.stashes.is_empty());
-    chat_with_last_slot(listener, router, &state).await;
-    assert!(limiter.stashes.is_empty());
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
+    (router, state)
 }
 
 async fn last_prompt_slot(config: &Config) -> usize {
@@ -161,6 +172,10 @@ async fn with_config_prompts(
     capacity: Option<usize>,
 ) -> (Router, Arc<ServerState>) {
     let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+    shared.stream_assembler = Arc::new(LoggedStreamAssembler {
+        chat: ChatStreamAssembler,
+        gemini: transform,
+    });
     if let Some(limit) = capacity {
         shared.callbacks = Arc::new(RwLock::new(CallbackRegistry::new(limit)));
     }
@@ -285,7 +300,7 @@ async fn fetch_unrelated(state: &ServerState, listener: &TcpListener) {
         request: &fields,
         injected_for_every_deployment: false,
     };
-    let backend = serve_prompt(listener, state, "Remote");
+    let backend = serve_prompt(listener, state, "Remote", "prompt_id=unrelated&team=docs");
     let compile = PromptCompiler::compile(runtime.as_ref(), call, None);
     let ((), result) = timeout(Duration::from_secs(5), join(backend, compile))
         .await
