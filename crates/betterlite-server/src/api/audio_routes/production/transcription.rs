@@ -2,12 +2,14 @@ mod error;
 mod http;
 mod riva;
 mod soniox;
+mod state;
 mod watsonx;
 
 #[path = "transcription/speech_providers/tests.rs"]
 mod speech_providers;
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use tokio::sync::OnceCell;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
@@ -26,8 +28,6 @@ use betterlite_core::api::transcription_call::service::{DurationDecoder, Transcr
 use betterlite_core::api::transcription_call::target::{
     InjectedTranscription, TranscriptionInput, TranscriptionTarget,
 };
-use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::controls::json_value::JsonValue;
@@ -35,38 +35,46 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::{AudioFile as InputAudio, AudioTuple, TupleContent};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_provider::api::transcription_http::config::{ClientRequest, ClientSource};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use secrecy::SecretString;
 use uuid::Uuid;
 
 use self::error::DispatchFailure;
+use self::state::stamped_kwargs;
 use super::super::calls::{
     AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
 };
 use super::super::speech::optional_field;
 use super::super::upload::NoFiles;
+use super::ProviderCall;
 use super::openai::run_transcription;
-use super::support::{Routing, call_logging};
+use super::support::Routing;
 use crate::state::ServerState;
 
-pub(super) async fn transcription(
+pub(super) async fn transcription<Context>(
     state: &ServerState,
     call: TranscriptionCallInput<'_>,
     deployment: &ChatDeployment,
     api_key: Option<&SecretString>,
-    headers: &OnceCell<ResponseHeaders>,
-) -> Result<ServedTranscription, AudioFailure> {
+    provider: &ProviderCall<'_, Context>,
+) -> Result<ServedTranscription, AudioFailure>
+where
+    Context: Sync,
+{
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
     let mappers = SpeechProviderMappers::default();
+    let headers = &provider.headers;
     let dispatch = ServerTranscription {
         state,
         headers,
+        logging: provider.logging,
         mappers: &mappers,
         model: &deployment.litellm_model,
     };
     let (mut request, audio) = request(&call, deployment, api_key)?;
+    stamped_kwargs(provider.logging, &mut request.params)
+        .map_err(|source| encode_failure(&source))?;
     let drop_params =
         normalize_drop_params(call.data.get("drop_params")).or(deployment.drop_policy.drop_params);
     if let Some(flag) = drop_params {
@@ -83,7 +91,7 @@ pub(super) async fn transcription(
         files: &NoFiles,
         decoder: DurationDecoder::Unavailable,
         redactor: &state.executor.redactor,
-        logging: None,
+        logging: Some(provider.logging),
         identify: Uuid::new_v4,
     };
     let answer = service
@@ -172,6 +180,7 @@ fn request<'upload>(
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
     headers: &'deps OnceCell<ResponseHeaders>,
+    logging: &'deps Mutex<LoggingState>,
     mappers: &'deps SpeechProviderMappers,
     model: &'deps str,
 }
@@ -245,20 +254,6 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
             .await
             .map_err(TranscriptionError::Dispatch)
     }
-}
-
-impl ClientSource for ServerTranscription<'_> {
-    type Client = ProxiedClient;
-    fn client(&self, _request: ClientRequest<'_>) -> Result<ProxiedClient, ClientError> {
-        Ok(self.state.shared.client.clone())
-    }
-}
-
-fn logging(server: &ServerTranscription<'_>, model: &str) -> Result<LoggingState, DispatchFailure> {
-    call_logging(server.state, "atranscription", model).map_err(|error| DispatchFailure::Provider {
-        status: None,
-        message: error.to_string(),
-    })
 }
 
 fn encode_failure(error: &serde_json::Error) -> AudioFailure {

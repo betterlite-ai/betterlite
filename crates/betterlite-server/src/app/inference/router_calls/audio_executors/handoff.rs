@@ -5,13 +5,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::api::audio_file_input::hashing::get_audio_file_content_hash;
+use betterlite_openai::api::audio_file_input::{AudioFile, ProcessedAudioFile};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use crate::api::audio_routes::calls::ServedSpeech;
+use crate::api::audio_routes::calls::{ServedSpeech, text_field};
+use crate::api::audio_routes::upload::NoFiles;
 
 pub(crate) struct Media {
     fields: BTreeSet<String>,
@@ -100,6 +102,25 @@ impl UploadHandoff {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .cloned()
+    }
+
+    // function_setup hashes the upload into metadata.file_checksum, which the call's own object logs as its messages
+    pub(super) fn stamp_checksum(&self, args: &mut JsonObject) {
+        let Some(media) = text_field(args, "file").and_then(|id| self.get(id)) else {
+            return;
+        };
+        let Some(upload) = &media.upload else {
+            return;
+        };
+        let mut file = AudioFile::Bytes(&upload.file_content);
+        let checksum = Json::Text(get_audio_file_content_hash(&mut file, &NoFiles));
+        let mut metadata = match args.shift_remove("metadata") {
+            Some(Json::Object(fields)) => fields,
+            Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+            | None => JsonObject::new(),
+        };
+        metadata.insert("file_checksum".to_owned(), checksum);
+        args.insert("metadata".to_owned(), Json::Object(metadata));
     }
 }
 

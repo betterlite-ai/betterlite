@@ -1,21 +1,37 @@
+mod served;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::api::rerank_call::{AsyncRerankArgs, AsyncRerankPlan, PlanEntry, arerank};
 use betterlite_core::api::rerank_provider_plan::plan::{RerankException, RerankPlan};
+use betterlite_error::error::message::set_class_message;
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use betterlite_provider::api::rerank_operations::logging::logging_state;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
+use tokio::sync::OnceCell;
 
+use crate::api::rerank_routes::cached::store_rerank;
+use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
+use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::route_ports::router_rerank::router_request;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
@@ -33,7 +49,13 @@ pub(crate) struct DirectRerank {
     environment: BTreeMap<String, String>,
     pub(super) tables: Arc<IdentityTables>,
     vertex_mint: CredentialCache,
+    own: OwnCallLoggingSlot,
+    metadata: OnceCell<AttemptMetadata>,
+    pub(super) clock: Arc<dyn WrapperClock>,
+    api_base: RuntimeApiBase,
 }
+
+const ARERANK: &str = "arerank";
 
 impl DirectRerank {
     pub(crate) fn from_server(state: &Arc<ServerState>) -> Self {
@@ -55,38 +77,94 @@ impl DirectRerank {
             cohere: config.sections.cohere_rerank_settings.clone(),
             host: config.sections.jina_infinity_rerank.clone(),
             environment,
-            tables: Arc::new(IdentityTables {
-                model_cost: Arc::clone(&state.shared.model_cost),
-                known_model_names: config
-                    .model_list
-                    .iter()
-                    .map(|deployment| deployment.model_name.clone())
-                    .collect(),
-                custom_providers: BTreeSet::new(),
-                registry: JSONProviderRegistry::load(),
-                globals: GlobalCredentials::from(config),
-                secrets: state.shared.live_secrets.clone(),
-            }),
+            tables: Arc::new(identity_tables(state)),
             vertex_mint: vertex_credential_cache(state),
+            own: OwnCallLoggingSlot::default(),
+            metadata: OnceCell::new(),
+            clock: Arc::new(Runtime {
+                start: Instant::now(),
+            }),
+            api_base: RuntimeApiBase {
+                tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
+            },
         }
+    }
+}
+
+fn identity_tables(state: &ServerState) -> IdentityTables {
+    let config = &state.config;
+    IdentityTables {
+        model_cost: Arc::clone(&state.shared.model_cost),
+        known_model_names: config
+            .model_list
+            .iter()
+            .map(|deployment| deployment.model_name.clone())
+            .collect(),
+        custom_providers: BTreeSet::new(),
+        registry: JSONProviderRegistry::load(),
+        globals: GlobalCredentials::from(config),
+        secrets: state.shared.live_secrets.clone(),
     }
 }
 
 #[async_trait]
 impl RerankRouter for DirectRerank {
     async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException> {
+        self.attempt(args, None, None).await
+    }
+}
+
+impl DirectRerank {
+    // litellm.arerank's @client builds the call's own object before the cache lookup, which records a hit on it or on the router's handed object
+    pub(crate) async fn attempt(
+        &self,
+        args: AsyncRerankArgs,
+        handed: Option<&LoggingHandle>,
+        mut cache: Option<Box<CacheAttempt>>,
+    ) -> Result<RerankResponse, RerankException> {
+        let (model, mut request) = router_request(args.clone());
+        request.insert("model".to_owned(), Json::Text(model.clone()));
+        let (mut call, opened_state) = self.opened(&model, &request).await?;
+        let lent = OwnCallLogging::handle(opened_state);
+        let log = handed.unwrap_or(&lent);
+        let cached = self.looked_up(cache.as_deref_mut(), log, &mut call).await;
+        let (result, handle) = if let Some(hit) = cached {
+            cache = None;
+            (hit, lent)
+        } else {
+            let held = Arc::try_unwrap(lent.state).map_err(|_held| {
+                logging_failure(&model, "the cache lookup kept the call's logging object")
+            })?;
+            let mut state = held.into_inner().unwrap_or_else(PoisonError::into_inner);
+            let sent = self.provider_rerank(args, &mut state).await;
+            (sent, OwnCallLogging::handle(state))
+        };
+        let mut response = match result {
+            Ok(response) => response,
+            Err(exception) => {
+                let mut class = exception.class.clone();
+                set_class_message(&mut class, exception.message.clone());
+                call.own
+                    .failed(handle, &class, None, self.clock.now())
+                    .await;
+                return Err(exception);
+            }
+        };
+        self.served(call, handle, &mut response, handed).await?;
+        store_rerank(cache.as_deref(), &response);
+        Ok(response)
+    }
+
+    async fn provider_rerank(
+        &self,
+        args: AsyncRerankArgs,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, RerankException> {
         let redactor = &self.server.executor.redactor;
         let identity = LiveIdentity {
             snapshot: self.tables.model_cost.load(),
             tables: Arc::clone(&self.tables),
         };
-        let call_id = args
-            .kwargs
-            .get("litellm_call_id")
-            .and_then(json_text)
-            .unwrap_or_default();
-        let mut logging = logging_state(redactor, "arerank", &args.model, &call_id, &args.kwargs)
-            .map_err(|error| logging_failure(&args.model, &error))?;
         let operations = ProxyOperations::new(RerankContext {
             environment: &self.environment,
             cohere: &self.cohere,
@@ -94,6 +172,7 @@ impl RerankRouter for DirectRerank {
             server: self.server.as_ref(),
             redactor,
             vertex_mint: &self.vertex_mint,
+            clock: self.clock.as_ref(),
         });
         let plan = RerankPlan {
             identity: &identity,
@@ -108,7 +187,7 @@ impl RerankRouter for DirectRerank {
             entry: &entry,
             redactor,
         };
-        arerank(&async_plan, args, &mut logging).await
+        arerank(&async_plan, args, logging).await
     }
 }
 
@@ -126,13 +205,6 @@ pub(crate) fn environment(state: &ServerState) -> BTreeMap<String, String> {
         }
     }
     environment
-}
-
-pub(super) fn json_text(value: &Json) -> Option<String> {
-    match value {
-        Json::Text(text) => Some(text.clone()),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-    }
 }
 
 fn logging_failure<T>(model: &str, error: &T) -> RerankException

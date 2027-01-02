@@ -1,3 +1,5 @@
+use std::sync::PoisonError;
+
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::soniox::pipeline::job::PipelineInput;
 use betterlite_core::api::soniox::pipeline::{PipelineCall, SonioxPipeline};
@@ -59,10 +61,10 @@ async fn transcribe(
         limits: ApiLimits::default(),
         boundaries: || Uuid::new_v4().simple().to_string(),
     };
-    let mut logging = super::logging(server, input.model)?;
+    let (slot, mut lent) = (server.logging, server.lent()?);
     let env = pre_post_env(server.state);
     let mut log = LogContext {
-        state: &mut logging,
+        state: &mut lent,
         env: &env,
     };
     let mut response = SonioxTranscriptionResponse::default();
@@ -78,7 +80,9 @@ async fn transcribe(
         };
         pipeline.transcribe::<ProxiedClient>(call, target, None)
     };
-    job.await.map_err(|source| soniox_failure(&source))?;
+    let finished = job.await;
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = lent;
+    finished.map_err(|source| soniox_failure(&source))?;
     Ok(response)
 }
 

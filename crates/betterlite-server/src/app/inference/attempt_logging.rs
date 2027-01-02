@@ -1,4 +1,5 @@
 mod call;
+pub(crate) mod own_call;
 pub(crate) mod tests;
 
 use std::sync::{Arc, PoisonError};
@@ -8,6 +9,7 @@ use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
 use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_observations::logged::model_info_id;
@@ -40,8 +42,7 @@ impl AttemptLogging {
         call_type: Option<&str>,
     ) -> Result<DateTime<FixedOffset>, CallError> {
         let started = self.exit.runtime.clock.now();
-        let called = call_type.map(AttemptCall::from_name).transpose()?;
-        write_attempt(handle, request, called)?;
+        write_attempt(handle, request, call_type)?;
         Ok(started)
     }
 
@@ -87,8 +88,21 @@ pub(in crate::app::inference) fn record_attempt(
 fn write_attempt(
     handle: &LoggingHandle,
     request: &RequestMap,
-    call_type: Option<AttemptCall>,
+    call_type: Option<&str>,
 ) -> Result<(), CallError> {
+    let mut state = handle
+        .state
+        .lock()
+        .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
+    stamp_state(&mut state, request, call_type)
+}
+
+pub(crate) fn stamp_state(
+    state: &mut LoggingState,
+    request: &RequestMap,
+    call_type: Option<&str>,
+) -> Result<(), CallError> {
+    let called = call_type.map(AttemptCall::from_name).transpose()?;
     // update_environment_variables keeps the object's model when a direct call, such as a vector store call, passes none
     let model = match request.get("model") {
         None | Some(Json::Null) => None,
@@ -97,18 +111,14 @@ fn write_attempt(
             return Err(field_error("model", "a string"));
         }
     };
-    let mut environment = attempt_environment(model, request, call_type);
-    let mut state = handle
-        .state
-        .lock()
-        .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
+    let mut environment = attempt_environment(model, request, called);
     mask_bases(
         &mut environment.litellm_params,
         &mut state.litellm_params,
         request,
     );
     // ChatTarget stamps acompletion for its async leg even when provider resolution fails.
-    let sync_stream = call_type.is_some()
+    let sync_stream = called.is_some()
         || matches!(
             environment.litellm_params.get("acompletion"),
             Some(Json::Bool(true))
@@ -116,7 +126,7 @@ fn write_attempt(
     if sync_stream && let Some(Json::Bool(stream)) = request.get("stream") {
         state.stream = Some(*stream);
     }
-    update_environment_variables(&mut state, &environment.litellm_params, environment.update)
+    update_environment_variables(state, &environment.litellm_params, environment.update)
         .map_err(|error| CallError::from(plain_error(&error.to_string())))
 }
 

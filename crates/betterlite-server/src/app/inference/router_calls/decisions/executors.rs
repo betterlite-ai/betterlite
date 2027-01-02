@@ -106,7 +106,8 @@ impl DecisionsExecutor {
 impl GenericCallExecutor for DecisionsExecutor {
     // The router carries one JSON value. Its consumers separate the private params before returning the body.
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let mut reply = self.reply(request.args, None).await?;
+        let logging = request.logging.as_ref().map(|handle| handle.state.as_ref());
+        let mut reply = self.reply(request.args, logging).await?;
         if let Json::Object(fields) = &mut reply.body {
             fields.insert("_hidden_params".to_owned(), Json::Object(reply.hidden));
         }

@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_router::classifier_context::native::NativePayload;
 use betterlite_router::classifier_verdict::call::RequestKwargs;
@@ -23,16 +23,26 @@ use betterlite_router::llm_classifier::call::{
 };
 use betterlite_router_ports::classifier_ports::jev::RouterJevTransport;
 use betterlite_router_ports::classifier_ports::{ClassifierRouter as _, RouterClassifier};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use chrono::DateTime;
 use indexmap::IndexMap;
+use rstest::rstest;
+use uuid::Uuid;
 
 use super::SlotClassifierRouter;
+use crate::app::inference::attempt_logging::own_call::OwnRoute;
+use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, record_own, said};
 use crate::app::inference::evals::tests::capture;
+use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::app::inference::router_calls::attempt_executor::attempt_executors;
 use crate::app::inference::router_calls::calls_over;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::pre_call::route_type::RouteType;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::state::ServerState;
 
 const VERDICT: &str = r#"{"tier": "SIMPLE"}"#;
@@ -133,37 +143,58 @@ async fn classifier_upstream_failure_is_called_once_and_never_falls_back() {
     assert_one_attempt(&state);
 }
 
-struct Responses;
+// the Responses leg's executor, which answers the verdict or fails like a provider would
+struct Responses {
+    fail: bool,
+}
 
 #[async_trait]
 impl GenericCallExecutor for Responses {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         assert_eq!(request.call_type, "aresponses");
-        assert!(request.logging.is_none());
+        // the classifier's own object, which the attempt executor stamps and fails on
+        assert!(request.logging.is_some());
         assert!(request.caller.is_none());
         assert_eq!(request.args.get("store"), Some(&Json::Bool(false)));
         assert_eq!(
             request.args.get("_require_encrypted_task_support"),
             Some(&Json::Bool(true))
         );
+        if self.fail {
+            return Err(GenericError::from(plain_error("responses exploded")));
+        }
         let body = r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"native verdict"}]}]}"#;
         Ok(GenericOutcome::Json(serde_json::from_str(body).unwrap()))
     }
 }
 
+// the parent's turn_off_message_logging rides on the call, so the classifier's own object redacts the input it logs
+#[rstest]
+#[case::served_public(false, None, "agent_message")]
+#[case::served_private(false, Some(true), "redacted-by-litellm")]
+#[case::failed_public(true, None, "agent_message")]
+#[case::failed_private(true, Some(true), "redacted-by-litellm")]
 #[tokio::test]
-async fn classifier_responses_table() {
+async fn own_log_classifier_responses_table(
+    #[case] fail: bool,
+    #[case] private: Option<bool>,
+    #[case] logged_input: &str,
+) {
     let primary = upstream("200 OK", ANSWER);
     let backup = upstream("200 OK", ANSWER);
     let state = installed(primary.address, backup.address);
     let seam = proxy_seam(&state).unwrap();
     let mut calls = calls_over(&state, &seam, router_completion(&state).unwrap()).unwrap();
-    // Only the call-type table knows this executor, so direct generic dispatch would fail.
+    // the production attempt step stamps the deployment and logs a failed attempt around the fake provider
+    let fake: Arc<dyn GenericCallExecutor> = Arc::new(Responses { fail });
+    let listed = vec![("aresponses".to_owned(), fake)];
+    let wrapped = attempt_executors(listed, Vec::new(), &calls.images.attempts);
     let table = Arc::get_mut(&mut calls.call_types).unwrap();
-    table.executors =
-        GenericExecutors::new(vec![("aresponses".to_owned(), Arc::new(Responses))]).unwrap();
+    table.executors = GenericExecutors::new(wrapped).unwrap();
     state.shared.router_calls.get_or_init(|| calls);
-    let mut request = call();
+    let logged = record_own(&state);
+    let mut request = forwarded();
+    request.turn_off_message_logging = private;
     request.native = Some(NativePayload {
         input: vec![serde_json::from_str(r#"{"type":"agent_message","id":"item-1"}"#).unwrap()],
         instructions: None,
@@ -174,9 +205,183 @@ async fn classifier_responses_table() {
     });
     let reply = router_classifier(&state).complete(&request).await;
     let sent = capture_primary(primary, backup).await;
-    assert_eq!(reply.unwrap().content, "native verdict");
+    let content = reply.map(|answer| answer.content).ok();
+    assert_eq!(content.as_deref(), (!fail).then_some("native verdict"));
     assert_one_attempt(&state);
     assert!(matches!(sent, Err(FixtureError::NoRequest)));
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    let failures = logged.failures();
+    let counts = (successes.len(), failures.len());
+    assert_eq!(counts, (usize::from(!fail), usize::from(fail)));
+    let events: Vec<&OwnEvent> = successes.iter().chain(failures.iter()).collect();
+    assert_eq!(events[0].call_type, "aresponses");
+    let origin = Json::Text(String::from("autorouter_classifier"));
+    assert_eq!(events[0].origin, Some(origin));
+    let messages = &events[0].messages;
+    assert!(messages.contains(logged_input), "{messages}");
+    assert!(
+        !messages.contains("item-1") || private.is_none(),
+        "{messages}"
+    );
+    let response = serde_json::to_string(&events[0].response).unwrap();
+    let answered = !fail && private.is_none();
+    assert_eq!(response.contains("native verdict"), answered, "{response}");
+}
+
+// the metadata forwarded_metadata builds from the parent request, the origin stamp included
+fn forwarded() -> ClassifierCall {
+    let mut request = call();
+    request.metadata = serde_json::from_str(
+        r#"{"user_api_key_hash":"parent-hash","internal_call_origin":"autorouter_classifier"}"#,
+    )
+    .unwrap();
+    request
+}
+
+#[tokio::test]
+async fn own_log_a_classifier_call_logs_once_under_a_fresh_id_with_its_origin_and_key_hash() {
+    let primary = upstream("200 OK", ANSWER);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let reply = router_classifier(&state).complete(&forwarded()).await;
+    assert_eq!(reply.unwrap().content, VERDICT);
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    assert_eq!(successes.len(), 1);
+    let id = successes[0].call_id.as_deref().unwrap();
+    Uuid::parse_str(id).unwrap();
+    let origin = Json::Text(String::from("autorouter_classifier"));
+    assert_eq!(successes[0].origin, Some(origin));
+    assert_eq!(successes[0].key_hash.as_deref(), Some("parent-hash"));
+    assert_eq!(successes[0].model_id.as_deref(), Some("classifier-one"));
+    assert!(logged.failures().is_empty());
+}
+
+#[tokio::test]
+async fn own_log_two_classifier_calls_log_under_two_call_ids() {
+    let answers = vec![
+        reply("200 OK", &JSON_HEADERS, ANSWER),
+        reply("200 OK", &JSON_HEADERS, ANSWER),
+    ];
+    let primary = serve_each(answers).unwrap();
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let classifier = router_classifier(&state);
+    classifier.complete(&forwarded()).await.unwrap();
+    classifier.complete(&forwarded()).await.unwrap();
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    assert_eq!(successes.len(), 2);
+    assert!(successes[0].call_id.is_some());
+    assert_ne!(successes[0].call_id, successes[1].call_id);
+}
+
+#[tokio::test]
+async fn own_log_a_failed_classifier_call_logs_one_failure_and_no_success() {
+    let primary = upstream("500 Internal Server Error", FAILURE);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let answer = router_classifier(&state).complete(&forwarded()).await;
+    assert!(
+        matches!(answer, Err(ClassifierCallError::Failed { .. })),
+        "{answer:?}"
+    );
+    drain_tasks(&state).await;
+    let failures = logged.failures();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].key_hash.as_deref(), Some("parent-hash"));
+    assert!(logged.successes().is_empty());
+}
+
+#[rstest]
+#[case::served_public("200 OK", ANSWER, None)]
+#[case::served_private("200 OK", ANSWER, Some(true))]
+#[case::failed_public("500 Internal Server Error", FAILURE, None)]
+#[case::failed_private("500 Internal Server Error", FAILURE, Some(true))]
+#[tokio::test]
+async fn own_log_a_private_classifier_call_redacts_its_messages(
+    #[case] status: &str,
+    #[case] body: &str,
+    #[case] private: Option<bool>,
+) {
+    let primary = upstream(status, body);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let mut request = forwarded();
+    request.turn_off_message_logging = private;
+    let answer = router_classifier(&state).complete(&request).await;
+    assert_eq!(answer.is_ok(), body == ANSWER, "{answer:?}");
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    let failures = logged.failures();
+    let events: Vec<&OwnEvent> = successes.iter().chain(failures.iter()).collect();
+    let [event] = events.as_slice() else {
+        panic!("expected one logged event, got {}", events.len());
+    };
+    if private.is_some() {
+        assert_eq!(event.messages, said("redacted-by-litellm"));
+    } else {
+        assert!(event.messages.contains("hello"), "{}", event.messages);
+    }
+    let origin = Json::Text(String::from("autorouter_classifier"));
+    assert_eq!(event.origin, Some(origin));
+    let response = serde_json::to_string(&event.response).unwrap();
+    let answered = body == ANSWER && private.is_none();
+    assert_eq!(response.contains("SIMPLE"), answered, "{response}");
+}
+
+// function_setup reads the privacy flag past the forwarded trusted metadata only for the classifier's calls, and the object starts at the wrapper's clock
+#[rstest]
+#[case::completion(OwnRoute::Completion, true)]
+#[case::responses(OwnRoute::Responses, true)]
+#[case::decisions(OwnRoute::Decisions, true)]
+#[case::rerank(OwnRoute::Rerank, false)]
+#[tokio::test]
+async fn own_log_prepare_starts_at_the_given_time_past_the_classifiers_trusted_metadata(
+    #[case] route: OwnRoute,
+    #[case] accepted: bool,
+) {
+    let primary = upstream("200 OK", ANSWER);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logging = OwnCallLogging::for_server(&state).unwrap();
+    let request: RequestKwargs = serde_json::from_str(
+        r#"{"model":"classifier","query":"q","turn_off_message_logging":true,"metadata":{"internal_call_origin":"autorouter_classifier"}}"#,
+    )
+    .unwrap();
+    let mut logged = logging.state(&request, RouteType::Responses).unwrap();
+    let started = DateTime::parse_from_rfc3339("2024-01-02T03:04:05+00:00").unwrap();
+    let prepared = route.prepare(&mut logged, &request, started);
+    assert_eq!(prepared.is_ok(), accepted, "{prepared:?}");
+    assert_eq!(logged.start_time, started);
+    let start = Json::Text(started.to_rfc3339());
+    assert_eq!(logged.model_call_details.get("start_time"), Some(&start));
+    let private = logged
+        .callback_dynamic_params
+        .get("turn_off_message_logging");
+    assert_eq!(private, accepted.then_some(&Json::Bool(true)));
+}
+
+// LiteLLM picks before it calls litellm.acompletion, so a group the router cannot pick from logs nothing
+#[tokio::test]
+async fn own_log_a_classifier_selection_failure_logs_nothing() {
+    let primary = upstream("200 OK", ANSWER);
+    let backup = upstream("200 OK", ANSWER);
+    let state = installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let mut request = forwarded();
+    request.model = String::from("unlisted");
+    let Err(_refused) = router_classifier(&state).complete(&request).await else {
+        panic!("the router picked a deployment for an unlisted group");
+    };
+    drain_tasks(&state).await;
+    assert!(logged.failures().is_empty());
+    assert!(logged.successes().is_empty());
 }
 
 #[tokio::test]
@@ -293,4 +498,32 @@ async fn adecisions_dropped_state_answers_failed() {
         panic!("a decisions call over a dropped state answered {answer:?}");
     };
     assert!(message.contains("server state"), "{message}");
+}
+
+#[rstest]
+#[case::served("200 OK", SYSTEMONE, (1, 0))]
+#[case::failed("500 Internal Server Error", FAILURE, (0, 1))]
+#[tokio::test]
+async fn own_log_a_jev_decisions_call_logs_once_as_adecisions_under_a_fresh_id(
+    #[case] status: &str,
+    #[case] body: &str,
+    #[case] counts: (usize, usize),
+) {
+    let primary = upstream(status, body);
+    let backup = upstream("200 OK", SYSTEMONE);
+    let api_base = format!("http://{}/v1/systemone", primary.address);
+    let state = jev_installed(primary.address, backup.address);
+    let logged = record_own(&state);
+    let answer = adecisions(&state).await;
+    capture_primary(primary, backup).await.unwrap();
+    assert_eq!(answer.is_ok(), counts.0 == 1, "{answer:?}");
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    let failures = logged.failures();
+    assert_eq!((successes.len(), failures.len()), counts);
+    let events: Vec<&OwnEvent> = successes.iter().chain(failures.iter()).collect();
+    assert_eq!(events[0].call_type, "adecisions");
+    assert_eq!(events[0].provider.as_deref(), Some("typesafe"));
+    assert_eq!(events[0].api_base, api_base);
+    Uuid::parse_str(events[0].call_id.as_deref().unwrap()).unwrap();
 }

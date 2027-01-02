@@ -10,6 +10,7 @@ mod hosted;
 mod live_identity;
 pub(super) mod live_secrets;
 mod model_cost;
+mod own_log;
 mod user_config;
 mod watsonx_reads;
 
