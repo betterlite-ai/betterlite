@@ -87,3 +87,70 @@ pub(super) const HYBRID_HIGH: Case = (
     r#"{"hybrid_boundary_margin":1.5}"#,
     r#"[{"type":"less_than_equal","loc":["body","complexity_router_config","hybrid_boundary_margin"],"msg":"Input exceeds the allowed maximum"}]"#,
 );
+pub(super) const MIXED: Case = (
+    r#"{"session_affinity_ttl_seconds":0,"match_threshold":2,"classifier_context_per_turn_chars":0,"capability_classifier_config":{"calibration":{"slope":23,"version":"v"},"base_threshold":0.5,"efficient_tier":"SIMPLE","capable_tier":"COMPLEX"},"classifier_llm_config":{"circuit_breaker_cooldown_seconds":0}}"#,
+    r#"[
+        {"type":"missing","loc":["body","complexity_router_config","classifier_llm_config","model"],"msg":"Field required"},
+        {"type":"greater_than","loc":["body","complexity_router_config","classifier_llm_config","circuit_breaker_cooldown_seconds"],"msg":"Input should be greater than 0"},
+        {"type":"less_than_equal","loc":["body","complexity_router_config","capability_classifier_config","calibration","slope"],"msg":"Input exceeds the allowed maximum"},
+        {"type":"missing","loc":["body","complexity_router_config","capability_classifier_config","calibration","intercept"],"msg":"Field required"},
+        {"type":"greater_than","loc":["body","complexity_router_config","classifier_context_per_turn_chars"],"msg":"Input should be greater than 0"},
+        {"type":"less_than_equal","loc":["body","complexity_router_config","match_threshold"],"msg":"Input exceeds the allowed maximum"},
+        {"type":"greater_than","loc":["body","complexity_router_config","session_affinity_ttl_seconds"],"msg":"Input should be greater than 0"}
+    ]"#,
+);
+pub(super) const KEYS: Case = (
+    r#"{"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"x.y":1,"version":"v","0":1,"slope":0,"intercept":20,"[2]":1}},"keyword_tier_rules":[{"keywords":[]}]}"#,
+    r#"[
+        {"type":"extra_forbidden","loc":["body","complexity_router_config","capability_classifier_config","calibration","x.y"],"msg":"Extra inputs are not permitted"},
+        {"type":"extra_forbidden","loc":["body","complexity_router_config","capability_classifier_config","calibration","0"],"msg":"Extra inputs are not permitted"},
+        {"type":"extra_forbidden","loc":["body","complexity_router_config","capability_classifier_config","calibration","[2]"],"msg":"Extra inputs are not permitted"},
+        {"type":"too_short","loc":["body","complexity_router_config","keyword_tier_rules",0,"keywords"],"msg":"List should have at least 1 item after validation, not 0"},
+        {"type":"missing","loc":["body","complexity_router_config","keyword_tier_rules",0,"tier"],"msg":"Field required"}
+    ]"#,
+);
+pub(super) const VERSION: Case = (
+    r#"{"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":1,"threshold_step":0.1,"calibration":{"version":"","slope":20,"intercept":-20}}}"#,
+    r#"[{"type":"string_too_short","loc":["body","complexity_router_config","capability_classifier_config","calibration","version"],"msg":"String should have at least 1 character"}]"#,
+);
+pub(super) const PATTERN: Case = (
+    r#"{"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"version":" v","slope":0,"intercept":0}}}"#,
+    r#"[{"type":"string_pattern_mismatch","loc":["body","complexity_router_config","capability_classifier_config","calibration","version"],"msg":"Invalid calibration version"}]"#,
+);
+pub(super) const RANGE: Case = (
+    r#"{"session_affinity_ttl_seconds":0,"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"threshold_step":0.251}}"#,
+    r#"[
+        {"type":"value_error","loc":["body","complexity_router_config","capability_classifier_config"],"msg":"Invalid classifier settings"},
+        {"type":"greater_than","loc":["body","complexity_router_config","session_affinity_ttl_seconds"],"msg":"Input should be greater than 0"}
+    ]"#,
+);
+pub(super) const CALIBRATION: Case = (
+    r#"{"llm_v2_config":{"calibration":{"capable":{"intercept":0,"slope":-1},"efficient":{"slope":0,"intercept":0},"prompt_version":"llm-v2-1","version":" "},"max_quality_gap":0}}"#,
+    r#"[
+        {"type":"string_too_short","loc":["body","complexity_router_config","llm_v2_config","calibration","version"],"msg":"String should have at least 1 character"},
+        {"type":"greater_than","loc":["body","complexity_router_config","llm_v2_config","calibration","efficient","slope"],"msg":"Input should be greater than 0"},
+        {"type":"greater_than","loc":["body","complexity_router_config","llm_v2_config","calibration","capable","slope"],"msg":"Input should be greater than 0"}
+    ]"#,
+);
+pub(super) const SECTIONS: Case = (
+    r#"{"reminder_markers":[{"open":"a","close":"b"},{"open":"x","close":"X"}],"session_affinity_ttl_seconds":0,"classifier_llm_config":{"vision":{"max_images":0},"model":"judge"},"llm_v2_config":{"max_quality_gap":0.5}}"#,
+    r#"[
+        {"type":"value_error","loc":["body","complexity_router_config","llm_v2_config"],"msg":"Invalid classifier settings"},
+        {"type":"greater_than_equal","loc":["body","complexity_router_config","classifier_llm_config","vision","max_images"],"msg":"Input is below the allowed minimum"},
+        {"type":"greater_than","loc":["body","complexity_router_config","session_affinity_ttl_seconds"],"msg":"Input should be greater than 0"},
+        {"type":"value_error","loc":["body","complexity_router_config","reminder_markers",1],"msg":"Invalid classifier settings"}
+    ]"#,
+);
+pub(super) const LONG: Case = (
+    r#"{"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"version":"123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789","slope":1,"intercept":0}}}"#,
+    r#"[{"type":"string_too_long","loc":["body","complexity_router_config","capability_classifier_config","calibration","version"],"msg":"String exceeds the allowed length"}]"#,
+);
+pub(super) const V2_FIELDS: Case = (
+    r#"{"llm_v2_config":{"calibration":{"efficient":{"0":1,"slope":0.01},"prompt_version":"v","version":"v"},"max_quality_gap":1}}"#,
+    r#"[
+        {"type":"literal_error","loc":["body","complexity_router_config","llm_v2_config","calibration","prompt_version"],"msg":"Input is not an allowed value"},
+        {"type":"missing","loc":["body","complexity_router_config","llm_v2_config","calibration","efficient","intercept"],"msg":"Field required"},
+        {"type":"extra_forbidden","loc":["body","complexity_router_config","llm_v2_config","calibration","efficient","0"],"msg":"Extra inputs are not permitted"},
+        {"type":"missing","loc":["body","complexity_router_config","llm_v2_config","calibration","capable"],"msg":"Field required"}
+    ]"#,
+);

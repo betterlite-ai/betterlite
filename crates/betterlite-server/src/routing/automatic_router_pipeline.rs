@@ -115,8 +115,10 @@ impl ServerHook<'_> {
         random: &mut (dyn Rng + Send),
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         let shared = &self.state.shared;
-        let missing = || internal("strategy registration missing");
-        let live = shared.strategies.get().ok_or_else(missing)?;
+        let live = shared
+            .strategies
+            .get()
+            .ok_or_else(|| internal("strategy registration missing"))?;
         let bindings = session_bindings(live)?;
         let attempt = self.attempt(live, random);
         PreRouting {

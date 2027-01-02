@@ -2,7 +2,10 @@ pub mod constraints;
 pub mod decision;
 pub mod saved;
 
-use self::{constraints::Kind, decision::DecisionError as Error};
+use self::{
+    constraints::{Issue, Kind},
+    decision::DecisionError as Error,
+};
 use crate::router_preview_validation::{self, error::PreviewError};
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::{
@@ -15,6 +18,7 @@ use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_router::complexity_config::keys::COMPLEXITY_ROUTER_CONFIG_KEYS as ROUTER_KEYS;
 use betterlite_router::tier_definitions::{checks::TierChecks, model::TierSet};
 use betterlite_server_base::json_body::BodyError;
+use betterlite_server_management::list_api::problem::LocPart;
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, text};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -96,8 +100,8 @@ fn project(rows: &mut [JsonObject]) -> Result<(), BodyError> {
 pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
     let mut request: Request = router_preview_validation::parse(bytes)?;
     if request.saved_model_id.as_deref() == Some("") {
-        let id = "saved_model_id".to_owned();
-        return Err(Error::Fields(vec![(id, Kind::ShortId)]));
+        let id = vec![LocPart::Field("saved_model_id".to_owned())];
+        return Err(Error::Fields(vec![(id, Kind::Short)]));
     }
     let blank = request.prompt.as_deref().map(str::trim) == Some("");
     let empty = request.messages.as_ref().is_some_and(Vec::is_empty);
@@ -119,23 +123,37 @@ pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
     Ok(request)
 }
 
-struct Document(Vec<u8>);
+struct Document {
+    bytes: Vec<u8>,
+    issues: Vec<Issue>,
+}
 impl EnvironmentLookup for Document {
     fn lookup(&self, name: &str) -> Option<String> {
         Some(format!("os.environ/{name}"))
     }
 }
 impl Document {
-    fn validate(&self, config: &mut Settings) -> Result<Solver, Error> {
-        self.section::<sections::classifier_context::Raw>()?;
-        self.section::<sections::classifier_message_text::Raw>()?;
-        self.section::<sections::complexity_config::Raw>()?;
-        self.section::<sections::router_compaction::Raw>()?;
-        self.section::<sections::routing_plugins::Raw>()?;
-        self.section::<sections::custom_dimensions::Raw>()?;
-        self.section::<sections::jev_classifier::Raw>()?;
-        self.section::<sections::complexity_sessions::Raw>()?;
-        let mut turns = self.section::<sections::complexity_turn_overrides::Raw>()?;
+    fn validate(mut self, config: &mut Settings) -> Result<Solver, Error> {
+        self.section::<sections::classifier_context::Raw>();
+        self.section::<sections::classifier_message_text::Raw>();
+        self.section::<sections::complexity_config::Raw>();
+        self.section::<sections::router_compaction::Raw>();
+        self.section::<sections::routing_plugins::Raw>();
+        self.section::<sections::custom_dimensions::Raw>();
+        self.section::<sections::jev_classifier::Raw>();
+        self.section::<sections::complexity_sessions::Raw>();
+        let mut turns = self.section::<sections::complexity_turn_overrides::Raw>();
+        self.section::<sections::complexity_scoring::Raw>();
+        self.section::<sections::complexity_adaptive_placement::Raw>();
+        self.section::<sections::complexity_placement::Raw>();
+        self.section::<sections::complexity_placement_gates::Raw>();
+        self.section::<sections::context_placement::Raw>();
+        self.section::<sections::cache_cost_routing::Raw>();
+        self.section::<sections::tier_artifact_predictor::Raw>();
+        let mut cap = self.section::<sections::capability_forecast::Raw>();
+        let mut v2 = self.section::<sections::two_solver_classifier::Raw>();
+        let mut classifiers = self.section::<Raw>().deployments;
+        constraints::finish(self.issues)?;
         let first = turns.deployments.pop().flatten();
         if let Some(rules) = first.and_then(|row| row.keyword_tier_rules) {
             let mut rows = Vec::new();
@@ -147,30 +165,37 @@ impl Document {
             let key = "keyword_tier_rules".to_owned();
             config.insert(key, transcode(&rows)?);
         }
-        self.section::<sections::complexity_scoring::Raw>()?;
-        self.section::<sections::complexity_adaptive_placement::Raw>()?;
-        self.section::<sections::complexity_placement::Raw>()?;
-        self.section::<sections::complexity_placement_gates::Raw>()?;
-        self.section::<sections::context_placement::Raw>()?;
-        self.section::<sections::cache_cost_routing::Raw>()?;
-        self.section::<sections::tier_artifact_predictor::Raw>()?;
-        let mut cap = self.section::<sections::capability_forecast::Raw>()?;
-        let mut v2 = self.section::<sections::two_solver_classifier::Raw>()?;
-        let mut rows = self.section::<Raw>()?.deployments;
         Ok(Solver {
-            classifier: rows.pop().flatten().unwrap_or_default(),
+            classifier: classifiers.pop().flatten().unwrap_or_default(),
             capability: cap.deployments.pop().flatten(),
             v2: v2.deployments.pop().flatten(),
         })
     }
-    fn section<S>(&self) -> Result<S::Settings, Error>
+    fn section<S>(&mut self) -> S::Settings
     where
         S: Section,
+        S::Settings: Default,
     {
-        let mut reader = serde_json::Deserializer::from_slice(&self.0);
-        let raw: S = serde_path_to_error::deserialize(&mut reader)?;
-        raw.convert(self)
-            .map_err(|source| Error::Section(Box::new(source)))
+        let mut reader = serde_json::Deserializer::from_slice(&self.bytes);
+        let decoded: Result<S, _> = serde_path_to_error::deserialize(&mut reader);
+        let location = match decoded {
+            Ok(raw) => match raw.convert(self) {
+                Ok(settings) => return settings,
+                Err(source) => constraints::section(&source),
+            },
+            Err(source) => constraints::decode(source.path()),
+        };
+        // Several sections read the same fields. Keep the more specific model issue.
+        if !self.issues.iter().any(|(path, _)| {
+            path.starts_with(&location) || location.starts_with(path) && path.len() > 1
+        }) {
+            let kind = match location.last() {
+                Some(LocPart::Field(key)) if key == "timeout_seconds" => Kind::Positive,
+                _ => Kind::Value,
+            };
+            self.issues.push((location, kind));
+        }
+        S::Settings::default()
     }
 }
 
@@ -197,10 +222,12 @@ impl Request {
             return Err(Error::Invalid(PreviewError::Plugin(field)));
         }
         merge_params(config)?;
-        let row = BTreeMap::from([("litellm_params", self.parameters())]);
+        let params = self.parameters();
+        let issues = constraints::collect(&params);
+        let row = BTreeMap::from([("litellm_params", params)]);
         let input = BTreeMap::from([("model_list", [row])]);
-        let document = Document(serde_json::to_vec(&input).map_err(PreviewError::Json)?);
-        constraints::validate(&self.config)?;
+        let bytes = serde_json::to_vec(&input).map_err(PreviewError::Json)?;
+        let document = Document { bytes, issues };
         let solver = document.validate(&mut self.config)?;
         let kind = solver.classifier.classifier_type;
         if !router_preview_validation::validate(self.fields()).valid
@@ -208,7 +235,7 @@ impl Request {
             || (kind == ClassifierType::Capability) != solver.capability.is_some()
             || (kind == ClassifierType::LlmV2) != solver.v2.is_some()
         {
-            return Err(Error::Fields(vec![(String::new(), Kind::Value)]));
+            return Err(Error::InvalidConfig);
         }
         self.solver =
             (solver.v2.is_some() || solver.capability.is_some()).then(|| Box::new(solver));
@@ -239,14 +266,17 @@ fn merge_params(config: &mut Settings) -> Result<(), Error> {
         let opts = entries.values().flatten();
         let mut keys = opts.flat_map(|entry| entry.litellm_params.keys());
         if keys.any(|key| ROUTER_KEYS.contains(&key.as_str())) {
-            return Err(Error::Fields(vec![(String::new(), Kind::Value)]));
+            return Err(Error::InvalidConfig);
         }
     }
     let mut tiers = Settings::new();
     for (tier, pool) in set.pools {
         let options = entries.remove(&tier).unwrap_or_default();
-        let split = |entry: TierModelEntry| (entry.model_name, entry.litellm_params);
-        let mut params = BTreeMap::from_iter(options.into_iter().map(split));
+        let mut params = BTreeMap::from_iter(
+            options
+                .into_iter()
+                .map(|entry| (entry.model_name, entry.litellm_params)),
+        );
         let mut models = Vec::new();
         for entry in pool.models() {
             let fields = params.remove(&entry.model_name);

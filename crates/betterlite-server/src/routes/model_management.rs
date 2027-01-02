@@ -102,8 +102,9 @@ async fn handler_group_info(
     let Some(extension) = caller else {
         return unauthenticated();
     };
-    let Ok((values, _)) = read_query(raw_query.as_deref(), []) else {
-        return invalid_window();
+    let model_group = match read_query(raw_query.as_deref(), []) {
+        Ok((mut values, _)) => values.remove("model_group"),
+        Err(_error) => return invalid_window(),
     };
     let auth = match caller_key(&extension.principal) {
         Ok(auth) => auth,
@@ -112,30 +113,37 @@ async fn handler_group_info(
     // LiteLLM answers the empty list when llm_model_list or llm_router is empty, and a database sync makes the list the router's.
     let state = shared.as_ref();
     let router = state.routers.get();
-    let empty = |live: &Arc<ProxyRouter>| live.catalog_snapshot().models.is_empty();
-    if router.as_ref().is_none_or(empty) {
+    if router
+        .as_ref()
+        .is_none_or(|live| live.catalog_snapshot().models.is_empty())
+    {
         return Json(DataBody { data: Vec::new() }).into_response();
     }
     let ports = RoutePorts { state, router };
     let request = GroupInfoRequest {
-        model_group: values.get("model_group").map(String::as_str),
+        model_group: model_group.as_deref(),
         user_model: state.user_model.as_deref(),
         infer_model_from_keys: state.infer_model_from_keys,
     };
-    // LiteLLM appends append_agents_to_model_group's rows after the model_group filter and before the callback filter.
-    let agent_rows: Vec<ModelGroupInfoProxy> = match agent_sources {
-        Some(Extension(agents)) => {
-            let access = agents.access.as_ref();
-            let registry = agents.registry.as_ref();
-            let rows = model_rows(access, registry, &auth, "model_group/info", group_for).await;
-            rows.into_iter().map(group_row).collect()
-        }
-        None => Vec::new(),
-    };
+    let agent_rows = agent_groups(agent_sources, &auth).await;
     match group_info_rows(Some(&ports), &auth, &request, &agent_rows).await {
         Ok(rows) => Json(DataBody { data: rows }).into_response(),
         Err(error) => RouteError::Dependency(error).into_response(),
     }
+}
+
+// Agent rows join after the model group filter and before the callback filter.
+async fn agent_groups(
+    sources: Option<Extension<AgentModelRows>>,
+    auth: &UserAPIKeyAuth,
+) -> Vec<ModelGroupInfoProxy> {
+    let Some(Extension(agents)) = sources else {
+        return Vec::new();
+    };
+    let access = agents.access.as_ref();
+    let registry = agents.registry.as_ref();
+    let rows = model_rows(access, registry, auth, "model_group/info", group_for).await;
+    rows.into_iter().map(group_row).collect()
 }
 
 #[derive(Serialize)]

@@ -1,4 +1,4 @@
-use super::{JsonObject, PreviewError, Request, constraints::Kind, transcode};
+use super::{JsonObject, PreviewError, Request, constraints::Issue, transcode};
 use betterlite_auth::{
     central_auth_checks::error::CentralChecksError, resolved_key::auth::UserAPIKeyAuth,
 };
@@ -35,14 +35,12 @@ pub enum DecisionError {
     Invalid(#[from] PreviewError),
     #[error(transparent)]
     Central(#[from] CentralChecksError),
-    #[error("Invalid classifier settings")]
-    Section(#[source] Box<ConfigError>),
     #[error("Invalid classifier policy")]
     Policy(#[source] Box<RegistrationError>),
+    #[error("Invalid classifier settings")]
+    InvalidConfig,
     #[error("Invalid router fields")]
-    Fields(Vec<(String, Kind)>),
-    #[error("Invalid router field")]
-    Decode(#[from] serde_path_to_error::Error<serde_json::Error>),
+    Fields(Vec<Issue>),
     #[error("Invalid router configuration")]
     Projection(#[from] ResponseRewriteError),
     #[error("Invalid tier_model_configs")]
