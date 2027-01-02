@@ -14,7 +14,6 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::dispatch::Dispatch;
 use betterlite_openai::chat::execution::ChatExecutor;
-use tokio_util::task::TaskTracker;
 
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
@@ -24,14 +23,16 @@ use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
 
+use self::hooks::ImageHooks;
 use self::operations::GenerationSetup;
-use self::success::ImageHooks;
 
 pub(crate) mod edit;
 mod edit_outbound;
 mod edit_providers;
 mod error;
+mod failure;
 mod generation;
+pub(crate) mod hooks;
 pub(crate) mod operations;
 pub(crate) mod provider;
 pub(crate) mod success;
@@ -60,12 +61,10 @@ pub(super) struct Incoming {
     pub(super) bytes: Bytes,
     pub(super) call_id: String,
     pub(super) auth: UserAPIKeyAuth,
-    pub(super) tasks: TaskTracker,
 }
 
 async fn read(
     caller: Option<Extension<AuthContext>>,
-    tasks: Extension<TaskTracker>,
     request: Request,
     limit: usize,
 ) -> Result<Incoming, Box<Response>> {
@@ -91,7 +90,6 @@ async fn read(
         bytes,
         call_id,
         auth,
-        tasks: tasks.0,
     })
 }
 
@@ -120,15 +118,14 @@ pub(super) enum ImageOperation {
 async fn dispatch(
     State(state): State<Arc<ImageState>>,
     caller: Option<Extension<AuthContext>>,
-    tasks: Extension<TaskTracker>,
     request: Request,
 ) -> Response {
     match operation(request.uri().path()) {
         Some(ImageOperation::Generation(model)) => {
-            Box::pin(generation::handle(&state, caller, tasks, request, model)).await
+            Box::pin(generation::handle(&state, caller, request, model)).await
         }
         Some(ImageOperation::Edit(model)) => {
-            Box::pin(edit::handle(&state, caller, tasks, request, model)).await
+            Box::pin(edit::handle(&state, caller, request, model)).await
         }
         None => detail_response(StatusCode::NOT_FOUND.as_u16(), "Not Found"),
     }

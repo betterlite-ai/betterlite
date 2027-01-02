@@ -14,14 +14,14 @@ use betterlite_openai::image_generation::reply::ImageReplyError;
 use std::collections::BTreeMap;
 
 use super::ImageState;
-use super::success::{Answer, failure_response};
+use super::success::Answer;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::app::inference::failure_logging::{HookStep, hook_step};
 use crate::app::inference::router_calls::RouterCalls;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::MessagesCallError;
-use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 use crate::state::ServerState;
@@ -146,7 +146,7 @@ pub(super) async fn failed(
         route: Some(incoming.parts.uri.path()),
     };
     let _replacement = hook_step(&server.shared.proxy_logging, hook, None).await;
-    failure_response(state, &answer.data, &image, call_id).await
+    render(&image, call_id, state.include_call_id)
 }
 
 fn generation_failure(error: &MessagesCallError) -> ImageRouteFailure {
@@ -178,8 +178,8 @@ pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {
     )
 }
 
-pub(super) fn pre_call_failure(error: &PreCallError) -> ImageRouteFailure {
-    match &error.failure {
+pub(super) fn pre_call_failure(failure: &PreCallFailure) -> ImageRouteFailure {
+    match failure {
         PreCallFailure::Http { status, detail } => {
             let bounded_status = bounded(*status);
             let message = detail
@@ -202,7 +202,8 @@ pub(super) fn pre_call_failure(error: &PreCallError) -> ImageRouteFailure {
             ImageRouteFailure {
                 status,
                 error_type: Some(error_type.to_owned()),
-                param: exception.param.clone(),
+                // openai_error_param: a param that str(None) wrote is null
+                param: exception.param.clone().filter(|param| param != "None"),
                 code: Some(status.to_string()),
                 message: exception.message.clone(),
             }
