@@ -1,0 +1,53 @@
+name: diag server passes
+
+on:
+  push:
+    branches: [dev/diag-server-passes]
+
+permissions:
+  contents: read
+
+jobs:
+  passes:
+    name: passes ${{ matrix.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [98b46bf2e5391b955da0ffb16257fa19612a7aa4, c244c931a237f341fcf22a6cde2bdbea90faddef]
+    container:
+      image: mirror.gcr.io/library/rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
+      volumes:
+        - /mnt:/runner-mnt
+      options: --privileged
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Install system packages
+        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq mount procps zstd g++ python3 python3-dev unzip
+
+      - name: Add swap
+        run: |
+          fallocate -l 28G /runner-mnt/gate-swapfile
+          chmod 600 /runner-mnt/gate-swapfile
+          mkswap /runner-mnt/gate-swapfile
+          swapon /runner-mnt/gate-swapfile
+          grep -E '^(MemTotal|SwapTotal):' /proc/meminfo
+
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Time the server lib check by pass
+        env:
+          RUSTC_BOOTSTRAP: betterlite_server
+        run: |
+          ( while sleep 60; do echo "mem $(date -u +%T) used $(free -m | awk 'NR==2{print $3}') MB swap $(free -m | awk 'NR==3{print $3}') MB"; done ) &
+          cargo rustc --locked -p betterlite-server --lib --profile check -- -Z time-passes 2>&1 | grep --line-buffered -vP '^\s+(Compiling|Fresh) |^\s+Checking (?!betterlite-server )' || true
