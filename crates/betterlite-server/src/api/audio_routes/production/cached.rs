@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
@@ -12,6 +14,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::super::calls::{ServedTranscription, TranscriptionCallInput};
 use super::super::upload::NoFiles;
+use super::support::lend;
 use super::{AudioContext, ProviderCall};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::AnswerShape;
@@ -19,7 +22,10 @@ use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{CacheStepSlot, Found, cache_step};
 use crate::state::ServerState;
 
+mod tests;
+
 const METADATA: &str = "metadata";
+const MODEL_INFO: &str = "model_info";
 
 // what atranscription's client decorator found before the provider call
 pub(super) enum Lookup {
@@ -41,7 +47,8 @@ where
     else {
         return Lookup::Call(None);
     };
-    let Found::Hit { answer, cache_key } = attempt.found().await else {
+    let found = found_on(&mut attempt, provider, server).await;
+    let Found::Hit { answer, cache_key } = found else {
         return Lookup::Call(Some(attempt));
     };
     let AnswerShape::Body(body) = answer.shape else {
@@ -54,6 +61,43 @@ where
             Lookup::Call(Some(attempt))
         }
     }
+}
+
+async fn found_on<Context: AudioContext>(
+    attempt: &mut CacheAttempt,
+    provider: &ProviderCall<'_, Context>,
+    server: Option<&ServerState>,
+) -> Found {
+    let blanked = server.map(|live| lend(&live.executor.redactor, provider.logging));
+    let held = blanked
+        .transpose()
+        .inspect_err(|error| tracing::warn!(%error, "the transcription lookup lent no state"))
+        .ok()
+        .flatten();
+    // the hit rewrites model_info from the formed kwargs, which carry none, so the picked deployment's is kept
+    let stamped = held
+        .as_ref()
+        .and_then(|state| state.litellm_params.get(MODEL_INFO).cloned());
+    let lent = held.map(|state| Arc::new(Mutex::new(state)));
+    attempt.logging.clone_from(&lent);
+    let found = attempt.found().await;
+    attempt.logging = None;
+    let Some(back) = lent.and_then(Arc::into_inner) else {
+        return found;
+    };
+    let mut state = back.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if let (Found::Hit { .. }, Some(info)) = (&found, stamped) {
+        state.litellm_params.insert(MODEL_INFO.to_owned(), info);
+        let params = Json::Object(state.litellm_params.clone());
+        state
+            .model_call_details
+            .insert("litellm_params".to_owned(), params);
+    }
+    *provider
+        .logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = state;
+    found
 }
 
 async fn transcription_attempt(

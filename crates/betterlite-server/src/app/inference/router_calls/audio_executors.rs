@@ -1,43 +1,45 @@
 pub(super) mod clients;
 pub(crate) mod handoff;
 mod reply;
+mod setup;
 
 use std::slice;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
 use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::provider::Provider;
-use betterlite_router_ports::router_caches::attempts::AttemptLeg;
-use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
+use secrecy::SecretString;
 use uuid::Uuid;
 
 use self::handoff::{Media, UploadHandoff};
 use self::reply::{Answer, failure};
 use super::error::RouterCallsError;
 use super::{CallExecutors, RouterSeam};
-use crate::api::audio_routes::calls::{TranscriptionCallInput, text_field};
+use crate::api::audio_routes::calls::{
+    AudioCallType, AudioFailure, SpeechCallInput, TranscriptionCallInput, text_field,
+};
 use crate::api::audio_routes::production::ProviderCall;
 use crate::api::audio_routes::speech::speech_input;
+use crate::app::inference::attempt_logging::own_call::OwnCallLoggingSlot;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::route_ports::router_metadata;
-use crate::app::inference::router_completion::RouterPortError;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
-use crate::proxy_router::handle::RouterHandle;
 use crate::server::chat_setup::vertex_embedding::{apply_pins, vertex_credential_cache};
 use crate::state::ServerState;
 
@@ -54,8 +56,9 @@ pub(crate) struct AudioExecutor {
     cache: CacheStepSlot,
     pub(super) mint: CredentialCache,
     metadata: AttemptMetadata,
-    clock: Arc<dyn WrapperClock>,
+    pub(super) clock: Arc<dyn WrapperClock>,
     pub(crate) handoff: UploadHandoff,
+    own: OwnCallLoggingSlot,
 }
 
 pub(super) fn audio_executors(
@@ -63,10 +66,6 @@ pub(super) fn audio_executors(
     seam: &RouterSeam<'_>,
     picker: Arc<ChatTarget>,
 ) -> Result<(Arc<AudioExecutor>, CallExecutors), RouterCallsError> {
-    let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
-    let clock: Arc<dyn WrapperClock> = Arc::new(Runtime {
-        start: Instant::now(),
-    });
     let audio = Arc::new(AudioExecutor {
         state: Arc::downgrade(state),
         picker,
@@ -74,20 +73,16 @@ pub(super) fn audio_executors(
         cache: Arc::default(),
         mint: vertex_credential_cache(state),
         metadata: router_metadata(state)?,
-        clock: Arc::clone(&clock),
+        clock: Arc::new(Runtime {
+            start: Instant::now(),
+        }),
         handoff: UploadHandoff {
             identify: Uuid::new_v4,
             entries: Mutex::default(),
         },
+        own: OwnCallLoggingSlot::default(),
     });
-    let observed: Arc<dyn GenericCallExecutor> = Arc::new(ExecutorCallbacks {
-        inner: Arc::<AudioExecutor>::clone(&audio),
-        source: Arc::<RouterHandle>::clone(&seam.router),
-        cooldowns: Arc::clone(&runtime.cooldowns),
-        counters: Arc::clone(&runtime.counters),
-        clock,
-        leg: AttemptLeg::Async,
-    });
+    let observed: Arc<dyn GenericCallExecutor> = Arc::<AudioExecutor>::clone(&audio);
     let entries = vec![
         (SPEECH.to_owned(), Arc::clone(&observed)),
         (TRANSCRIPTION.to_owned(), observed),
@@ -98,12 +93,48 @@ pub(super) fn audio_executors(
 #[async_trait]
 impl GenericCallExecutor for AudioExecutor {
     async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let state = self
+        let start = self.clock.now();
+        let server = self
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the audio server stopped"))?;
-        let (mut deployment, shared_base) = self.resolve(&mut request).await?;
-        let index = startup_index(&state, &deployment.model_id, &request.args);
+        let call_type = match request.call_type.as_str() {
+            SPEECH => AudioCallType::Speech,
+            TRANSCRIPTION => AudioCallType::Transcription,
+            other => return Err(GenericError::UnknownCallType(other.to_owned())),
+        };
+        let set_up = self.setup(&server, &mut request, call_type, start);
+        let (picked, exits, logging) = set_up.await?;
+        let slot = Mutex::new(logging);
+        let invoked = self.attempt(&server, picked, &slot, call_type, &mut request);
+        let answered = invoked.await;
+        let written = slot.into_inner().unwrap_or_else(PoisonError::into_inner);
+        match answered {
+            Ok(reply) => {
+                let own = exits.map(|call| (call, written));
+                Box::pin(reply.finish(self, &request, start, own)).await
+            }
+            Err(error) => {
+                if let Some(call) = exits {
+                    Box::pin(call.failed_call(written, &error, self.clock.now())).await;
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+impl AudioExecutor {
+    async fn attempt(
+        &self,
+        state: &ServerState,
+        picked: (ChatDeployment, bool),
+        logging: &Mutex<LoggingState>,
+        call_type: AudioCallType,
+        request: &mut GenericRequest,
+    ) -> Result<Answer, GenericError> {
+        let (mut deployment, shared_base) = picked;
+        let index = startup_index(state, &deployment.model_id, &request.args);
         // a row outside the startup list drops the chain's OpenAI default, so the transport reads OPENAI_BASE_URL first
         if index.is_none()
             && matches!(deployment.provider, DeploymentProvider::OpenAi { .. })
@@ -115,23 +146,16 @@ impl GenericCallExecutor for AudioExecutor {
         let provider = ProviderCall {
             index,
             shared_base,
-            executor: state.as_ref(),
+            executor: state,
             vertex_mint: &self.mint,
             cache: &self.cache,
             headers: OnceCell::new(),
             completion: OnceCell::new(),
+            logging,
         };
-        let start = self.clock.now();
-        let reply = self.invoke(&provider, deployment, &mut request).await?;
-        let times = CallTimes {
-            start,
-            end: self.clock.now(),
-        };
-        reply.finish(self, &request, times).await
+        self.invoke(&provider, deployment, call_type, request).await
     }
-}
 
-impl AudioExecutor {
     // get_llm_provider runs per transcription() and speech() call, so each attempt reads its defaults live
     async fn pick(&self, params: &RequestMap) -> Result<ChatDeployment, GenericError> {
         let picked = attempt_deployment(&self.picker, params.clone(), AttemptCall::Audio).await;
@@ -142,12 +166,13 @@ impl AudioExecutor {
     async fn resolve(
         &self,
         request: &mut GenericRequest,
+        call_type: AudioCallType,
     ) -> Result<(ChatDeployment, bool), GenericError> {
         let args = &mut request.args;
         let mut deployment = self.pick(args).await?;
         let shared = text_field(args, "api_base").is_some_and(|base| !base.is_empty())
             && !deployment.api_base.is_empty();
-        if request.call_type == SPEECH
+        if call_type == AudioCallType::Speech
             && let Some(Json::Object(fields)) = args.shift_remove(clients::OVERRIDES)
         {
             let switch = text_field(&fields, "custom_llm_provider")
@@ -189,27 +214,26 @@ impl AudioExecutor {
         &self,
         provider: &ProviderCall<'_, ServerState>,
         mut deployment: ChatDeployment,
+        call_type: AudioCallType,
         request: &mut GenericRequest,
     ) -> Result<Answer, GenericError> {
         let openai = text_field(&request.args, "custom_llm_provider")
             .is_none_or(|name| matches!(name, "" | "openai"));
         let source = openai.then_some(&deployment.provider);
         let failed = |error| failure(error, provider.headers.get(), source);
-        match request.call_type.as_str() {
-            SPEECH => {
+        match call_type {
+            AudioCallType::Speech => {
                 let media = self.speech_media(&mut request.args);
-                let mut input = speech_input(&request.args).map_err(failed)?;
-                input.api_key = input.api_key.or_else(|| media.as_ref()?.api_key.clone());
-                if input.api_key.is_some() {
-                    deployment.api_key.clone_from(&input.api_key);
-                }
+                let input =
+                    speech_request(&request.args, media.as_deref(), &mut deployment.api_key)
+                        .map_err(failed)?;
                 let speech = provider.speech(&deployment, input);
                 let served = Box::pin(speech).await.map_err(failed)?;
                 let headers = provider.headers.get().cloned();
                 let chat = provider.completion.get().cloned();
                 Ok(Answer::Speech(Box::new(served), headers, media, chat))
             }
-            TRANSCRIPTION => {
+            AudioCallType::Transcription => {
                 let missing = || plain_error("the transcription upload is missing");
                 let id = text_field(&request.args, "file").ok_or_else(missing)?;
                 let slot = self.handoff.get(id).ok_or_else(missing)?;
@@ -224,9 +248,21 @@ impl AudioExecutor {
                 let served = Box::pin(transcribe).await.map_err(failed)?;
                 Ok(Answer::Transcript(Box::new(served), slot))
             }
-            other => Err(GenericError::UnknownCallType(other.to_owned())),
         }
     }
+}
+
+fn speech_request<'call>(
+    args: &'call RequestMap,
+    media: Option<&Media>,
+    key: &mut Option<SecretString>,
+) -> Result<SpeechCallInput<'call>, AudioFailure> {
+    let mut input = speech_input(args)?;
+    input.api_key = input.api_key.or_else(|| media?.api_key.clone());
+    if input.api_key.is_some() {
+        key.clone_from(&input.api_key);
+    }
+    Ok(input)
 }
 
 fn startup_index(state: &ServerState, id: &str, args: &RequestMap) -> Option<usize> {

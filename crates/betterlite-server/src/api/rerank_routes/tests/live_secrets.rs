@@ -27,7 +27,7 @@ type LiveMap = Arc<AsyncMutex<BTreeMap<String, String>>>;
 
 // a server whose LiveSecrets asks the recording reader for the hosted names and the shared map for the rest
 pub(in crate::api::rerank_routes) struct Live {
-    state: Arc<ServerState>,
+    pub(in crate::api::rerank_routes) state: Arc<ServerState>,
     pub(in crate::api::rerank_routes) recording: Arc<RecordingReader>,
     pub(in crate::api::rerank_routes) map: LiveMap,
 }

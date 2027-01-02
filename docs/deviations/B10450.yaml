@@ -1,0 +1,9 @@
+task: B10450
+deviations:
+  - what: A speech answer is read whole under the client's body_bytes limit before the route relays it, so the logged summary can count its bytes; a speech body over that limit fails the call instead of streaming on.
+    why: HttpxBinaryResponseContent holds the whole body before the success log reads its length, and reading an unbounded body into memory is a resource hazard betterlite does not copy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L6407-L6426
+  - what: Watsonx and Vertex AI reranks include credential acquisition and conversion in llm_api_duration_ms. Together AI reports no provider duration. Other reranks time only the HTTP post.
+    why: The Watsonx and Vertex AI dispatchers combine authentication, conversion and transport in one call. Together AI uses its own handler without provider timing. The generic rerank transport exposes the post separately.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_utils.py#L282-L304
+kept_bugs: []

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 
 use betterlite_config::types::Config;
 use betterlite_core::api::riva::call::{RivaCall, transcribe as riva_transcribe};
@@ -33,15 +34,15 @@ pub(super) async fn riva(
         api_base: api_base.as_deref(),
         api_key: api_key.as_ref(),
     };
-    let mut logging = super::logging(server, input.model)?;
+    let (slot, mut lent) = (server.logging, server.lent()?);
     let env = pre_post_env(server.state);
     let mut log = LogContext {
-        state: &mut logging,
+        state: &mut lent,
         env: &env,
     };
-    let reply = riva_transcribe(&host, &tracker, input.timeout, &call, &mut log)
-        .await
-        .map_err(|source| riva_failure(&source))?;
+    let transcribed = riva_transcribe(&host, &tracker, input.timeout, &call, &mut log).await;
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = lent;
+    let reply = transcribed.map_err(|source| riva_failure(&source))?;
     let projected = TranscriptionProviderReply {
         response: reply.response,
         provider_headers: reply.provider_headers,
