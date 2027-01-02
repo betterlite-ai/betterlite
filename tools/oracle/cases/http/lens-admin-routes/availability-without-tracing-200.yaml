@@ -1,0 +1,12 @@
+# Without a tracing store the availability answers the empty ActivityAvailability instead of reading trace data.
+name: lens-admin-routes-availability-without-tracing-200
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /lens/activity/available
+  headers: {authorization: Bearer sk-lens-admin-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

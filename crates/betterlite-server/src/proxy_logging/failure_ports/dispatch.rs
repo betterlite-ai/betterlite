@@ -9,11 +9,13 @@ use betterlite_logging::logging_failure::{
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
+use betterlite_logging::otel::proxy_runtime::slot::enter_request_slot_sync;
 use betterlite_logging::reservation_binding::stamp_callback_bound;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::runtime::FailureRuntime;
+use crate::routes::chat::call_hooks::message_logging::apply_privacy;
 
 // which of Logging's failure entries a blocking thread runs on the request's state
 #[derive(Clone, Copy)]
@@ -58,6 +60,8 @@ pub fn run_failure(
     report: &FailureReport,
     handle: Option<&Handle>,
 ) {
+    // A pre-call or admission rejection builds a fresh proxy-only log without passing through RouteHooks::attach.
+    enter_request_slot_sync(state.request_slot.clone(), || apply_privacy(state));
     let dynamic = DynamicCallbackLists::from(&state.dynamic_callbacks);
     let callbacks = FailureCallbacks {
         registry: runtime.registry.as_ref(),

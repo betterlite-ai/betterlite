@@ -21,7 +21,9 @@ use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
 
 use self::slot::Slot;
+use crate::api::realtime_backend_relay::relay::FAILURE_LOGGED_KEY;
 use crate::api::realtime_backend_relay::source::{BackendRefusal, RealtimeFailureDispatch};
+use crate::api::realtime_session_state::logging::SUCCESS_LOGGED_KEY;
 use crate::api::realtime_session_state::logging::{RealtimeLogging, SessionInput, SuccessWork};
 
 // LiteLLM's verbose and json_logs flags, its two logging globals, and the privacy decision pre_call reads.
@@ -87,6 +89,15 @@ impl RealtimeLoggingObject {
         }
     }
 
+    #[must_use]
+    pub fn take_state(&self) -> Option<LoggingState> {
+        let slot = &self.inner.slot;
+        let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut logging = held.state.take()?.logging;
+        logging.model_call_details.extend(held.queued.drain(..));
+        Some(logging)
+    }
+
     // proxy_server.py reads both logged keys after the session, before the queued work may have run.
     #[must_use]
     pub fn detail(&self, key: &str) -> Option<Json> {
@@ -145,5 +156,22 @@ impl RealtimeFailureDispatch for RealtimeLoggingObject {
         prefer_async_handlers: bool,
     ) -> SuccessWork {
         failure::work(Arc::clone(&self.inner), refusal, prefer_async_handlers)
+    }
+}
+
+// Cleanup needs the latest settlement flags even if a routing deadline cancels the logging drain.
+pub struct Settlement<'call> {
+    pub logging: &'call RealtimeLoggingObject,
+    pub shared: &'call Mutex<LoggingState>,
+}
+
+impl Drop for Settlement<'_> {
+    fn drop(&mut self) {
+        for key in [SUCCESS_LOGGED_KEY, FAILURE_LOGGED_KEY] {
+            if let Some(value) = self.logging.detail(key) {
+                let mut state = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                state.model_call_details.insert(key.to_owned(), value);
+            }
+        }
     }
 }

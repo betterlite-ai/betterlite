@@ -1,0 +1,12 @@
+# Preview.as_of is an AwareDatetime, so a timestamp without an offset fails validation before the tracing check.
+name: lens-admin-routes-preview-naive-as-of-422
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /lens/preview/sample
+  headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
+  body: {as_of: "2026-01-01T00:00:00", settings: {name: Preview review, model: lens-review, context: Replies answer the question that was asked.}}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "betterlite reports the validation type, loc and msg without pydantic's input and ctx"}]}

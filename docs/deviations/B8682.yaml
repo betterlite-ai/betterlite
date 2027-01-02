@@ -1,0 +1,15 @@
+task: B8682
+deviations:
+  - what: With CLICKHOUSE_URL and general_settings.tracing set, the Lens routes still behave as if tracing were off, so availability and agents answer empty and preview and the worker sample answer 501.
+    why: No task builds the ClickHouse trace storage or its Lens queries yet (LiteLLM's litellm-rust traces crate), so the mounted state carries no storage.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L30-L32
+  - what: A deployment whose litellm_params do not decode is logged with its model name, deployment ID and decoding error and stops the analysis with 400 "Analysis model is no longer available", where LiteLLM's Deployment.model_validate raises and answers 500.
+    why: ModelCatalog::deployments returns a Vec and has no error (crates/betterlite-server-mcp/src/lens_inference/ports.rs:14); a Result there breaks its caller at lens_inference/analyze.rs:156 and the fakes in analyze/tests.rs:203 and lens_worker_routes/tests/support.rs:642, all outside this task's scope, so an empty catalog is the only way to stop before a partial quote.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/inference.py#L100-L103
+  - what: An analysis key lookup that fails on a database read, a cache error or a malformed key row answers as a missing database connection.
+    why: The KeyResolver port's AuthError has no variant for a failed read; LiteLLM surfaces such a failure as an unhandled 500 and the mapped error answers a 500 too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/billing.py#L19-L31
+  - what: Every Lens worker request is bounded at 150 s and answers 408 past it, where LiteLLM sets no inbound deadline.
+    why: Rule bounded-inputs asks for a finite deadline, and 150 s leaves the model route LiteLLM's 120 s analysis call plus its repository work.
+    link: ""
+kept_bugs: []

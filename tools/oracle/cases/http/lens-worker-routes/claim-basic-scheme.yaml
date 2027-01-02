@@ -1,0 +1,12 @@
+# HTTPBearer refuses a Basic credential the same way it refuses a missing one.
+name: lens-worker-routes-claim-basic-scheme
+config: |
+  general_settings: {master_key: sk-lens-worker-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: "/lens/worker/claim?protocol_version=2"
+  headers: {authorization: Basic bGVuczp3b3JrZXI=}
+  body: null
+compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}

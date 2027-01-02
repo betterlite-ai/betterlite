@@ -1,0 +1,12 @@
+# validate_selection runs before the model check, so an execution id the preview never returned answers 422.
+name: lens-admin-routes-create-bad-execution-id-422
+config: |
+  general_settings: {master_key: sk-lens-admin-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /lens
+  headers: {authorization: Bearer sk-lens-admin-master, content-type: application/json}
+  body: {name: Selected review, model: lens-unconfigured, context: Replies answer the question that was asked., execution_ids: [not-an-execution]}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
