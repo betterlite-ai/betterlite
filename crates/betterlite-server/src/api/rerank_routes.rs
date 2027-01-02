@@ -101,6 +101,7 @@ pub(crate) struct RerankRouteState {
 pub(crate) struct RerankCache {
     pub(crate) slot: CacheStepSlot,
     pub(crate) server: Arc<ServerState>,
+    pub(crate) direct: Arc<DirectRerank>,
 }
 
 pub(crate) fn routes(
@@ -110,7 +111,8 @@ pub(crate) fn routes(
     let preparation: Arc<dyn RoutePreparation> = Arc::new(ServerPreparation {
         server: Arc::clone(state),
     });
-    let sdk: Arc<dyn RerankRouter> = Arc::new(DirectRerank::from_server(state));
+    let direct = Arc::new(DirectRerank::from_server(state));
+    let sdk: Arc<dyn RerankRouter> = Arc::<DirectRerank>::clone(&direct);
     let route_state = RerankRouteState {
         preparation,
         hooks: HandlerHooks::from_server(state),
@@ -125,6 +127,7 @@ pub(crate) fn routes(
         cache: Some(RerankCache {
             slot: Arc::new(OnceCell::new()),
             server: Arc::clone(state),
+            direct,
         }),
     };
     let app = Router::new()

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod handler_hooks;
+mod own_log;
 mod routed_failures;
 mod routed_http;
 

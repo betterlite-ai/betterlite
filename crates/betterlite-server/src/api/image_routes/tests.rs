@@ -74,6 +74,7 @@ mod auth;
 mod edit;
 mod logging;
 mod model;
+mod own_logging;
 mod proxy_hooks;
 mod router_calls;
 mod wiring;

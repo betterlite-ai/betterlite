@@ -154,6 +154,7 @@ pub(crate) fn speech_input(data: &JsonObject) -> Result<SpeechCallInput<'_>, Aud
         response_format: text_field(data, "response_format").map(str::to_owned),
         options,
         timeouts,
+        metadata: optional_field(data, "metadata")?,
     })
 }
 async fn success_response(

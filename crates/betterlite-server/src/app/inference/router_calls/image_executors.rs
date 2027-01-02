@@ -9,11 +9,11 @@ use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_error::error::message::set_class_message;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_router::router_observations::logged::model_info_id;
-use betterlite_router_ports::router_caches::Callbacks;
-use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
@@ -31,12 +31,13 @@ use crate::api::image_routes::provider::{EDIT, GENERATE, ImageProvider};
 use crate::api::image_routes::transport::{Recorded, RecordingClient};
 use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::attempt_logging::AttemptLogging;
+use crate::app::inference::attempt_logging::own_call::{OwnCall, OwnCallLoggingSlot, OwnRoute};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::app::inference::route_ports::router_metadata;
+use crate::app::inference::router_completion::RouterSeam;
 use crate::app::inference::router_completion::chat_target::ChatTarget;
-use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
-use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
 pub(crate) struct ImageExecutor {
@@ -46,6 +47,7 @@ pub(crate) struct ImageExecutor {
     pub(crate) metadata: AttemptMetadata,
     pub(crate) clock: Arc<dyn WrapperClock>,
     pub(crate) provider: ImageProvider,
+    own: OwnCallLoggingSlot,
 }
 
 pub(super) fn image_executors(
@@ -54,7 +56,6 @@ pub(super) fn image_executors(
     attempts: &Arc<AttemptLogging>,
     picker: Arc<ChatTarget>,
 ) -> Result<(Arc<ImageExecutor>, CallExecutors), RouterCallsError> {
-    let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
     let clock: Arc<dyn WrapperClock> = Arc::new(Runtime {
         start: Instant::now(),
     });
@@ -63,20 +64,12 @@ pub(super) fn image_executors(
         attempts: Arc::clone(attempts),
         picker,
         metadata: router_metadata(state)?,
-        clock: Arc::clone(&clock),
-        provider: provider(state, seam),
-    });
-    // Generation has no request logging object to drive the router's deployment callbacks.
-    let generation = Callbacks {
-        inner: Arc::clone(&images),
-        source: Arc::<RouterHandle>::clone(&seam.router),
-        cooldowns: Arc::clone(&runtime.cooldowns),
-        counters: Arc::clone(&runtime.counters),
         clock,
-        leg: AttemptLeg::Async,
-    };
+        provider: provider(state, seam),
+        own: OwnCallLoggingSlot::default(),
+    });
     let entries: CallExecutors = vec![
-        (GENERATE.to_owned(), Arc::new(generation)),
+        (GENERATE.to_owned(), Arc::<ImageExecutor>::clone(&images)),
         (EDIT.to_owned(), Arc::<ImageExecutor>::clone(&images)),
     ];
     Ok((images, entries))
@@ -111,6 +104,7 @@ struct Attempt<'call> {
     deployment: &'call ChatDeployment,
     times: CallTimes,
     recorded: Recorded,
+    own: Option<(OwnCall, LoggingState)>,
 }
 
 impl ImageExecutor {
@@ -138,12 +132,25 @@ impl ImageExecutor {
             .map(|handle| self.attempts.stamp(handle, &request.args, call_type))
             .transpose()
             .map_err(|error| GenericError::from(error.class))?;
+        let own = if request.call_type == GENERATE {
+            let (server, entered) = (&self.provider.server, self.clock.now());
+            let opened =
+                self.own
+                    .open_unhanded(server, request, OwnRoute::ImageGeneration, entered);
+            opened.await?
+        } else {
+            None
+        };
         let deployment = match self.picker.pick(&request.args) {
             Ok(picked) => picked,
             Err(error) => {
                 if let (Some(handle), Some(started)) = (direct_logging, stamped) {
                     let failed = self.attempts.failed(handle, &error.class, None, started);
                     Box::pin(failed).await;
+                }
+                if let Some((call, state)) = own {
+                    let (handle, ended) = (OwnCallLogging::handle(state), self.clock.now());
+                    Box::pin(call.failed(handle, &error.class, None, ended)).await;
                 }
                 return Err(GenericError::from(error.class));
             }
@@ -182,6 +189,7 @@ impl ImageExecutor {
             deployment: &deployment,
             times: CallTimes { start, end },
             recorded: mem::take(&mut *record.lock().unwrap_or_else(PoisonError::into_inner)),
+            own,
         };
         match reply {
             Ok(body) => self.answer(body, attempt, direct.is_none()).await,
@@ -215,6 +223,11 @@ impl ImageExecutor {
                 .attempts
                 .failed(handle, &class, headers, attempt.times.start);
             Box::pin(failed).await;
+        }
+        if let Some((own, state)) = attempt.own {
+            let headers = recorded.headers.as_ref();
+            let handle = OwnCallLogging::handle(state);
+            Box::pin(own.failed(handle, &class, headers, attempt.times.end)).await;
         }
         let failure = GenericError::from(class);
         match recorded.headers {
@@ -259,6 +272,14 @@ impl ImageExecutor {
             answer: None,
         };
         update_answer(&self.metadata, &mut body, update).await;
+        if let Some((own, state)) = attempt.own {
+            let handle = OwnCallLogging::handle(state);
+            own.logging.served(
+                &handle,
+                SuccessResult::Typed(body.clone()),
+                attempt.times.end,
+            );
+        }
         Ok(GenericOutcome::Json(body))
     }
 }

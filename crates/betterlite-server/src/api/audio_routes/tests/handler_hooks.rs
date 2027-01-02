@@ -15,27 +15,27 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app};
 
 const MASTER: &str = "general_settings:\n  master_key: sk-master\n";
-const CALL_ID: &str = "audio-call";
+pub(super) const CALL_ID: &str = "audio-call";
 const SPEECH_REQUEST: &str = r#"{"model":"routed","input":"hello","voice":"alloy"}"#;
-const PROVIDER_FAILURE: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
+pub(super) const PROVIDER_FAILURE: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
 
 // one audio route as the booted proxy serves it: the deployment routed is this model at the mock upstream
 #[derive(Clone, Copy)]
-struct Route {
-    model: &'static str,
-    path: &'static str,
-    content_type: &'static str,
-    answer: &'static str,
+pub(super) struct Route {
+    pub(super) model: &'static str,
+    pub(super) path: &'static str,
+    pub(super) content_type: &'static str,
+    pub(super) answer: &'static str,
 }
 
-const SPEECH: Route = Route {
+pub(super) const SPEECH: Route = Route {
     model: "openai/tts-1",
     path: "/v1/audio/speech",
     content_type: "audio/mpeg",
     answer: "spoken-bytes",
 };
 
-const TRANSCRIPTION: Route = Route {
+pub(super) const TRANSCRIPTION: Route = Route {
     model: "openai/whisper-1",
     path: "/v1/audio/transcriptions",
     content_type: "application/json",
@@ -43,7 +43,7 @@ const TRANSCRIPTION: Route = Route {
 };
 
 // the master key authenticates the call, so the preparation has a key to write into the metadata
-fn request(route: Route) -> Request<Body> {
+pub(super) fn request(route: Route) -> Request<Body> {
     let (content_type, body) = if route.path == SPEECH.path {
         (
             String::from("application/json"),

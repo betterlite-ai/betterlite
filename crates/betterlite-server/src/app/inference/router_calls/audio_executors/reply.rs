@@ -1,6 +1,7 @@
+pub(super) mod binary;
 mod tests;
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_error::error::details::ApiDetails;
@@ -12,31 +13,35 @@ use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_error::parse::extract_facts;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::status::status_error_class;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::decoder::{AudioDecodeLimits, decode_audio_duration};
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
-use betterlite_openai::speech::result::SpeechResponse;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{
     MetadataUpdate, ResponseMetadataUpdater as _, update_answer,
 };
 use betterlite_sdk::call_wrapper::ports::CallTimes;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
-use indexmap::IndexMap;
+use chrono::{DateTime, FixedOffset};
 use rust_decimal::Decimal;
 use serde_json::Number;
 
+use self::binary::{binary_summary, read_speech, replayed};
 use super::AudioExecutor;
 use super::handoff::Media;
 use crate::api::audio_routes::calls::{
     AudioFailure, ServedSpeech, ServedTranscription, generic_failure, text_field,
 };
+use crate::app::inference::attempt_logging::own_call::OwnCall;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 
 pub(super) enum Answer {
     Speech(
@@ -50,13 +55,55 @@ pub(super) enum Answer {
 
 impl Answer {
     pub(super) async fn finish(
-        self,
+        mut self,
+        executor: &AudioExecutor,
+        request: &GenericRequest,
+        start: DateTime<FixedOffset>,
+        own: Option<(OwnCall, LoggingState)>,
+    ) -> Result<GenericOutcome, GenericError> {
+        let bytes = match &mut self {
+            Self::Speech(speech, ..) => read_speech(speech, executor.limit).await,
+            Self::Transcript(..) => Ok(Vec::new()),
+        };
+        let end = executor.clock.now();
+        let bytes_read = match bytes {
+            Ok(body) => body,
+            Err(error) => {
+                if let Some((call, state)) = own {
+                    Box::pin(call.failed_call(state, &error, end)).await;
+                }
+                return Err(error);
+            }
+        };
+        let logged = own.map(|(call, state)| (call, OwnCallLogging::handle(state)));
+        let handle = logged.as_ref().map(|(_, held)| held);
+        let times = CallTimes { start, end };
+        let result = self.stamped(executor, request, times, handle).await?;
+        if let Some((call, held)) = logged {
+            let summary = match &self {
+                Self::Speech(speech, ..) => {
+                    binary_summary(speech.content_type.as_deref(), bytes_read.len(), &result)
+                }
+                Self::Transcript(..) => result.clone(),
+            };
+            call.logging
+                .served(&held, SuccessResult::Typed(summary), end);
+        }
+        let Self::Speech(speech, _, media, _) = self else {
+            return Ok(GenericOutcome::Json(result));
+        };
+        Ok(replayed(*speech, bytes_read, media, result))
+    }
+
+    async fn stamped(
+        &mut self,
         executor: &AudioExecutor,
         request: &GenericRequest,
         times: CallTimes,
-    ) -> Result<GenericOutcome, GenericError> {
+        logged: Option<&LoggingHandle>,
+    ) -> Result<Json, GenericError> {
         let update = MetadataUpdate {
-            logging: request.logging.as_ref(),
+            logging: request.logging.as_ref().or(logged),
             call_type: &request.call_type,
             model: text_field(&request.args, "model"),
             request: &request.args,
@@ -64,11 +111,13 @@ impl Answer {
             answer: None,
         };
         let (mut body, mut hidden) = self.fields()?;
-        if let Self::Speech(.., Some(chat)) = &self {
+        if let Self::Speech(.., completion) = self
+            && let Some(chat) = completion.take()
+        {
             let priced = MetadataUpdate {
                 logging: None,
                 call_type: "acompletion",
-                answer: Some(chat),
+                answer: Some(&chat),
                 ..update
             };
             let mut stamped = JsonObject::new();
@@ -81,13 +130,7 @@ impl Answer {
         body.insert("_hidden_params".to_owned(), Json::Object(hidden));
         let mut result = Json::Object(body);
         update_answer(&executor.metadata, &mut result, update).await;
-        if let Self::Speech(speech, _, media, _) = self {
-            let Some(slot) = media else {
-                return binary(*speech, executor.limit).await;
-            };
-            *slot.speech.lock().unwrap_or_else(PoisonError::into_inner) = Some(*speech);
-        }
-        Ok(GenericOutcome::Json(result))
+        Ok(result)
     }
 
     fn fields(&self) -> Result<(JsonObject, JsonObject), GenericError> {
@@ -140,6 +183,7 @@ fn transcript_fields(
     }
     if let Some(key) = &served.cache_key {
         hidden.insert("cache_key".to_owned(), Json::Text(key.clone()));
+        hidden.insert("cache_hit".to_owned(), Json::Bool(true));
         hidden.insert("response_cost".to_owned(), decimal_json(Decimal::ZERO));
     } else if let Some(cost @ Json::Number(_)) = served.additional_headers.get(RESPONSE_COST_HEADER)
     {
@@ -150,38 +194,12 @@ fn transcript_fields(
     Ok(body)
 }
 
-async fn binary(served: ServedSpeech, limit: usize) -> Result<GenericOutcome, GenericError> {
-    let response = SpeechResponse {
-        status: 200,
-        content_type: served.content_type,
-        headers: IndexMap::new(),
-        additional_headers: JsonObject::new(),
-        body: served.body,
-    };
-    let bytes = response
-        .content(limit)
-        .await
-        .map_err(|error| plain_error(&error.to_string()))?;
-    Ok(GenericOutcome::Bytes(bytes))
-}
-
 pub(super) fn failure(
     error: AudioFailure,
     headers: Option<&ResponseHeaders>,
     provider: Option<&Provider>,
 ) -> GenericError {
-    let (exception, received) = match error {
-        AudioFailure::Other(held) | AudioFailure::Proxy(held) => {
-            let raw = headers.cloned().or_else(|| {
-                (!held.headers.is_empty()).then(|| held.headers.clone().into_iter().collect())
-            });
-            (held, raw)
-        }
-        AudioFailure::Http(http) => (
-            generic_failure(http.detail, None, None, Some(http.status), None),
-            Some(ResponseHeaders::from(&http.headers)),
-        ),
-    };
+    let (exception, received) = with_headers(error, headers);
     let class = if let (Some(Provider::OpenAi { model }), Some(_)) = (provider, headers) {
         map_openai_exception(&OpenaiExceptionInput {
             model: model.clone(),
@@ -206,6 +224,24 @@ pub(super) fn failure(
         mapped.with_response_headers(raw)
     } else {
         mapped
+    }
+}
+
+fn with_headers(
+    error: AudioFailure,
+    headers: Option<&ResponseHeaders>,
+) -> (Box<ProxyException>, Option<ResponseHeaders>) {
+    match error {
+        AudioFailure::Other(held) | AudioFailure::Proxy(held) => {
+            let raw = headers.cloned().or_else(|| {
+                (!held.headers.is_empty()).then(|| held.headers.clone().into_iter().collect())
+            });
+            (held, raw)
+        }
+        AudioFailure::Http(http) => (
+            generic_failure(http.detail, None, None, Some(http.status), None),
+            Some(ResponseHeaders::from(&http.headers)),
+        ),
     }
 }
 
