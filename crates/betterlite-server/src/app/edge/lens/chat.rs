@@ -30,6 +30,7 @@ use tower::ServiceExt as _;
 
 use super::billing::{ANSWER_LIMIT, Identities, header_map, refusal};
 use super::worker_call::WorkerCall;
+use crate::spend::log_payload::convert::column_json;
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::Authorized;
 use crate::virtual_key_auth::project_principal;
@@ -94,13 +95,10 @@ pub(crate) struct ChatReservation {
     pub stamp: Json,
 }
 
-fn chat_context(
-    call: &mut Request<Body>,
-    authorized: &mut Authorized,
-) -> Result<Context, BillingError> {
+fn chat_context(call: &mut Request<Body>, authorized: &mut Authorized) -> Context {
     let context = Context::current();
     let Some(handle) = authorized.reservation.as_ref() else {
-        return Ok(context);
+        return context;
     };
     let slot = context
         .get::<ReservationSlot<ReservationHandle>>()
@@ -112,18 +110,17 @@ fn chat_context(
         });
     call.extensions_mut().insert(slot);
     let Some(payload) = request_identity(&mut authorized.token).reservation.as_ref() else {
-        return Ok(context);
+        return context;
     };
-    let stamp = serde_json::to_string(payload)
-        .and_then(|text| serde_json::from_str(&text))
-        .map_err(|error| BillingError::Http {
-            status: 500,
-            detail: format!("invalid analysis budget reservation: {error}"),
-        })?;
-    Ok(context.with_value(ChatReservation {
+    let fields = payload
+        .0
+        .iter()
+        .map(|(name, value)| (name.clone(), column_json(value)))
+        .collect();
+    context.with_value(ChatReservation {
         handle: handle.clone(),
-        stamp,
-    }))
+        stamp: Json::Object(fields),
+    })
 }
 
 impl LoopbackChat {
@@ -183,7 +180,7 @@ impl ChatRunner for LoopbackChat {
             });
         };
         let mut call = outbound(request)?;
-        let context = chat_context(&mut call, &mut authorized)?;
+        let context = chat_context(&mut call, &mut authorized);
         let principal = match authorized.principal {
             Some(projected) => projected,
             None => self.recovered_principal(request, call.headers(), &authorized.token)?,

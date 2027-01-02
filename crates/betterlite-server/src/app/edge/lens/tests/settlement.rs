@@ -226,7 +226,15 @@ impl CallbackLogger for Ledger {
         };
         let metadata = merged_spend_metadata(params).unwrap();
         let handle = handle_from_metadata(&metadata).unwrap();
-        assert!(lock(&handle.0).callback_bound);
+        {
+            let stamp = lock(&handle.0);
+            assert!(stamp.callback_bound);
+            assert_eq!(stamp.reserved_cost, Decimal::new(25, 1));
+            let [entry] = stamp.entries.as_slice() else {
+                panic!("expected the original key reservation entry");
+            };
+            assert_eq!(entry.counter_key.as_deref(), Some("key:demo"));
+        }
         settle_reservation_to(self, &handle, Decimal::ONE)
             .await
             .unwrap();
