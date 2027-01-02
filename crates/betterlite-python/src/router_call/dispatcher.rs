@@ -94,7 +94,7 @@ impl MessagesDispatcher for RouterMessages {
             .map_err(|error| MessagesFailure::plain(error.to_string()))?;
         input.settings = settings;
         if let Some(flag) = input.forwarded.get_mut(DROP_PARAMS_KEY)
-            && let Some(enabled) = normalize_drop_params(Some(flag))
+            && let Some(enabled) = router_drop_params(flag)
         {
             *flag = Json::Bool(enabled);
         }
@@ -135,6 +135,18 @@ impl MessagesDispatcher for RouterMessages {
     fn redactor(&self) -> &Redactor {
         &self.core.host.redactor
     }
+}
+
+fn router_drop_params(value: &Json) -> Option<bool> {
+    // The Router's string parameter also accepts Pydantic's single-letter flags.
+    if let Json::Text(text) = value {
+        match text.trim() {
+            "t" | "T" | "y" | "Y" => return Some(true),
+            "f" | "F" | "n" | "N" => return Some(false),
+            _ => {}
+        }
+    }
+    normalize_drop_params(Some(value))
 }
 
 #[cfg(not(test))]

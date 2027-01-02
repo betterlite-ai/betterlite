@@ -131,17 +131,20 @@ def test_router_drop_params(monkeypatch: pytest.MonkeyPatch) -> None:
             assert "temperature" not in body
 
 
-def test_router_drop_string(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("enabled", "disabled"), [("true", "false"), ("t", "f"), ("y", "n")])
+def test_router_drop_string(
+    monkeypatch: pytest.MonkeyPatch, enabled: str, disabled: str
+) -> None:
     with MessagesServer() as server, asyncio.Runner() as runner:
         ours, reference = routers(server, "claude-opus-4-7")
         set_modules(monkeypatch, "drop_params", value=False)
         with pytest.raises(UnsupportedParamsError):
-            runner.run(posted(ours, server, temperature=0.5, drop_params="false"))
+            runner.run(posted(ours, server, temperature=0.5, drop_params=disabled))
         with pytest.raises(LITELLM_ERRORS.UnsupportedParamsError):
-            runner.run(posted(reference, server, temperature=0.5, drop_params="false"))
+            runner.run(posted(reference, server, temperature=0.5, drop_params=disabled))
         assert server.calls == []
         for router in (ours, reference):
-            body = runner.run(posted(router, server, temperature=0.5, drop_params="true"))
+            body = runner.run(posted(router, server, temperature=0.5, drop_params=enabled))
             assert "temperature" not in body
             assert "drop_params" not in body
 

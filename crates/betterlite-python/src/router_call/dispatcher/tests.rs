@@ -19,8 +19,8 @@ use secrecy::SecretString;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::RouterMessages;
 use super::globals::{PackageSettings, SettingsError, SettingsSource};
+use super::{RouterMessages, router_drop_params};
 use crate::completion::setup::outbound_client;
 use crate::messages::session::MessagesCore;
 use crate::router_call::executors::generic_executors;
@@ -211,9 +211,28 @@ async fn each_dispatch_reads_cache_settings_and_ttl() {
 }
 
 #[rstest]
+#[case::short_false("f", Some(false))]
+#[case::short_no("n", Some(false))]
+#[case::true_letter(" T ", Some(true))]
+#[case::yes_letter(" Y ", Some(true))]
+#[case::false_letter(" F ", Some(false))]
+#[case::no_letter(" N ", Some(false))]
+#[case::shared(" on ", Some(true))]
+#[case::unknown("ty", None)]
+fn router_drop_strings_follow_the_declared_flag_forms(
+    #[case] text: &str,
+    #[case] expected: Option<bool>,
+) {
+    let flag = Json::Text(text.to_owned());
+    assert_eq!(router_drop_params(&flag), expected);
+}
+
+#[rstest]
 #[case::module(DROP, r#"{"drop_params":false}"#)]
 #[case::request(KEEP, r#"{"drop_params":true}"#)]
 #[case::text(KEEP, r#"{"drop_params":"true"}"#)]
+#[case::short_true(KEEP, r#"{"drop_params":"t"}"#)]
+#[case::short_yes(KEEP, r#"{"drop_params":"y"}"#)]
 #[tokio::test]
 async fn either_drop_flag_removes_unsupported_sampling(
     #[case] wire: &str,
@@ -272,6 +291,22 @@ async fn unsupported_params_fail_when_dropping_is_off(
     assert_eq!(failure.status, Some(400));
     assert_eq!(failure.class, "UnsupportedParamsError");
     assert!(failure.message.contains(field), "{}", failure.message);
+}
+
+#[tokio::test]
+async fn full_settings_reader_rejects_dispatch_with_a_plain_exception() {
+    let (mut router, _) = dispatcher(OFF);
+    let reader = PackageSettings::default();
+    let _occupied = Arc::clone(&reader.slots)
+        .try_acquire_many_owned(16)
+        .unwrap();
+    router.settings = Arc::new(reader);
+    let Err(failure) = router.dispatch(input("openai/gpt-4o", "{}")).await else {
+        panic!("dispatched while all settings jobs were occupied")
+    };
+    assert_eq!(failure.class, "Exception");
+    assert_eq!(failure.status, None);
+    assert!(failure.message.contains("router_settings is overloaded"));
 }
 
 #[tokio::test]

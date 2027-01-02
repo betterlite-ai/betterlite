@@ -1,0 +1,16 @@
+task: B10723
+deviations:
+  - what: >-
+      Each Python Router admits up to 16 queued or running messages settings
+      reads. When all slots are occupied, the next attempt raises a plain
+      Exception containing "router_settings is overloaded" before contacting
+      the provider, even if the deployment has no parallel limit. LiteLLM
+      queues the handler on the event loop's default executor.
+    why: >-
+      Cancelling the caller cannot stop a blocking job that has started or
+      remove a queued job by dropping its handle. Each job holds its slot
+      until it finishes so repeated cancellations cannot grow the blocking
+      queue without bound while Python is busy. The slot is released before
+      the provider call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L395-L400
+kept_bugs: []
