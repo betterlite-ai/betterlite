@@ -3,4 +3,10 @@ deviations:
   - what: Routing preview rejects request bodies larger than 1048576 bytes before decoding.
     why: The gateway bounds untrusted input. LiteLLM has no corresponding limit on the preview request.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L479
+  - what: Direct JEV previews without an inline or configured TypeSafe key return HTTP 400.
+    why: LiteLLM raises an unhandled ValueError during router construction and returns 500. The gateway reports the missing credential as a configuration error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1359-L1366
+  - what: Inline JEV previews reject a request-supplied api_base with HTTP 422, including for administrators.
+    why: LiteLLM lets the request choose an outbound URL. To prevent server-side request forgery, previews use the server's TypeSafe endpoint or a registered deployment.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1311-L1322
 kept_bugs: []

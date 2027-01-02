@@ -91,4 +91,6 @@ mod bad;
 mod billing;
 mod cancellation;
 mod catalog;
+mod inventory;
+mod jev;
 mod validation;

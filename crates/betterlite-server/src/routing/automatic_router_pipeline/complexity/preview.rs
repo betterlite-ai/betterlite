@@ -22,7 +22,10 @@ use betterlite_router::{
     },
     tier_definitions::checks::ClassifierKind,
 };
-use betterlite_server_inference::auto_router_preview::{Request, decision::DecisionError as Error};
+use betterlite_server_inference::auto_router_preview::{
+    Request, constraints::Kind, decision::DecisionError as Error,
+};
+use betterlite_server_management::list_api::problem::LocPart;
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, object, text};
 use rand::{make_rng, rngs::StdRng};
 use std::collections::BTreeMap;
@@ -81,18 +84,26 @@ pub(crate) fn declared(
     settings.classification_prompt = prompt;
     settings.classification_examples = examples;
     if let Some(llm) = &settings.classifier.classifier_llm_config {
-        let state = live.state.upgrade().ok_or(Error::Missing)?;
-        let costs = state.shared.model_cost.load();
-        let vision = CatalogVision {
-            catalog: &costs.catalog,
-        };
-        settings.classifier_vision = model_declares_vision_support(&vision, catalog, &llm.model);
+        settings.classifier_vision = supports_vision(live, catalog, &llm.model)?;
     }
     if settings.adaptive.adaptive {
         let current = catalog_config(&catalog.models).map_err(construction)?;
         result.facts = declarations(&current).map_err(Box::new)?.facts;
     }
     Ok(result)
+}
+
+fn supports_vision(
+    live: &LiveStrategies,
+    catalog: &DeploymentCatalog,
+    model: &str,
+) -> Result<bool, Error> {
+    let state = live.state.upgrade().ok_or(Error::Missing)?;
+    let costs = state.shared.model_cost.load();
+    let vision = CatalogVision {
+        catalog: &costs.catalog,
+    };
+    Ok(model_declares_vision_support(&vision, catalog, model))
 }
 
 fn isolated(
@@ -124,14 +135,18 @@ fn isolated(
 }
 
 async fn typesafe(hook: &ServerHook<'_>, request: &Request) -> Result<TypesafeSecrets, Error> {
-    // A caller-supplied endpoint must never receive the server's credentials.
-    let direct = request
-        .jev
-        .as_deref()
-        .filter(|config| config.deployment_name.is_none() && config.api_base.is_none());
-    let Some(config) = direct else {
+    let Some(config) = request.jev.as_deref() else {
         return Ok(TypesafeSecrets::default());
     };
+    // A saved preview has already replaced the inline configuration from the catalog.
+    if config.api_base.is_some() && request.saved_model_id.is_none() {
+        let path = [CONFIG_FIELD, "jev_classifier_config", "api_base"]
+            .map(|field| LocPart::Field(field.to_owned()));
+        return Err(Error::Fields(vec![(Vec::from(path), Kind::Value)]));
+    }
+    if config.deployment_name.is_some() || config.api_base.is_some() {
+        return Ok(TypesafeSecrets::default());
+    }
     let store = &hook.state.shared.live_secrets;
     secret_reader::snapshot(store, config.api_key.is_none(), hook.deadline)
         .await
@@ -142,6 +157,31 @@ async fn typesafe(hook: &ServerHook<'_>, request: &Request) -> Result<TypesafeSe
             })
         })
         .map_err(Error::Configuration)
+}
+
+async fn build(
+    hook: &ServerHook<'_>,
+    request: &Request,
+    builds: Arc<Semaphore>,
+    live: &Arc<LiveStrategies>,
+    catalog: Arc<DeploymentCatalog>,
+) -> Result<(Snapshot, DeploymentSpec), Error> {
+    let permit = builds.acquire_owned().await.map_err(|_| Error::Missing)?;
+    let secrets = typesafe(hook, request).await?;
+    let owner = Arc::clone(live);
+    let marker = DeploymentSpec {
+        model_name: request.router_name.clone(),
+        litellm_params: request.parameters(),
+        // The database loader preserves literal strings in untrusted router parameters.
+        model_info: JsonMap::from_iter([("db_model".to_owned(), Json::Bool(true))]),
+        extra: JsonMap::new(),
+    };
+    let fallback = request.default_model.clone();
+    let worker = hook.state.shared.client.tracker.spawn_blocking(move || {
+        let _permit = permit;
+        isolated(&catalog, &owner, marker, fallback, secrets)
+    });
+    worker.await?
 }
 
 pub(crate) async fn preview(
@@ -156,22 +196,7 @@ pub(crate) async fn preview(
     let mut attempt = hook.attempt(live, &mut random);
     attempt.preview = Some(request);
     let catalog = Arc::clone(&attempt.snapshot.catalog);
-    let permit = builds.acquire_owned().await.map_err(|_| Error::Missing)?;
-    let secrets = typesafe(hook, request).await?;
-    let owner = Arc::clone(live);
-    let marker = DeploymentSpec {
-        model_name: request.router_name.clone(),
-        litellm_params: request.parameters(),
-        // The database loader preserves literal strings in untrusted router parameters.
-        model_info: JsonMap::from_iter([("db_model".to_owned(), Json::Bool(true))]),
-        extra: JsonMap::new(),
-    };
-    let fallback = request.default_model.clone();
-    let build = shared.client.tracker.spawn_blocking(move || {
-        let _permit = permit;
-        isolated(&catalog, &owner, marker, fallback, secrets)
-    });
-    let (strategies, row) = build.await??;
+    let (strategies, row) = build(hook, request, builds, live, catalog).await?;
     attempt.snapshot.strategies = strategies;
     let entries = &attempt.snapshot.strategies.complexity.entries;
     let rows = entries.get(&request.router_name).ok_or(Error::NoDecision)?;

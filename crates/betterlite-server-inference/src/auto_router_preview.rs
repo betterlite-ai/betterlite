@@ -138,14 +138,10 @@ impl Request {
     }
 
     fn check(&mut self) -> Result<(), Error> {
-        let config = &mut self.config;
-        config.retain(|_, value| !matches!(value, TierParam::Value(Json::Null)));
-        let plugins = ["plugins", "classifier_plugin"];
-        if let Some(field) = plugins.into_iter().find(|name| config.contains_key(*name)) {
-            return Err(Error::Invalid(PreviewError::Plugin(field)));
-        }
-        merge_params(config)?;
         let solver = document::validate(self)?;
+        self.config
+            .retain(|_, value| !matches!(value, TierParam::Value(Json::Null)));
+        merge_params(&mut self.config)?;
         let kind = solver.classifier.classifier_type;
         if !router_preview_validation::validate(self.fields()).valid
             || kind == ClassifierType::Custom

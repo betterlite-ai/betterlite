@@ -192,20 +192,6 @@ fn issue((path, reason): Issue) -> ValidationIssue {
         Part::Field(field) => LocPart::Field(field),
         Part::Index(index) => LocPart::Index(index),
     }));
-    let short = "String should have at least 1 character";
-    let empty = "List should have at least 1 item after validation, not 0";
-    let (kind, msg) = match reason {
-        Kind::Short => ("string_too_short", short),
-        Kind::Long => ("string_too_long", "String exceeds the allowed length"),
-        Kind::Pattern => ("string_pattern_mismatch", "Invalid calibration version"),
-        Kind::Literal => ("literal_error", "Input is not an allowed value"),
-        Kind::Empty => ("too_short", empty),
-        Kind::Missing => ("missing", "Field required"),
-        Kind::Positive => ("greater_than", "Input should be greater than 0"),
-        Kind::Minimum => ("greater_than_equal", "Input is below the allowed minimum"),
-        Kind::Maximum => ("less_than_equal", "Input exceeds the allowed maximum"),
-        Kind::Extra => ("extra_forbidden", "Extra inputs are not permitted"),
-        Kind::Value => ("value_error", "Invalid classifier settings"),
-    };
+    let (kind, msg) = reason.description();
     ValidationIssue { kind, loc, msg }
 }

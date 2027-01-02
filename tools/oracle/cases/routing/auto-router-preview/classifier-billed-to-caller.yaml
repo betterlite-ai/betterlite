@@ -2,6 +2,8 @@ kind: http_scenario
 name: auto-router-preview-classifier-billed-to-caller
 config: |-
   general_settings: {master_key: sk-test, database_url: "{{postgres}}"}
+  environment_variables:
+    TYPESAFE_API_BASE: "{{upstream}}"
   router_settings: {num_retries: 0}
   model_list:
     - model_name: vision-judge
@@ -24,7 +26,7 @@ config: |-
       litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
     - model_name: strong
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
-env: {TYPESAFE_API_KEY: sk-typesafe, TYPESAFE_API_BASE: "{{upstream}}"}
+env: {TYPESAFE_API_KEY: sk-typesafe}
 setup:
   users: [{user_id: preview-owner}]
   keys:

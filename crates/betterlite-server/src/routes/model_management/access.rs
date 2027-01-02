@@ -1,8 +1,9 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_db::{database_replica::stores::RoutedStores, team_rows::team::LiteLLMTeamTable};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::access_group_read::protocols::postgres::PgAccessGroupTables;
 use betterlite_server_management::access_group_read::protocols::records::AccessGroupRecord;
 use betterlite_server_management::access_group_read::protocols::tables::AccessGroupTable as _;
@@ -12,7 +13,7 @@ use betterlite_server_management::model_listing::access::{
 use betterlite_server_management::team_fields::tables::{team_table, user_table};
 use serde::Deserialize;
 
-use super::{RouteState, UserAPIKeyAuth};
+use super::state::RouteState;
 use crate::agent_rows::listing::get_all_agents_from_db;
 use betterlite_server_base::team_access::{
     access::{OrgRoles, TeamAccess},
@@ -55,7 +56,10 @@ impl RouteAccess<'_> {
         };
         let mut models = Vec::new();
         for group_id in group_ids {
-            if let Some(record) = read_group(stores, group_id).await.filter(&include) {
+            let Some(record) = read_group(stores, group_id).await else {
+                continue;
+            };
+            if include(&record) {
                 models.extend(record.access_model_names.unwrap_or_default());
             }
         }
@@ -73,10 +77,23 @@ async fn read_group(stores: &RoutedStores, group_id: &str) -> Option<AccessGroup
 #[async_trait]
 impl AccessLookups for RouteAccess<'_> {
     async fn team(&self, team_id: &str) -> Result<Option<TeamListing>, TeamMissing> {
-        let Some(stores) = &self.state.stores else {
+        let Some(client) = self.state.stores.as_ref().map(RoutedStores::client) else {
             return Ok(None);
         };
-        let team = team_row(stores, team_id).await?;
+        let table = team_table(Some(client)).map_err(|_error| TeamMissing {
+            team_id: team_id.to_owned(),
+        })?;
+        let row = table
+            .find_by_id(team_id)
+            .await
+            .map_err(|_error| TeamMissing {
+                team_id: team_id.to_owned(),
+            })?;
+        let Some(team) = row else {
+            return Err(TeamMissing {
+                team_id: team_id.to_owned(),
+            });
+        };
         Ok(Some(TeamListing {
             team_id: team.fields.base.team_id,
             models: team.fields.base.models,
@@ -93,8 +110,10 @@ impl AccessLookups for RouteAccess<'_> {
             team_id: team.team_id.clone(),
         };
         let stores = self.state.stores.as_ref().ok_or_else(denied)?;
-        let id = &team.team_id;
-        let row = team_row(stores, id).await.map_err(|_| denied())?;
+        let table = team_table(Some(stores.client())).map_err(|_| denied())?;
+        let lookup = table.find_by_id(&team.team_id);
+        let found = lookup.await.map_err(|_| denied())?;
+        let row = found.ok_or_else(denied)?;
         let caller = TeamCaller::try_from(key).map_err(|_error| denied())?;
         let org_roles = Arc::new(ListingRoles(stores.clone()));
         let access = TeamAccess { org_roles };
@@ -104,27 +123,32 @@ impl AccessLookups for RouteAccess<'_> {
     }
 
     async fn team_access_group_models(&self, team: Option<&TeamListing>) -> Vec<String> {
-        let ids = team.map(|row| row.access_group_ids.as_slice());
-        self.models_for_groups(ids.unwrap_or_default(), |_| true)
+        let Some(listed) = team else {
+            return Vec::new();
+        };
+        self.models_for_groups(&listed.access_group_ids, |_| true)
             .await
     }
 
+    // get_authorized_resources_from_key_access_groups: a group counts only for its owning team or this key.
     async fn key_access_group_models(
         &self,
         key: &UserAPIKeyAuth,
         team: Option<&TeamListing>,
     ) -> Vec<String> {
-        let Ok(fields) = transcode::<_, CallerFields>(key) else {
+        let Some(fields) = CallerFields::try_from(key).ok() else {
             return Vec::new();
         };
-        let ids = fields.access_group_ids.unwrap_or_default();
-        let fallback = team.map(|listed| &listed.team_id);
-        let owner = fields.team_id.as_ref().or(fallback);
-        self.models_for_groups(&ids, |group| {
-            let teams = group.assigned_team_ids.as_deref().unwrap_or_default();
-            let keys = group.assigned_key_ids.as_deref().unwrap_or_default();
-            owner.is_some_and(|id| teams.contains(id))
-                || fields.token.as_ref().is_some_and(|id| keys.contains(id))
+        let Some(group_ids) = fields.access_group_ids else {
+            return Vec::new();
+        };
+        let key_team = fields
+            .team_id
+            .as_deref()
+            .or_else(|| team.map(|listed| listed.team_id.as_str()));
+        let token = fields.token.as_deref();
+        self.models_for_groups(&group_ids, |record| {
+            group_grants_key(record, key_team, token)
         })
         .await
     }
@@ -133,25 +157,57 @@ impl AccessLookups for RouteAccess<'_> {
     async fn agent_ceiling(&self, agent_id: &str) -> Option<BTreeSet<String>> {
         let stores = self.state.stores.as_ref()?;
         let agents = get_all_agents_from_db(stores.read_target()).await.ok()?;
-        let agent = agents.into_iter().find(|row| row.agent_id == agent_id)?;
-        let ids = agent.access_group_ids.filter(|groups| !groups.is_empty())?;
-        let models = self.models_for_groups(&ids, |_| true).await;
-        Some(BTreeSet::from_iter(models))
+        let agent = agents
+            .into_iter()
+            .find(|agent| agent.agent_id == agent_id)?;
+        let group_ids = agent.access_group_ids?;
+        if group_ids.is_empty() {
+            return None;
+        }
+        Some(
+            self.models_for_groups(&group_ids, |_| true)
+                .await
+                .into_iter()
+                .collect(),
+        )
     }
 }
 
-async fn team_row(stores: &RoutedStores, id: &str) -> Result<LiteLLMTeamTable, TeamMissing> {
-    let missing = || TeamMissing {
-        team_id: id.to_owned(),
-    };
-    let table = team_table(Some(stores.client())).map_err(|_| missing())?;
-    let row = table.find_by_id(id).await.map_err(|_| missing())?;
-    row.ok_or_else(missing)
+// get_authorized_resources_from_key_access_groups: the group is assigned to the key's team or to the key itself.
+fn group_grants_key(
+    record: &AccessGroupRecord,
+    key_team: Option<&str>,
+    token: Option<&str>,
+) -> bool {
+    let team_authorized = key_team.is_some_and(|wanted| {
+        record
+            .assigned_team_ids
+            .as_deref()
+            .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == wanted))
+    });
+    let key_authorized = token.is_some_and(|wanted| {
+        record
+            .assigned_key_ids
+            .as_deref()
+            .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == wanted))
+    });
+    team_authorized || key_authorized
 }
 
-#[derive(Deserialize)]
+// The UserAPIKeyAuth fields the listing reads, taken from the key's serde form.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct CallerFields {
     token: Option<String>,
     team_id: Option<String>,
     access_group_ids: Option<Vec<String>>,
+}
+
+impl TryFrom<&UserAPIKeyAuth> for CallerFields {
+    type Error = serde_json::Error;
+
+    fn try_from(key: &UserAPIKeyAuth) -> Result<Self, Self::Error> {
+        let value = serde_json::to_value(key)?;
+        serde_json::from_value(value)
+    }
 }

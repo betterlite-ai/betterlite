@@ -1,8 +1,4 @@
-use super::{
-    Error, Json, Kind, LocPart, PreviewError, Request, Solver,
-    constraints::{self, Issue},
-    transcode,
-};
+use super::{CONFIG_FIELD, Error, Json, PreviewError, Request, Solver, constraints, transcode};
 use betterlite_config::{
     loader::{ConfigError, EnvironmentLookup},
     sections::{self, Section, llm_classifier::Raw},
@@ -19,21 +15,19 @@ pub enum SectionError {
 
 pub(super) fn validate(request: &mut Request) -> Result<Solver, Error> {
     let params = request.parameters();
-    let issues = constraints::collect(&params);
-    let row = BTreeMap::from([("litellm_params", params)]);
+    let config = params.get(CONFIG_FIELD).ok_or(Error::WrongKind)?;
+    let row = BTreeMap::from([("litellm_params", &params)]);
     let input = BTreeMap::from([("model_list", [row])]);
     let bytes = serde_json::to_vec(&input).map_err(PreviewError::Json)?;
     let document = Document {
         bytes,
-        issues,
         failures: Vec::new(),
     };
-    document.validate(request)
+    document.validate(request, config)
 }
 
 struct Document {
     bytes: Vec<u8>,
-    issues: Vec<Issue>,
     failures: Vec<SectionError>,
 }
 impl EnvironmentLookup for Document {
@@ -42,7 +36,7 @@ impl EnvironmentLookup for Document {
     }
 }
 impl Document {
-    fn validate(mut self, request: &mut Request) -> Result<Solver, Error> {
+    fn validate(mut self, request: &mut Request, config: &Json) -> Result<Solver, Error> {
         self.section::<sections::classifier_context::Raw>();
         self.section::<sections::classifier_message_text::Raw>();
         self.section::<sections::complexity_config::Raw>();
@@ -62,7 +56,7 @@ impl Document {
         let mut cap = self.section::<sections::capability_forecast::Raw>();
         let mut v2 = self.section::<sections::two_solver_classifier::Raw>();
         let mut classifiers = self.section::<Raw>().deployments;
-        constraints::finish(self.issues, self.failures)?;
+        constraints::finish(config, self.failures)?;
         request.jev = jev.deployments.pop().flatten().map(Box::new);
         let first = turns.deployments.pop().flatten();
         if let Some(rules) = first.and_then(|row| row.keyword_tier_rules) {
@@ -95,21 +89,7 @@ impl Document {
             },
             Err(source) => SectionError::Decode(source),
         };
-        let location = match &failure {
-            SectionError::Config(source) => constraints::section(source),
-            SectionError::Decode(source) => constraints::decode(source.path()),
-        };
         self.failures.push(failure);
-        // Several sections read the same fields. Keep the more specific model issue.
-        if !self.issues.iter().any(|(path, _)| {
-            path.starts_with(&location) || location.starts_with(path) && path.len() > 1
-        }) {
-            let kind = match location.last() {
-                Some(LocPart::Field(key)) if key == "timeout_seconds" => Kind::Positive,
-                _ => Kind::Value,
-            };
-            self.issues.push((location, kind));
-        }
         S::Settings::default()
     }
 }

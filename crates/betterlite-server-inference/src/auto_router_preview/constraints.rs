@@ -1,296 +1,173 @@
+mod collections;
+mod schema;
 mod values;
 
-use super::{CONFIG_FIELD, Error, Json, JsonObject, ROUTER_KEYS, document::SectionError};
-use betterlite_config::loader::ConfigError;
+use self::schema::{Model, Rule};
+use super::{CONFIG_FIELD, Error, Json, JsonObject, document::SectionError};
 use betterlite_server_management::list_api::problem::LocPart;
-use serde_path_to_error::{Path, Segment};
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum Kind {
-    Value,
-    Short,
-    Long,
-    Pattern,
-    Literal,
-    Missing,
-    Empty,
-    Extra,
-    Positive,
-    Minimum,
-    Maximum,
+macro_rules! reasons {
+    ($($kind:ident => $description:expr),+ $(,)?) => {
+        #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+        pub enum Kind { $($kind),+ }
+        impl Kind {
+            #[must_use]
+            pub const fn description(self) -> (&'static str, &'static str) {
+                match self { $(Self::$kind => $description),+ }
+            }
+        }
+    };
+}
+
+reasons! {
+    Short => ("string_too_short", "String should have at least 1 character"),
+    Long => ("string_too_long", "String exceeds the allowed length"),
+    Pattern => ("string_pattern_mismatch", "Invalid calibration version"),
+    Literal => ("literal_error", "Input is not an allowed value"),
+    Empty => ("too_short", "List should have at least 1 item after validation, not 0"),
+    Missing => ("missing", "Field required"),
+    Positive => ("greater_than", "Input should be greater than 0"),
+    Minimum => ("greater_than_equal", "Input is below the allowed minimum"),
+    Maximum => ("less_than_equal", "Input exceeds the allowed maximum"),
+    Extra => ("extra_forbidden", "Extra inputs are not permitted"),
+    Value => ("value_error", "Invalid classifier settings"),
+    Below => ("less_than", "Input should be less than 1"),
+    Excess => ("too_long", "Too many items after validation"),
+    Choice => ("enum", "Unknown choice"),
+    Model => ("model_type", "Input should be a model object"),
+    Null => ("none_required", "Input should be null"),
+    Text => ("string_type", "Input should be a string"),
+    Float => ("float_type", "Input should be a number"),
+    Finite => ("finite_number", "Input should be finite"),
+    Integer => ("int_type", "Input should be an integer"),
+    Fraction => ("int_from_float", "Input should have no fractional part"),
+    Boolean => ("bool_type", "Input should be a boolean"),
+    List => ("list_type", "Input should be a list"),
+    Tuple => ("tuple_type", "Input should be a tuple"),
+    Mapping => ("dict_type", "Input should be an object"),
+    Name => ("string_pattern_mismatch", "Invalid dimension name"),
 }
 
 pub type Issue = (Vec<LocPart>, Kind);
 
-const CAP: &str = "capability_classifier_config";
-const V2: &str = "llm_v2_config";
-const LLM: &str = "classifier_llm_config";
-const JEV: &str = "jev_classifier_config";
-const RULES: &str = "keyword_tier_rules";
-
-#[derive(Clone, Copy)]
-enum Model {
-    Router,
-    Capability,
-    Calibration,
-    Joint,
-    JointCalibration,
-    Probability,
-    Classifier,
-    Vision,
-    Jev,
-    Keyword,
+struct Collector {
+    path: Vec<LocPart>,
+    issues: Vec<Issue>,
 }
 
-const JOINT_FIELDS: &[&str] = &[
-    "efficient_tier",
-    "capable_tier",
-    "efficient_profile",
-    "capable_profile",
-    "harness",
-    "efficient_profile_preset",
-    "capable_profile_preset",
-    "harness_preset",
-    "max_quality_gap",
-    "max_output_tokens",
-    "response_format",
-    "calibration",
-];
-
-impl Model {
-    const fn fields(self) -> &'static [&'static str] {
-        match self {
-            Self::Router => &ROUTER_KEYS,
-            Self::Capability => &[
-                "efficient_tier",
-                "capable_tier",
-                "base_threshold",
-                "threshold_step",
-                "max_output_tokens",
-                "calibration",
-                "response_format",
-            ],
-            Self::Calibration => &["version", "slope", "intercept"],
-            Self::Joint => JOINT_FIELDS,
-            Self::JointCalibration => &["version", "prompt_version", "efficient", "capable"],
-            Self::Probability => &["slope", "intercept"],
-            Self::Classifier => &[
-                "model",
-                "vision",
-                "reasoning_effort",
-                "timeout_ms",
-                "circuit_breaker_enabled",
-                "circuit_breaker_cooldown_seconds",
-                "classification_rubric",
-                "system_prompt",
-            ],
-            Self::Vision => &["enabled", "max_images"],
-            Self::Jev => &[
-                "deployment_name",
-                "model",
-                "api_key",
-                "api_base",
-                "timeout_ms",
-                "instructions",
-                "circuit_breaker_enabled",
-                "circuit_breaker_cooldown_seconds",
-            ],
-            Self::Keyword => &["keywords", "tier"],
+impl Collector {
+    fn record(&mut self, kind: Option<Kind>) {
+        if let Some(reason) = kind {
+            self.issues.push((self.path.clone(), reason));
         }
     }
 
-    fn required(self, key: &str) -> bool {
-        matches!(
-            (self, key),
-            (
-                Self::Capability,
-                "efficient_tier" | "capable_tier" | "base_threshold"
-            ) | (Self::Joint, "max_quality_gap")
-                | (Self::Classifier, "model")
-                | (
-                    Self::Calibration | Self::JointCalibration | Self::Probability | Self::Keyword,
-                    _
-                )
-        )
+    fn field(&mut self, name: &str, kind: Kind) {
+        let mut path = self.path.clone();
+        path.push(LocPart::Field(name.to_owned()));
+        self.issues.push((path, kind));
     }
 
-    fn collect(self, row: &JsonObject, path: &mut Vec<LocPart>, issues: &mut Vec<Issue>) {
-        let start = issues.len();
-        for &key in self.fields() {
-            let value = row.get(key);
-            if value.is_none() && !self.required(key) {
+    fn model(&mut self, model: Model, value: &Json) {
+        let Json::Object(row) = value else {
+            self.record(Some(Kind::Model));
+            return;
+        };
+        let start = self.issues.len();
+        for &(key, rule) in model.fields() {
+            let input = row.get(key);
+            if input.is_none() && !matches!(rule, Rule::Required(_)) {
                 continue;
             }
-            path.push(LocPart::Field(key.to_owned()));
-            let issue = value.map_or(Some(Kind::Missing), |input| {
-                self.check(key, input, path, issues)
+            self.path.push(LocPart::Field(key.to_owned()));
+            let issue = input.map_or(Some(Kind::Missing), |item| {
+                self.check(model, rule, key, item)
             });
-            if let Some(kind) = issue {
-                issues.push((path.clone(), kind));
-            }
-            let _field = path.pop();
+            self.record(issue);
+            let _field = self.path.pop();
         }
-        if !matches!(
-            self,
-            Self::Router | Self::Classifier | Self::Vision | Self::Keyword
-        ) {
+        if matches!(model, Model::Weights) {
+            values::weights(self, row);
+        }
+        if model.strict() {
             for name in row
                 .keys()
-                .filter(|name| !self.fields().contains(&name.as_str()))
+                .filter(|name| !model.fields().iter().any(|(key, _)| *key == name.as_str()))
             {
-                path.push(LocPart::Field(name.clone()));
-                issues.push((path.clone(), Kind::Extra));
-                let _field = path.pop();
+                self.field(name, Kind::Extra);
             }
         }
-        // Pydantic runs an after-validator only when all fields of this model passed.
-        if start == issues.len() && values::invalid(self, row) {
-            issues.push((path.clone(), Kind::Value));
+        // A failed sibling cannot suppress this model's after-validator.
+        if start == self.issues.len() && values::invalid(model, row) {
+            self.record(Some(Kind::Value));
         }
     }
 
-    fn child(self, key: &str) -> Option<Self> {
-        Some(match (self, key) {
-            (Self::Router, CAP) => Self::Capability,
-            (Self::Router, V2) => Self::Joint,
-            (Self::Router, LLM) => Self::Classifier,
-            (Self::Router, JEV) => Self::Jev,
-            (Self::Classifier, "vision") => Self::Vision,
-            (Self::Capability, "calibration") => Self::Calibration,
-            (Self::Joint, "calibration") => Self::JointCalibration,
-            (Self::JointCalibration, "efficient" | "capable") => Self::Probability,
-            _ => return None,
-        })
-    }
-
-    fn check(
-        self,
-        key: &str,
-        value: &Json,
-        path: &mut Vec<LocPart>,
-        issues: &mut Vec<Issue>,
-    ) -> Option<Kind> {
-        let rules = match (self, key, value) {
-            (Self::Router, RULES, Json::List(rows)) => rows,
-            (Self::Keyword, "keywords", Json::List(words)) => {
-                // A nonempty list of blanks fails later at the rule's path after normalization.
-                return words.is_empty().then_some(Kind::Empty);
+    fn check(&mut self, model: Model, rule: Rule, key: &str, value: &Json) -> Option<Kind> {
+        match rule {
+            Rule::Nested(child) => self.model(child, value),
+            Rule::Union(Model::Compaction, ..)
+                if matches!(value, Json::Bool(false) | Json::Null) => {}
+            Rule::Union(Model::Artifact, ..)
+                if super::text(Some(value)) == Some("ultrafeedback") => {}
+            Rule::Union(child, branch, literal) => self.union(value, child, branch, literal),
+            Rule::Dictionary => return collections::mapping(self, key, value),
+            Rule::Rows(_) | Rule::List | Rule::Strings | Rule::Matchers => {
+                return collections::sequence(self, rule, model, value);
             }
-            (_, _, Json::Object(child)) => {
-                self.child(key)?.collect(child, path, issues);
-                return None;
+            Rule::Maybe(_) | Rule::Null if matches!(value, Json::Null) => {}
+            Rule::Null => return Some(Kind::Null),
+            Rule::Text => return values::string(model, key, value),
+            Rule::Choice => return values::choice(key, value),
+            Rule::Boolean => return (!matches!(value, Json::Bool(_))).then_some(Kind::Boolean),
+            Rule::Literal(choices) => {
+                return (!matches!(value, Json::Text(item) if choices.contains(&item.as_str())))
+                    .then_some(Kind::Literal);
             }
-            _ => return values::scalar(self, key, value),
-        };
-        for (index, item) in rules.iter().enumerate() {
-            if let Json::Object(rule) = item {
-                path.push(LocPart::Index(index));
-                Self::Keyword.collect(rule, path, issues);
-                let _index = path.pop();
+            Rule::Number(kind, low, high) => return values::numeric(value, kind, low, high),
+            Rule::Maybe(inner) | Rule::Required(inner) => {
+                return self.check(model, *inner, key, value);
             }
         }
         None
     }
-}
 
-pub(super) fn collect(params: &JsonObject) -> Vec<Issue> {
-    let mut issues = Vec::new();
-    let mut path = vec![LocPart::Field(CONFIG_FIELD.to_owned())];
-    if let Some(Json::Object(config)) = params.get(CONFIG_FIELD) {
-        Model::Router.collect(config, &mut path, &mut issues);
-    }
-    issues
-}
-
-pub(super) fn decode(path: &Path) -> Vec<LocPart> {
-    let mut loc = vec![LocPart::Field(CONFIG_FIELD.to_owned())];
-    // Skip only the deployment envelope inserted for the section loader.
-    for part in path.iter().skip(4) {
-        match part {
-            Segment::Seq { index } => loc.push(LocPart::Index(*index)),
-            Segment::Map { key } | Segment::Enum { variant: key } => {
-                loc.push(LocPart::Field(key.clone()));
-            }
-            Segment::Unknown => {}
+    fn union(&mut self, value: &Json, model: Model, branch: &str, alternative: &str) {
+        let start = self.issues.len();
+        self.path.push(LocPart::Field(branch.to_owned()));
+        self.model(model, value);
+        let _branch = self.path.pop();
+        if self.issues.len() != start {
+            self.field(alternative, Kind::Literal);
         }
     }
-    loc
 }
 
-pub(super) fn section(source: &ConfigError) -> Vec<LocPart> {
-    let mut loc = vec![LocPart::Field(CONFIG_FIELD.to_owned())];
-    let (ConfigError::InvalidScalar { path, .. }
-    | ConfigError::InvalidFloat { path, .. }
-    | ConfigError::InvalidInteger { path, .. }) = source
-    else {
-        return loc;
+pub(super) fn finish(config: &Json, failures: Vec<SectionError>) -> Result<(), Error> {
+    let mut collector = Collector {
+        path: vec![LocPart::Field(CONFIG_FIELD.to_owned())],
+        issues: Vec::new(),
     };
-    let Some((_, name)) = path.split_once("complexity_router_config.") else {
-        return loc;
-    };
-    if matches!(name, LLM | JEV) {
-        return loc;
+    if let Json::Object(row) = config {
+        collections::tiers(&mut collector, row);
     }
-    let Some((field, child)) = name.split_once('.') else {
-        loc.push(LocPart::Field(name.to_owned()));
-        return loc;
-    };
-    loc.push(LocPart::Field(field.to_owned()));
-    if let Some(member) = child.strip_prefix("vision.").filter(|_| field == LLM) {
-        loc.push(LocPart::Field("vision".to_owned()));
-        loc.push(LocPart::Field(member.to_owned()));
-    } else if matches!(field, RULES | "reminder_markers" | "custom_dimensions") {
-        let (position, member) = child.split_once('.').unwrap_or((child, ""));
-        if let Ok(index) = position.parse() {
-            loc.push(LocPart::Index(index));
-        }
-        if !matches!(member, "" | "keywords") {
-            loc.push(LocPart::Field(member.to_owned()));
-        }
-    } else {
-        loc.push(LocPart::Field(child.to_owned()));
-    }
-    loc
-}
-
-pub(super) fn finish(mut issues: Vec<Issue>, failures: Vec<SectionError>) -> Result<(), Error> {
-    if issues.len() > 1 {
-        issues.retain(|(path, _)| path.len() > 1);
-        // Keep extra keys in input order after each model's declared fields.
-        issues.sort_by_cached_key(order);
+    if collector.issues.is_empty() {
+        collector.model(Model::Router, config);
     }
     let mut sources = failures.into_iter();
     if let Some(first) = sources.next() {
+        // Only unmatched cross-field failures belong at the configuration root.
+        if collector.issues.is_empty() {
+            collector.record(Some(Kind::Value));
+        }
         return Err(Error::Sections {
-            issues,
+            issues: collector.issues,
             source: Box::new(first),
             related: sources.collect(),
         });
     }
-    if issues.is_empty() {
+    if collector.issues.is_empty() {
         return Ok(());
     }
-    Err(Error::Fields(issues))
-}
-
-fn order((path, _): &Issue) -> Vec<usize> {
-    let mut model = Some(Model::Router);
-    let mut positions = Vec::with_capacity(path.len());
-    for part in path.iter().skip(1) {
-        match part {
-            LocPart::Index(index) => positions.push(*index),
-            LocPart::Field(key) => {
-                let Some(parent) = model else {
-                    break;
-                };
-                let rank = parent
-                    .fields()
-                    .iter()
-                    .position(|name| *name == key.as_str());
-                positions.push(rank.unwrap_or(usize::MAX));
-                model = parent.child(key);
-            }
-        }
-    }
-    positions
+    Err(Error::Fields(collector.issues))
 }
