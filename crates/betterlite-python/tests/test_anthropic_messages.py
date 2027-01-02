@@ -3,7 +3,7 @@ import importlib
 import inspect
 from collections.abc import Coroutine, Mapping
 from types import ModuleType
-from typing import Final, Protocol, TypeAlias, TypedDict
+from typing import Final, Literal, Protocol, TypeAlias, TypedDict
 
 import pytest
 from messages_server import (
@@ -36,7 +36,7 @@ from messages_server import (
     Answer as ReferenceAnswer,
 )
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import override
+from typing_extensions import Unpack, override
 
 import betterlite
 from betterlite._completion import arguments
@@ -76,6 +76,7 @@ BETTERLITE: ModuleType = betterlite
 
 Answer: TypeAlias = dict[str, JsonValue] | MessagesStream
 OwnAnswer: TypeAlias = Answer | Coroutine[None, None, Answer]
+CacheEntry: TypeAlias = Literal["create", "acreate"]
 
 
 class CommonCall(TypedDict):
@@ -84,6 +85,11 @@ class CommonCall(TypedDict):
     max_tokens: int
     api_base: str
     api_key: str
+
+
+class CacheOptions(TypedDict, total=False):
+    cache_control_injection_points: list[CacheControlInjectionPoint] | list[JsonValue]
+    enable_prompt_caching: bool
 
 
 class ErrorPayload(TypedDict):
@@ -336,18 +342,25 @@ async def matched_body(
     return ours["body"]
 
 
-def cache_body(model: str = MODEL) -> dict[str, JsonValue]:
+def cache_body(
+    model: str = MODEL, *, entry: CacheEntry = "create", **options: Unpack[CacheOptions]
+) -> dict[str, JsonValue]:
     with MessagesServer() as server:
         call = common_call(server.url)
         call["model"] = model
-        ours = create(**call, system=SYSTEM_BLOCKS)
-        return asyncio.run(matched_body(server, ours, model=model))
+        if entry == "create":
+            ours = create(**call, system=SYSTEM_BLOCKS, **options)
+        else:
+            ours = asyncio.run(acreate(**call, system=SYSTEM_BLOCKS, **options))
+        reference = FORWARDED.validate_python(options)
+        return asyncio.run(matched_body(server, ours, model=model, **reference))
 
 
 def assert_cached_turn(body: dict[str, JsonValue], control: dict[str, JsonValue]) -> None:
     block: dict[str, JsonValue] = {"type": "text", "text": "Hi", "cache_control": control}
     assert body["messages"] == [{"role": "user", "content": [block]}]
     assert "cache_control_injection_points" not in body
+    assert "enable_prompt_caching" not in body
 
 
 def assert_default_marks(body: dict[str, JsonValue], control: dict[str, JsonValue]) -> None:
@@ -357,19 +370,13 @@ def assert_default_marks(body: dict[str, JsonValue], control: dict[str, JsonValu
 
 def test_cache_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
-    with MessagesServer() as server:
-        ours = create(
-            **common_call(server.url),
-            system=SYSTEM_BLOCKS,
-            cache_control_injection_points=USER_POINTS,
-        )
-        body = asyncio.run(matched_body(server, ours, cache_control_injection_points=USER_POINTS))
+    body = cache_body(cache_control_injection_points=USER_POINTS)
     assert_cached_turn(body, {"type": "ephemeral"})
     assert body["system"] == SYSTEM_BLOCKS
 
 
 @pytest.mark.parametrize("entry", ["create", "acreate"])
-def test_cache_typed_points(monkeypatch: pytest.MonkeyPatch, entry: str) -> None:
+def test_cache_typed_points(monkeypatch: pytest.MonkeyPatch, entry: CacheEntry) -> None:
     cache_globals(monkeypatch, enabled=False)
     points: list[CacheControlInjectionPoint] = [{
         "location": "message",
@@ -377,16 +384,7 @@ def test_cache_typed_points(monkeypatch: pytest.MonkeyPatch, entry: str) -> None
         "index": None,
         "control": {"type": "ephemeral", "ttl": "1h"},
     }]
-    with MessagesServer() as server:
-        call = common_call(server.url)
-        if entry == "create":
-            ours = create(**call, system=SYSTEM_BLOCKS, cache_control_injection_points=points)
-        else:
-            ours = asyncio.run(
-                acreate(**call, system=SYSTEM_BLOCKS, cache_control_injection_points=points)
-            )
-        options = FORWARDED.validate_python({"cache_control_injection_points": points})
-        body = asyncio.run(matched_body(server, ours, **options))
+    body = cache_body(entry=entry, cache_control_injection_points=points)
     assert_cached_turn(body, {"type": "ephemeral", "ttl": "1h"})
     assert body["system"] == SYSTEM_BLOCKS
 
@@ -414,22 +412,14 @@ def test_cache_ttl(monkeypatch: pytest.MonkeyPatch, ttl: str) -> None:
 
 def test_cache_request_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
-    with MessagesServer() as server:
-        ours = create(**common_call(server.url), system=SYSTEM_BLOCKS, enable_prompt_caching=True)
-        body = asyncio.run(matched_body(server, ours, enable_prompt_caching=True))
+    body = cache_body(enable_prompt_caching=True)
     assert_default_marks(body, {"type": "ephemeral"})
-    assert "enable_prompt_caching" not in body
 
 
 def test_cache_acreate_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
-    with MessagesServer() as server:
-        ours = asyncio.run(
-            acreate(**common_call(server.url), system=SYSTEM_BLOCKS, enable_prompt_caching=True)
-        )
-        body = asyncio.run(matched_body(server, ours, enable_prompt_caching=True))
+    body = cache_body(entry="acreate", enable_prompt_caching=True)
     assert_default_marks(body, {"type": "ephemeral"})
-    assert "enable_prompt_caching" not in body
 
 
 async def async_user_point(server: MessagesServer) -> dict[str, JsonValue]:
@@ -451,30 +441,16 @@ def test_cache_async_entry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_cache_acreate_points(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
-    with MessagesServer() as server:
-        ours = asyncio.run(
-            acreate(
-                **common_call(server.url),
-                system=SYSTEM_BLOCKS,
-                cache_control_injection_points=USER_POINTS,
-                enable_prompt_caching=True,
-            )
-        )
-        body = asyncio.run(
-            matched_body(
-                server, ours, cache_control_injection_points=USER_POINTS, enable_prompt_caching=True
-            )
-        )
+    body = cache_body(
+        entry="acreate", cache_control_injection_points=USER_POINTS, enable_prompt_caching=True
+    )
     assert_cached_turn(body, {"type": "ephemeral"})
     assert body["system"] == SYSTEM_BLOCKS
-    assert "enable_prompt_caching" not in body
 
 
 def test_cache_async_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=True, ttl="1h")
-    with MessagesServer() as server:
-        ours = asyncio.run(acreate(**common_call(server.url), system=SYSTEM_BLOCKS))
-        body = asyncio.run(matched_body(server, ours))
+    body = cache_body(entry="acreate")
     assert_default_marks(body, {"type": "ephemeral", "ttl": "1h"})
 
 

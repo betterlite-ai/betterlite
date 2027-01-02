@@ -37,12 +37,12 @@ class _HandlerKwargs(_CommonKwargs, total=False):
 
 def _handler_kwargs(kwargs: MessageKwargs) -> _HandlerKwargs:
     common: _CommonKwargs = kwargs
-    forwarded: _HandlerKwargs = {**common}
+    normalized: _HandlerKwargs = {}
     if "cache_control_injection_points" in kwargs:
-        forwarded["cache_control_injection_points"] = JSON.validate_python(
+        normalized["cache_control_injection_points"] = JSON.validate_python(
             kwargs["cache_control_injection_points"]
         )
-    return forwarded
+    return {**common, **normalized}
 
 
 async def acreate(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/anthropic_interface/messages/__init__.py#L27-L43
