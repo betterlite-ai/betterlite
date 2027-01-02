@@ -53,9 +53,14 @@ class Reference(Protocol):
     def __getattr__(self, name: str) -> RouterFactory: ...
 
 
-def routers(server: MessagesServer, model: str = MODEL) -> tuple[Router, ReferenceRouter]:
+def routers(server: MessagesServer | None, model: str = MODEL) -> tuple[Router, ReferenceRouter]:
     reference: Reference = importlib.import_module("litellm")
-    models = [deployment(GROUP, f"anthropic/{model}", server.url, GOOD_KEY)]
+    provider = f"anthropic/{model}"
+    models: list[dict[str, JsonValue]]
+    if server is None:
+        models = [{"model_name": GROUP, "litellm_params": {"model": provider}}]
+    else:
+        models = [deployment(GROUP, provider, server.url, GOOD_KEY)]
     ours = Router(model_list=models, num_retries=0)
     return ours, reference.Router(model_list=models, num_retries=0)
 
@@ -67,7 +72,12 @@ def set_modules(monkeypatch: pytest.MonkeyPatch, name: str, *, value: JsonValue)
 
 
 async def posted(
-    router: Router | ReferenceRouter, server: MessagesServer, **options: JsonValue
+    router: Router | ReferenceRouter,
+    server: MessagesServer,
+    *,
+    key: str = GOOD_KEY,
+    path: str = MESSAGES_PATH,
+    **options: JsonValue,
 ) -> Request:
     prompt: list[dict[str, JsonValue]] = [{"role": "user", "content": "Hi"}]
     index = len(server.calls)
@@ -75,8 +85,8 @@ async def posted(
         model=GROUP, messages=prompt, max_tokens=MAX_TOKENS, **options
     )
     (call,) = server.calls[index:]
-    assert call["path"] == MESSAGES_PATH
-    assert recorded_header(server, index, API_KEY_HEADER) == GOOD_KEY
+    assert call["path"] == path
+    assert recorded_header(server, index, API_KEY_HEADER) == key
     return call["body"]
 
 
@@ -121,6 +131,21 @@ def test_router_drop_params(monkeypatch: pytest.MonkeyPatch) -> None:
             assert "temperature" not in body
 
 
+def test_router_drop_string(monkeypatch: pytest.MonkeyPatch) -> None:
+    with MessagesServer() as server, asyncio.Runner() as runner:
+        ours, reference = routers(server, "claude-opus-4-7")
+        set_modules(monkeypatch, "drop_params", value=False)
+        with pytest.raises(UnsupportedParamsError):
+            runner.run(posted(ours, server, temperature=0.5, drop_params="false"))
+        with pytest.raises(LITELLM_ERRORS.UnsupportedParamsError):
+            runner.run(posted(reference, server, temperature=0.5, drop_params="false"))
+        assert server.calls == []
+        for router in (ours, reference):
+            body = runner.run(posted(router, server, temperature=0.5, drop_params="true"))
+            assert "temperature" not in body
+            assert "drop_params" not in body
+
+
 @pytest.mark.parametrize("source", ["module", "environment"])
 def test_router_auto_summary(
     monkeypatch: pytest.MonkeyPatch, source: Literal["module", "environment"]
@@ -150,12 +175,36 @@ def test_router_settings_error(monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(Exception, match="router_settings") as raised:
             runner.run(posted(ours, server, thinking=THINKING))
         assert type(raised.value).__name__ == "Exception"
+        assert REASONING_AUTO_SUMMARY in str(raised.value)
         assert server.calls == []
+
+
+def test_router_live_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    with MessagesServer() as server, asyncio.Runner() as runner:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", GOOD_KEY)
+        monkeypatch.setenv("ANTHROPIC_API_BASE", server.url)
+        pair = routers(None)
+        set_modules(monkeypatch, "api_key", value=BAD_KEY)
+        set_modules(monkeypatch, "api_base", value=f"{server.url}/ignored")
+        for router in pair:
+            runner.run(posted(router, server))
+        rotated = "rotated-key"
+        monkeypatch.setenv("ANTHROPIC_API_KEY", rotated)
+        monkeypatch.setenv("ANTHROPIC_API_BASE", f"{server.url}/rotated")
+        assert rotated not in router_settings()
+        for router in pair:
+            body = runner.run(
+                posted(router, server, key=rotated, path=f"/rotated{MESSAGES_PATH}")
+            )
+            assert "api_key" not in body
+            assert "api_base" not in body
 
 
 def test_router_settings_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     with MessagesServer() as server, asyncio.Runner() as runner:
         pair = routers(server)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", BAD_KEY)
+        monkeypatch.setenv("ANTHROPIC_API_BASE", f"{server.url}/ignored")
         set_modules(monkeypatch, "api_key", value=BAD_KEY)
         set_modules(monkeypatch, "api_base", value=f"{server.url}/ignored")
         set_modules(monkeypatch, "max_tokens", value=DEFAULT_TOKENS)

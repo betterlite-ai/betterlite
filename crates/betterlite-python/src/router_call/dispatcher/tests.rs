@@ -11,10 +11,13 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use futures_util::FutureExt as _;
 use rstest::rstest;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::RouterMessages;
-use super::globals::{SettingsError, SettingsSource};
+use super::globals::{PackageSettings, SettingsError, SettingsSource};
 use crate::messages::session::MessagesCore;
 
 const SONNET: &str = "claude-sonnet-4-5";
@@ -28,7 +31,13 @@ const KEEP: &str =
 const SYSTEM: &str = r#"[{"type":"text","text":"be brief"}]"#;
 const TURNS: &str = r#"[{"role":"user","content":"hi"}]"#;
 
-struct TestSettings(Arc<Mutex<String>>);
+pub(crate) struct TestSettings(Arc<Mutex<String>>);
+
+impl Default for TestSettings {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(OFF.to_owned())))
+    }
+}
 
 #[async_trait]
 impl SettingsSource for TestSettings {
@@ -120,6 +129,7 @@ async fn each_dispatch_reads_cache_settings_and_ttl() {
 #[rstest]
 #[case::module(DROP, r#"{"drop_params":false}"#)]
 #[case::request(KEEP, r#"{"drop_params":true}"#)]
+#[case::text(KEEP, r#"{"drop_params":"true"}"#)]
 #[tokio::test]
 async fn either_drop_flag_removes_unsupported_sampling(
     #[case] wire: &str,
@@ -160,6 +170,7 @@ async fn drop_only_removes_unsupported_parameters() {
 
 #[rstest]
 #[case::temperature(OPUS, "{}", "temperature")]
+#[case::text(OPUS, r#"{"drop_params":"false"}"#, "temperature")]
 #[case::speed(SONNET, r#"{"speed":"fast"}"#, "speed")]
 #[tokio::test]
 async fn unsupported_params_fail_when_dropping_is_off(
@@ -177,6 +188,31 @@ async fn unsupported_params_fail_when_dropping_is_off(
     assert_eq!(failure.status, Some(400));
     assert_eq!(failure.class, "UnsupportedParamsError");
     assert!(failure.message.contains(field), "{}", failure.message);
+}
+
+#[tokio::test]
+async fn cancelled_reader_holds_capacity_until_the_job_finishes() {
+    let reader = PackageSettings::default();
+    let occupied = Arc::clone(&reader.slots)
+        .try_acquire_many_owned(15)
+        .unwrap();
+    let (release, wait) = oneshot::channel();
+    let pending = reader.run(move || {
+        wait.blocking_recv().unwrap();
+        Ok(OFF.to_owned())
+    });
+    assert!(pending.now_or_never().is_none());
+    assert_eq!(reader.slots.available_permits(), 0);
+    let failure = reader.read().await.unwrap_err();
+    assert!(matches!(failure, SettingsError::Busy(_)));
+    assert!(failure.to_string().contains("router_settings"));
+    release.send(()).unwrap();
+    reader.tasks.close();
+    timeout(Duration::from_secs(5), reader.tasks.wait())
+        .await
+        .unwrap();
+    drop(occupied);
+    assert_eq!(reader.slots.available_permits(), 16);
 }
 
 #[rstest]
