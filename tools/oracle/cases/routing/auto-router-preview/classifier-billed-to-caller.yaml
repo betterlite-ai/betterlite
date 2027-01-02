@@ -1,0 +1,93 @@
+name: auto-router-preview-classifier-billed-to-caller
+config: |-
+  general_settings: {master_key: sk-test, proxy_batch_write_at: 1}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge, input_cost_per_token: 0.000001, output_cost_per_token: 0.000002}
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+env: {}
+database:
+  seed:
+    users: [{user_id: preview-owner}]
+    keys:
+      - {token: sk-owner, user_id: preview-owner, role: proxy_admin}
+      - {token: sk-unrelated, user_id: preview-owner, role: proxy_admin}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-preview-judge
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: '{"tier":"COMPLEX"}'}
+          finish_reason: stop
+      # This split sums to the same 0.000110 in Python float arithmetic and decimal arithmetic.
+      usage: {prompt_tokens: 96, completion_tokens: 7, total_tokens: 103}
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: what is 2+2
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      expected_difference:
+        - pointer: /routed_model
+          reference: strong
+          rust: strong
+          why: The single classifier response selects the complex pool.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L611-L615
+        - pointer: /routing_decision/tier
+          reference: COMPLEX
+          rust: COMPLEX
+          why: Heuristic fallback must not satisfy the billing scenario.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L583-L587
+  # reset_spend rejects increases before writing. Until the batch commits it cannot return previous_spend.
+  - request:
+      method: POST
+      path: /key/sk-owner/reset_spend
+      headers: &admin {authorization: Bearer sk-test, content-type: application/json}
+      body: {reset_to: 0.000110}
+    until: {present: [/previous_spend], timeout_ms: 10000}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /previous_spend
+          reference: 0.000110
+          rust: 0.000110
+          why: The stored balance before the reset must equal exactly one judge call.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L491-L493
+  - request:
+      method: POST
+      path: /key/sk-unrelated/reset_spend
+      headers: *admin
+      body: {reset_to: 0}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /previous_spend
+          reference: 0
+          rust: 0
+          why: The other key belonging to the same user must remain uncharged.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L575-L580

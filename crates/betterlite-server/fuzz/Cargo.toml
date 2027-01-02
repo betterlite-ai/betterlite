@@ -458,3 +458,10 @@ path = "fuzz_targets/completion_header_order.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "route_probe"
+path = "fuzz_targets/route_probe.rs"
+test = false
+doc = false
+bench = false
